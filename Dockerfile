@@ -18,9 +18,12 @@ COPY frontend/ ./
 RUN npm run build
 
 # ---- 2. Backend: the release binaries ----
-# Pinned to the minor this workspace builds and tests with: `1-bookworm`
-# silently rolls forward and turns a green build into a mystery.
-FROM rust:1.98-bookworm AS backend
+# Pinned to the minor this workspace builds and tests with, and to the exact
+# image that minor resolved to. `1-bookworm` silently rolls forward; even a
+# minor tag gets repointed for patch releases and base-image rebuilds, so the
+# digest is the only reference that makes two builds of the same commit resolve
+# to the same image. Bump it deliberately, never implicitly.
+FROM rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS backend
 WORKDIR /app
 
 # The `sqlx::query!` macros are checked against the committed `.sqlx/` cache
