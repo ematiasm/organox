@@ -264,6 +264,9 @@ may be more; a short page is the end of the walk. An unknown `before_id` —
 one that names no entry of this supplier — answers an empty page rather than
 an error, so a caller holding a cursor that no longer resolves stops instead
 of paging into a hole.
+Query parameters an endpoint does not declare are rejected with `400`,
+not ignored: a client still sending `offset` fails loudly instead of silently
+receiving the first page again.
 
 ## What is missing
 
