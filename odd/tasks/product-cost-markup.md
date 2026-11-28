@@ -51,7 +51,8 @@ S8. The drawer keeps all three fields in view while typing: changing the cost
 | T1 | S1, S2, S3, S4, S5 | inline: migration + domain rule + PATCH contract | `57b462b` |
 | T2 | S1, S2, S6 | inline: HTTP contract, OpenAPI, .sqlx, docs | `57b462b` |
 | T3 | S2, S3, S4, S5, S6 | delegated to `gentle-ai-worker` | `b27cd1f` |
-| T4 | S8 | inline: live-linked fields in the drawer | `feat(frontend): ...` |
+| T4 | S8 | inline: live-linked fields in the drawer | `b0c6dcd` |
+| T5 | review | correction of the three CRITICAL findings | `dcfe333` |
 
 T1 and T2 share one commit: the `.sqlx` cache, `openapi.json` and
 `schema.d.ts` are content-addressed artifacts of the queries and DTOs, and CI
@@ -134,3 +135,22 @@ D7. Interpretation of L4: the fields update live in the browser, and the only
     saw. The cents math moves to `money.ts` (integer cents and hundredths of a
     percent, half away from zero) so the preview is the same calculation the
     server runs, not an `f64` approximation.
+
+D8. Native review of the branch (lineage `review-ff434a0c2b09533a`, medium,
+    lenses risk + reliability) found three CRITICAL findings in `b0c6dcd` and
+    they were real: the drawer resent the two-decimal markup on saves that never
+    edited a price, so the server recomputed the price from a rounded percent
+    and could move it by cents (a 700/1000 row stored 1000.02 on a rename; a
+    legacy 1000.00 row stored 999.99 when its first cost was typed; any untouched
+    save repriced a costed row). Corrected in `dcfe333`: the request names a
+    pricing field only when its input fired, and a cost-only edit previews the
+    exact ratio the server keeps. The targeted validator approved the correction.
+
+D9. Advisory findings from the approved review, all non-blocking and left as
+    later work: (a) the candidate carries the unrelated 192-line
+    `skills/system/run-workflow/SKILL.md` that local `main` has and `origin/main`
+    does not; (b) a PATCH that names only `cost` also writes the derived price
+    from a pair read outside a transaction, so a concurrent explicit price PATCH
+    can be overwritten (lost-update window the baseline did not have); (c) the
+    `last_purchase_unit_cost` recency ordering has one completed purchase in its
+    test, so the `completed_at` and `id` tie-break are unproven.
