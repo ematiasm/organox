@@ -18,7 +18,8 @@
 		markupFromPrice,
 		parseCents,
 		parsePercent,
-		priceFromMarkup
+		priceFromMarkup,
+		scalePrice
 	} from '$lib/money';
 
 	let {
@@ -107,10 +108,17 @@
 	let formError = $state<string | null>(null);
 	let form = $state<Form>(emptyForm());
 
-	/** Which of the three pricing fields was touched last (D3: a request names
-	 * at most one of cost, price or markup_percent, so the marker picks the one
-	 * the operator meant; the cost always travels). */
-	let lastEdited = $state<'cost' | 'price' | 'markup' | null>(null);
+	/** Which pricing fields the operator touched, so an untouched save changes
+	 * nothing: renaming a product must never move its price. */
+	let costTouched = $state(false);
+	/** The side of the sale price named last, when one was named at all. */
+	let priceSide = $state<'price' | 'markup' | null>(null);
+
+	/** A new target starts with nothing touched. */
+	function clearPricingTouches() {
+		costTouched = false;
+		priceSide = null;
+	}
 
 	function emptyForm(): Form {
 		return {
@@ -148,14 +156,14 @@
 		confirmDeactivate = false;
 		formError = null;
 		form = product && !creating ? seededForm(product) : emptyForm();
-		lastEdited = null;
+		clearPricingTouches();
 	});
 
 	function startEdit() {
 		if (!product) return;
 		form = seededForm(product);
 		formError = null;
-		lastEdited = null;
+		clearPricingTouches();
 		editing = true;
 	}
 
@@ -163,7 +171,7 @@
 		if (!product) return;
 		form = seededForm(product);
 		formError = null;
-		lastEdited = null;
+		clearPricingTouches();
 		editing = false;
 	}
 
@@ -176,19 +184,18 @@
 	}
 
 	/**
-	 * The pricing fields the request names: the cost always travels, plus exactly
-	 * one side of the sale price — the pair is 422 when both are sent.
+	 * The pricing fields the request names: only the ones the operator touched.
 	 *
-	 * A price edit wins over the live markup it just produced; any other edit (a
-	 * cost, or nothing) sends the markup on screen, so the saved price is the one
-	 * the operator sees instead of a second, server-side rounding.
+	 * Nothing touched means nothing sent, so renaming a product cannot move its
+	 * price. Cost and one side of the sale price travel together; the pair is 422
+	 * when both sides are sent, and each one determines the other.
 	 */
 	function pricing(): { cost?: string; price?: string; markup_percent?: string } {
-		const cost = form.cost || undefined;
-		if (lastEdited === 'price' && form.price) return { cost, price: form.price };
-		if (form.markup) return { cost, markup_percent: form.markup };
-		if (form.price) return { cost, price: form.price };
-		return { cost };
+		const payload: { cost?: string; price?: string; markup_percent?: string } = {};
+		if (costTouched && form.cost) payload.cost = form.cost;
+		if (priceSide === 'price' && form.price) payload.price = form.price;
+		else if (priceSide === 'markup' && form.markup) payload.markup_percent = form.markup;
+		return payload;
 	}
 
 	/**
@@ -198,23 +205,37 @@
 	 * the preview is the same calculation and not a cousin of it.
 	 */
 	function editCost(raw: string) {
-		lastEdited = 'cost';
+		costTouched = true;
 		form.cost = raw;
 		const cost = parseCents(raw);
 		if (cost === null || cost <= 0n) return;
-		const markup = parsePercent(form.markup);
-		if (markup !== null) {
-			form.price = formatCents(priceFromMarkup(cost, markup));
+		if (priceSide === 'markup') {
+			const markup = parsePercent(form.markup);
+			if (markup !== null) form.price = formatCents(priceFromMarkup(cost, markup));
 			return;
 		}
-		// No markup on screen yet (a row that predates `cost`): derive it from the
-		// price that is already there, which must not move.
+		if (priceSide === 'price') {
+			const price = parseCents(form.price);
+			if (price !== null) form.markup = formatPercent(markupFromPrice(cost, price));
+			return;
+		}
+		// The request will name the cost alone, so the server keeps the ratio the
+		// product already had. The preview must use that same ratio, not the
+		// two-decimal percent on screen, or the preview and the saved row disagree.
+		const baseCost = parseCents(product?.cost ?? '');
+		const basePrice = parseCents(product?.price ?? '');
+		if (baseCost !== null && baseCost > 0n && basePrice !== null) {
+			form.price = formatCents(scalePrice(cost, baseCost, basePrice));
+			return;
+		}
+		// A row that predates `cost`: the price must not move, and the markup is
+		// shown the way the server will derive it from that price.
 		const price = parseCents(form.price);
 		if (price !== null) form.markup = formatPercent(markupFromPrice(cost, price));
 	}
 
 	function editPrice(raw: string) {
-		lastEdited = 'price';
+		priceSide = 'price';
 		form.price = raw;
 		const cost = parseCents(form.cost);
 		const price = parseCents(raw);
@@ -223,7 +244,7 @@
 	}
 
 	function editMarkup(raw: string) {
-		lastEdited = 'markup';
+		priceSide = 'markup';
 		form.markup = raw;
 		const cost = parseCents(form.cost);
 		const markup = parsePercent(raw);

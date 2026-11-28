@@ -83,6 +83,15 @@ export function markupFromPrice(costCents: bigint, priceCents: bigint): number {
 	return Number(divideRounded((priceCents - costCents) * 10_000n, costCents));
 }
 
+/** `newCost * basePrice / baseCost` in cents, rounded once: the ratio the server keeps. */
+export function scalePrice(
+	newCostCents: bigint,
+	baseCostCents: bigint,
+	basePriceCents: bigint
+): bigint {
+	return divideRounded(newCostCents * basePriceCents, baseCostCents);
+}
+
 function allocateByOldest<T extends { outstanding: string; completed_at: string }>(
 	amountCents: bigint,
 	items: ReadonlyArray<T>,
