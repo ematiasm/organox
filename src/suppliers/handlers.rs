@@ -120,7 +120,7 @@ pub struct ListSuppliersQuery {
 /// List suppliers alphabetically by name.
 #[utoipa::path(
     get,
-    operation_id = "list_suppliers_doc",
+    operation_id = "suppliers_list_suppliers",
     path = "/api/v1/suppliers",
     tag = "suppliers",
     params(ListSuppliersQuery),
@@ -161,7 +161,7 @@ async fn list_suppliers(
 /// `credit_limit` is optional: absent or `null` means unlimited, `0` means cash only.
 #[utoipa::path(
     post,
-    operation_id = "create_supplier_doc",
+    operation_id = "suppliers_create_supplier",
     path = "/api/v1/suppliers",
     tag = "suppliers",
     request_body = CreateSupplierRequest,
@@ -198,7 +198,7 @@ async fn create_supplier(
 /// Supplier details with derived account balance and available credit.
 #[utoipa::path(
     get,
-    operation_id = "get_supplier_doc",
+    operation_id = "suppliers_get_supplier",
     path = "/api/v1/suppliers/{id}",
     tag = "suppliers",
     params(("id" = Uuid, Path, description = "Supplier ID")),
@@ -226,7 +226,7 @@ async fn get_supplier(
 /// `is_active: false` requires a zero account position (otherwise 409).
 #[utoipa::path(
     patch,
-    operation_id = "update_supplier_doc",
+    operation_id = "suppliers_update_supplier",
     path = "/api/v1/suppliers/{id}",
     tag = "suppliers",
     params(("id" = Uuid, Path, description = "Supplier ID")),
@@ -269,7 +269,7 @@ async fn update_supplier(
 /// Soft deactivation. Idempotent. Requires a zero account position (409 otherwise).
 #[utoipa::path(
     post,
-    operation_id = "deactivate_supplier_doc",
+    operation_id = "suppliers_deactivate_supplier",
     path = "/api/v1/suppliers/{id}/deactivate",
     tag = "suppliers",
     params(("id" = Uuid, Path, description = "Supplier ID")),

@@ -376,7 +376,7 @@ pub struct PayablesResponse {
 /// `200` instead of paying twice.
 #[utoipa::path(
     post,
-    operation_id = "record_payment_doc",
+    operation_id = "supplier_accounts_record_payment",
     path = "/api/v1/suppliers/{id}/payments",
     tag = "supplier_accounts",
     params(("id" = Uuid, Path, description = "Supplier ID")),
@@ -445,7 +445,7 @@ async fn record_payment(
 /// booking the inflow twice.
 #[utoipa::path(
     post,
-    operation_id = "refund_credit_doc",
+    operation_id = "supplier_accounts_refund_credit",
     path = "/api/v1/suppliers/{id}/credit-refunds",
     tag = "supplier_accounts",
     params(("id" = Uuid, Path, description = "Supplier ID")),
@@ -500,7 +500,7 @@ async fn refund_credit(
 /// credit.
 #[utoipa::path(
     post,
-    operation_id = "record_adjustment_doc",
+    operation_id = "supplier_accounts_record_adjustment",
     path = "/api/v1/suppliers/{id}/adjustments",
     tag = "supplier_accounts",
     params(("id" = Uuid, Path, description = "Supplier ID")),
@@ -547,7 +547,7 @@ async fn record_adjustment(
 /// `offset` (default 0), while `entries_total` always reports the whole ledger.
 #[utoipa::path(
     get,
-    operation_id = "get_account_statement_doc",
+    operation_id = "supplier_accounts_get_account_statement",
     path = "/api/v1/suppliers/{id}/account",
     tag = "supplier_accounts",
     params(
@@ -581,7 +581,7 @@ async fn get_account_statement(
 /// of the last entry the caller saw, to page through the log by cursor.
 #[utoipa::path(
     get,
-    operation_id = "list_payments_doc",
+    operation_id = "supplier_accounts_list_payments",
     path = "/api/v1/suppliers/{id}/payments",
     tag = "supplier_accounts",
     params(
@@ -613,7 +613,7 @@ async fn list_payments(
 /// of the last entry the caller saw, to page through the log by cursor.
 #[utoipa::path(
     get,
-    operation_id = "list_adjustments_doc",
+    operation_id = "supplier_accounts_list_adjustments",
     path = "/api/v1/suppliers/{id}/adjustments",
     tag = "supplier_accounts",
     params(
@@ -651,7 +651,7 @@ async fn list_adjustments(
 /// whole report.
 #[utoipa::path(
     get,
-    operation_id = "list_payables_doc",
+    operation_id = "supplier_accounts_list_payables",
     path = "/api/v1/accounts/payables",
     tag = "supplier_accounts",
     params(ListReportQuery),

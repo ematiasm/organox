@@ -131,7 +131,7 @@ pub struct PurchaseReturnsSummaryResponse {
 /// unapplied supplier credit (`supplier_credit`).
 #[utoipa::path(
     post,
-    operation_id = "create_purchase_return_doc",
+    operation_id = "purchase_returns_create_purchase_return",
     path = "/api/v1/purchases/{id}/returns",
     tag = "purchase_returns",
     params(("id" = Uuid, Path, description = "Purchase ID")),
@@ -190,7 +190,7 @@ async fn create_purchase_return(
 /// for one purchase.
 #[utoipa::path(
     get,
-    operation_id = "get_purchase_returns_doc",
+    operation_id = "purchase_returns_purchase_returns",
     path = "/api/v1/purchases/{id}/returns",
     tag = "purchase_returns",
     params(("id" = Uuid, Path, description = "Purchase ID")),

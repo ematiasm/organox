@@ -160,7 +160,7 @@ pub struct SetSaleCustomerRequest {
 /// create new carts.
 #[utoipa::path(
     post,
-    operation_id = "open_draft_doc",
+    operation_id = "sales_open_draft",
     path = "/api/v1/sales/draft",
     tag = "sales",
     responses(
@@ -189,7 +189,7 @@ async fn open_draft(
 /// Sale with its items and server-calculated total.
 #[utoipa::path(
     get,
-    operation_id = "get_sale_doc",
+    operation_id = "sales_get_sale",
     path = "/api/v1/sales/{id}",
     tag = "sales",
     params(("id" = Uuid, Path, description = "Sale ID")),
@@ -215,7 +215,7 @@ async fn get_sale(
 /// Returns the recalculated sale: the client does not add anything.
 #[utoipa::path(
     post,
-    operation_id = "add_item_doc",
+    operation_id = "sales_add_item",
     path = "/api/v1/sales/{id}/items",
     tag = "sales",
     params(("id" = Uuid, Path, description = "Sale ID")),
@@ -245,7 +245,7 @@ async fn add_item(
 /// Set an item's quantity. Quantity 0 removes it.
 #[utoipa::path(
     put,
-    operation_id = "set_quantity_doc",
+    operation_id = "sales_set_quantity",
     path = "/api/v1/sales/{id}/items/{product_id}",
     tag = "sales",
     params(
@@ -278,7 +278,7 @@ async fn set_quantity(
 /// Remove an item from the draft.
 #[utoipa::path(
     delete,
-    operation_id = "remove_item_doc",
+    operation_id = "sales_remove_item",
     path = "/api/v1/sales/{id}/items/{product_id}",
     tag = "sales",
     params(
@@ -314,7 +314,7 @@ async fn remove_item(
 /// movements, no ledger entry and no status change.
 #[utoipa::path(
     post,
-    operation_id = "complete_sale_doc",
+    operation_id = "sales_complete_sale",
     path = "/api/v1/sales/{id}/complete",
     tag = "sales",
     params(("id" = Uuid, Path, description = "Sale ID")),
@@ -362,7 +362,7 @@ async fn complete_sale(
 /// Cancel a draft. Does not touch the stock ledger, because it never did.
 #[utoipa::path(
     post,
-    operation_id = "cancel_sale_doc",
+    operation_id = "sales_cancel_sale",
     path = "/api/v1/sales/{id}/cancel",
     tag = "sales",
     params(("id" = Uuid, Path, description = "Sale ID")),
@@ -392,7 +392,7 @@ async fn cancel_sale(
 /// be active (409): those are the customers module's rules, not a copy in sales.
 #[utoipa::path(
     put,
-    operation_id = "set_sale_customer_doc",
+    operation_id = "sales_set_sale_customer",
     path = "/api/v1/sales/{id}/customer",
     tag = "sales",
     params(("id" = Uuid, Path, description = "Sale ID")),
@@ -437,7 +437,7 @@ pub struct ListSalesQuery {
 /// One page of completed sales, most recent first.
 #[utoipa::path(
     get,
-    operation_id = "list_sales_doc",
+    operation_id = "sales_list_sales",
     path = "/api/v1/sales",
     tag = "sales",
     params(ListSalesQuery),

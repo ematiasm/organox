@@ -164,7 +164,7 @@ pub struct ManualMovementRequest {
 /// List wallets with their calculated balance.
 #[utoipa::path(
     get,
-    operation_id = "list_wallets_doc",
+    operation_id = "payments_list_wallets",
     path = "/api/v1/wallets",
     tag = "payments",
     params(ListQuery),
@@ -186,7 +186,7 @@ async fn list_wallets(
 /// Create a wallet (a cash box, a bank account).
 #[utoipa::path(
     post,
-    operation_id = "create_wallet_doc",
+    operation_id = "payments_create_wallet",
     path = "/api/v1/wallets",
     tag = "payments",
     request_body = CreateWalletRequest,
@@ -212,7 +212,7 @@ async fn create_wallet(
 /// One wallet with its calculated balance.
 #[utoipa::path(
     get,
-    operation_id = "get_wallet_doc",
+    operation_id = "payments_get_wallet",
     path = "/api/v1/wallets/{id}",
     tag = "payments",
     params(("id" = Uuid, Path, description = "Wallet id")),
@@ -236,7 +236,7 @@ async fn get_wallet(
 /// Rename or (de)activate a wallet. Wallets are never deleted.
 #[utoipa::path(
     patch,
-    operation_id = "update_wallet_doc",
+    operation_id = "payments_update_wallet",
     path = "/api/v1/wallets/{id}",
     tag = "payments",
     params(("id" = Uuid, Path, description = "Wallet id")),
@@ -278,7 +278,7 @@ async fn update_wallet(
 /// cursor.
 #[utoipa::path(
     get,
-    operation_id = "list_wallet_movements_doc",
+    operation_id = "payments_list_wallet_movements",
     path = "/api/v1/wallets/{id}/movements",
     tag = "payments",
     params(("id" = Uuid, Path, description = "Wallet id"), ListMovementsQuery),
@@ -309,7 +309,7 @@ async fn list_wallet_movements(
 /// flow that also writes its counterpart, never by hand.
 #[utoipa::path(
     post,
-    operation_id = "record_manual_movement_doc",
+    operation_id = "payments_record_manual_movement",
     path = "/api/v1/wallets/{id}/movements",
     tag = "payments",
     params(("id" = Uuid, Path, description = "Wallet id")),
@@ -347,7 +347,7 @@ async fn record_manual_movement(
 /// List payment methods with the wallet each one pays into.
 #[utoipa::path(
     get,
-    operation_id = "list_payment_methods_doc",
+    operation_id = "payments_list_payment_methods",
     path = "/api/v1/payment-methods",
     tag = "payments",
     params(ListQuery),
@@ -372,7 +372,7 @@ async fn list_payment_methods(
 /// deploy.
 #[utoipa::path(
     post,
-    operation_id = "create_payment_method_doc",
+    operation_id = "payments_create_payment_method",
     path = "/api/v1/payment-methods",
     tag = "payments",
     request_body = CreatePaymentMethodRequest,
@@ -410,7 +410,7 @@ async fn create_payment_method(
 /// the wallet they hit: the ledger is history, not a live join.
 #[utoipa::path(
     patch,
-    operation_id = "update_payment_method_doc",
+    operation_id = "payments_update_payment_method",
     path = "/api/v1/payment-methods/{id}",
     tag = "payments",
     params(("id" = Uuid, Path, description = "Payment method id")),

@@ -159,7 +159,7 @@ pub struct ListPurchasesQuery {
 /// Open or reuse the current operator's draft purchase.
 #[utoipa::path(
     post,
-    operation_id = "open_draft_doc",
+    operation_id = "purchases_open_draft",
     path = "/api/v1/purchases/draft",
     tag = "purchases",
     responses(
@@ -187,7 +187,7 @@ async fn open_draft(
 /// List purchases newest first with optional status and supplier filters.
 #[utoipa::path(
     get,
-    operation_id = "list_purchases_doc",
+    operation_id = "purchases_list_purchases",
     path = "/api/v1/purchases",
     tag = "purchases",
     params(ListPurchasesQuery),
@@ -220,7 +220,7 @@ async fn list_purchases(
 /// Purchase details including its items and calculated or frozen total.
 #[utoipa::path(
     get,
-    operation_id = "get_purchase_doc",
+    operation_id = "purchases_get_purchase",
     path = "/api/v1/purchases/{id}",
     tag = "purchases",
     params(("id" = Uuid, Path, description = "Purchase ID")),
@@ -244,7 +244,7 @@ async fn get_purchase(
 /// Attach or clear the supplier on a draft purchase.
 #[utoipa::path(
     put,
-    operation_id = "set_purchase_supplier_doc",
+    operation_id = "purchases_set_purchase_supplier",
     path = "/api/v1/purchases/{id}/supplier",
     tag = "purchases",
     params(("id" = Uuid, Path, description = "Purchase ID")),
@@ -277,7 +277,7 @@ async fn set_purchase_supplier(
 /// Add a product to a draft purchase (sums quantity and updates unit_cost if already present).
 #[utoipa::path(
     post,
-    operation_id = "add_item_doc",
+    operation_id = "purchases_add_item",
     path = "/api/v1/purchases/{id}/items",
     tag = "purchases",
     params(("id" = Uuid, Path, description = "Purchase ID")),
@@ -314,7 +314,7 @@ async fn add_item(
 /// Replace quantity and unit cost of an item in a draft purchase.
 #[utoipa::path(
     put,
-    operation_id = "set_item_doc",
+    operation_id = "purchases_set_item",
     path = "/api/v1/purchases/{id}/items/{product_id}",
     tag = "purchases",
     params(
@@ -348,7 +348,7 @@ async fn set_item(
 /// Remove an item from a draft purchase.
 #[utoipa::path(
     delete,
-    operation_id = "remove_item_doc",
+    operation_id = "purchases_remove_item",
     path = "/api/v1/purchases/{id}/items/{product_id}",
     tag = "purchases",
     params(
@@ -377,7 +377,7 @@ async fn remove_item(
 /// Complete a draft purchase: record stock inflows and cash wallet outflows atomically.
 #[utoipa::path(
     post,
-    operation_id = "complete_purchase_doc",
+    operation_id = "purchases_complete_purchase",
     path = "/api/v1/purchases/{id}/complete",
     tag = "purchases",
     params(("id" = Uuid, Path, description = "Purchase ID")),
@@ -432,7 +432,7 @@ async fn complete_purchase(
 /// Cancel a draft purchase. Completed purchases cannot be cancelled.
 #[utoipa::path(
     post,
-    operation_id = "cancel_purchase_doc",
+    operation_id = "purchases_cancel_purchase",
     path = "/api/v1/purchases/{id}/cancel",
     tag = "purchases",
     params(("id" = Uuid, Path, description = "Purchase ID")),

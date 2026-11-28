@@ -20,7 +20,7 @@ export interface paths {
          *     (default 0), while totals, aging, and `items_total` always describe the
          *     whole report.
          */
-        get: operations["list_payables_doc"];
+        get: operations["supplier_accounts_list_payables"];
         put?: never;
         post?: never;
         delete?: never;
@@ -45,7 +45,7 @@ export interface paths {
          *     (default 0), while totals, aging, and `items_total` always describe the
          *     whole report.
          */
-        get: operations["list_receivables_doc"];
+        get: operations["customer_accounts_list_receivables"];
         put?: never;
         post?: never;
         delete?: never;
@@ -70,7 +70,7 @@ export interface paths {
          *     `429` means the account is locked after failed attempts; includes
          *     `Retry-After` with the remaining seconds.
          */
-        post: operations["login_doc"];
+        post: operations["auth_login"];
         delete?: never;
         options?: never;
         head?: never;
@@ -87,7 +87,7 @@ export interface paths {
         get?: never;
         put?: never;
         /** End the session on the server, not just the client. */
-        post: operations["logout_doc"];
+        post: operations["auth_logout"];
         delete?: never;
         options?: never;
         head?: never;
@@ -102,7 +102,7 @@ export interface paths {
             cookie?: never;
         };
         /** Authenticated user in the current request. */
-        get: operations["me_doc"];
+        get: operations["auth_me"];
         put?: never;
         post?: never;
         delete?: never;
@@ -129,7 +129,7 @@ export interface paths {
          *     `429` means the account or IP is temporarily throttled after failed
          *     attempts; includes `Retry-After` with the remaining seconds.
          */
-        post: operations["change_password_doc"];
+        post: operations["auth_change_password"];
         delete?: never;
         options?: never;
         head?: never;
@@ -144,7 +144,7 @@ export interface paths {
             cookie?: never;
         };
         /** List customers, newest first is not the order: alphabetical by name. */
-        get: operations["list_customers_doc"];
+        get: operations["customers_list_customers"];
         put?: never;
         /**
          * Register a customer.
@@ -152,7 +152,7 @@ export interface paths {
          *     `credit_limit` is optional too: absent or `null` means unlimited, `0`
          *     means cash only, and a negative or three-decimal value is a 422.
          */
-        post: operations["create_customer_doc"];
+        post: operations["customers_create_customer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -167,7 +167,7 @@ export interface paths {
             cookie?: never;
         };
         /** Customer details. */
-        get: operations["get_customer_doc"];
+        get: operations["customers_get_customer"];
         put?: never;
         post?: never;
         delete?: never;
@@ -180,7 +180,7 @@ export interface paths {
          *     one exception — an explicit `null` returns the customer to unlimited —
          *     because it is the only field a real case has asked to clear.
          */
-        patch: operations["update_customer_doc"];
+        patch: operations["customers_update_customer"];
         trace?: never;
     };
     "/api/v1/customers/{id}/account": {
@@ -198,7 +198,7 @@ export interface paths {
          *     bounded with `limit` (default 100, clamped to 1..=500) and `offset`
          *     (default 0), while `entries_total` always reports the whole ledger.
          */
-        get: operations["get_account_statement_doc"];
+        get: operations["customer_accounts_get_account_statement"];
         put?: never;
         post?: never;
         delete?: never;
@@ -219,7 +219,7 @@ export interface paths {
          * @description Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
          *     of the last entry the caller saw, to page through the log by cursor.
          */
-        get: operations["list_adjustments_doc"];
+        get: operations["customer_accounts_list_adjustments"];
         put?: never;
         /**
          * Record a manual debt adjustment on a customer's account.
@@ -228,7 +228,7 @@ export interface paths {
          *     load an opening balance or correct a debt, never create or consume
          *     available credit.
          */
-        post: operations["record_adjustment_doc"];
+        post: operations["customer_accounts_record_adjustment"];
         delete?: never;
         options?: never;
         head?: never;
@@ -252,7 +252,7 @@ export interface paths {
          *     `balance + amount <= 0`. An optional idempotency key returns the first
          *     refund with `200` instead of handing money back twice.
          */
-        post: operations["refund_credit_doc"];
+        post: operations["customer_accounts_refund_credit"];
         delete?: never;
         options?: never;
         head?: never;
@@ -273,7 +273,7 @@ export interface paths {
          *     Refused with `409` while the customer carries a non-zero balance or
          *     unapplied credit.
          */
-        post: operations["deactivate_customer_doc"];
+        post: operations["customers_deactivate_customer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -292,7 +292,7 @@ export interface paths {
          * @description Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
          *     of the last entry the caller saw, to page through the log by cursor.
          */
-        get: operations["list_receipts_doc"];
+        get: operations["customer_accounts_list_receipts"];
         put?: never;
         /**
          * Collect money against a customer's account.
@@ -304,7 +304,7 @@ export interface paths {
          *     idempotency key makes a retry return the first receipt with `200` instead
          *     of collecting twice.
          */
-        post: operations["collect_receipt_doc"];
+        post: operations["customer_accounts_collect_receipt"];
         delete?: never;
         options?: never;
         head?: never;
@@ -319,14 +319,14 @@ export interface paths {
             cookie?: never;
         };
         /** List payment methods with the wallet each one pays into. */
-        get: operations["list_payment_methods_doc"];
+        get: operations["payments_list_payment_methods"];
         put?: never;
         /**
          * Create a payment method pointing at a wallet.
          * @description This is the endpoint that makes a new method a data change instead of a
          *     deploy.
          */
-        post: operations["create_payment_method_doc"];
+        post: operations["payments_create_payment_method"];
         delete?: never;
         options?: never;
         head?: never;
@@ -351,7 +351,7 @@ export interface paths {
          * @description Re-pointing changes where future money lands. Movements already recorded keep
          *     the wallet they hit: the ledger is history, not a live join.
          */
-        patch: operations["update_payment_method_doc"];
+        patch: operations["payments_update_payment_method"];
         trace?: never;
     };
     "/api/v1/products": {
@@ -362,13 +362,13 @@ export interface paths {
             cookie?: never;
         };
         /** List the catalog with calculated stock. */
-        get: operations["list_products_doc"];
+        get: operations["catalog_list_products"];
         put?: never;
         /**
          * Create a product or service.
          * @description A service does not track stock: `min_stock` is rejected with 422.
          */
-        post: operations["create_product_doc"];
+        post: operations["catalog_create_product"];
         delete?: never;
         options?: never;
         head?: never;
@@ -386,14 +386,14 @@ export interface paths {
          * Product details, including calculated current stock.
          * @description `stock` is `null` for services: not applicable, not zero.
          */
-        get: operations["get_product_doc"];
+        get: operations["catalog_get_product"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
         /** Update only the fields sent. */
-        patch: operations["update_product_doc"];
+        patch: operations["catalog_update_product"];
         trace?: never;
     };
     "/api/v1/products/{id}/deactivate": {
@@ -409,7 +409,7 @@ export interface paths {
          * Soft deletion. Idempotent. Never deletes: a product with movements retains
          *     its history.
          */
-        post: operations["deactivate_product_doc"];
+        post: operations["catalog_deactivate_product"];
         delete?: never;
         options?: never;
         head?: never;
@@ -428,14 +428,14 @@ export interface paths {
          * @description `404` when no product has that id: an unknown product is not a product with
          *     an empty history.
          */
-        get: operations["list_movements_doc"];
+        get: operations["catalog_list_movements"];
         put?: never;
         /**
          * Record a stock movement.
          * @description `quantity` is always positive; `reason` determines the sign. An outflow
          *     that would leave stock negative is rejected with 409.
          */
-        post: operations["record_movement_doc"];
+        post: operations["catalog_record_movement"];
         delete?: never;
         options?: never;
         head?: never;
@@ -450,7 +450,7 @@ export interface paths {
             cookie?: never;
         };
         /** List purchases newest first with optional status and supplier filters. */
-        get: operations["list_purchases_doc"];
+        get: operations["purchases_list_purchases"];
         put?: never;
         post?: never;
         delete?: never;
@@ -469,7 +469,7 @@ export interface paths {
         get?: never;
         put?: never;
         /** Open or reuse the current operator's draft purchase. */
-        post: operations["open_draft_doc"];
+        post: operations["purchases_open_draft"];
         delete?: never;
         options?: never;
         head?: never;
@@ -484,7 +484,7 @@ export interface paths {
             cookie?: never;
         };
         /** Purchase details including its items and calculated or frozen total. */
-        get: operations["get_purchase_doc"];
+        get: operations["purchases_get_purchase"];
         put?: never;
         post?: never;
         delete?: never;
@@ -503,7 +503,7 @@ export interface paths {
         get?: never;
         put?: never;
         /** Cancel a draft purchase. Completed purchases cannot be cancelled. */
-        post: operations["cancel_purchase_doc"];
+        post: operations["purchases_cancel_purchase"];
         delete?: never;
         options?: never;
         head?: never;
@@ -520,7 +520,7 @@ export interface paths {
         get?: never;
         put?: never;
         /** Complete a draft purchase: record stock inflows and cash wallet outflows atomically. */
-        post: operations["complete_purchase_doc"];
+        post: operations["purchases_complete_purchase"];
         delete?: never;
         options?: never;
         head?: never;
@@ -537,7 +537,7 @@ export interface paths {
         get?: never;
         put?: never;
         /** Add a product to a draft purchase (sums quantity and updates unit_cost if already present). */
-        post: operations["add_item_doc"];
+        post: operations["purchases_add_item"];
         delete?: never;
         options?: never;
         head?: never;
@@ -553,10 +553,10 @@ export interface paths {
         };
         get?: never;
         /** Replace quantity and unit cost of an item in a draft purchase. */
-        put: operations["set_item_doc"];
+        put: operations["purchases_set_item"];
         post?: never;
         /** Remove an item from a draft purchase. */
-        delete: operations["remove_item_doc"];
+        delete: operations["purchases_remove_item"];
         options?: never;
         head?: never;
         patch?: never;
@@ -573,7 +573,7 @@ export interface paths {
          * Returnable lines, open payable, wallet refund capacity, and issued returns
          *     for one purchase.
          */
-        get: operations["get_purchase_returns_doc"];
+        get: operations["purchase_returns_purchase_returns"];
         put?: never;
         /**
          * Return part or all of a completed purchase to its supplier.
@@ -583,7 +583,7 @@ export interface paths {
          *     the wallets that paid for the purchase (`wallet_refund`) or leaving it as
          *     unapplied supplier credit (`supplier_credit`).
          */
-        post: operations["create_purchase_return_doc"];
+        post: operations["purchase_returns_create_purchase_return"];
         delete?: never;
         options?: never;
         head?: never;
@@ -599,7 +599,7 @@ export interface paths {
         };
         get?: never;
         /** Attach or clear the supplier on a draft purchase. */
-        put: operations["set_purchase_supplier_doc"];
+        put: operations["purchases_set_purchase_supplier"];
         post?: never;
         delete?: never;
         options?: never;
@@ -615,7 +615,7 @@ export interface paths {
             cookie?: never;
         };
         /** One page of completed sales, most recent first. */
-        get: operations["list_sales_doc"];
+        get: operations["sales_list_sales"];
         put?: never;
         post?: never;
         delete?: never;
@@ -638,7 +638,7 @@ export interface paths {
          * @description A user has **one** draft at a time: reloading the sale screen does not
          *     create new carts.
          */
-        post: operations["open_draft_doc"];
+        post: operations["sales_open_draft"];
         delete?: never;
         options?: never;
         head?: never;
@@ -653,7 +653,7 @@ export interface paths {
             cookie?: never;
         };
         /** Sale with its items and server-calculated total. */
-        get: operations["get_sale_doc"];
+        get: operations["sales_get_sale"];
         put?: never;
         post?: never;
         delete?: never;
@@ -672,7 +672,7 @@ export interface paths {
         get?: never;
         put?: never;
         /** Cancel a draft. Does not touch the stock ledger, because it never did. */
-        post: operations["cancel_sale_doc"];
+        post: operations["sales_cancel_sale"];
         delete?: never;
         options?: never;
         head?: never;
@@ -699,7 +699,7 @@ export interface paths {
          *     to the charged part — then close the sale. Any rejection leaves **no**
          *     movements, no ledger entry and no status change.
          */
-        post: operations["complete_sale_doc"];
+        post: operations["sales_complete_sale"];
         delete?: never;
         options?: never;
         head?: never;
@@ -722,7 +722,7 @@ export interface paths {
          *     once the allowance reaches zero, further notes are refused even if units
          *     remain.
          */
-        get: operations["get_credit_notes_doc"];
+        get: operations["credit_notes_sale_credit_notes"];
         put?: never;
         /**
          * Return part or all of a charged sale.
@@ -733,7 +733,7 @@ export interface paths {
          *     what the sale charged. An optional idempotency key makes a retry return the
          *     original note with 200 instead of issuing a duplicate.
          */
-        post: operations["create_credit_note_doc"];
+        post: operations["credit_notes_create_credit_note"];
         delete?: never;
         options?: never;
         head?: never;
@@ -754,7 +754,7 @@ export interface paths {
          *     sale is a fact and takes no customer (409). The customer must exist (404) and
          *     be active (409): those are the customers module's rules, not a copy in sales.
          */
-        put: operations["set_sale_customer_doc"];
+        put: operations["sales_set_sale_customer"];
         post?: never;
         delete?: never;
         options?: never;
@@ -775,7 +775,7 @@ export interface paths {
          * Add a product to the draft. If already present, add the quantity.
          * @description Returns the recalculated sale: the client does not add anything.
          */
-        post: operations["add_item_doc"];
+        post: operations["sales_add_item"];
         delete?: never;
         options?: never;
         head?: never;
@@ -791,10 +791,10 @@ export interface paths {
         };
         get?: never;
         /** Set an item's quantity. Quantity 0 removes it. */
-        put: operations["set_quantity_doc"];
+        put: operations["sales_set_quantity"];
         post?: never;
         /** Remove an item from the draft. */
-        delete: operations["remove_item_doc"];
+        delete: operations["sales_remove_item"];
         options?: never;
         head?: never;
         patch?: never;
@@ -808,14 +808,14 @@ export interface paths {
             cookie?: never;
         };
         /** List suppliers alphabetically by name. */
-        get: operations["list_suppliers_doc"];
+        get: operations["suppliers_list_suppliers"];
         put?: never;
         /**
          * Register a supplier.
          * @description `tax_id` is optional and unique when present; a duplicate returns 409.
          *     `credit_limit` is optional: absent or `null` means unlimited, `0` means cash only.
          */
-        post: operations["create_supplier_doc"];
+        post: operations["suppliers_create_supplier"];
         delete?: never;
         options?: never;
         head?: never;
@@ -830,7 +830,7 @@ export interface paths {
             cookie?: never;
         };
         /** Supplier details with derived account balance and available credit. */
-        get: operations["get_supplier_doc"];
+        get: operations["suppliers_get_supplier"];
         put?: never;
         post?: never;
         delete?: never;
@@ -842,7 +842,7 @@ export interface paths {
          *     clears it back to unlimited, and a value sets the cap. Deactivating with
          *     `is_active: false` requires a zero account position (otherwise 409).
          */
-        patch: operations["update_supplier_doc"];
+        patch: operations["suppliers_update_supplier"];
         trace?: never;
     };
     "/api/v1/suppliers/{id}/account": {
@@ -860,7 +860,7 @@ export interface paths {
          *     Entries are bounded with `limit` (default 100, clamped to 1..=500) and
          *     `offset` (default 0), while `entries_total` always reports the whole ledger.
          */
-        get: operations["get_account_statement_doc"];
+        get: operations["supplier_accounts_get_account_statement"];
         put?: never;
         post?: never;
         delete?: never;
@@ -881,7 +881,7 @@ export interface paths {
          * @description Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
          *     of the last entry the caller saw, to page through the log by cursor.
          */
-        get: operations["list_adjustments_doc"];
+        get: operations["supplier_accounts_list_adjustments"];
         put?: never;
         /**
          * Record a manual payable adjustment on a supplier's account.
@@ -890,7 +890,7 @@ export interface paths {
          *     an opening payable or correct a balance, never create or consume advance
          *     credit.
          */
-        post: operations["record_adjustment_doc"];
+        post: operations["supplier_accounts_record_adjustment"];
         delete?: never;
         options?: never;
         head?: never;
@@ -915,7 +915,7 @@ export interface paths {
          *     An optional idempotency key returns the first refund with `200` instead of
          *     booking the inflow twice.
          */
-        post: operations["refund_credit_doc"];
+        post: operations["supplier_accounts_refund_credit"];
         delete?: never;
         options?: never;
         head?: never;
@@ -932,7 +932,7 @@ export interface paths {
         get?: never;
         put?: never;
         /** Soft deactivation. Idempotent. Requires a zero account position (409 otherwise). */
-        post: operations["deactivate_supplier_doc"];
+        post: operations["suppliers_deactivate_supplier"];
         delete?: never;
         options?: never;
         head?: never;
@@ -951,7 +951,7 @@ export interface paths {
          * @description Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
          *     of the last entry the caller saw, to page through the log by cursor.
          */
-        get: operations["list_payments_doc"];
+        get: operations["supplier_accounts_list_payments"];
         put?: never;
         /**
          * Record a payment against a supplier's account.
@@ -963,7 +963,7 @@ export interface paths {
          *     An optional idempotency key makes a retry return the first payment with
          *     `200` instead of paying twice.
          */
-        post: operations["record_payment_doc"];
+        post: operations["supplier_accounts_record_payment"];
         delete?: never;
         options?: never;
         head?: never;
@@ -978,10 +978,10 @@ export interface paths {
             cookie?: never;
         };
         /** List every user, ordered by email. Only `owner`. */
-        get: operations["list_users_doc"];
+        get: operations["auth_list_users"];
         put?: never;
         /** Create a user. Only `owner`. */
-        post: operations["create_user_doc"];
+        post: operations["auth_create_user"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1002,7 +1002,7 @@ export interface paths {
          *     session of the target is revoked atomically; when the owner resets their
          *     own password, a rotated `session` cookie is emitted.
          */
-        put: operations["reset_password_doc"];
+        put: operations["auth_reset_password"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1018,10 +1018,10 @@ export interface paths {
             cookie?: never;
         };
         /** List wallets with their calculated balance. */
-        get: operations["list_wallets_doc"];
+        get: operations["payments_list_wallets"];
         put?: never;
         /** Create a wallet (a cash box, a bank account). */
-        post: operations["create_wallet_doc"];
+        post: operations["payments_create_wallet"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1036,14 +1036,14 @@ export interface paths {
             cookie?: never;
         };
         /** One wallet with its calculated balance. */
-        get: operations["get_wallet_doc"];
+        get: operations["payments_get_wallet"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
         /** Rename or (de)activate a wallet. Wallets are never deleted. */
-        patch: operations["update_wallet_doc"];
+        patch: operations["payments_update_wallet"];
         trace?: never;
     };
     "/api/v1/wallets/{id}/movements": {
@@ -1059,7 +1059,7 @@ export interface paths {
          *     of the last movement the caller saw, to page through the wallet ledger by
          *     cursor.
          */
-        get: operations["list_wallet_movements_doc"];
+        get: operations["payments_list_wallet_movements"];
         put?: never;
         /**
          * Record money leaving or entering a wallet by hand.
@@ -1068,7 +1068,7 @@ export interface paths {
          *     sale or a customer's account enters or leaves the ledger only through the
          *     flow that also writes its counterpart, never by hand.
          */
-        post: operations["record_manual_movement_doc"];
+        post: operations["payments_record_manual_movement"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2592,7 +2592,7 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    list_payables_doc: {
+    supplier_accounts_list_payables: {
         parameters: {
             query?: {
                 /** @description Maximum number of suppliers to return (default 50, clamped to 1..=200). */
@@ -2626,7 +2626,7 @@ export interface operations {
             };
         };
     };
-    list_receivables_doc: {
+    customer_accounts_list_receivables: {
         parameters: {
             query?: {
                 /** @description Maximum number of customers to return (default 50, clamped to 1..=200). */
@@ -2660,7 +2660,7 @@ export interface operations {
             };
         };
     };
-    login_doc: {
+    auth_login: {
         parameters: {
             query?: never;
             header?: never;
@@ -2706,7 +2706,7 @@ export interface operations {
             };
         };
     };
-    logout_doc: {
+    auth_logout: {
         parameters: {
             query?: never;
             header?: never;
@@ -2733,7 +2733,7 @@ export interface operations {
             };
         };
     };
-    me_doc: {
+    auth_me: {
         parameters: {
             query?: never;
             header?: never;
@@ -2762,7 +2762,7 @@ export interface operations {
             };
         };
     };
-    change_password_doc: {
+    auth_change_password: {
         parameters: {
             query?: never;
             header?: never;
@@ -2815,7 +2815,7 @@ export interface operations {
             };
         };
     };
-    list_customers_doc: {
+    customers_list_customers: {
         parameters: {
             query?: {
                 /** @description Include deactivated customers. Absent, the list shows only active ones. */
@@ -2851,7 +2851,7 @@ export interface operations {
             };
         };
     };
-    create_customer_doc: {
+    customers_create_customer: {
         parameters: {
             query?: never;
             header?: never;
@@ -2902,7 +2902,7 @@ export interface operations {
             };
         };
     };
-    get_customer_doc: {
+    customers_get_customer: {
         parameters: {
             query?: never;
             header?: never;
@@ -2943,7 +2943,7 @@ export interface operations {
             };
         };
     };
-    update_customer_doc: {
+    customers_update_customer: {
         parameters: {
             query?: never;
             header?: never;
@@ -3004,7 +3004,7 @@ export interface operations {
             };
         };
     };
-    get_account_statement_doc: {
+    customer_accounts_get_account_statement: {
         parameters: {
             query?: {
                 /** @description Maximum number of entries to return (default 100, clamped to 1..=500). */
@@ -3050,7 +3050,7 @@ export interface operations {
             };
         };
     };
-    list_adjustments_doc: {
+    customer_accounts_list_adjustments: {
         parameters: {
             query?: {
                 /** @description Maximum number of entries to return (default 50, clamped to 1..=200). */
@@ -3096,7 +3096,7 @@ export interface operations {
             };
         };
     };
-    record_adjustment_doc: {
+    customer_accounts_record_adjustment: {
         parameters: {
             query?: never;
             header?: never;
@@ -3159,7 +3159,7 @@ export interface operations {
             };
         };
     };
-    refund_credit_doc: {
+    customer_accounts_refund_credit: {
         parameters: {
             query?: never;
             header?: never;
@@ -3231,7 +3231,7 @@ export interface operations {
             };
         };
     };
-    deactivate_customer_doc: {
+    customers_deactivate_customer: {
         parameters: {
             query?: never;
             header?: never;
@@ -3279,7 +3279,7 @@ export interface operations {
             };
         };
     };
-    list_receipts_doc: {
+    customer_accounts_list_receipts: {
         parameters: {
             query?: {
                 /** @description Maximum number of entries to return (default 50, clamped to 1..=200). */
@@ -3325,7 +3325,7 @@ export interface operations {
             };
         };
     };
-    collect_receipt_doc: {
+    customer_accounts_collect_receipt: {
         parameters: {
             query?: never;
             header?: never;
@@ -3397,7 +3397,7 @@ export interface operations {
             };
         };
     };
-    list_payment_methods_doc: {
+    payments_list_payment_methods: {
         parameters: {
             query?: {
                 /**
@@ -3432,7 +3432,7 @@ export interface operations {
             };
         };
     };
-    create_payment_method_doc: {
+    payments_create_payment_method: {
         parameters: {
             query?: never;
             header?: never;
@@ -3492,7 +3492,7 @@ export interface operations {
             };
         };
     };
-    update_payment_method_doc: {
+    payments_update_payment_method: {
         parameters: {
             query?: never;
             header?: never;
@@ -3553,7 +3553,7 @@ export interface operations {
             };
         };
     };
-    list_products_doc: {
+    catalog_list_products: {
         parameters: {
             query?: {
                 kind?: components["schemas"]["ProductKind"];
@@ -3588,7 +3588,7 @@ export interface operations {
             };
         };
     };
-    create_product_doc: {
+    catalog_create_product: {
         parameters: {
             query?: never;
             header?: never;
@@ -3639,7 +3639,7 @@ export interface operations {
             };
         };
     };
-    get_product_doc: {
+    catalog_get_product: {
         parameters: {
             query?: never;
             header?: never;
@@ -3680,7 +3680,7 @@ export interface operations {
             };
         };
     };
-    update_product_doc: {
+    catalog_update_product: {
         parameters: {
             query?: never;
             header?: never;
@@ -3732,7 +3732,7 @@ export interface operations {
             };
         };
     };
-    deactivate_product_doc: {
+    catalog_deactivate_product: {
         parameters: {
             query?: never;
             header?: never;
@@ -3771,7 +3771,7 @@ export interface operations {
             };
         };
     };
-    list_movements_doc: {
+    catalog_list_movements: {
         parameters: {
             query?: {
                 limit?: number;
@@ -3814,7 +3814,7 @@ export interface operations {
             };
         };
     };
-    record_movement_doc: {
+    catalog_record_movement: {
         parameters: {
             query?: never;
             header?: never;
@@ -3877,7 +3877,7 @@ export interface operations {
             };
         };
     };
-    list_purchases_doc: {
+    purchases_list_purchases: {
         parameters: {
             query?: {
                 status?: components["schemas"]["PurchaseStatus"];
@@ -3911,7 +3911,7 @@ export interface operations {
             };
         };
     };
-    open_draft_doc: {
+    purchases_open_draft: {
         parameters: {
             query?: never;
             header?: never;
@@ -3949,7 +3949,7 @@ export interface operations {
             };
         };
     };
-    get_purchase_doc: {
+    purchases_get_purchase: {
         parameters: {
             query?: never;
             header?: never;
@@ -3990,7 +3990,7 @@ export interface operations {
             };
         };
     };
-    cancel_purchase_doc: {
+    purchases_cancel_purchase: {
         parameters: {
             query?: never;
             header?: never;
@@ -4038,7 +4038,7 @@ export interface operations {
             };
         };
     };
-    complete_purchase_doc: {
+    purchases_complete_purchase: {
         parameters: {
             query?: never;
             header?: never;
@@ -4101,7 +4101,7 @@ export interface operations {
             };
         };
     };
-    add_item_doc: {
+    purchases_add_item: {
         parameters: {
             query?: never;
             header?: never;
@@ -4164,7 +4164,7 @@ export interface operations {
             };
         };
     };
-    set_item_doc: {
+    purchases_set_item: {
         parameters: {
             query?: never;
             header?: never;
@@ -4229,7 +4229,7 @@ export interface operations {
             };
         };
     };
-    remove_item_doc: {
+    purchases_remove_item: {
         parameters: {
             query?: never;
             header?: never;
@@ -4281,7 +4281,7 @@ export interface operations {
             };
         };
     };
-    get_purchase_returns_doc: {
+    purchase_returns_purchase_returns: {
         parameters: {
             query?: never;
             header?: never;
@@ -4322,7 +4322,7 @@ export interface operations {
             };
         };
     };
-    create_purchase_return_doc: {
+    purchase_returns_create_purchase_return: {
         parameters: {
             query?: never;
             header?: never;
@@ -4394,7 +4394,7 @@ export interface operations {
             };
         };
     };
-    set_purchase_supplier_doc: {
+    purchases_set_purchase_supplier: {
         parameters: {
             query?: never;
             header?: never;
@@ -4455,7 +4455,7 @@ export interface operations {
             };
         };
     };
-    list_sales_doc: {
+    sales_list_sales: {
         parameters: {
             query?: {
                 /** @description Maximum number of sales to return (default 50, clamped to 1..=200). */
@@ -4489,7 +4489,7 @@ export interface operations {
             };
         };
     };
-    open_draft_doc: {
+    sales_open_draft: {
         parameters: {
             query?: never;
             header?: never;
@@ -4527,7 +4527,7 @@ export interface operations {
             };
         };
     };
-    get_sale_doc: {
+    sales_get_sale: {
         parameters: {
             query?: never;
             header?: never;
@@ -4568,7 +4568,7 @@ export interface operations {
             };
         };
     };
-    cancel_sale_doc: {
+    sales_cancel_sale: {
         parameters: {
             query?: never;
             header?: never;
@@ -4616,7 +4616,7 @@ export interface operations {
             };
         };
     };
-    complete_sale_doc: {
+    sales_complete_sale: {
         parameters: {
             query?: never;
             header?: never;
@@ -4679,7 +4679,7 @@ export interface operations {
             };
         };
     };
-    get_credit_notes_doc: {
+    credit_notes_sale_credit_notes: {
         parameters: {
             query?: never;
             header?: never;
@@ -4720,7 +4720,7 @@ export interface operations {
             };
         };
     };
-    create_credit_note_doc: {
+    credit_notes_create_credit_note: {
         parameters: {
             query?: never;
             header?: never;
@@ -4792,7 +4792,7 @@ export interface operations {
             };
         };
     };
-    set_sale_customer_doc: {
+    sales_set_sale_customer: {
         parameters: {
             query?: never;
             header?: never;
@@ -4853,7 +4853,7 @@ export interface operations {
             };
         };
     };
-    add_item_doc: {
+    sales_add_item: {
         parameters: {
             query?: never;
             header?: never;
@@ -4916,7 +4916,7 @@ export interface operations {
             };
         };
     };
-    set_quantity_doc: {
+    sales_set_quantity: {
         parameters: {
             query?: never;
             header?: never;
@@ -4981,7 +4981,7 @@ export interface operations {
             };
         };
     };
-    remove_item_doc: {
+    sales_remove_item: {
         parameters: {
             query?: never;
             header?: never;
@@ -5024,7 +5024,7 @@ export interface operations {
             };
         };
     };
-    list_suppliers_doc: {
+    suppliers_list_suppliers: {
         parameters: {
             query?: {
                 /** @description Include deactivated suppliers. Absent, only active suppliers are returned. */
@@ -5060,7 +5060,7 @@ export interface operations {
             };
         };
     };
-    create_supplier_doc: {
+    suppliers_create_supplier: {
         parameters: {
             query?: never;
             header?: never;
@@ -5111,7 +5111,7 @@ export interface operations {
             };
         };
     };
-    get_supplier_doc: {
+    suppliers_get_supplier: {
         parameters: {
             query?: never;
             header?: never;
@@ -5152,7 +5152,7 @@ export interface operations {
             };
         };
     };
-    update_supplier_doc: {
+    suppliers_update_supplier: {
         parameters: {
             query?: never;
             header?: never;
@@ -5213,7 +5213,7 @@ export interface operations {
             };
         };
     };
-    get_account_statement_doc: {
+    supplier_accounts_get_account_statement: {
         parameters: {
             query?: {
                 /** @description Maximum number of entries to return (default 100, clamped to 1..=500). */
@@ -5259,7 +5259,7 @@ export interface operations {
             };
         };
     };
-    list_adjustments_doc: {
+    supplier_accounts_list_adjustments: {
         parameters: {
             query?: {
                 /** @description Maximum number of entries to return (default 50, clamped to 1..=200). */
@@ -5305,7 +5305,7 @@ export interface operations {
             };
         };
     };
-    record_adjustment_doc: {
+    supplier_accounts_record_adjustment: {
         parameters: {
             query?: never;
             header?: never;
@@ -5368,7 +5368,7 @@ export interface operations {
             };
         };
     };
-    refund_credit_doc: {
+    supplier_accounts_refund_credit: {
         parameters: {
             query?: never;
             header?: never;
@@ -5440,7 +5440,7 @@ export interface operations {
             };
         };
     };
-    deactivate_supplier_doc: {
+    suppliers_deactivate_supplier: {
         parameters: {
             query?: never;
             header?: never;
@@ -5488,7 +5488,7 @@ export interface operations {
             };
         };
     };
-    list_payments_doc: {
+    supplier_accounts_list_payments: {
         parameters: {
             query?: {
                 /** @description Maximum number of entries to return (default 50, clamped to 1..=200). */
@@ -5534,7 +5534,7 @@ export interface operations {
             };
         };
     };
-    record_payment_doc: {
+    supplier_accounts_record_payment: {
         parameters: {
             query?: never;
             header?: never;
@@ -5606,7 +5606,7 @@ export interface operations {
             };
         };
     };
-    list_users_doc: {
+    auth_list_users: {
         parameters: {
             query?: never;
             header?: never;
@@ -5644,7 +5644,7 @@ export interface operations {
             };
         };
     };
-    create_user_doc: {
+    auth_create_user: {
         parameters: {
             query?: never;
             header?: never;
@@ -5704,7 +5704,7 @@ export interface operations {
             };
         };
     };
-    reset_password_doc: {
+    auth_reset_password: {
         parameters: {
             query?: never;
             header?: never;
@@ -5765,7 +5765,7 @@ export interface operations {
             };
         };
     };
-    list_wallets_doc: {
+    payments_list_wallets: {
         parameters: {
             query?: {
                 /**
@@ -5800,7 +5800,7 @@ export interface operations {
             };
         };
     };
-    create_wallet_doc: {
+    payments_create_wallet: {
         parameters: {
             query?: never;
             header?: never;
@@ -5851,7 +5851,7 @@ export interface operations {
             };
         };
     };
-    get_wallet_doc: {
+    payments_get_wallet: {
         parameters: {
             query?: never;
             header?: never;
@@ -5892,7 +5892,7 @@ export interface operations {
             };
         };
     };
-    update_wallet_doc: {
+    payments_update_wallet: {
         parameters: {
             query?: never;
             header?: never;
@@ -5953,7 +5953,7 @@ export interface operations {
             };
         };
     };
-    list_wallet_movements_doc: {
+    payments_list_wallet_movements: {
         parameters: {
             query?: {
                 /** @description Maximum number of movements to return (default 50, clamped to 1..=200). */
@@ -5999,7 +5999,7 @@ export interface operations {
             };
         };
     };
-    record_manual_movement_doc: {
+    payments_record_manual_movement: {
         parameters: {
             query?: never;
             header?: never;

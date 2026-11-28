@@ -123,7 +123,7 @@ pub struct SaleCreditNotesResponse {
 /// original note with 200 instead of issuing a duplicate.
 #[utoipa::path(
     post,
-    operation_id = "create_credit_note_doc",
+    operation_id = "credit_notes_create_credit_note",
     path = "/api/v1/sales/{id}/credit-notes",
     tag = "credit_notes",
     params(("id" = Uuid, Path, description = "Sale ID")),
@@ -186,7 +186,7 @@ async fn create_credit_note(
 /// remain.
 #[utoipa::path(
     get,
-    operation_id = "get_credit_notes_doc",
+    operation_id = "credit_notes_sale_credit_notes",
     path = "/api/v1/sales/{id}/credit-notes",
     tag = "credit_notes",
     params(("id" = Uuid, Path, description = "Sale ID")),
