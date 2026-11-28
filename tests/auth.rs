@@ -93,10 +93,11 @@ async fn a_long_user_agent_is_stored_truncated(pool: PgPool) {
         .fetch_one(&pool)
         .await
         .unwrap();
+    let expected: String = long_agent.chars().take(512).collect();
     assert_eq!(
-        stored.unwrap_or_default().chars().count(),
-        512,
-        "the stored user agent keeps its bound"
+        stored.unwrap_or_default(),
+        expected,
+        "the session keeps the leading 512 characters of the agent it was given"
     );
 }
 

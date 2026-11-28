@@ -403,11 +403,10 @@ async fn a_long_note_is_truncated_to_the_documented_bound(pool: PgPool) {
     .unwrap();
 
     let closed = purchases::get_purchase(&pool, draft_id).await.unwrap();
-    let stored = closed.note.as_deref().unwrap_or_default();
     assert_eq!(
-        stored.chars().count(),
-        500,
-        "the stored note keeps its bound, not the operator's length"
+        closed.note.as_deref().unwrap_or_default(),
+        "x".repeat(500),
+        "the note keeps exactly its first 500 characters, not a filler of the right length"
     );
 }
 

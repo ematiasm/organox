@@ -19,10 +19,14 @@ RUN npm run build
 
 # ---- 2. Backend: the release binaries ----
 # Pinned to the minor this workspace builds and tests with, and to the exact
-# image that minor resolved to. `1-bookworm` silently rolls forward; even a
+# image that minor resolved to. `1-bookworm` silently rolls forward, and even a
 # minor tag gets repointed for patch releases and base-image rebuilds, so the
-# digest is the only reference that makes two builds of the same commit resolve
-# to the same image. Bump it deliberately, never implicitly.
+# digest is the only reference that always resolves to the same image. Bump it
+# deliberately, never implicitly.
+#
+# What this does NOT pin: `rust-toolchain.toml` below tracks `stable`, and rustup
+# honours it inside the image, so the compiler is still re-resolved per build.
+# Pinning the language version too is a separate decision with its own cost.
 FROM rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS backend
 WORKDIR /app
 
