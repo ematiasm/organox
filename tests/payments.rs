@@ -424,8 +424,8 @@ async fn wallet_movements_page_with_before_id_and_reject_unknown_wallet(pool: Pg
     assert_eq!(s_beyond, StatusCode::OK);
     assert!(beyond.as_array().unwrap().is_empty());
 
-    // A cursor nobody holds is an empty page, not an error: the comparison is
-    // against NULL, which matches nothing.
+    // A cursor nobody holds is an empty page, not an error: the probe that
+    // resolves it finds no such row.
     let (s_unknown, unknown) = call(
         &pool,
         &cookie,
@@ -440,8 +440,8 @@ async fn wallet_movements_page_with_before_id_and_reject_unknown_wallet(pool: Pg
     assert_eq!(s_unknown, StatusCode::OK);
     assert!(unknown.as_array().unwrap().is_empty());
 
-    // The cursor subquery repeats the wallet predicate, so a row from another
-    // wallet's ledger cannot order this one: the page is empty.
+    // The cursor probe carries the wallet predicate, so a row from another
+    // wallet's ledger cannot become this one's cursor: the page is empty.
     let other = create_wallet(&pool, &cookie, "Other Drawer").await;
     assert_eq!(
         record(&pool, &cookie, other, "adjustment_in", "5.00").await,
@@ -534,6 +534,18 @@ async fn wallet_movements_walk_with_before_id_reaches_the_oldest_row(pool: PgPoo
         visited, expected,
         "the walk must visit every movement exactly once, newest first, and reach the oldest; a repeated amount is an overlap, a missing one is a gap"
     );
+
+    // `offset` no longer exists on this log: a stale client still sending it
+    // is rejected loudly instead of silently reading the first page.
+    let (stale_status, stale_body) = call(
+        &pool,
+        &cookie,
+        "GET",
+        &format!("/api/v1/wallets/{wallet}/movements?limit=1&offset=1"),
+        None,
+    )
+    .await;
+    assert_eq!(stale_status, StatusCode::BAD_REQUEST, "body: {stale_body}");
 }
 
 #[sqlx::test]

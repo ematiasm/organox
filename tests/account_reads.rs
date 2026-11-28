@@ -653,7 +653,7 @@ async fn receipts_log_returns_newest_first_with_allocations_wallet_and_note(pool
     assert_eq!(s2, StatusCode::CREATED);
 
     // Also write an adjustment to prove it does not leak into receipts.
-    let (sa, _) = send(
+    let (sa, adjustment) = send(
         &app,
         "POST",
         &format!("/api/v1/customers/{customer_id}/adjustments"),
@@ -742,8 +742,8 @@ async fn receipts_log_returns_newest_first_with_allocations_wallet_and_note(pool
     assert_eq!(status, StatusCode::OK);
     assert!(beyond.as_array().unwrap().is_empty());
 
-    // A cursor nobody holds is an empty page, not an error: the comparison is
-    // against NULL, which matches nothing.
+    // A cursor nobody holds is an empty page, not an error: the probe that
+    // resolves it finds no such row.
     let (status, unknown) = send(
         &app,
         "GET",
@@ -758,8 +758,8 @@ async fn receipts_log_returns_newest_first_with_allocations_wallet_and_note(pool
     assert_eq!(status, StatusCode::OK);
     assert!(unknown.as_array().unwrap().is_empty());
 
-    // The cursor subquery repeats the customer predicate, so a row from
-    // another customer's ledger cannot order this one: the page is empty.
+    // The cursor probe carries the customer predicate, so a row from another
+    // customer's ledger cannot become this one's cursor: the page is empty.
     let other_id = create_customer(&app, &cookie, "Other Co", None, None).await;
     let (status, other_receipt) = send(
         &app,
@@ -791,6 +791,25 @@ async fn receipts_log_returns_newest_first_with_allocations_wallet_and_note(pool
     assert!(
         foreign_page.as_array().unwrap().is_empty(),
         "a foreign customer's row must not become this customer's cursor"
+    );
+
+    // The probe also carries this log's own kind filter, so the adjustment
+    // seeded above — an entry of another log of this customer — cannot
+    // become the receipts cursor either: the page is empty.
+    let adjustment_id: Uuid =
+        Uuid::parse_str(adjustment["adjustment_id"].as_str().unwrap()).unwrap();
+    let (status, same_customer_page) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/receipts?limit=1&before_id={adjustment_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        same_customer_page.as_array().unwrap().is_empty(),
+        "an entry of another log of this customer must not become the receipts cursor"
     );
 }
 
@@ -857,6 +876,18 @@ async fn receipts_log_walk_with_before_id_reaches_the_oldest_row(pool: PgPool) {
         visited, expected,
         "the walk must visit every receipt exactly once, newest first, and reach the oldest; a repeated amount is an overlap, a missing one is a gap"
     );
+
+    // `offset` no longer exists on this log: a stale client still sending it
+    // is rejected loudly instead of silently reading the first page.
+    let (status, body) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/receipts?limit=3&offset=1"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
 }
 
 /// The cursor is the id of the last row the caller received, sent as
@@ -892,7 +923,7 @@ async fn adjustments_log_returns_newest_first_with_signed_amount_and_note(pool: 
     assert_eq!(s2, StatusCode::CREATED);
 
     // Write a receipt to verify it does not appear in adjustments.
-    let (sr, _) = send(
+    let (sr, receipt) = send(
         &app,
         "POST",
         &format!("/api/v1/customers/{customer_id}/receipts"),
@@ -975,8 +1006,8 @@ async fn adjustments_log_returns_newest_first_with_signed_amount_and_note(pool: 
     assert_eq!(status, StatusCode::OK);
     assert!(beyond.as_array().unwrap().is_empty());
 
-    // A cursor nobody holds is an empty page, not an error: the comparison is
-    // against NULL, which matches nothing.
+    // A cursor nobody holds is an empty page, not an error: the probe that
+    // resolves it finds no such row.
     let (status, unknown) = send(
         &app,
         "GET",
@@ -991,8 +1022,8 @@ async fn adjustments_log_returns_newest_first_with_signed_amount_and_note(pool: 
     assert_eq!(status, StatusCode::OK);
     assert!(unknown.as_array().unwrap().is_empty());
 
-    // The cursor subquery repeats the customer predicate, so a row from
-    // another customer's ledger cannot order this one: the page is empty.
+    // The cursor probe carries the customer predicate, so a row from another
+    // customer's ledger cannot become this one's cursor: the page is empty.
     let other_id = create_customer(&app, &cookie, "Other SA", None, None).await;
     let (status, other_adjustment) = send(
         &app,
@@ -1021,6 +1052,24 @@ async fn adjustments_log_returns_newest_first_with_signed_amount_and_note(pool: 
     assert!(
         foreign_page.as_array().unwrap().is_empty(),
         "a foreign customer's row must not become this customer's cursor"
+    );
+
+    // The probe also carries this log's own kind filter, so the receipt seeded
+    // above — an entry of another log of this customer — cannot become the
+    // adjustments cursor either: the page is empty.
+    let receipt_id: Uuid = Uuid::parse_str(receipt["receipt_id"].as_str().unwrap()).unwrap();
+    let (status, same_customer_page) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/adjustments?limit=1&before_id={receipt_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        same_customer_page.as_array().unwrap().is_empty(),
+        "an entry of another log of this customer must not become the adjustments cursor"
     );
 }
 

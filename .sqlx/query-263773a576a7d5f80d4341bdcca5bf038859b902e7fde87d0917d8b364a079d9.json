@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id AS entry_id,\n               kind AS \"kind: CustomerAccountEntryKind\",\n               amount,\n               note AS \"note!: String\",\n               created_by,\n               created_at\n        FROM customer_account_entries\n        WHERE customer_id = $1\n          AND kind IN ('adjustment_in', 'adjustment_out')\n          AND (\n                $2::uuid IS NULL\n                OR (created_at, id) < (\n                       SELECT created_at, id\n                       FROM customer_account_entries\n                       WHERE id = $2 AND customer_id = $1\n                   )\n              )\n        ORDER BY created_at DESC, id DESC\n        LIMIT $3\n        ",
+  "query": "\n                SELECT id AS entry_id,\n                       kind AS \"kind: CustomerAccountEntryKind\",\n                       amount,\n                       note AS \"note!: String\",\n                       created_by,\n                       created_at\n                FROM customer_account_entries\n                WHERE customer_id = $1\n                  AND kind IN ('adjustment_in', 'adjustment_out')\n                  AND (created_at, id) < ($2, $3)\n                ORDER BY created_at DESC, id DESC\n                LIMIT $4\n                ",
   "describe": {
     "columns": [
       {
@@ -87,6 +87,7 @@
     "parameters": {
       "Left": [
         "Uuid",
+        "Timestamptz",
         "Uuid",
         "Int8"
       ]
@@ -100,5 +101,5 @@
       false
     ]
   },
-  "hash": "23a3d2c40cea40366b7a6cf2d33c63cbd5926e7c209a59f3878454ba7a78c813"
+  "hash": "263773a576a7d5f80d4341bdcca5bf038859b902e7fde87d0917d8b364a079d9"
 }

@@ -21,26 +21,35 @@ Out of scope, quoted: "Account statement and receivables/payables windows: they 
 
 `offset` is gone; `limit` stays (clamped 1..=200, default 50). The cursor is the `id` of the last row the caller received, as `before_id`.
 
-```sql
-WHERE <entity column> = $1
-  AND (
-        $2::uuid IS NULL
-        OR (created_at, id) < (
-               SELECT created_at, id
-               FROM <table>
-               WHERE id = $2 AND <entity column> = $1
-           )
-      )
-ORDER BY created_at DESC, id DESC
-LIMIT $3
-```
+The shape was revised after the first native review (see L8). It is now three statements per log, not one:
 
-Two details that are not optional:
+1. **Resolve the cursor in Rust**, one primary-key probe carrying both the entity predicate and the log's own `kind` filter:
 
-- The cursor subquery repeats the entity predicate, so a caller cannot order one ledger by another ledger's row.
-- An unknown `before_id` yields an empty page rather than an error: the comparison is against `NULL`, which matches nothing. A caller holding a cursor for a row that no longer exists stops, which is the honest answer.
+   ```sql
+   SELECT created_at, id FROM <table>
+   WHERE id = $1 AND <entity column> = $2 AND <kind predicate>
+   ```
 
-The first page sends no `before_id`; the client keeps the `id` of the last element it received and sends it as `before_id` for the next page. Because the response stays a bare array, "there is more" is "the page came back full".
+   `None` means "first page". `Some((at, id))` means the next page starts below that pair. A cursor that names a row of another entity, another log of the same entity, or no row at all yields **an empty page**, which is the honest answer: the caller is holding a position this log does not contain.
+2. **First page** — no cursor in the WHERE at all:
+
+   ```sql
+   WHERE <entity column> = $1 [AND <kind predicate>]
+   ORDER BY created_at DESC, id DESC
+   LIMIT $2
+   ```
+3. **Cursor page** — a row constructor compared against two **scalar parameters**, not against a subquery and not behind an `IS NULL OR` guard:
+
+   ```sql
+   WHERE <entity column> = $1 [AND <kind predicate>]
+     AND (created_at, id) < ($2, $3)
+   ORDER BY created_at DESC, id DESC
+   LIMIT $4
+   ```
+
+Why not the single-statement form with a subquery: `$2 IS NULL OR (created_at, id) < (SELECT …)` cannot be constant-folded in a cached generic plan, so PostgreSQL filters from the wallet's newest row and revisits everything above the cursor — the offset-proportional cost S1 exists to remove. A row constructor against scalars is an index range on `(entity, created_at DESC, id DESC)` in either plan mode, and the guard disappears with the subquery.
+
+Cost per page: one extra primary-key probe. It is bounded and indexed, and it buys the guarantee the issue asks for.
 
 ## Tasks
 
@@ -60,3 +69,7 @@ L4. T2 done (2026-11-28): the wallet movements log became the reference. Its RED
 L5. T3 done (2026-11-28): receipts and adjustments, sharing one DTO, both logs rewritten the same way; the receipts allocations query still reads the page it was handed. RED: three tests failed before the change for the same reason. Committed as `8c9565f`.
 L6. T4 done (2026-11-28): supplier payments and adjustments, closing the three domains. RED: the same three-way failure. The payables window and the account statement keep `offset` and their tests stay green, which is the proof that the out-of-scope half really was left alone. Committed as `85a4d9c`.
 L7. T5 done (2026-11-28): `make fe-schema` regenerated both artifacts — 46 insertions and 45 deletions across `openapi.json` and `schema.d.ts`, all of them the five operations trading `offset` for `before_id`. Full suite 607 tests (600 before the feature, plus a walk test per domain and the rewritten paging tests), clippy and fmt clean, frontend `svelte-check` 0 errors and 0 warnings.
+
+L8. First native review, and the shape it changed (2026-11-28): the review approved but raised three WARNINGs worth acting on. (a) A stale client sending `offset` was answered `200` with the first page, silently — the DTOs now reject unknown parameters instead of ignoring them. (b) The cursor subquery carried only the entity predicate, so an entry from another log of the same customer could become a cursor and skip rows — the cursor is now resolved with the log's own `kind` filter, which makes that input an empty page. (c) `$2 IS NULL OR (created_at, id) < (SELECT …)` cannot be constant-folded in a generic plan, so the deep page could still scan from the newest row: the milestone the issue exists for. The shape was rewritten to resolve the cursor in Rust and compare a row constructor against scalar parameters, which is the only form that is an index range in both plan modes.
+
+L9. T6 done (2026-11-28): all five logs migrated to the revised shape with real RED — seven new assertions failed against the old statements (three stale `offset` requests answered `200`, four foreign-log cursors returned a page) and pass after the rewrite. The full suite stays at 607 with no count change because the assertions were added to existing walk tests. The cursor probe is a fifth statement per page: bounded, primary-key, and the thing that makes both the foreign-cursor answer and the plan-mode guarantee possible.

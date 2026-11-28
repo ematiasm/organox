@@ -277,55 +277,143 @@ pub async fn count_entries_in(
     Ok(count)
 }
 
+/// One receipts-log page row before its allocations are attached.
+///
+/// Both page statements — first and cursor — select these columns, so the
+/// allocation follow-up and the item mapping below run once, on whichever
+/// page the caller asked for.
+struct ReceiptPageRow {
+    entry_id: Uuid,
+    wallet_movement_id: Uuid,
+    wallet_id: Uuid,
+    payment_method_id: Option<Uuid>,
+    amount: Decimal,
+    note: Option<String>,
+    created_by: Uuid,
+    created_at: DateTime<Utc>,
+}
+
 /// Collection write log (`kind = 'receipt'`), newest first, paged by keyset
 /// cursor, with each receipt's linked wallet movement and allocations.
 ///
-/// `before_id` is the id of the last row the caller received; the row
-/// constructor compares `(e.created_at, e.id)` against that row, which the
-/// `customer_account_entries_customer_created_id_idx` index serves as one
-/// bounded probe no matter how deep the walk has gone — an OFFSET would
-/// rescan every row above the cursor. The cursor subquery repeats the
-/// customer predicate so one customer's row can never order another
-/// customer's ledger, and a `before_id` that resolves to nothing compares
-/// against NULL, which matches no row: the walk ends with an empty page
-/// instead of an error.
+/// `before_id` is the id of the last row the caller received. It is resolved
+/// first by one primary-key probe carrying both the customer predicate and
+/// this log's own `kind = 'receipt'` filter: a cursor naming another
+/// customer's row, an entry of another log of this customer, or no row at
+/// all resolves to nothing, and the answer is an empty page, which is the
+/// honest answer: the caller is holding a position this log does not
+/// contain.
+///
+/// The page statements then compare the row constructor `(created_at, id)`
+/// against the resolved pair as two scalar parameters. That form is an index
+/// range on `customer_account_entries_customer_created_id_idx` in a custom
+/// or a generic plan alike — an `OFFSET` would rescan every row above the
+/// cursor, and a subquery behind an `IS NULL OR` guard cannot be
+/// constant-folded in a cached generic plan, so the deep page would filter
+/// from the customer's newest row again.
 pub async fn list_receipts_in(
     conn: &mut PgConnection,
     customer_id: Uuid,
     limit: i64,
     before_id: Option<Uuid>,
 ) -> Result<Vec<ReceiptLogItem>, RepoError> {
-    let rows = sqlx::query!(
-        r#"
-        SELECT e.id AS entry_id,
-               e.wallet_movement_id AS "wallet_movement_id!: Uuid",
-               wm.wallet_id,
-               wm.payment_method_id,
-               (-e.amount)::numeric(14, 2) AS "amount!: Decimal",
-               wm.note,
-               e.created_by,
-               e.created_at
-        FROM customer_account_entries e
-        JOIN wallet_movements wm ON wm.id = e.wallet_movement_id
-        WHERE e.customer_id = $1
-          AND e.kind = 'receipt'
-          AND (
-                $2::uuid IS NULL
-                OR (e.created_at, e.id) < (
-                       SELECT created_at, id
-                       FROM customer_account_entries
-                       WHERE id = $2 AND customer_id = $1
-                   )
-              )
-        ORDER BY e.created_at DESC, e.id DESC
-        LIMIT $3
-        "#,
-        customer_id,
-        before_id,
-        limit
-    )
-    .fetch_all(&mut *conn)
-    .await?;
+    let rows: Vec<ReceiptPageRow> = match before_id {
+        // First page: no cursor in the WHERE at all.
+        None => sqlx::query!(
+            r#"
+            SELECT e.id AS entry_id,
+                   e.wallet_movement_id AS "wallet_movement_id!: Uuid",
+                   wm.wallet_id,
+                   wm.payment_method_id,
+                   (-e.amount)::numeric(14, 2) AS "amount!: Decimal",
+                   wm.note,
+                   e.created_by,
+                   e.created_at
+            FROM customer_account_entries e
+            JOIN wallet_movements wm ON wm.id = e.wallet_movement_id
+            WHERE e.customer_id = $1
+              AND e.kind = 'receipt'
+            ORDER BY e.created_at DESC, e.id DESC
+            LIMIT $2
+            "#,
+            customer_id,
+            limit
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|row| ReceiptPageRow {
+            entry_id: row.entry_id,
+            wallet_movement_id: row.wallet_movement_id,
+            wallet_id: row.wallet_id,
+            payment_method_id: row.payment_method_id,
+            amount: row.amount,
+            note: row.note,
+            created_by: row.created_by,
+            created_at: row.created_at,
+        })
+        .collect(),
+
+        // Cursor page: `before_id` is resolved first by one primary-key
+        // probe carrying the customer predicate and this log's own kind
+        // filter, so a row of another customer, an entry of another log of
+        // this customer, or no row at all resolves to nothing — and the
+        // answer is an empty page, not a page.
+        Some(before_id) => {
+            let Some(cursor) = sqlx::query!(
+                r#"
+                SELECT created_at, id
+                FROM customer_account_entries
+                WHERE id = $1 AND customer_id = $2 AND kind = 'receipt'
+                "#,
+                before_id,
+                customer_id,
+            )
+            .fetch_optional(&mut *conn)
+            .await?
+            else {
+                return Ok(Vec::new());
+            };
+
+            sqlx::query!(
+                r#"
+                SELECT e.id AS entry_id,
+                       e.wallet_movement_id AS "wallet_movement_id!: Uuid",
+                       wm.wallet_id,
+                       wm.payment_method_id,
+                       (-e.amount)::numeric(14, 2) AS "amount!: Decimal",
+                       wm.note,
+                       e.created_by,
+                       e.created_at
+                FROM customer_account_entries e
+                JOIN wallet_movements wm ON wm.id = e.wallet_movement_id
+                WHERE e.customer_id = $1
+                  AND e.kind = 'receipt'
+                  AND (e.created_at, e.id) < ($2, $3)
+                ORDER BY e.created_at DESC, e.id DESC
+                LIMIT $4
+                "#,
+                customer_id,
+                cursor.created_at,
+                cursor.id,
+                limit
+            )
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .map(|row| ReceiptPageRow {
+                entry_id: row.entry_id,
+                wallet_movement_id: row.wallet_movement_id,
+                wallet_id: row.wallet_id,
+                payment_method_id: row.payment_method_id,
+                amount: row.amount,
+                note: row.note,
+                created_by: row.created_by,
+                created_at: row.created_at,
+            })
+            .collect()
+        }
+    };
 
     if rows.is_empty() {
         return Ok(Vec::new());
@@ -378,43 +466,42 @@ pub async fn list_receipts_in(
 }
 
 /// Manual adjustment write log (`adjustment_in` / `adjustment_out`), newest
-/// first, paged by the same keyset cursor as [`list_receipts_in`].
+/// first, paged by the same resolved-cursor shape as [`list_receipts_in`]:
+/// the primary-key probe carries the customer predicate and this log's own
+/// kind filter, so a receipt's or a charge's id — an entry of another log
+/// of this customer — resolves to nothing and the answer is an empty page.
+///
+/// The page statements compare the row constructor `(created_at, id)` against
+/// the resolved pair as two scalar parameters, which
+/// `customer_account_entries_customer_created_id_idx` serves as one bounded
+/// index range in a custom or a generic plan alike.
 pub async fn list_adjustments_in(
     conn: &mut PgConnection,
     customer_id: Uuid,
     limit: i64,
     before_id: Option<Uuid>,
 ) -> Result<Vec<AdjustmentLogItem>, RepoError> {
-    let rows = sqlx::query!(
-        r#"
-        SELECT id AS entry_id,
-               kind AS "kind: CustomerAccountEntryKind",
-               amount,
-               note AS "note!: String",
-               created_by,
-               created_at
-        FROM customer_account_entries
-        WHERE customer_id = $1
-          AND kind IN ('adjustment_in', 'adjustment_out')
-          AND (
-                $2::uuid IS NULL
-                OR (created_at, id) < (
-                       SELECT created_at, id
-                       FROM customer_account_entries
-                       WHERE id = $2 AND customer_id = $1
-                   )
-              )
-        ORDER BY created_at DESC, id DESC
-        LIMIT $3
-        "#,
-        customer_id,
-        before_id,
-        limit
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-
-    Ok(rows
+    let adjustments = match before_id {
+        // First page: no cursor in the WHERE at all.
+        None => sqlx::query!(
+            r#"
+            SELECT id AS entry_id,
+                   kind AS "kind: CustomerAccountEntryKind",
+                   amount,
+                   note AS "note!: String",
+                   created_by,
+                   created_at
+            FROM customer_account_entries
+            WHERE customer_id = $1
+              AND kind IN ('adjustment_in', 'adjustment_out')
+            ORDER BY created_at DESC, id DESC
+            LIMIT $2
+            "#,
+            customer_id,
+            limit
+        )
+        .fetch_all(&mut *conn)
+        .await?
         .into_iter()
         .map(|row| AdjustmentLogItem {
             entry_id: row.entry_id,
@@ -424,7 +511,66 @@ pub async fn list_adjustments_in(
             created_by: row.created_by,
             created_at: row.created_at,
         })
-        .collect())
+        .collect(),
+
+        // Cursor page: `before_id` is resolved first by one primary-key
+        // probe carrying the customer predicate and this log's own kind
+        // filter, so an entry of another log of this customer — or no row
+        // at all — resolves to nothing, and the answer is an empty page.
+        Some(before_id) => {
+            let Some(cursor) = sqlx::query!(
+                r#"
+                SELECT created_at, id
+                FROM customer_account_entries
+                WHERE id = $1
+                  AND customer_id = $2
+                  AND kind IN ('adjustment_in', 'adjustment_out')
+                "#,
+                before_id,
+                customer_id,
+            )
+            .fetch_optional(&mut *conn)
+            .await?
+            else {
+                return Ok(Vec::new());
+            };
+
+            sqlx::query!(
+                r#"
+                SELECT id AS entry_id,
+                       kind AS "kind: CustomerAccountEntryKind",
+                       amount,
+                       note AS "note!: String",
+                       created_by,
+                       created_at
+                FROM customer_account_entries
+                WHERE customer_id = $1
+                  AND kind IN ('adjustment_in', 'adjustment_out')
+                  AND (created_at, id) < ($2, $3)
+                ORDER BY created_at DESC, id DESC
+                LIMIT $4
+                "#,
+                customer_id,
+                cursor.created_at,
+                cursor.id,
+                limit
+            )
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .map(|row| AdjustmentLogItem {
+                entry_id: row.entry_id,
+                kind: row.kind,
+                amount: row.amount,
+                note: row.note,
+                created_by: row.created_by,
+                created_at: row.created_at,
+            })
+            .collect()
+        }
+    };
+
+    Ok(adjustments)
 }
 
 /// Portfolio-wide receivables report: one row per customer with an open

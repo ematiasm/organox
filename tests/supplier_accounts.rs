@@ -1193,8 +1193,8 @@ async fn payment_log_returns_newest_first_with_allocations_and_clamps_limit(pool
     assert_eq!(st, StatusCode::OK);
     assert!(beyond.as_array().unwrap().is_empty());
 
-    // A cursor nobody holds is an empty page, not an error: the comparison is
-    // against NULL, which matches nothing.
+    // A cursor nobody holds is an empty page, not an error: the probe that
+    // resolves it finds no such row.
     let (st, _, unknown) = send(
         &app,
         "GET",
@@ -1209,8 +1209,8 @@ async fn payment_log_returns_newest_first_with_allocations_and_clamps_limit(pool
     assert_eq!(st, StatusCode::OK);
     assert!(unknown.as_array().unwrap().is_empty());
 
-    // The cursor subquery repeats the supplier predicate, so a row from
-    // another supplier's ledger cannot order this one: the page is empty.
+    // The cursor probe carries the supplier predicate, so a row from another
+    // supplier's ledger cannot become this one's cursor: the page is empty.
     let other_id = create_supplier(&app, &cookie, "Other Labs", None, None).await;
     let (st, _, other_payment) = send(
         &app,
@@ -1304,6 +1304,18 @@ async fn payments_log_walk_with_before_id_reaches_the_oldest_row(pool: PgPool) {
         visited, expected,
         "the walk must visit every payment exactly once, newest first, and reach the oldest; a repeated amount is an overlap, a missing one is a gap"
     );
+
+    // `offset` no longer exists on this log: a stale client still sending it
+    // is rejected loudly instead of silently reading the first page.
+    let (st, _, body) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/payments?limit=3&offset=1"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "body: {body}");
 }
 
 // =========================================================================
@@ -1532,7 +1544,7 @@ async fn adjustments_enforce_note_and_non_negative_balance_without_wallet_moveme
     assert_eq!(supplier_wallet_movement_count(&pool, supplier_id).await, 0);
 
     // While holding advance credit (balance < 0), adjustment_out -> 422.
-    let (st, _, _) = send(
+    let (st, _, payment) = send(
         &app,
         "POST",
         &format!("/api/v1/suppliers/{supplier_id}/payments"),
@@ -1628,8 +1640,8 @@ async fn adjustments_enforce_note_and_non_negative_balance_without_wallet_moveme
     assert_eq!(st, StatusCode::OK);
     assert!(beyond.as_array().unwrap().is_empty());
 
-    // A cursor nobody holds is an empty page, not an error: the comparison is
-    // against NULL, which matches nothing.
+    // A cursor nobody holds is an empty page, not an error: the probe that
+    // resolves it finds no such row.
     let (st, _, unknown) = send(
         &app,
         "GET",
@@ -1644,8 +1656,8 @@ async fn adjustments_enforce_note_and_non_negative_balance_without_wallet_moveme
     assert_eq!(st, StatusCode::OK);
     assert!(unknown.as_array().unwrap().is_empty());
 
-    // The cursor subquery repeats the supplier predicate, so a row from
-    // another supplier's ledger cannot order this one: the page is empty.
+    // The cursor probe carries the supplier predicate, so a row from another
+    // supplier's ledger cannot become this one's cursor: the page is empty.
     let other_id = create_supplier(&app, &cookie, "Other Mill", None, None).await;
     let (st, _, other_adjustment) = send(
         &app,
@@ -1674,6 +1686,24 @@ async fn adjustments_enforce_note_and_non_negative_balance_without_wallet_moveme
     assert!(
         foreign_page.as_array().unwrap().is_empty(),
         "a foreign supplier's row must not become this supplier's cursor"
+    );
+
+    // The probe also carries this log's own kind filter, so the payment seeded
+    // above — an entry of another log of this supplier — cannot become the
+    // adjustments cursor either: the page is empty.
+    let payment_id: Uuid = Uuid::parse_str(payment["payment_id"].as_str().unwrap()).unwrap();
+    let (st, _, same_supplier_page) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=1&before_id={payment_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        same_supplier_page.as_array().unwrap().is_empty(),
+        "an entry of another log of this supplier must not become the adjustments cursor"
     );
 
     // Unknown supplier -> 404.
@@ -2247,6 +2277,24 @@ async fn adjustment_in_reconciles_over_adjusted_supplier_account_and_preserves_a
     assert_eq!(st, StatusCode::CREATED, "reconcile: {adj_in}");
     assert_eq!(adj_in["balance"], "-20.00");
     assert_eq!(adj_in["unapplied_credit"], "20.00");
+
+    // The payments log resolves its cursor with its own kind filter, so the
+    // adjustment above — an entry of another log of this supplier — cannot
+    // become the payments cursor: the page is empty.
+    let adjustment_id: Uuid = Uuid::parse_str(adj_in["adjustment_id"].as_str().unwrap()).unwrap();
+    let (st, _, payments_page) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/payments?limit=1&before_id={adjustment_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        payments_page.as_array().unwrap().is_empty(),
+        "an entry of another log of this supplier must not become the payments cursor"
+    );
 
     // Once only real advance credit remains (drift = 0), adjustment_in is refused again.
     let (st, _, _) = send(

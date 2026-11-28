@@ -453,53 +453,49 @@ pub async fn insert_manual_movement(
 
 /// The wallet's ledger, newest first, paged by keyset cursor.
 ///
-/// `before_id` is the id of the last row the caller received; the row
-/// constructor compares `(created_at, id)` against that row, which the
-/// `wallet_movements_wallet_created_id_idx` index serves as one bounded probe
-/// no matter how deep the walk has gone — an OFFSET would rescan every row
-/// above the cursor. The cursor subquery repeats the wallet predicate so one
-/// wallet's row can never order another wallet's ledger, and a `before_id`
-/// that resolves to nothing compares against NULL, which matches no row: the
-/// walk ends with an empty page instead of an error.
+/// `before_id` is the id of the last row the caller received. It is resolved
+/// first by one primary-key probe that carries the wallet predicate itself:
+/// a cursor naming another wallet's row — or no row at all — resolves to
+/// nothing, and the answer is an empty page, which is the honest answer: the
+/// caller is holding a position this ledger does not contain.
+///
+/// The page statements then compare the row constructor `(created_at, id)`
+/// against the resolved pair as two scalar parameters. That form is an index
+/// range on `wallet_movements_wallet_created_id_idx` in a custom or a
+/// generic plan alike — an `OFFSET` would rescan every row above the cursor,
+/// and a subquery behind an `IS NULL OR` guard cannot be constant-folded in
+/// a cached generic plan, so the deep page would filter from the wallet's
+/// newest row again.
 pub async fn list_movements(
     pool: &PgPool,
     wallet_id: Uuid,
     limit: i64,
     before_id: Option<Uuid>,
 ) -> Result<Vec<WalletMovement>, RepoError> {
-    let rows = sqlx::query!(
-        r#"
-        SELECT id,
-               wallet_id,
-               kind AS "kind: WalletMovementKind",
-               amount,
-               sale_id,
-               purchase_id,
-               payment_method_id,
-               note,
-               created_by,
-               created_at
-        FROM wallet_movements
-        WHERE wallet_id = $1
-          AND (
-                $2::uuid IS NULL
-                OR (created_at, id) < (
-                       SELECT created_at, id
-                       FROM wallet_movements
-                       WHERE id = $2 AND wallet_id = $1
-                   )
-              )
-        ORDER BY created_at DESC, id DESC
-        LIMIT $3
-        "#,
-        wallet_id,
-        before_id,
-        limit
-    )
-    .fetch_all(pool)
-    .await?;
-
-    Ok(rows
+    let movements = match before_id {
+        // First page: no cursor in the WHERE at all.
+        None => sqlx::query!(
+            r#"
+            SELECT id,
+                   wallet_id,
+                   kind AS "kind: WalletMovementKind",
+                   amount,
+                   sale_id,
+                   purchase_id,
+                   payment_method_id,
+                   note,
+                   created_by,
+                   created_at
+            FROM wallet_movements
+            WHERE wallet_id = $1
+            ORDER BY created_at DESC, id DESC
+            LIMIT $2
+            "#,
+            wallet_id,
+            limit
+        )
+        .fetch_all(pool)
+        .await?
         .into_iter()
         .map(|row| WalletMovement {
             id: row.id,
@@ -513,5 +509,69 @@ pub async fn list_movements(
             created_by: row.created_by,
             created_at: row.created_at,
         })
-        .collect())
+        .collect(),
+
+        // Cursor page: `before_id` is resolved first by one primary-key
+        // probe that carries the wallet predicate, so a row of another
+        // wallet — or no row at all — resolves to nothing, and the answer is
+        // an empty page, not a page.
+        Some(before_id) => {
+            let Some(cursor) = sqlx::query!(
+                r#"
+                SELECT created_at, id
+                FROM wallet_movements
+                WHERE id = $1 AND wallet_id = $2
+                "#,
+                before_id,
+                wallet_id,
+            )
+            .fetch_optional(pool)
+            .await?
+            else {
+                return Ok(Vec::new());
+            };
+
+            sqlx::query!(
+                r#"
+                SELECT id,
+                       wallet_id,
+                       kind AS "kind: WalletMovementKind",
+                       amount,
+                       sale_id,
+                       purchase_id,
+                       payment_method_id,
+                       note,
+                       created_by,
+                       created_at
+                FROM wallet_movements
+                WHERE wallet_id = $1
+                  AND (created_at, id) < ($2, $3)
+                ORDER BY created_at DESC, id DESC
+                LIMIT $4
+                "#,
+                wallet_id,
+                cursor.created_at,
+                cursor.id,
+                limit
+            )
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .map(|row| WalletMovement {
+                id: row.id,
+                wallet_id: row.wallet_id,
+                kind: row.kind,
+                amount: row.amount,
+                sale_id: row.sale_id,
+                purchase_id: row.purchase_id,
+                payment_method_id: row.payment_method_id,
+                note: row.note,
+                created_by: row.created_by,
+                created_at: row.created_at,
+            })
+            .collect()
+        }
+    };
+
+    Ok(movements)
 }

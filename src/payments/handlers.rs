@@ -108,6 +108,10 @@ pub struct ListQuery {
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
+// `offset` is gone from this log: a client still sending it — or any other
+// parameter the route does not declare — is rejected loudly instead of
+// silently reading the first page.
+#[serde(deny_unknown_fields)]
 #[into_params(parameter_in = Query)]
 pub struct ListMovementsQuery {
     /// Maximum number of movements to return (default 50, clamped to 1..=200).
