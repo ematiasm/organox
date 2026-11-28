@@ -50,8 +50,8 @@ FROM wallet_movements WHERE wallet_id = $1;
 
 Same rule the stock ledger follows. A stored balance drifts the first time a
 transaction forgets to update it, and after that nobody can say which number is
-true. The index `wallet_movements (wallet_id, created_at DESC)` makes the sum
-cheap; a cache is a decision for the day a measurement asks for it.
+true. The index `wallet_movements (wallet_id, created_at DESC, id DESC)` makes
+the sum cheap; a cache is a decision for the day a measurement asks for it.
 
 A balance **can be negative**. An expense is recorded because it happened, not
 because the wallet holds enough: refusing to record reality is how the books stop
@@ -185,11 +185,18 @@ movement at all. The note reports the refunds it produced; see
 | POST | `/api/v1/wallets` | Create a wallet |
 | GET | `/api/v1/wallets/{id}` | One wallet with its balance |
 | PATCH | `/api/v1/wallets/{id}` | Rename or (de)activate |
-| GET | `/api/v1/wallets/{id}/movements?limit=&offset=` | Recent movements, newest first (`limit` 1..=200, default 50; `offset` default 0) |
+| GET | `/api/v1/wallets/{id}/movements?limit=&before_id=` | Recent movements, newest first (`limit` 1..=200, default 50) |
 | POST | `/api/v1/wallets/{id}/movements` | Record an expense or an adjustment |
 | GET | `/api/v1/payment-methods` | Methods with the wallet each one pays into |
 | POST | `/api/v1/payment-methods` | Create a method |
 | PATCH | `/api/v1/payment-methods/{id}` | Rename, re-point or (de)activate |
+
+`GET /wallets/{id}/movements` pages by cursor: the first page sends no
+`before_id`, and every later page sends the `id` of the last movement the
+previous page returned. A full page means there may be more; a short page is
+the end of the walk. An unknown `before_id` — one that names no movement of
+this wallet — answers an empty page rather than an error, so a caller holding
+a cursor that no longer resolves stops instead of paging into a hole.
 
 `include_inactive=true` is for the settings screen, which must be able to bring a
 row back. The POS never asks for inactive rows.

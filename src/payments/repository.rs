@@ -451,11 +451,21 @@ pub async fn insert_manual_movement(
     Ok(id)
 }
 
+/// The wallet's ledger, newest first, paged by keyset cursor.
+///
+/// `before_id` is the id of the last row the caller received; the row
+/// constructor compares `(created_at, id)` against that row, which the
+/// `wallet_movements_wallet_created_id_idx` index serves as one bounded probe
+/// no matter how deep the walk has gone — an OFFSET would rescan every row
+/// above the cursor. The cursor subquery repeats the wallet predicate so one
+/// wallet's row can never order another wallet's ledger, and a `before_id`
+/// that resolves to nothing compares against NULL, which matches no row: the
+/// walk ends with an empty page instead of an error.
 pub async fn list_movements(
     pool: &PgPool,
     wallet_id: Uuid,
     limit: i64,
-    offset: i64,
+    before_id: Option<Uuid>,
 ) -> Result<Vec<WalletMovement>, RepoError> {
     let rows = sqlx::query!(
         r#"
@@ -471,13 +481,20 @@ pub async fn list_movements(
                created_at
         FROM wallet_movements
         WHERE wallet_id = $1
+          AND (
+                $2::uuid IS NULL
+                OR (created_at, id) < (
+                       SELECT created_at, id
+                       FROM wallet_movements
+                       WHERE id = $2 AND wallet_id = $1
+                   )
+              )
         ORDER BY created_at DESC, id DESC
-        LIMIT $2
-        OFFSET $3
+        LIMIT $3
         "#,
         wallet_id,
-        limit,
-        offset
+        before_id,
+        limit
     )
     .fetch_all(pool)
     .await?;
