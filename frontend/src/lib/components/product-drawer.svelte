@@ -12,6 +12,14 @@
 		SheetHeader,
 		SheetTitle
 	} from '$lib/components/ui/sheet';
+	import {
+		formatCents,
+		formatPercent,
+		markupFromPrice,
+		parseCents,
+		parsePercent,
+		priceFromMarkup
+	} from '$lib/money';
 
 	let {
 		open,
@@ -167,16 +175,60 @@
 		return fallback;
 	}
 
-	/** The pricing fields the request names: the cost always travels, plus
-	 * whichever of the price pair was edited last — each one determines the
-	 * other, so naming both is 422 and `lastEdited` picks the one meant. */
+	/**
+	 * The pricing fields the request names: the cost always travels, plus exactly
+	 * one side of the sale price — the pair is 422 when both are sent.
+	 *
+	 * A price edit wins over the live markup it just produced; any other edit (a
+	 * cost, or nothing) sends the markup on screen, so the saved price is the one
+	 * the operator sees instead of a second, server-side rounding.
+	 */
 	function pricing(): { cost?: string; price?: string; markup_percent?: string } {
-		const payload: { cost?: string; price?: string; markup_percent?: string } = {
-			cost: form.cost || undefined
-		};
-		if (lastEdited === 'markup' && form.markup) payload.markup_percent = form.markup;
-		else if (lastEdited === 'price' && form.price) payload.price = form.price;
-		return payload;
+		const cost = form.cost || undefined;
+		if (lastEdited === 'price' && form.price) return { cost, price: form.price };
+		if (form.markup) return { cost, markup_percent: form.markup };
+		if (form.price) return { cost, price: form.price };
+		return { cost };
+	}
+
+	/**
+	 * Every edit keeps the other two fields in view (S8): type a cost or a markup
+	 * and watch the sale price; type a price and watch the markup. Integer cents
+	 * and hundredths of a percent, with the same rounding the server applies, so
+	 * the preview is the same calculation and not a cousin of it.
+	 */
+	function editCost(raw: string) {
+		lastEdited = 'cost';
+		form.cost = raw;
+		const cost = parseCents(raw);
+		if (cost === null || cost <= 0n) return;
+		const markup = parsePercent(form.markup);
+		if (markup !== null) {
+			form.price = formatCents(priceFromMarkup(cost, markup));
+			return;
+		}
+		// No markup on screen yet (a row that predates `cost`): derive it from the
+		// price that is already there, which must not move.
+		const price = parseCents(form.price);
+		if (price !== null) form.markup = formatPercent(markupFromPrice(cost, price));
+	}
+
+	function editPrice(raw: string) {
+		lastEdited = 'price';
+		form.price = raw;
+		const cost = parseCents(form.cost);
+		const price = parseCents(raw);
+		if (cost === null || cost <= 0n || price === null) return;
+		form.markup = formatPercent(markupFromPrice(cost, price));
+	}
+
+	function editMarkup(raw: string) {
+		lastEdited = 'markup';
+		form.markup = raw;
+		const cost = parseCents(form.cost);
+		const markup = parsePercent(raw);
+		if (cost === null || cost <= 0n || markup === null) return;
+		form.price = formatCents(priceFromMarkup(cost, markup));
 	}
 
 	async function saveEdit() {
@@ -252,32 +304,12 @@
 			Number(product.cost) !== Number(product.last_purchase_unit_cost)
 	);
 
-	// A preview only: the server stays the validator and the truth.
-	let pricingHint = $derived.by(() => {
-		const cost = Number(form.cost);
-		if (lastEdited === 'markup') {
-			if (!form.markup) return null;
-			if (!(cost > 0)) return 'A cost is required: a percentage of nothing is not a price.';
-			const markup = Number(form.markup);
-			if (!Number.isFinite(markup)) return null;
-			return `Sale price will be ${(cost * (1 + markup / 100)).toFixed(2)}.`;
-		}
-		if (lastEdited === 'price') {
-			if (!form.price || Number.isNaN(Number(form.price))) return null;
-			if (!(cost > 0)) return null;
-			const price = Number(form.price);
-			return `Markup will be ${(((price - cost) / cost) * 100).toFixed(2)}%.`;
-		}
-		if (lastEdited === 'cost') {
-			if (!(cost > 0)) return null;
-			if (!creating && product?.cost && product?.price) {
-				return `The price keeps its markup: ${(
-					cost * (Number(product.price) / Number(product.cost))
-				).toFixed(2)}.`;
-			}
-		}
-		return null;
-	});
+	/** The one thing the fields cannot show: a markup with nothing to price from. */
+	let pricingWarning = $derived(
+		form.markup.trim() !== '' && !(Number(form.cost) > 0)
+			? 'A cost is required: a percentage of nothing is not a price.'
+			: null
+	);
 </script>
 
 <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
@@ -327,37 +359,40 @@
 				</div>
 
 				<div class="grid grid-cols-3 gap-3">
-					<div class="grid gap-2" oninput={() => (lastEdited = 'cost')}>
+					<div class="grid gap-2">
 						<Label for="cost">Cost</Label>
 						<Input
 							id="cost"
 							bind:value={form.cost}
+							oninput={(e) => editCost(e.currentTarget.value)}
 							inputmode="decimal"
 							placeholder={creating ? 'Optional' : 'Unchanged when empty'}
 						/>
 					</div>
-					<div class="grid gap-2" oninput={() => (lastEdited = 'price')}>
+					<div class="grid gap-2">
 						<Label for="price">Sale price</Label>
 						<Input
 							id="price"
 							bind:value={form.price}
+							oninput={(e) => editPrice(e.currentTarget.value)}
 							inputmode="decimal"
 							placeholder={creating ? 'Optional' : 'Unchanged when empty'}
 						/>
 					</div>
-					<div class="grid gap-2" oninput={() => (lastEdited = 'markup')}>
+					<div class="grid gap-2">
 						<Label for="markup">Markup %</Label>
 						<Input
 							id="markup"
 							bind:value={form.markup}
+							oninput={(e) => editMarkup(e.currentTarget.value)}
 							inputmode="decimal"
 							placeholder={creating ? 'Optional' : 'Unchanged when empty'}
 						/>
 					</div>
 				</div>
-				{#if pricingHint}
-					<!-- A preview only: the server stays the validator and the truth. -->
-					<p class="text-xs text-muted-foreground">{pricingHint}</p>
+
+				{#if pricingWarning}
+					<p class="text-xs text-destructive">{pricingWarning}</p>
 				{/if}
 
 				{#if tracksStock}
