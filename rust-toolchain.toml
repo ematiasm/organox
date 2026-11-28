@@ -1,3 +1,6 @@
 [toolchain]
-channel = "stable"
+# Pinned to the compiler the Docker image resolves to. `stable` re-resolves on
+# every build, so the same commit could compile differently tomorrow; bump both
+# this and the image digest in `Dockerfile` together.
+channel = "1.98.1"
 components = ["rustfmt", "clippy"]
