@@ -1020,6 +1020,9 @@ async fn supplier_payments_reject_invalid_inputs_without_touching_wallet_or_ledg
 // 4. GET /suppliers/{id}/payments?limit= — log, allocations, clamping
 // =========================================================================
 
+/// The cursor is the id of the last row the caller received, sent as
+/// `before_id`. Pages must not overlap, must not skip a row, and the
+/// newest-first order must hold across the walk.
 #[sqlx::test(migrations = "./migrations")]
 async fn payment_log_returns_newest_first_with_allocations_and_clamps_limit(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
@@ -1131,11 +1134,19 @@ async fn payment_log_returns_newest_first_with_allocations_and_clamps_limit(pool
     assert_eq!(st, StatusCode::OK);
     assert_eq!(clamped_max.as_array().unwrap().len(), 3);
 
-    // offset pages through newest-first rows; negative offset clamps to 0.
+    // The cursor is the id of the last row the caller received, sent as
+    // `before_id`; the clamped page above already read the newest row.
+    let newest: Uuid = Uuid::parse_str(
+        clamped_min.as_array().unwrap()[0]["payment_id"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+
     let (st, _, page1) = send(
         &app,
         "GET",
-        &format!("/api/v1/suppliers/{supplier_id}/payments?limit=1&offset=1"),
+        &format!("/api/v1/suppliers/{supplier_id}/payments?limit=1&before_id={newest}"),
         Some(&cookie),
         None,
     )
@@ -1144,30 +1155,155 @@ async fn payment_log_returns_newest_first_with_allocations_and_clamps_limit(pool
     let page1_items = page1.as_array().unwrap();
     assert_eq!(page1_items.len(), 1);
     assert_eq!(page1_items[0]["payment_id"], ids[1]);
+    let middle: Uuid = Uuid::parse_str(page1_items[0]["payment_id"].as_str().unwrap()).unwrap();
+    assert_ne!(
+        middle, newest,
+        "the page after a cursor must not repeat the row the cursor names"
+    );
 
-    let (st, _, clamped_offset) = send(
+    let (st, _, page2) = send(
         &app,
         "GET",
-        &format!("/api/v1/suppliers/{supplier_id}/payments?limit=1&offset=-2"),
+        &format!("/api/v1/suppliers/{supplier_id}/payments?limit=1&before_id={middle}"),
         Some(&cookie),
         None,
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(clamped_offset.as_array().unwrap()[0]["payment_id"], ids[2]);
+    let page2_items = page2.as_array().unwrap();
+    assert_eq!(page2_items.len(), 1);
+    assert_eq!(page2_items[0]["payment_id"], ids[0]);
+    let oldest: Uuid = Uuid::parse_str(page2_items[0]["payment_id"].as_str().unwrap()).unwrap();
+    assert_ne!(oldest, newest);
+    assert_ne!(
+        oldest, middle,
+        "the pages must not overlap: every id appears once"
+    );
 
-    // Past the end the log ends the way a paging client expects: 200 and an
-    // empty array, never an error or the last page again.
+    // Past the oldest row the log ends the way a paging client expects: 200
+    // and an empty array, never an error or the last row again.
     let (st, _, beyond) = send(
         &app,
         "GET",
-        &format!("/api/v1/suppliers/{supplier_id}/payments?limit=1&offset=50"),
+        &format!("/api/v1/suppliers/{supplier_id}/payments?limit=1&before_id={oldest}"),
         Some(&cookie),
         None,
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     assert!(beyond.as_array().unwrap().is_empty());
+
+    // A cursor nobody holds is an empty page, not an error: the comparison is
+    // against NULL, which matches nothing.
+    let (st, _, unknown) = send(
+        &app,
+        "GET",
+        &format!(
+            "/api/v1/suppliers/{supplier_id}/payments?limit=1&before_id={}",
+            Uuid::now_v7()
+        ),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(unknown.as_array().unwrap().is_empty());
+
+    // The cursor subquery repeats the supplier predicate, so a row from
+    // another supplier's ledger cannot order this one: the page is empty.
+    let other_id = create_supplier(&app, &cookie, "Other Labs", None, None).await;
+    let (st, _, other_payment) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{other_id}/payments"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method_id,
+            "amount": "5.00",
+            "allocations": [],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "other payment: {other_payment}");
+    let foreign: Uuid = Uuid::parse_str(other_payment["payment_id"].as_str().unwrap()).unwrap();
+    let (st, _, foreign_page) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/payments?limit=1&before_id={foreign}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        foreign_page.as_array().unwrap().is_empty(),
+        "a foreign supplier's row must not become this supplier's cursor"
+    );
+}
+
+/// The point of the cursor: a ledger deeper than one page can be walked to
+/// its oldest row, one bounded index probe per page.
+#[sqlx::test(migrations = "./migrations")]
+async fn payments_log_walk_with_before_id_reaches_the_oldest_row(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool, "Walk Wire").await;
+    let app = app(pool);
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let supplier_id = create_supplier(&app, &cookie, "Walk Labs", None, None).await;
+
+    // 7 payments and a 3-row page: the walk must take 3 + 3 + 1 and stop.
+    let mut seeded: Vec<String> = Vec::new();
+    for i in 1..=7 {
+        let amount = format!("{i}0.00");
+        let (st, _, body) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/suppliers/{supplier_id}/payments"),
+            Some(&cookie),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "payment: {body}");
+        seeded.push(amount);
+    }
+
+    let mut visited: Vec<String> = Vec::new();
+    let mut before_id: Option<Uuid> = None;
+    let mut reached_short_page = false;
+    for _ in 0..10 {
+        let uri = match before_id {
+            Some(id) => format!("/api/v1/suppliers/{supplier_id}/payments?limit=3&before_id={id}"),
+            None => format!("/api/v1/suppliers/{supplier_id}/payments?limit=3"),
+        };
+        let (status, _, body) = send(&app, "GET", &uri, Some(&cookie), None).await;
+        assert_eq!(status, StatusCode::OK, "body: {body}");
+        let page = body.as_array().unwrap();
+
+        let full = page.len() == 3;
+        for row in page {
+            visited.push(row["amount"].as_str().unwrap().to_string());
+            before_id = Some(Uuid::parse_str(row["payment_id"].as_str().unwrap()).unwrap());
+        }
+        if !full {
+            reached_short_page = true;
+            break;
+        }
+    }
+    assert!(
+        reached_short_page,
+        "the walk never came back short: ten pages and the ledger did not end"
+    );
+
+    let mut expected = seeded;
+    expected.reverse(); // the ledger reads newest first
+    assert_eq!(
+        visited, expected,
+        "the walk must visit every payment exactly once, newest first, and reach the oldest; a repeated amount is an overlap, a missing one is a gap"
+    );
 }
 
 // =========================================================================
@@ -1320,6 +1456,9 @@ async fn credit_refunds_enforce_cap_increase_wallet_and_support_idempotency(pool
 // 6. POST & GET /suppliers/{id}/adjustments — guards, no wallet movement, log
 // =========================================================================
 
+/// The cursor is the id of the last row the caller received, sent as
+/// `before_id`. Pages must not overlap, must not skip a row, and the
+/// newest-first order must hold across the walk.
 #[sqlx::test(migrations = "./migrations")]
 async fn adjustments_enforce_note_and_non_negative_balance_without_wallet_movement(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
@@ -1449,10 +1588,19 @@ async fn adjustments_enforce_note_and_non_negative_balance_without_wallet_moveme
     assert_eq!(clamped.as_array().unwrap().len(), 1);
     assert_eq!(clamped[0]["adjustment_id"], adj2["adjustment_id"]);
 
+    // The cursor is the id of the last row the caller received, sent as
+    // `before_id`; the clamped page above already read the newest row.
+    let newest: Uuid = Uuid::parse_str(
+        clamped.as_array().unwrap()[0]["adjustment_id"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+
     let (st, _, page1) = send(
         &app,
         "GET",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=1&offset=1"),
+        &format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=1&before_id={newest}"),
         Some(&cookie),
         None,
     )
@@ -1461,34 +1609,72 @@ async fn adjustments_enforce_note_and_non_negative_balance_without_wallet_moveme
     let page1_items = page1.as_array().unwrap();
     assert_eq!(page1_items.len(), 1);
     assert_eq!(page1_items[0]["adjustment_id"], adj1["adjustment_id"]);
-
-    // A negative offset is the first page, not a database error.
-    let (st, _, clamped_offset) = send(
-        &app,
-        "GET",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=1&offset=-5"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(
-        clamped_offset.as_array().unwrap()[0]["adjustment_id"],
-        adj2["adjustment_id"]
+    let oldest: Uuid = Uuid::parse_str(page1_items[0]["adjustment_id"].as_str().unwrap()).unwrap();
+    assert_ne!(
+        oldest, newest,
+        "the page after a cursor must not repeat the row the cursor names"
     );
 
-    // Past the end the log ends the way a paging client expects: 200 and an
-    // empty array, never an error or the last page again.
+    // Past the oldest row the log ends the way a paging client expects: 200
+    // and an empty array, never an error or the last row again.
     let (st, _, beyond) = send(
         &app,
         "GET",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=1&offset=50"),
+        &format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=1&before_id={oldest}"),
         Some(&cookie),
         None,
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     assert!(beyond.as_array().unwrap().is_empty());
+
+    // A cursor nobody holds is an empty page, not an error: the comparison is
+    // against NULL, which matches nothing.
+    let (st, _, unknown) = send(
+        &app,
+        "GET",
+        &format!(
+            "/api/v1/suppliers/{supplier_id}/adjustments?limit=1&before_id={}",
+            Uuid::now_v7()
+        ),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(unknown.as_array().unwrap().is_empty());
+
+    // The cursor subquery repeats the supplier predicate, so a row from
+    // another supplier's ledger cannot order this one: the page is empty.
+    let other_id = create_supplier(&app, &cookie, "Other Mill", None, None).await;
+    let (st, _, other_adjustment) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{other_id}/adjustments"),
+        Some(&cookie),
+        Some(json!({ "direction": "in", "amount": "5.00", "note": "other ledger" })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CREATED,
+        "other adjustment: {other_adjustment}"
+    );
+    let foreign: Uuid =
+        Uuid::parse_str(other_adjustment["adjustment_id"].as_str().unwrap()).unwrap();
+    let (st, _, foreign_page) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=1&before_id={foreign}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        foreign_page.as_array().unwrap().is_empty(),
+        "a foreign supplier's row must not become this supplier's cursor"
+    );
 
     // Unknown supplier -> 404.
     let (st, _, _) = send(
