@@ -57,6 +57,7 @@ Cost per page: one extra primary-key probe. It is bounded and indexed, and it bu
 - [x] T2 | S1, S2, S3 | worker | commit `26d7c96`: `payments`: wallet movements — query, handler DTO, service, test that walks to the oldest row, `docs/payments.md`.
 - [x] T3 | S1, S2, S3 | worker | commit `8c9565f`: `customer_accounts`: receipts and adjustments — two queries, DTO, service, tests, `docs/customer-accounts.md`.
 - [x] T4 | S1, S2, S3 | worker | commit `85a4d9c`: `supplier_accounts`: payments and adjustments — two queries, DTO, service, tests, `docs/supplier-accounts.md`.
+- [x] T7 | S2 | inline | Advisory closed: the walk-to-oldest test now covers all five logs, teeth proven by flipping the cursor comparison.
 - [x] T5 | S1 | inline | `make fe-schema`, full suite, clippy, and the frontend check.
 
 ## Log
@@ -73,3 +74,5 @@ L7. T5 done (2026-11-28): `make fe-schema` regenerated both artifacts — 46 ins
 L8. First native review, and the shape it changed (2026-11-28): the review approved but raised three WARNINGs worth acting on. (a) A stale client sending `offset` was answered `200` with the first page, silently — the DTOs now reject unknown parameters instead of ignoring them. (b) The cursor subquery carried only the entity predicate, so an entry from another log of the same customer could become a cursor and skip rows — the cursor is now resolved with the log's own `kind` filter, which makes that input an empty page. (c) `$2 IS NULL OR (created_at, id) < (SELECT …)` cannot be constant-folded in a generic plan, so the deep page could still scan from the newest row: the milestone the issue exists for. The shape was rewritten to resolve the cursor in Rust and compare a row constructor against scalar parameters, which is the only form that is an index range in both plan modes.
 
 L9. T6 done (2026-11-28): all five logs migrated to the revised shape with real RED — seven new assertions failed against the old statements (three stale `offset` requests answered `200`, four foreign-log cursors returned a page) and pass after the rewrite. The full suite stays at 607 with no count change because the assertions were added to existing walk tests. The cursor probe is a fifth statement per page: bounded, primary-key, and the thing that makes both the foreign-cursor answer and the plan-mode guarantee possible.
+
+L10. Advisory closed (2026-11-28): the two adjustments logs got the same seven-row walk the other three have, so every log now proves chaining past a page boundary on its own implementation. Teeth checked by flipping the cursor comparison in the customer adjustments query: the walk failed with `["70.00", "60.00", "50.00", "70.00", "60.00"]` — a repeat, which is exactly what its failure message names — and passed again once reverted. Suite 609.

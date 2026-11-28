@@ -1471,6 +1471,67 @@ async fn credit_refunds_enforce_cap_increase_wallet_and_support_idempotency(pool
 /// The cursor is the id of the last row the caller received, sent as
 /// `before_id`. Pages must not overlap, must not skip a row, and the
 /// newest-first order must hold across the walk.
+/// The supplier adjustments log is its own cursor implementation; the payments
+/// walk does not prove it, so walk this one to the oldest row too.
+#[sqlx::test(migrations = "./migrations")]
+async fn supplier_adjustments_log_walk_with_before_id_reaches_the_oldest_row(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let app = app(pool.clone());
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let supplier_id = create_supplier(&app, &cookie, "Walk Supplier Co", None, None).await;
+
+    let mut seeded: Vec<String> = Vec::new();
+    for i in 1..=7 {
+        let amount = format!("{i}0.00");
+        let (st, _, body) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
+            Some(&cookie),
+            Some(json!({ "direction": "in", "amount": amount, "note": "walk" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "adjustment: {body}");
+        seeded.push(amount);
+    }
+
+    let mut visited: Vec<String> = Vec::new();
+    let mut before_id: Option<Uuid> = None;
+    let mut reached_short_page = false;
+    for _ in 0..10 {
+        let uri = match before_id {
+            Some(id) => {
+                format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=3&before_id={id}")
+            }
+            None => format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=3"),
+        };
+        let (st, _, body) = send(&app, "GET", &uri, Some(&cookie), None).await;
+        assert_eq!(st, StatusCode::OK, "body: {body}");
+        let page = body.as_array().unwrap();
+
+        let full = page.len() == 3;
+        for row in page {
+            visited.push(row["amount"].as_str().unwrap().to_string());
+            before_id = Some(Uuid::parse_str(row["adjustment_id"].as_str().unwrap()).unwrap());
+        }
+        if !full {
+            reached_short_page = true;
+            break;
+        }
+    }
+    assert!(
+        reached_short_page,
+        "the walk never came back short: ten pages and the ledger did not end"
+    );
+
+    let mut expected = seeded;
+    expected.reverse(); // the ledger reads newest first
+    assert_eq!(
+        visited, expected,
+        "a repeated amount is an overlap, a missing one is a gap"
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn adjustments_enforce_note_and_non_negative_balance_without_wallet_movement(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;

@@ -890,6 +890,68 @@ async fn receipts_log_walk_with_before_id_reaches_the_oldest_row(pool: PgPool) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
 }
 
+/// The receipts walk proves the shape; this log is a separate implementation of
+/// it, so it gets its own proof that chaining past a page boundary ends on the
+/// oldest adjustment instead of on the second page.
+#[sqlx::test(migrations = "./migrations")]
+async fn adjustments_log_walk_with_before_id_reaches_the_oldest_row(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let app = app(pool);
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let customer_id = create_customer(&app, &cookie, "Walk Adjusted Co", None, None).await;
+
+    let mut seeded: Vec<String> = Vec::new();
+    for i in 1..=7 {
+        let amount = format!("{i}0.00");
+        let (status, body) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/customers/{customer_id}/adjustments"),
+            Some(&cookie),
+            Some(json!({ "direction": "in", "amount": amount, "note": "walk" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "adjustment: {body}");
+        seeded.push(amount);
+    }
+
+    let mut visited: Vec<String> = Vec::new();
+    let mut before_id: Option<Uuid> = None;
+    let mut reached_short_page = false;
+    for _ in 0..10 {
+        let uri = match before_id {
+            Some(id) => {
+                format!("/api/v1/customers/{customer_id}/adjustments?limit=3&before_id={id}")
+            }
+            None => format!("/api/v1/customers/{customer_id}/adjustments?limit=3"),
+        };
+        let (status, body) = send(&app, "GET", &uri, Some(&cookie), None).await;
+        assert_eq!(status, StatusCode::OK, "body: {body}");
+        let page = body.as_array().unwrap();
+
+        let full = page.len() == 3;
+        for row in page {
+            visited.push(row["amount"].as_str().unwrap().to_string());
+            before_id = Some(Uuid::parse_str(row["adjustment_id"].as_str().unwrap()).unwrap());
+        }
+        if !full {
+            reached_short_page = true;
+            break;
+        }
+    }
+    assert!(
+        reached_short_page,
+        "the walk never came back short: ten pages and the ledger did not end"
+    );
+
+    let mut expected = seeded;
+    expected.reverse(); // the ledger reads newest first
+    assert_eq!(
+        visited, expected,
+        "a repeated amount is an overlap, a missing one is a gap"
+    );
+}
+
 /// The cursor is the id of the last row the caller received, sent as
 /// `before_id`. Pages must not overlap, must not skip a row, and the
 /// newest-first order must hold across the walk.
