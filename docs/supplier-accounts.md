@@ -212,14 +212,14 @@ prevents a deactivation from racing an on-account purchase.
   had at that entry, and `entries_total` always counts every entry. The account
   panel opens on the latest page so recent activity is visible immediately.
 - **`GET /api/v1/suppliers/{id}/payments`**: write log of supplier payments,
-  newest first (`?limit=`, default 50, clamped to `1..=200`, `?offset=`,
-  default 0), joining wallet, payment method, and note from `wallet_movements`
-  and batch-loading allocations inside a `REPEATABLE READ, READ ONLY`
-  transaction.
+  newest first (`?limit=`, default 50, clamped to `1..=200`, paged by cursor
+  with `?before_id=`), joining wallet, payment method, and note from
+  `wallet_movements` and batch-loading allocations inside a `REPEATABLE READ,
+  READ ONLY` transaction.
 - **`GET /api/v1/suppliers/{id}/adjustments`**: write log of manual
   adjustments, newest first (`?limit=`, default 50, clamped to `1..=200`,
-  `?offset=`, default 0), with signed `amount`, inside a `REPEATABLE READ, READ
-  ONLY` transaction.
+  paged by cursor with `?before_id=`), with signed `amount`, inside a
+  `REPEATABLE READ, READ ONLY` transaction.
 - **`GET /api/v1/accounts/payables`**: opens a `REPEATABLE READ, READ ONLY`
   transaction and lists every supplier with `balance != 0` or
   `unapplied_credit != 0` (ordered by `balance DESC, lower(name) ASC, id ASC`;
@@ -245,10 +245,10 @@ payments, and suppliers. Errors use `application/problem+json` (RFC 7807).
 | Method | Route | Result |
 |---|---|---|
 | GET | `/api/v1/suppliers/{id}/account` | `200` `SupplierAccountResponse` (position, oldest-first entries with running balance and `entries_total`, open purchases; `?limit=` default 100, 1..=500, `?offset=` default 0); `404` unknown supplier |
-| GET | `/api/v1/suppliers/{id}/payments?limit=&offset=` | `200` `SupplierPaymentLogResponse[]` (newest first, `limit` 1..=200, `offset` default 0); `404` unknown supplier |
+| GET | `/api/v1/suppliers/{id}/payments?limit=&before_id=` | `200` `SupplierPaymentLogResponse[]` (newest first, `limit` 1..=200, default 50); `404` unknown supplier |
 | POST | `/api/v1/suppliers/{id}/payments` | `201` fresh / `200` replay `SupplierPaymentResponse`; `404` unknown supplier or purchase; `409` busy account or cross-kind key collision; `422` invalid method, amount, key or allocation |
 | POST | `/api/v1/suppliers/{id}/credit-refunds` | `201` fresh / `200` replay `SupplierCreditRefundResponse`; `404` unknown supplier; `409` busy account or cross-kind key collision; `422` invalid method, blank note, bad amount or insufficient credit |
-| GET | `/api/v1/suppliers/{id}/adjustments?limit=&offset=` | `200` `SupplierAdjustmentLogResponse[]` (newest first, `limit` 1..=200, `offset` default 0); `404` unknown supplier |
+| GET | `/api/v1/suppliers/{id}/adjustments?limit=&before_id=` | `200` `SupplierAdjustmentLogResponse[]` (newest first, `limit` 1..=200, default 50); `404` unknown supplier |
 | POST | `/api/v1/suppliers/{id}/adjustments` | `201` `SupplierAdjustmentResponse`; `404` unknown supplier; `409` busy account; `422` blank note, bad amount or balance crossing below zero |
 | GET | `/api/v1/accounts/payables` | `200` `PayablesResponse` (portfolio totals, aging buckets, open-position suppliers, `items_total`; `?limit=` default 50, 1..=200, `?offset=` default 0) |
 
@@ -256,6 +256,14 @@ Purchase completion (`POST /api/v1/purchases/{id}/complete`) and supplier
 management (`GET/POST/PATCH /api/v1/suppliers`,
 `POST /api/v1/suppliers/{id}/deactivate`) participate in the same ledger and
 are summarized in `docs/purchases.md` and `docs/suppliers.md`.
+
+`GET /suppliers/{id}/payments` and `GET /suppliers/{id}/adjustments` page by
+cursor: the first page sends no `before_id`, and every later page sends the
+`id` of the last entry the previous page returned. A full page means there
+may be more; a short page is the end of the walk. An unknown `before_id` —
+one that names no entry of this supplier — answers an empty page rather than
+an error, so a caller holding a cursor that no longer resolves stops instead
+of paging into a hole.
 
 ## What is missing
 

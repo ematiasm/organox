@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT e.id AS entry_id,\n               e.wallet_movement_id AS \"wallet_movement_id!: Uuid\",\n               wm.wallet_id,\n               wm.payment_method_id,\n               (-e.amount)::numeric(14, 2) AS \"amount!: Decimal\",\n               wm.note,\n               e.created_by,\n               e.created_at\n        FROM supplier_account_entries e\n        JOIN wallet_movements wm ON wm.id = e.wallet_movement_id\n        WHERE e.supplier_id = $1\n          AND e.kind = 'payment'\n        ORDER BY e.created_at DESC, e.id DESC\n        LIMIT $2\n        OFFSET $3\n        ",
+  "query": "\n            SELECT e.id AS entry_id,\n                   e.wallet_movement_id AS \"wallet_movement_id!: Uuid\",\n                   wm.wallet_id,\n                   wm.payment_method_id,\n                   (-e.amount)::numeric(14, 2) AS \"amount!: Decimal\",\n                   wm.note,\n                   e.created_by,\n                   e.created_at\n            FROM customer_account_entries e\n            JOIN wallet_movements wm ON wm.id = e.wallet_movement_id\n            WHERE e.customer_id = $1\n              AND e.kind = 'receipt'\n            ORDER BY e.created_at DESC, e.id DESC\n            LIMIT $2\n            ",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "supplier_account_entries",
+            "table": "customer_account_entries",
             "name": "id"
           }
         }
@@ -20,7 +20,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "supplier_account_entries",
+            "table": "customer_account_entries",
             "name": "wallet_movement_id"
           }
         }
@@ -70,7 +70,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "supplier_account_entries",
+            "table": "customer_account_entries",
             "name": "created_by"
           }
         }
@@ -81,7 +81,7 @@
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "supplier_account_entries",
+            "table": "customer_account_entries",
             "name": "created_at"
           }
         }
@@ -90,7 +90,6 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Int8",
         "Int8"
       ]
     },
@@ -105,5 +104,5 @@
       false
     ]
   },
-  "hash": "40298e789223ce988c5713da9667c91c846433a36d46694728412ee6ec01cdd3"
+  "hash": "52f9e86861ba8193837b108972b00e1c9182466f56640ff6f31507eeafa73925"
 }

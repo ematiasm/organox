@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id AS entry_id,\n               kind AS \"kind: SupplierAccountEntryKind\",\n               amount,\n               note AS \"note!: String\",\n               created_by,\n               created_at\n        FROM supplier_account_entries\n        WHERE supplier_id = $1\n          AND kind IN ('adjustment_in', 'adjustment_out')\n        ORDER BY created_at DESC, id DESC\n        LIMIT $2\n        OFFSET $3\n        ",
+  "query": "\n            SELECT id AS entry_id,\n                   kind AS \"kind: SupplierAccountEntryKind\",\n                   amount,\n                   note AS \"note!: String\",\n                   created_by,\n                   created_at\n            FROM supplier_account_entries\n            WHERE supplier_id = $1\n              AND kind IN ('adjustment_in', 'adjustment_out')\n            ORDER BY created_at DESC, id DESC\n            LIMIT $2\n            ",
   "describe": {
     "columns": [
       {
@@ -88,7 +88,6 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Int8",
         "Int8"
       ]
     },
@@ -101,5 +100,5 @@
       false
     ]
   },
-  "hash": "423cc0c6f1d3f630b7456a4d7b0cdae25943e658915caa8f6d6c92207aaafa9d"
+  "hash": "a8f06e3ec3aeb8b9663ab78466fa83226673a7b394636f2322a481abd316373b"
 }

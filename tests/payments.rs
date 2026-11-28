@@ -335,11 +335,15 @@ async fn balance_is_the_signed_sum_of_the_movements(pool: PgPool) {
     assert_eq!(rows[1]["signed_amount"], "250.00");
 }
 
+/// The cursor is the id of the last row the caller received, sent as
+/// `before_id`. Pages must not overlap, must not skip a row, and the
+/// newest-first order must hold across the walk.
 #[sqlx::test]
-async fn wallet_movements_page_with_offset_and_reject_unknown_wallet(pool: PgPool) {
+async fn wallet_movements_page_with_before_id_and_reject_unknown_wallet(pool: PgPool) {
     let cookie = login(&pool).await;
     let wallet = create_wallet(&pool, &cookie, "Cash Drawer").await;
 
+    // Seeded oldest to newest: the pages must read them back in reverse.
     assert_eq!(
         record(&pool, &cookie, wallet, "adjustment_in", "100.00").await,
         StatusCode::CREATED
@@ -357,7 +361,7 @@ async fn wallet_movements_page_with_offset_and_reject_unknown_wallet(pool: PgPoo
         &pool,
         &cookie,
         "GET",
-        &format!("/api/v1/wallets/{wallet}/movements?limit=1&offset=0"),
+        &format!("/api/v1/wallets/{wallet}/movements?limit=1"),
         None,
     )
     .await;
@@ -365,12 +369,13 @@ async fn wallet_movements_page_with_offset_and_reject_unknown_wallet(pool: PgPoo
     let page0 = page0.as_array().unwrap();
     assert_eq!(page0.len(), 1);
     assert_eq!(page0[0]["amount"], "50.00");
+    let newest: Uuid = Uuid::parse_str(page0[0]["id"].as_str().unwrap()).unwrap();
 
     let (s1, page1) = call(
         &pool,
         &cookie,
         "GET",
-        &format!("/api/v1/wallets/{wallet}/movements?limit=1&offset=1"),
+        &format!("/api/v1/wallets/{wallet}/movements?limit=1&before_id={newest}"),
         None,
     )
     .await;
@@ -379,13 +384,17 @@ async fn wallet_movements_page_with_offset_and_reject_unknown_wallet(pool: PgPoo
     assert_eq!(page1.len(), 1);
     assert_eq!(page1[0]["kind"], "expense");
     assert_eq!(page1[0]["amount"], "25.00");
-    assert_ne!(page1[0]["id"], page0[0]["id"]);
+    let middle: Uuid = Uuid::parse_str(page1[0]["id"].as_str().unwrap()).unwrap();
+    assert_ne!(
+        middle, newest,
+        "the page after a cursor must not repeat the row the cursor names"
+    );
 
     let (s2, page2) = call(
         &pool,
         &cookie,
         "GET",
-        &format!("/api/v1/wallets/{wallet}/movements?limit=1&offset=2"),
+        &format!("/api/v1/wallets/{wallet}/movements?limit=1&before_id={middle}"),
         None,
     )
     .await;
@@ -393,32 +402,73 @@ async fn wallet_movements_page_with_offset_and_reject_unknown_wallet(pool: PgPoo
     let page2 = page2.as_array().unwrap();
     assert_eq!(page2.len(), 1);
     assert_eq!(page2[0]["amount"], "100.00");
-    assert_ne!(page2[0]["id"], page0[0]["id"]);
-    assert_ne!(page2[0]["id"], page1[0]["id"]);
+    let oldest: Uuid = Uuid::parse_str(page2[0]["id"].as_str().unwrap()).unwrap();
+    assert_ne!(oldest, newest);
+    assert_ne!(
+        oldest, middle,
+        "the pages must not overlap: every id appears once"
+    );
+    // The three pages read 50.00, 25.00, 100.00 — the seeded ledger in reverse —
+    // so the walk has no gap and the newest-first order holds.
 
-    let (s_neg, neg) = call(
-        &pool,
-        &cookie,
-        "GET",
-        &format!("/api/v1/wallets/{wallet}/movements?limit=1&offset=-5"),
-        None,
-    )
-    .await;
-    assert_eq!(s_neg, StatusCode::OK);
-    assert_eq!(neg.as_array().unwrap()[0]["id"], page0[0]["id"]);
-
-    // Past the end the log ends the way a paging client expects: 200 and an
-    // empty array, never an error or the last row again.
+    // Past the oldest row the log ends the way a paging client expects: 200 and
+    // an empty array, never an error or the last row again.
     let (s_beyond, beyond) = call(
         &pool,
         &cookie,
         "GET",
-        &format!("/api/v1/wallets/{wallet}/movements?limit=1&offset=50"),
+        &format!("/api/v1/wallets/{wallet}/movements?limit=1&before_id={oldest}"),
         None,
     )
     .await;
     assert_eq!(s_beyond, StatusCode::OK);
     assert!(beyond.as_array().unwrap().is_empty());
+
+    // A cursor nobody holds is an empty page, not an error: the probe that
+    // resolves it finds no such row.
+    let (s_unknown, unknown) = call(
+        &pool,
+        &cookie,
+        "GET",
+        &format!(
+            "/api/v1/wallets/{wallet}/movements?limit=1&before_id={}",
+            Uuid::now_v7()
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(s_unknown, StatusCode::OK);
+    assert!(unknown.as_array().unwrap().is_empty());
+
+    // The cursor probe carries the wallet predicate, so a row from another
+    // wallet's ledger cannot become this one's cursor: the page is empty.
+    let other = create_wallet(&pool, &cookie, "Other Drawer").await;
+    assert_eq!(
+        record(&pool, &cookie, other, "adjustment_in", "5.00").await,
+        StatusCode::CREATED
+    );
+    let (_, other_movements) = call(
+        &pool,
+        &cookie,
+        "GET",
+        &format!("/api/v1/wallets/{other}/movements"),
+        None,
+    )
+    .await;
+    let foreign: Uuid = Uuid::parse_str(other_movements[0]["id"].as_str().unwrap()).unwrap();
+    let (s_foreign, foreign_page) = call(
+        &pool,
+        &cookie,
+        "GET",
+        &format!("/api/v1/wallets/{wallet}/movements?limit=1&before_id={foreign}"),
+        None,
+    )
+    .await;
+    assert_eq!(s_foreign, StatusCode::OK);
+    assert!(
+        foreign_page.as_array().unwrap().is_empty(),
+        "a foreign wallet's row must not become this wallet's cursor"
+    );
 
     // Lightweight existence probe must still return 404 for an unknown wallet.
     let missing = Uuid::now_v7();
@@ -433,8 +483,73 @@ async fn wallet_movements_page_with_offset_and_reject_unknown_wallet(pool: PgPoo
     assert_eq!(s_missing, StatusCode::NOT_FOUND);
 }
 
+/// The point of the cursor: a ledger deeper than one page can be walked to
+/// its oldest row, one bounded index probe per page.
 #[sqlx::test]
-async fn list_movements_service_clamps_limit_and_offset(pool: PgPool) {
+async fn wallet_movements_walk_with_before_id_reaches_the_oldest_row(pool: PgPool) {
+    let cookie = login(&pool).await;
+    let wallet = create_wallet(&pool, &cookie, "Walk Drawer").await;
+
+    // 7 movements and a 3-row page: the walk must take 3 + 3 + 1 and stop.
+    let mut seeded: Vec<String> = Vec::new();
+    for i in 1..=7 {
+        let amount = format!("{i}0.00");
+        assert_eq!(
+            record(&pool, &cookie, wallet, "adjustment_in", &amount).await,
+            StatusCode::CREATED
+        );
+        seeded.push(amount);
+    }
+
+    let mut visited: Vec<String> = Vec::new();
+    let mut before_id: Option<Uuid> = None;
+    let mut reached_short_page = false;
+    for _ in 0..10 {
+        let uri = match before_id {
+            Some(id) => format!("/api/v1/wallets/{wallet}/movements?limit=3&before_id={id}"),
+            None => format!("/api/v1/wallets/{wallet}/movements?limit=3"),
+        };
+        let (status, body) = call(&pool, &cookie, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "body: {body}");
+        let page = body.as_array().unwrap();
+
+        let full = page.len() == 3;
+        for row in page {
+            visited.push(row["amount"].as_str().unwrap().to_string());
+            before_id = Some(Uuid::parse_str(row["id"].as_str().unwrap()).unwrap());
+        }
+        if !full {
+            reached_short_page = true;
+            break;
+        }
+    }
+    assert!(
+        reached_short_page,
+        "the walk never came back short: ten pages and the ledger did not end"
+    );
+
+    let mut expected = seeded;
+    expected.reverse(); // the ledger reads newest first
+    assert_eq!(
+        visited, expected,
+        "the walk must visit every movement exactly once, newest first, and reach the oldest; a repeated amount is an overlap, a missing one is a gap"
+    );
+
+    // `offset` no longer exists on this log: a stale client still sending it
+    // is rejected loudly instead of silently reading the first page.
+    let (stale_status, stale_body) = call(
+        &pool,
+        &cookie,
+        "GET",
+        &format!("/api/v1/wallets/{wallet}/movements?limit=1&offset=1"),
+        None,
+    )
+    .await;
+    assert_eq!(stale_status, StatusCode::BAD_REQUEST, "body: {stale_body}");
+}
+
+#[sqlx::test]
+async fn list_movements_service_clamps_limit(pool: PgPool) {
     let cookie = login(&pool).await;
     let wallet = create_wallet(&pool, &cookie, "Clamp Drawer").await;
 
@@ -447,15 +562,15 @@ async fn list_movements_service_clamps_limit_and_offset(pool: PgPool) {
         StatusCode::CREATED
     );
 
-    let zero_limit = organox::payments::service::list_movements(&pool, wallet, 0, -5)
+    let zero_limit = organox::payments::service::list_movements(&pool, wallet, 0, None)
         .await
-        .expect("service clamps zero limit and negative offset");
+        .expect("service clamps a zero limit to one");
     assert_eq!(zero_limit.len(), 1);
     assert_eq!(zero_limit[0].amount, dec!(20.00));
 
-    let neg_limit = organox::payments::service::list_movements(&pool, wallet, -10, 0)
+    let neg_limit = organox::payments::service::list_movements(&pool, wallet, -10, None)
         .await
-        .expect("service clamps negative limit");
+        .expect("service clamps a negative limit to one");
     assert_eq!(neg_limit.len(), 1);
 }
 

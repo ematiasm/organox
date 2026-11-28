@@ -169,12 +169,16 @@ pub struct SupplierAdjustmentResponse {
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
+// `offset` is gone from these logs: a client still sending it — or any other
+// parameter the route does not declare — is rejected loudly instead of
+// silently reading the first page.
+#[serde(deny_unknown_fields)]
 #[into_params(parameter_in = Query)]
 pub struct ListSupplierAccountLogQuery {
     /// Maximum number of entries to return (default 50, clamped to 1..=200).
     pub limit: Option<i64>,
-    /// Entries to skip from the newest (default 0).
-    pub offset: Option<i64>,
+    /// The last entry the caller saw; omit for the first page.
+    pub before_id: Option<Uuid>,
 }
 
 /// Window over a portfolio report (`/accounts/payables`).
@@ -573,8 +577,8 @@ async fn get_account_statement(
 
 /// Payment write log for one supplier, newest first.
 ///
-/// Accepts `limit` (default 50, clamped to 1..=200) and `offset` (default 0)
-/// to page through the log.
+/// Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
+/// of the last entry the caller saw, to page through the log by cursor.
 #[utoipa::path(
     get,
     operation_id = "list_payments_doc",
@@ -599,15 +603,14 @@ async fn list_payments(
     AppQuery(query): AppQuery<ListSupplierAccountLogQuery>,
 ) -> Result<Json<Vec<SupplierPaymentLogResponse>>, AppError> {
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    let offset = query.offset.unwrap_or(0).max(0);
-    let payments = service::list_payments(&state.pool, id, limit, offset).await?;
+    let payments = service::list_payments(&state.pool, id, limit, query.before_id).await?;
     Ok(Json(payments.into_iter().map(to_payment_log).collect()))
 }
 
 /// Manual payable adjustment write log for one supplier, newest first.
 ///
-/// Accepts `limit` (default 50, clamped to 1..=200) and `offset` (default 0)
-/// to page through the log.
+/// Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
+/// of the last entry the caller saw, to page through the log by cursor.
 #[utoipa::path(
     get,
     operation_id = "list_adjustments_doc",
@@ -632,8 +635,7 @@ async fn list_adjustments(
     AppQuery(query): AppQuery<ListSupplierAccountLogQuery>,
 ) -> Result<Json<Vec<SupplierAdjustmentLogResponse>>, AppError> {
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    let offset = query.offset.unwrap_or(0).max(0);
-    let adjustments = service::list_adjustments(&state.pool, id, limit, offset).await?;
+    let adjustments = service::list_adjustments(&state.pool, id, limit, query.before_id).await?;
     Ok(Json(
         adjustments.into_iter().map(to_adjustment_log).collect(),
     ))

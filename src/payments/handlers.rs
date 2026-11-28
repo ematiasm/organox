@@ -108,12 +108,16 @@ pub struct ListQuery {
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
+// `offset` is gone from this log: a client still sending it — or any other
+// parameter the route does not declare — is rejected loudly instead of
+// silently reading the first page.
+#[serde(deny_unknown_fields)]
 #[into_params(parameter_in = Query)]
 pub struct ListMovementsQuery {
     /// Maximum number of movements to return (default 50, clamped to 1..=200).
     pub limit: Option<i64>,
-    /// Movements to skip from the newest (default 0).
-    pub offset: Option<i64>,
+    /// The last movement the caller saw; omit for the first page.
+    pub before_id: Option<Uuid>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -269,8 +273,9 @@ async fn update_wallet(
 
 /// Movements of one wallet, newest first.
 ///
-/// Accepts `limit` (default 50, clamped to 1..=200) and `offset` (default 0)
-/// to page through the wallet ledger.
+/// Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
+/// of the last movement the caller saw, to page through the wallet ledger by
+/// cursor.
 #[utoipa::path(
     get,
     operation_id = "list_wallet_movements_doc",
@@ -292,8 +297,7 @@ async fn list_wallet_movements(
     AppQuery(query): AppQuery<ListMovementsQuery>,
 ) -> Result<Json<Vec<WalletMovementResponse>>, AppError> {
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    let offset = query.offset.unwrap_or(0).max(0);
-    let rows = service::list_movements(&state.pool, id, limit, offset).await?;
+    let rows = service::list_movements(&state.pool, id, limit, query.before_id).await?;
     Ok(Json(rows.into_iter().map(to_movement_response).collect()))
 }
 

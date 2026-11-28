@@ -648,7 +648,7 @@
           "customer_accounts"
         ],
         "summary": "Manual debt adjustment write log for one customer, newest first.",
-        "description": "Accepts `limit` (default 50, clamped to 1..=200) and `offset` (default 0)\nto page through the log.",
+        "description": "Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id\nof the last entry the caller saw, to page through the log by cursor.",
         "operationId": "list_adjustments_doc",
         "parameters": [
           {
@@ -672,13 +672,13 @@
             }
           },
           {
-            "name": "offset",
+            "name": "before_id",
             "in": "query",
-            "description": "Entries to skip from the newest (default 0).",
+            "description": "The last entry the caller saw; omit for the first page.",
             "required": false,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -957,7 +957,7 @@
           "customer_accounts"
         ],
         "summary": "Collection write log for one customer, newest first.",
-        "description": "Accepts `limit` (default 50, clamped to 1..=200) and `offset` (default 0)\nto page through the log.",
+        "description": "Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id\nof the last entry the caller saw, to page through the log by cursor.",
         "operationId": "list_receipts_doc",
         "parameters": [
           {
@@ -981,13 +981,13 @@
             }
           },
           {
-            "name": "offset",
+            "name": "before_id",
             "in": "query",
-            "description": "Entries to skip from the newest (default 0).",
+            "description": "The last entry the caller saw; omit for the first page.",
             "required": false,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -3613,7 +3613,7 @@
           "supplier_accounts"
         ],
         "summary": "Manual payable adjustment write log for one supplier, newest first.",
-        "description": "Accepts `limit` (default 50, clamped to 1..=200) and `offset` (default 0)\nto page through the log.",
+        "description": "Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id\nof the last entry the caller saw, to page through the log by cursor.",
         "operationId": "list_adjustments_doc",
         "parameters": [
           {
@@ -3637,13 +3637,13 @@
             }
           },
           {
-            "name": "offset",
+            "name": "before_id",
             "in": "query",
-            "description": "Entries to skip from the newest (default 0).",
+            "description": "The last entry the caller saw; omit for the first page.",
             "required": false,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -3922,7 +3922,7 @@
           "supplier_accounts"
         ],
         "summary": "Payment write log for one supplier, newest first.",
-        "description": "Accepts `limit` (default 50, clamped to 1..=200) and `offset` (default 0)\nto page through the log.",
+        "description": "Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id\nof the last entry the caller saw, to page through the log by cursor.",
         "operationId": "list_payments_doc",
         "parameters": [
           {
@@ -3946,13 +3946,13 @@
             }
           },
           {
-            "name": "offset",
+            "name": "before_id",
             "in": "query",
-            "description": "Entries to skip from the newest (default 0).",
+            "description": "The last entry the caller saw; omit for the first page.",
             "required": false,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -4512,7 +4512,7 @@
           "payments"
         ],
         "summary": "Movements of one wallet, newest first.",
-        "description": "Accepts `limit` (default 50, clamped to 1..=200) and `offset` (default 0)\nto page through the wallet ledger.",
+        "description": "Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id\nof the last movement the caller saw, to page through the wallet ledger by\ncursor.",
         "operationId": "list_wallet_movements_doc",
         "parameters": [
           {
@@ -4536,13 +4536,13 @@
             }
           },
           {
-            "name": "offset",
+            "name": "before_id",
             "in": "query",
-            "description": "Movements to skip from the newest (default 0).",
+            "description": "The last movement the caller saw; omit for the first page.",
             "required": false,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
