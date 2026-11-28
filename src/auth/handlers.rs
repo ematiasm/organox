@@ -118,7 +118,7 @@ fn request_user_agent(headers: &HeaderMap) -> Option<&str> {
 /// `Retry-After` with the remaining seconds.
 #[utoipa::path(
     post,
-    operation_id = "login_doc",
+    operation_id = "auth_login",
     path = "/api/v1/auth/login",
     tag = "auth",
     request_body = LoginRequest,
@@ -186,7 +186,7 @@ async fn login(
 /// End the session on the server, not just the client.
 #[utoipa::path(
     post,
-    operation_id = "logout_doc",
+    operation_id = "auth_logout",
     path = "/api/v1/auth/logout",
     tag = "auth",
     responses(
@@ -211,7 +211,7 @@ async fn logout(
 /// Authenticated user in the current request.
 #[utoipa::path(
     get,
-    operation_id = "me_doc",
+    operation_id = "auth_me",
     path = "/api/v1/auth/me",
     tag = "auth",
     responses(
@@ -231,7 +231,7 @@ async fn me(user: AuthUser) -> Json<UserResponse> {
 /// List every user, ordered by email. Only `owner`.
 #[utoipa::path(
     get,
-    operation_id = "list_users_doc",
+    operation_id = "auth_list_users",
     path = "/api/v1/users",
     tag = "auth",
     responses(
@@ -266,7 +266,7 @@ async fn list_users(
 /// Create a user. Only `owner`.
 #[utoipa::path(
     post,
-    operation_id = "create_user_doc",
+    operation_id = "auth_create_user",
     path = "/api/v1/users",
     tag = "auth",
     request_body = CreateUserRequest,
@@ -312,7 +312,7 @@ async fn create_user(
 /// attempts; includes `Retry-After` with the remaining seconds.
 #[utoipa::path(
     post,
-    operation_id = "change_password_doc",
+    operation_id = "auth_change_password",
     path = "/api/v1/auth/password",
     tag = "auth",
     request_body = ChangePasswordRequest,
@@ -362,7 +362,7 @@ async fn change_password(
 /// own password, a rotated `session` cookie is emitted.
 #[utoipa::path(
     put,
-    operation_id = "reset_password_doc",
+    operation_id = "auth_reset_password",
     path = "/api/v1/users/{id}/password",
     tag = "auth",
     request_body = ResetPasswordRequest,

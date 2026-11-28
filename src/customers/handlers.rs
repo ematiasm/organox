@@ -131,7 +131,7 @@ pub struct ListCustomersQuery {
 /// List customers, newest first is not the order: alphabetical by name.
 #[utoipa::path(
     get,
-    operation_id = "list_customers_doc",
+    operation_id = "customers_list_customers",
     path = "/api/v1/customers",
     tag = "customers",
     params(ListCustomersQuery),
@@ -173,7 +173,7 @@ async fn list_customers(
 /// means cash only, and a negative or three-decimal value is a 422.
 #[utoipa::path(
     post,
-    operation_id = "create_customer_doc",
+    operation_id = "customers_create_customer",
     path = "/api/v1/customers",
     tag = "customers",
     request_body = CreateCustomerRequest,
@@ -210,7 +210,7 @@ async fn create_customer(
 /// Customer details.
 #[utoipa::path(
     get,
-    operation_id = "get_customer_doc",
+    operation_id = "customers_get_customer",
     path = "/api/v1/customers/{id}",
     tag = "customers",
     params(("id" = Uuid, Path, description = "Customer ID")),
@@ -239,7 +239,7 @@ async fn get_customer(
 /// because it is the only field a real case has asked to clear.
 #[utoipa::path(
     patch,
-    operation_id = "update_customer_doc",
+    operation_id = "customers_update_customer",
     path = "/api/v1/customers/{id}",
     tag = "customers",
     params(("id" = Uuid, Path, description = "Customer ID")),
@@ -284,7 +284,7 @@ async fn update_customer(
 /// unapplied credit.
 #[utoipa::path(
     post,
-    operation_id = "deactivate_customer_doc",
+    operation_id = "customers_deactivate_customer",
     path = "/api/v1/customers/{id}/deactivate",
     tag = "customers",
     params(("id" = Uuid, Path, description = "Customer ID")),

@@ -16,7 +16,7 @@
         ],
         "summary": "Accounts payable report across every supplier with an open position.",
         "description": "Lists suppliers whose `balance != 0` or `unapplied_credit != 0`, ordered by\nhighest balance first, with open-purchase aging buckets computed from each\npurchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is\nbounded with `limit` (default 50, clamped to 1..=200) and `offset`\n(default 0), while totals, aging, and `items_total` always describe the\nwhole report.",
-        "operationId": "list_payables_doc",
+        "operationId": "supplier_accounts_list_payables",
         "parameters": [
           {
             "name": "limit",
@@ -70,7 +70,7 @@
         ],
         "summary": "Accounts receivable report across customers with an open position.",
         "description": "Lists customers whose `balance != 0` or `unapplied_credit != 0`, ordered by\nhighest balance first, with open-sale aging buckets computed from each\nsale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is\nbounded with `limit` (default 50, clamped to 1..=200) and `offset`\n(default 0), while totals, aging, and `items_total` always describe the\nwhole report.",
-        "operationId": "list_receivables_doc",
+        "operationId": "customer_accounts_list_receivables",
         "parameters": [
           {
             "name": "limit",
@@ -124,7 +124,7 @@
         ],
         "summary": "Log in.",
         "description": "Returns the `session` cookie (HttpOnly, SameSite=Strict) and the user.\n\n`429` means the account is locked after failed attempts; includes\n`Retry-After` with the remaining seconds.",
-        "operationId": "login_doc",
+        "operationId": "auth_login",
         "requestBody": {
           "content": {
             "application/json": {
@@ -191,7 +191,7 @@
           "auth"
         ],
         "summary": "End the session on the server, not just the client.",
-        "operationId": "logout_doc",
+        "operationId": "auth_logout",
         "responses": {
           "204": {
             "description": "Session deleted"
@@ -215,7 +215,7 @@
           "auth"
         ],
         "summary": "Authenticated user in the current request.",
-        "operationId": "me_doc",
+        "operationId": "auth_me",
         "responses": {
           "200": {
             "description": "Current user",
@@ -247,7 +247,7 @@
         ],
         "summary": "Change the current user's password.",
         "description": "Requires the current password. The new one must satisfy the password rule.\nEvery previous session of the user — including the caller's — is revoked\natomically and replaced with a rotated `session` cookie.\n\n`429` means the account or IP is temporarily throttled after failed\nattempts; includes `Retry-After` with the remaining seconds.",
-        "operationId": "change_password_doc",
+        "operationId": "auth_change_password",
         "requestBody": {
           "content": {
             "application/json": {
@@ -317,7 +317,7 @@
           "customers"
         ],
         "summary": "List customers, newest first is not the order: alphabetical by name.",
-        "operationId": "list_customers_doc",
+        "operationId": "customers_list_customers",
         "parameters": [
           {
             "name": "include_inactive",
@@ -385,7 +385,7 @@
         ],
         "summary": "Register a customer.",
         "description": "`tax_id` is optional and unique when present; a duplicate returns 409.\n`credit_limit` is optional too: absent or `null` means unlimited, `0`\nmeans cash only, and a negative or three-decimal value is a 422.",
-        "operationId": "create_customer_doc",
+        "operationId": "customers_create_customer",
         "requestBody": {
           "content": {
             "application/json": {
@@ -446,7 +446,7 @@
           "customers"
         ],
         "summary": "Customer details.",
-        "operationId": "get_customer_doc",
+        "operationId": "customers_get_customer",
         "parameters": [
           {
             "name": "id",
@@ -498,7 +498,7 @@
         ],
         "summary": "Update only the fields sent.",
         "description": "A text field left out is not touched and cannot be cleared: there is no\nbody that removes a document, an email or a phone. `credit_limit` is the\none exception — an explicit `null` returns the customer to unlimited —\nbecause it is the only field a real case has asked to clear.",
-        "operationId": "update_customer_doc",
+        "operationId": "customers_update_customer",
         "parameters": [
           {
             "name": "id",
@@ -575,7 +575,7 @@
         ],
         "summary": "Customer account statement.",
         "description": "Returns ledger entries oldest first with their running balance, the\ncustomer's current balance and unapplied credit (`U`), and every sale that\nstill owes money — all read from one consistent snapshot. Entries are\nbounded with `limit` (default 100, clamped to 1..=500) and `offset`\n(default 0), while `entries_total` always reports the whole ledger.",
-        "operationId": "get_account_statement_doc",
+        "operationId": "customer_accounts_get_account_statement",
         "parameters": [
           {
             "name": "id",
@@ -649,7 +649,7 @@
         ],
         "summary": "Manual debt adjustment write log for one customer, newest first.",
         "description": "Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id\nof the last entry the caller saw, to page through the log by cursor.",
-        "operationId": "list_adjustments_doc",
+        "operationId": "customer_accounts_list_adjustments",
         "parameters": [
           {
             "name": "id",
@@ -724,7 +724,7 @@
         ],
         "summary": "Record a manual debt adjustment on a customer's account.",
         "description": "Writes `adjustment_in` or `adjustment_out` without touching any wallet.\nBoth directions require the balance to stay `>= 0`: an adjustment may\nload an opening balance or correct a debt, never create or consume\navailable credit.",
-        "operationId": "record_adjustment_doc",
+        "operationId": "customer_accounts_record_adjustment",
         "parameters": [
           {
             "name": "id",
@@ -808,7 +808,7 @@
         ],
         "summary": "Hand collected credit back to a customer through a wallet movement.",
         "description": "One request, one transaction: an `account_payment_refund` outflow leaves\nthe method's wallet and a `credit_refund` entry moves the customer's\nbalance toward zero. Refused unless `amount <= unapplied_credit` and\n`balance + amount <= 0`. An optional idempotency key returns the first\nrefund with `200` instead of handing money back twice.",
-        "operationId": "refund_credit_doc",
+        "operationId": "customer_accounts_refund_credit",
         "parameters": [
           {
             "name": "id",
@@ -901,7 +901,7 @@
           "customers"
         ],
         "summary": "Soft deletion. Idempotent. Never deletes: history points at the customer.\nRefused with `409` while the customer carries a non-zero balance or\nunapplied credit.",
-        "operationId": "deactivate_customer_doc",
+        "operationId": "customers_deactivate_customer",
         "parameters": [
           {
             "name": "id",
@@ -958,7 +958,7 @@
         ],
         "summary": "Collection write log for one customer, newest first.",
         "description": "Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id\nof the last entry the caller saw, to page through the log by cursor.",
-        "operationId": "list_receipts_doc",
+        "operationId": "customer_accounts_list_receipts",
         "parameters": [
           {
             "name": "id",
@@ -1033,7 +1033,7 @@
         ],
         "summary": "Collect money against a customer's account.",
         "description": "One request, one transaction: the money enters a wallet as a single\n`account_payment` movement carrying the customer and the method, and the\ncustomer's ledger records one receipt linked to it. The allocations are the\noperator's — the server never invents or applies them — and the money no\nallocation consumes becomes the customer's usable credit. An optional\nidempotency key makes a retry return the first receipt with `200` instead\nof collecting twice.",
-        "operationId": "collect_receipt_doc",
+        "operationId": "customer_accounts_collect_receipt",
         "parameters": [
           {
             "name": "id",
@@ -1126,7 +1126,7 @@
           "payments"
         ],
         "summary": "List payment methods with the wallet each one pays into.",
-        "operationId": "list_payment_methods_doc",
+        "operationId": "payments_list_payment_methods",
         "parameters": [
           {
             "name": "include_inactive",
@@ -1170,7 +1170,7 @@
         ],
         "summary": "Create a payment method pointing at a wallet.",
         "description": "This is the endpoint that makes a new method a data change instead of a\ndeploy.",
-        "operationId": "create_payment_method_doc",
+        "operationId": "payments_create_payment_method",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1242,7 +1242,7 @@
         ],
         "summary": "Rename, re-point or (de)activate a payment method.",
         "description": "Re-pointing changes where future money lands. Movements already recorded keep\nthe wallet they hit: the ledger is history, not a live join.",
-        "operationId": "update_payment_method_doc",
+        "operationId": "payments_update_payment_method",
         "parameters": [
           {
             "name": "id",
@@ -1318,7 +1318,7 @@
           "catalog"
         ],
         "summary": "List the catalog with calculated stock.",
-        "operationId": "list_products_doc",
+        "operationId": "catalog_list_products",
         "parameters": [
           {
             "name": "kind",
@@ -1392,7 +1392,7 @@
         ],
         "summary": "Create a product or service.",
         "description": "A service does not track stock: `min_stock` is rejected with 422.",
-        "operationId": "create_product_doc",
+        "operationId": "catalog_create_product",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1454,7 +1454,7 @@
         ],
         "summary": "Product details, including calculated current stock.",
         "description": "`stock` is `null` for services: not applicable, not zero.",
-        "operationId": "get_product_doc",
+        "operationId": "catalog_get_product",
         "parameters": [
           {
             "name": "id",
@@ -1505,7 +1505,7 @@
           "catalog"
         ],
         "summary": "Update only the fields sent.",
-        "operationId": "update_product_doc",
+        "operationId": "catalog_update_product",
         "parameters": [
           {
             "name": "id",
@@ -1571,7 +1571,7 @@
           "catalog"
         ],
         "summary": "Soft deletion. Idempotent. Never deletes: a product with movements retains\nits history.",
-        "operationId": "deactivate_product_doc",
+        "operationId": "catalog_deactivate_product",
         "parameters": [
           {
             "name": "id",
@@ -1618,7 +1618,7 @@
         ],
         "summary": "Movement history, newest first.",
         "description": "`404` when no product has that id: an unknown product is not a product with\nan empty history.",
-        "operationId": "list_movements_doc",
+        "operationId": "catalog_list_movements",
         "parameters": [
           {
             "name": "id",
@@ -1682,7 +1682,7 @@
         ],
         "summary": "Record a stock movement.",
         "description": "`quantity` is always positive; `reason` determines the sign. An outflow\nthat would leave stock negative is rejected with 409.",
-        "operationId": "record_movement_doc",
+        "operationId": "catalog_record_movement",
         "parameters": [
           {
             "name": "id",
@@ -1765,7 +1765,7 @@
           "purchases"
         ],
         "summary": "List purchases newest first with optional status and supplier filters.",
-        "operationId": "list_purchases_doc",
+        "operationId": "purchases_list_purchases",
         "parameters": [
           {
             "name": "status",
@@ -1833,7 +1833,7 @@
           "purchases"
         ],
         "summary": "Open or reuse the current operator's draft purchase.",
-        "operationId": "open_draft_doc",
+        "operationId": "purchases_open_draft",
         "responses": {
           "200": {
             "description": "Existing open draft reused",
@@ -1874,7 +1874,7 @@
           "purchases"
         ],
         "summary": "Purchase details including its items and calculated or frozen total.",
-        "operationId": "get_purchase_doc",
+        "operationId": "purchases_get_purchase",
         "parameters": [
           {
             "name": "id",
@@ -1927,7 +1927,7 @@
           "purchases"
         ],
         "summary": "Cancel a draft purchase. Completed purchases cannot be cancelled.",
-        "operationId": "cancel_purchase_doc",
+        "operationId": "purchases_cancel_purchase",
         "parameters": [
           {
             "name": "id",
@@ -1983,7 +1983,7 @@
           "purchases"
         ],
         "summary": "Complete a draft purchase: record stock inflows and cash wallet outflows atomically.",
-        "operationId": "complete_purchase_doc",
+        "operationId": "purchases_complete_purchase",
         "parameters": [
           {
             "name": "id",
@@ -2066,7 +2066,7 @@
           "purchases"
         ],
         "summary": "Add a product to a draft purchase (sums quantity and updates unit_cost if already present).",
-        "operationId": "add_item_doc",
+        "operationId": "purchases_add_item",
         "parameters": [
           {
             "name": "id",
@@ -2149,7 +2149,7 @@
           "purchases"
         ],
         "summary": "Replace quantity and unit cost of an item in a draft purchase.",
-        "operationId": "set_item_doc",
+        "operationId": "purchases_set_item",
         "parameters": [
           {
             "name": "id",
@@ -2240,7 +2240,7 @@
           "purchases"
         ],
         "summary": "Remove an item from a draft purchase.",
-        "operationId": "remove_item_doc",
+        "operationId": "purchases_remove_item",
         "parameters": [
           {
             "name": "id",
@@ -2313,7 +2313,7 @@
           "purchase_returns"
         ],
         "summary": "Returnable lines, open payable, wallet refund capacity, and issued returns\nfor one purchase.",
-        "operationId": "get_purchase_returns_doc",
+        "operationId": "purchase_returns_purchase_returns",
         "parameters": [
           {
             "name": "id",
@@ -2365,7 +2365,7 @@
         ],
         "summary": "Return part or all of a completed purchase to its supplier.",
         "description": "Deducts returned goods from stock (rejecting with 409 when stock is\ninsufficient), cancels open payable debt on the purchase first, and settles\nany already-paid surplus according to `surplus_mode`: either refunding into\nthe wallets that paid for the purchase (`wallet_refund`) or leaving it as\nunapplied supplier credit (`supplier_credit`).",
-        "operationId": "create_purchase_return_doc",
+        "operationId": "purchase_returns_create_purchase_return",
         "parameters": [
           {
             "name": "id",
@@ -2458,7 +2458,7 @@
           "purchases"
         ],
         "summary": "Attach or clear the supplier on a draft purchase.",
-        "operationId": "set_purchase_supplier_doc",
+        "operationId": "purchases_set_purchase_supplier",
         "parameters": [
           {
             "name": "id",
@@ -2534,7 +2534,7 @@
           "sales"
         ],
         "summary": "One page of completed sales, most recent first.",
-        "operationId": "list_sales_doc",
+        "operationId": "sales_list_sales",
         "parameters": [
           {
             "name": "limit",
@@ -2588,7 +2588,7 @@
         ],
         "summary": "Open a sale draft, or return the one already open.",
         "description": "A user has **one** draft at a time: reloading the sale screen does not\ncreate new carts.",
-        "operationId": "open_draft_doc",
+        "operationId": "sales_open_draft",
         "responses": {
           "200": {
             "description": "Open draft reused",
@@ -2629,7 +2629,7 @@
           "sales"
         ],
         "summary": "Sale with its items and server-calculated total.",
-        "operationId": "get_sale_doc",
+        "operationId": "sales_get_sale",
         "parameters": [
           {
             "name": "id",
@@ -2682,7 +2682,7 @@
           "sales"
         ],
         "summary": "Cancel a draft. Does not touch the stock ledger, because it never did.",
-        "operationId": "cancel_sale_doc",
+        "operationId": "sales_cancel_sale",
         "parameters": [
           {
             "name": "id",
@@ -2739,7 +2739,7 @@
         ],
         "summary": "Complete the sale.",
         "description": "In one transaction: validate stock with the product row locked, check that\nthe payments plus the optional `on_account` amount add up to the total,\nauthorize the on-account part against the customer's activity and credit\nlimit, write an outflow movement per item, a money movement per payment\nand, when part of the total is on account, the charge in the customer's\nledger — which their available credit then pays, oldest receipt first, up\nto the charged part — then close the sale. Any rejection leaves **no**\nmovements, no ledger entry and no status change.",
-        "operationId": "complete_sale_doc",
+        "operationId": "sales_complete_sale",
         "parameters": [
           {
             "name": "id",
@@ -2822,7 +2822,7 @@
           "credit_notes"
         ],
         "summary": "The credits of a sale: what was charged, what came back and where the money\nof each note went. A draft has no stored total, so the charged lines decide\nit; the refunded total is the sum of the notes already issued, and\n`refundable_total` is the money allowance create still enforces\n(`sale_total − refunded_total`). Quantities and money can run out together:\nonce the allowance reaches zero, further notes are refused even if units\nremain.",
-        "operationId": "get_credit_notes_doc",
+        "operationId": "credit_notes_sale_credit_notes",
         "parameters": [
           {
             "name": "id",
@@ -2874,7 +2874,7 @@
         ],
         "summary": "Return part or all of a charged sale.",
         "description": "Creates a credit note: the goods rejoin stock and the money leaves the\nwallets that received the payment, in proportion to it. The sale is never\nedited; a sale can be returned in several notes, but the total returned per\nproduct can never exceed what was sold and the refunds can never exceed\nwhat the sale charged. An optional idempotency key makes a retry return the\noriginal note with 200 instead of issuing a duplicate.",
-        "operationId": "create_credit_note_doc",
+        "operationId": "credit_notes_create_credit_note",
         "parameters": [
           {
             "name": "id",
@@ -2968,7 +2968,7 @@
         ],
         "summary": "Attach or clear the sale's customer. Draft-only.",
         "description": "`customer_id` is required in the body; `null` clears the customer. A closed\nsale is a fact and takes no customer (409). The customer must exist (404) and\nbe active (409): those are the customers module's rules, not a copy in sales.",
-        "operationId": "set_sale_customer_doc",
+        "operationId": "sales_set_sale_customer",
         "parameters": [
           {
             "name": "id",
@@ -3045,7 +3045,7 @@
         ],
         "summary": "Add a product to the draft. If already present, add the quantity.",
         "description": "Returns the recalculated sale: the client does not add anything.",
-        "operationId": "add_item_doc",
+        "operationId": "sales_add_item",
         "parameters": [
           {
             "name": "id",
@@ -3128,7 +3128,7 @@
           "sales"
         ],
         "summary": "Set an item's quantity. Quantity 0 removes it.",
-        "operationId": "set_quantity_doc",
+        "operationId": "sales_set_quantity",
         "parameters": [
           {
             "name": "id",
@@ -3219,7 +3219,7 @@
           "sales"
         ],
         "summary": "Remove an item from the draft.",
-        "operationId": "remove_item_doc",
+        "operationId": "sales_remove_item",
         "parameters": [
           {
             "name": "id",
@@ -3282,7 +3282,7 @@
           "suppliers"
         ],
         "summary": "List suppliers alphabetically by name.",
-        "operationId": "list_suppliers_doc",
+        "operationId": "suppliers_list_suppliers",
         "parameters": [
           {
             "name": "include_inactive",
@@ -3350,7 +3350,7 @@
         ],
         "summary": "Register a supplier.",
         "description": "`tax_id` is optional and unique when present; a duplicate returns 409.\n`credit_limit` is optional: absent or `null` means unlimited, `0` means cash only.",
-        "operationId": "create_supplier_doc",
+        "operationId": "suppliers_create_supplier",
         "requestBody": {
           "content": {
             "application/json": {
@@ -3411,7 +3411,7 @@
           "suppliers"
         ],
         "summary": "Supplier details with derived account balance and available credit.",
-        "operationId": "get_supplier_doc",
+        "operationId": "suppliers_get_supplier",
         "parameters": [
           {
             "name": "id",
@@ -3463,7 +3463,7 @@
         ],
         "summary": "Update only the fields sent.",
         "description": "`credit_limit` is tri-state: omitted leaves it unchanged, explicit `null`\nclears it back to unlimited, and a value sets the cap. Deactivating with\n`is_active: false` requires a zero account position (otherwise 409).",
-        "operationId": "update_supplier_doc",
+        "operationId": "suppliers_update_supplier",
         "parameters": [
           {
             "name": "id",
@@ -3540,7 +3540,7 @@
         ],
         "summary": "Supplier account statement.",
         "description": "Returns ledger entries oldest first with their running balance, the\nsupplier's current balance and unapplied credit, and every completed\npurchase with an open payable — all read from one consistent snapshot.\nEntries are bounded with `limit` (default 100, clamped to 1..=500) and\n`offset` (default 0), while `entries_total` always reports the whole ledger.",
-        "operationId": "get_account_statement_doc",
+        "operationId": "supplier_accounts_get_account_statement",
         "parameters": [
           {
             "name": "id",
@@ -3614,7 +3614,7 @@
         ],
         "summary": "Manual payable adjustment write log for one supplier, newest first.",
         "description": "Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id\nof the last entry the caller saw, to page through the log by cursor.",
-        "operationId": "list_adjustments_doc",
+        "operationId": "supplier_accounts_list_adjustments",
         "parameters": [
           {
             "name": "id",
@@ -3689,7 +3689,7 @@
         ],
         "summary": "Record a manual payable adjustment on a supplier's account.",
         "description": "Writes `adjustment_in` or `adjustment_out` without touching any wallet.\nBoth directions require the balance to stay `>= 0`: an adjustment may load\nan opening payable or correct a balance, never create or consume advance\ncredit.",
-        "operationId": "record_adjustment_doc",
+        "operationId": "supplier_accounts_record_adjustment",
         "parameters": [
           {
             "name": "id",
@@ -3773,7 +3773,7 @@
         ],
         "summary": "Record refunded advance credit returned by a supplier through a wallet\ninflow.",
         "description": "One request, one transaction: a `supplier_account_refund` inflow enters the\npayment method's wallet and a `credit_refund` entry moves the supplier's\nbalance toward zero. Refused unless `amount <= min(unapplied_credit, -balance)`.\nAn optional idempotency key returns the first refund with `200` instead of\nbooking the inflow twice.",
-        "operationId": "refund_credit_doc",
+        "operationId": "supplier_accounts_refund_credit",
         "parameters": [
           {
             "name": "id",
@@ -3866,7 +3866,7 @@
           "suppliers"
         ],
         "summary": "Soft deactivation. Idempotent. Requires a zero account position (409 otherwise).",
-        "operationId": "deactivate_supplier_doc",
+        "operationId": "suppliers_deactivate_supplier",
         "parameters": [
           {
             "name": "id",
@@ -3923,7 +3923,7 @@
         ],
         "summary": "Payment write log for one supplier, newest first.",
         "description": "Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id\nof the last entry the caller saw, to page through the log by cursor.",
-        "operationId": "list_payments_doc",
+        "operationId": "supplier_accounts_list_payments",
         "parameters": [
           {
             "name": "id",
@@ -3998,7 +3998,7 @@
         ],
         "summary": "Record a payment against a supplier's account.",
         "description": "One request, one transaction: money leaves the payment method's wallet as a\n`supplier_account_payment` movement carrying the supplier and the method,\nand the supplier's ledger records one `payment` entry linked to it.\nAllocations are explicit — the server never invents them — and any\nunallocated remainder becomes unapplied advance credit with the supplier.\nAn optional idempotency key makes a retry return the first payment with\n`200` instead of paying twice.",
-        "operationId": "record_payment_doc",
+        "operationId": "supplier_accounts_record_payment",
         "parameters": [
           {
             "name": "id",
@@ -4091,7 +4091,7 @@
           "auth"
         ],
         "summary": "List every user, ordered by email. Only `owner`.",
-        "operationId": "list_users_doc",
+        "operationId": "auth_list_users",
         "responses": {
           "200": {
             "description": "Users ordered by email",
@@ -4133,7 +4133,7 @@
           "auth"
         ],
         "summary": "Create a user. Only `owner`.",
-        "operationId": "create_user_doc",
+        "operationId": "auth_create_user",
         "requestBody": {
           "content": {
             "application/json": {
@@ -4205,7 +4205,7 @@
         ],
         "summary": "Reset another user's password. Only `owner`.",
         "description": "No current password is requested: the owner cannot know it. Every previous\nsession of the target is revoked atomically; when the owner resets their\nown password, a rotated `session` cookie is emitted.",
-        "operationId": "reset_password_doc",
+        "operationId": "auth_reset_password",
         "parameters": [
           {
             "name": "id",
@@ -4281,7 +4281,7 @@
           "payments"
         ],
         "summary": "List wallets with their calculated balance.",
-        "operationId": "list_wallets_doc",
+        "operationId": "payments_list_wallets",
         "parameters": [
           {
             "name": "include_inactive",
@@ -4324,7 +4324,7 @@
           "payments"
         ],
         "summary": "Create a wallet (a cash box, a bank account).",
-        "operationId": "create_wallet_doc",
+        "operationId": "payments_create_wallet",
         "requestBody": {
           "content": {
             "application/json": {
@@ -4385,7 +4385,7 @@
           "payments"
         ],
         "summary": "One wallet with its calculated balance.",
-        "operationId": "get_wallet_doc",
+        "operationId": "payments_get_wallet",
         "parameters": [
           {
             "name": "id",
@@ -4436,7 +4436,7 @@
           "payments"
         ],
         "summary": "Rename or (de)activate a wallet. Wallets are never deleted.",
-        "operationId": "update_wallet_doc",
+        "operationId": "payments_update_wallet",
         "parameters": [
           {
             "name": "id",
@@ -4513,7 +4513,7 @@
         ],
         "summary": "Movements of one wallet, newest first.",
         "description": "Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id\nof the last movement the caller saw, to page through the wallet ledger by\ncursor.",
-        "operationId": "list_wallet_movements_doc",
+        "operationId": "payments_list_wallet_movements",
         "parameters": [
           {
             "name": "id",
@@ -4588,7 +4588,7 @@
         ],
         "summary": "Record money leaving or entering a wallet by hand.",
         "description": "`sale_payment`, `sale_refund`, `account_payment` and\n`account_payment_refund` are rejected with 422: money that belongs to a\nsale or a customer's account enters or leaves the ledger only through the\nflow that also writes its counterpart, never by hand.",
-        "operationId": "record_manual_movement_doc",
+        "operationId": "payments_record_manual_movement",
         "parameters": [
           {
             "name": "id",

@@ -148,7 +148,7 @@ pub struct ListMovementsQuery {
 /// List the catalog with calculated stock.
 #[utoipa::path(
     get,
-    operation_id = "list_products_doc",
+    operation_id = "catalog_list_products",
     path = "/api/v1/products",
     tag = "catalog",
     params(ListProductsQuery),
@@ -189,7 +189,7 @@ async fn list_products(
 /// A service does not track stock: `min_stock` is rejected with 422.
 #[utoipa::path(
     post,
-    operation_id = "create_product_doc",
+    operation_id = "catalog_create_product",
     path = "/api/v1/products",
     tag = "catalog",
     request_body = CreateProductRequest,
@@ -229,7 +229,7 @@ async fn create_product(
 /// `stock` is `null` for services: not applicable, not zero.
 #[utoipa::path(
     get,
-    operation_id = "get_product_doc",
+    operation_id = "catalog_get_product",
     path = "/api/v1/products/{id}",
     tag = "catalog",
     params(("id" = Uuid, Path, description = "Product ID")),
@@ -253,7 +253,7 @@ async fn get_product(
 /// Update only the fields sent.
 #[utoipa::path(
     patch,
-    operation_id = "update_product_doc",
+    operation_id = "catalog_update_product",
     path = "/api/v1/products/{id}",
     tag = "catalog",
     params(("id" = Uuid, Path, description = "Product ID")),
@@ -295,7 +295,7 @@ async fn update_product(
 /// its history.
 #[utoipa::path(
     post,
-    operation_id = "deactivate_product_doc",
+    operation_id = "catalog_deactivate_product",
     path = "/api/v1/products/{id}/deactivate",
     tag = "catalog",
     params(("id" = Uuid, Path, description = "Product ID")),
@@ -322,7 +322,7 @@ async fn deactivate_product(
 /// that would leave stock negative is rejected with 409.
 #[utoipa::path(
     post,
-    operation_id = "record_movement_doc",
+    operation_id = "catalog_record_movement",
     path = "/api/v1/products/{id}/movements",
     tag = "catalog",
     params(("id" = Uuid, Path, description = "Product ID")),
@@ -367,7 +367,7 @@ async fn record_movement(
 /// an empty history.
 #[utoipa::path(
     get,
-    operation_id = "list_movements_doc",
+    operation_id = "catalog_list_movements",
     path = "/api/v1/products/{id}/movements",
     tag = "catalog",
     params(
