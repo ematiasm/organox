@@ -216,8 +216,8 @@ export interface paths {
         };
         /**
          * Manual debt adjustment write log for one customer, newest first.
-         * @description Accepts `limit` (default 50, clamped to 1..=200) and `offset` (default 0)
-         *     to page through the log.
+         * @description Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
+         *     of the last entry the caller saw, to page through the log by cursor.
          */
         get: operations["list_adjustments_doc"];
         put?: never;
@@ -289,8 +289,8 @@ export interface paths {
         };
         /**
          * Collection write log for one customer, newest first.
-         * @description Accepts `limit` (default 50, clamped to 1..=200) and `offset` (default 0)
-         *     to page through the log.
+         * @description Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
+         *     of the last entry the caller saw, to page through the log by cursor.
          */
         get: operations["list_receipts_doc"];
         put?: never;
@@ -878,8 +878,8 @@ export interface paths {
         };
         /**
          * Manual payable adjustment write log for one supplier, newest first.
-         * @description Accepts `limit` (default 50, clamped to 1..=200) and `offset` (default 0)
-         *     to page through the log.
+         * @description Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
+         *     of the last entry the caller saw, to page through the log by cursor.
          */
         get: operations["list_adjustments_doc"];
         put?: never;
@@ -948,8 +948,8 @@ export interface paths {
         };
         /**
          * Payment write log for one supplier, newest first.
-         * @description Accepts `limit` (default 50, clamped to 1..=200) and `offset` (default 0)
-         *     to page through the log.
+         * @description Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
+         *     of the last entry the caller saw, to page through the log by cursor.
          */
         get: operations["list_payments_doc"];
         put?: never;
@@ -1055,8 +1055,9 @@ export interface paths {
         };
         /**
          * Movements of one wallet, newest first.
-         * @description Accepts `limit` (default 50, clamped to 1..=200) and `offset` (default 0)
-         *     to page through the wallet ledger.
+         * @description Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
+         *     of the last movement the caller saw, to page through the wallet ledger by
+         *     cursor.
          */
         get: operations["list_wallet_movements_doc"];
         put?: never;
@@ -3054,8 +3055,8 @@ export interface operations {
             query?: {
                 /** @description Maximum number of entries to return (default 50, clamped to 1..=200). */
                 limit?: number;
-                /** @description Entries to skip from the newest (default 0). */
-                offset?: number;
+                /** @description The last entry the caller saw; omit for the first page. */
+                before_id?: string;
             };
             header?: never;
             path: {
@@ -3283,8 +3284,8 @@ export interface operations {
             query?: {
                 /** @description Maximum number of entries to return (default 50, clamped to 1..=200). */
                 limit?: number;
-                /** @description Entries to skip from the newest (default 0). */
-                offset?: number;
+                /** @description The last entry the caller saw; omit for the first page. */
+                before_id?: string;
             };
             header?: never;
             path: {
@@ -5263,8 +5264,8 @@ export interface operations {
             query?: {
                 /** @description Maximum number of entries to return (default 50, clamped to 1..=200). */
                 limit?: number;
-                /** @description Entries to skip from the newest (default 0). */
-                offset?: number;
+                /** @description The last entry the caller saw; omit for the first page. */
+                before_id?: string;
             };
             header?: never;
             path: {
@@ -5492,8 +5493,8 @@ export interface operations {
             query?: {
                 /** @description Maximum number of entries to return (default 50, clamped to 1..=200). */
                 limit?: number;
-                /** @description Entries to skip from the newest (default 0). */
-                offset?: number;
+                /** @description The last entry the caller saw; omit for the first page. */
+                before_id?: string;
             };
             header?: never;
             path: {
@@ -5957,8 +5958,8 @@ export interface operations {
             query?: {
                 /** @description Maximum number of movements to return (default 50, clamped to 1..=200). */
                 limit?: number;
-                /** @description Movements to skip from the newest (default 0). */
-                offset?: number;
+                /** @description The last movement the caller saw; omit for the first page. */
+                before_id?: string;
             };
             header?: never;
             path: {
