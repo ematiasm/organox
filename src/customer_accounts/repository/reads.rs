@@ -277,13 +277,23 @@ pub async fn count_entries_in(
     Ok(count)
 }
 
-/// Collection write log (`kind = 'receipt'`), newest first, with each
-/// receipt's linked wallet movement and allocations.
+/// Collection write log (`kind = 'receipt'`), newest first, paged by keyset
+/// cursor, with each receipt's linked wallet movement and allocations.
+///
+/// `before_id` is the id of the last row the caller received; the row
+/// constructor compares `(e.created_at, e.id)` against that row, which the
+/// `customer_account_entries_customer_created_id_idx` index serves as one
+/// bounded probe no matter how deep the walk has gone — an OFFSET would
+/// rescan every row above the cursor. The cursor subquery repeats the
+/// customer predicate so one customer's row can never order another
+/// customer's ledger, and a `before_id` that resolves to nothing compares
+/// against NULL, which matches no row: the walk ends with an empty page
+/// instead of an error.
 pub async fn list_receipts_in(
     conn: &mut PgConnection,
     customer_id: Uuid,
     limit: i64,
-    offset: i64,
+    before_id: Option<Uuid>,
 ) -> Result<Vec<ReceiptLogItem>, RepoError> {
     let rows = sqlx::query!(
         r#"
@@ -299,13 +309,20 @@ pub async fn list_receipts_in(
         JOIN wallet_movements wm ON wm.id = e.wallet_movement_id
         WHERE e.customer_id = $1
           AND e.kind = 'receipt'
+          AND (
+                $2::uuid IS NULL
+                OR (e.created_at, e.id) < (
+                       SELECT created_at, id
+                       FROM customer_account_entries
+                       WHERE id = $2 AND customer_id = $1
+                   )
+              )
         ORDER BY e.created_at DESC, e.id DESC
-        LIMIT $2
-        OFFSET $3
+        LIMIT $3
         "#,
         customer_id,
-        limit,
-        offset
+        before_id,
+        limit
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -361,12 +378,12 @@ pub async fn list_receipts_in(
 }
 
 /// Manual adjustment write log (`adjustment_in` / `adjustment_out`), newest
-/// first.
+/// first, paged by the same keyset cursor as [`list_receipts_in`].
 pub async fn list_adjustments_in(
     conn: &mut PgConnection,
     customer_id: Uuid,
     limit: i64,
-    offset: i64,
+    before_id: Option<Uuid>,
 ) -> Result<Vec<AdjustmentLogItem>, RepoError> {
     let rows = sqlx::query!(
         r#"
@@ -379,13 +396,20 @@ pub async fn list_adjustments_in(
         FROM customer_account_entries
         WHERE customer_id = $1
           AND kind IN ('adjustment_in', 'adjustment_out')
+          AND (
+                $2::uuid IS NULL
+                OR (created_at, id) < (
+                       SELECT created_at, id
+                       FROM customer_account_entries
+                       WHERE id = $2 AND customer_id = $1
+                   )
+              )
         ORDER BY created_at DESC, id DESC
-        LIMIT $2
-        OFFSET $3
+        LIMIT $3
         "#,
         customer_id,
-        limit,
-        offset
+        before_id,
+        limit
     )
     .fetch_all(&mut *conn)
     .await?;
