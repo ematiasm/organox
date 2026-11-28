@@ -36,7 +36,9 @@ async fn seed_product(
             sku: None,
             name: name.to_string(),
             description: None,
+            cost: None,
             price: Some(dec!(1000)),
+            markup_percent: None,
             min_stock,
         },
     )
@@ -103,7 +105,9 @@ async fn service_cannot_have_min_stock(pool: PgPool) {
             sku: None,
             name: "Delivery".into(),
             description: None,
+            cost: None,
             price: None,
+            markup_percent: None,
             min_stock: Some(dec!(5)),
         },
     )
@@ -128,7 +132,9 @@ async fn duplicate_sku_is_rejected_without_partial_insert(pool: PgPool) {
             sku: Some("HAR-001".into()),
             name: "Flour".into(),
             description: None,
+            cost: None,
             price: None,
+            markup_percent: None,
             min_stock: None,
         },
     )
@@ -142,7 +148,9 @@ async fn duplicate_sku_is_rejected_without_partial_insert(pool: PgPool) {
             sku: Some("HAR-001".into()),
             name: "Another flour".into(),
             description: None,
+            cost: None,
             price: None,
+            markup_percent: None,
             min_stock: None,
         },
     )
@@ -349,7 +357,9 @@ async fn update_changes_only_provided_fields(pool: PgPool) {
             sku: None,
             name: Some("Flour 0000".into()),
             description: None,
+            cost: None,
             price: None,
+            markup_percent: None,
             min_stock: None,
             is_active: None,
         },
@@ -361,7 +371,322 @@ async fn update_changes_only_provided_fields(pool: PgPool) {
     assert_eq!(view.product.name, "Flour 0000");
     // Not provided: they remain unchanged.
     assert_eq!(view.product.price, Some(dec!(1000)));
+    assert_eq!(view.product.cost, None);
+    assert_eq!(view.last_purchase_unit_cost, None);
     assert!(view.product.is_active);
+}
+
+// --- Cost and markup pricing --------------------------------------------
+
+async fn post_json(pool: &PgPool, cookie: &str, body: Value) -> axum::response::Response {
+    app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/products")
+                .header("cookie", format!("session={cookie}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn create_json(pool: &PgPool, cookie: &str, body: Value) -> Uuid {
+    let response = post_json(pool, cookie, body).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let created: Value = serde_json::from_slice(&bytes).expect("json");
+    created["id"].as_str().expect("id").parse().expect("uuid")
+}
+
+async fn patch_json(pool: &PgPool, cookie: &str, id: Uuid, body: Value) -> StatusCode {
+    app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/products/{id}"))
+                .header("cookie", format!("session={cookie}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+async fn get_json(pool: &PgPool, cookie: &str, id: Uuid) -> Value {
+    let response = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/products/{id}"))
+                .header("cookie", format!("session={cookie}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).expect("json")
+}
+
+#[sqlx::test]
+async fn a_cost_and_a_markup_price_the_item_on_creation(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let id = create_json(
+        &pool,
+        &cookie,
+        json!({
+            "kind": "product",
+            "name": "Harina 000",
+            "cost": "100.00",
+            "markup_percent": "35",
+        }),
+    )
+    .await;
+
+    let product = get_json(&pool, &cookie, id).await;
+    assert_eq!(product["cost"], "100.00");
+    assert_eq!(product["price"], "135.00");
+    assert_eq!(product["markup_percent"], "35.00");
+    // No purchase yet: nothing to compare the manual cost against.
+    assert_eq!(product["last_purchase_unit_cost"], Value::Null);
+}
+
+#[sqlx::test]
+async fn editing_the_cost_keeps_the_markup_and_reprices(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
+
+    assert_eq!(
+        patch_json(
+            &pool,
+            &cookie,
+            product,
+            json!({ "cost": "100", "price": "135" })
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        patch_json(&pool, &cookie, product, json!({ "cost": "200" })).await,
+        StatusCode::NO_CONTENT
+    );
+
+    let view = service::get_product(&pool, product).await.unwrap();
+    assert_eq!(view.product.cost, Some(dec!(200)));
+    assert_eq!(view.product.price, Some(dec!(270)));
+    assert_eq!(view.product.markup_percent(), Some(dec!(35)));
+}
+
+#[sqlx::test]
+async fn editing_the_sale_price_moves_the_markup(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
+
+    patch_json(
+        &pool,
+        &cookie,
+        product,
+        json!({ "cost": "100", "price": "135" }),
+    )
+    .await;
+    assert_eq!(
+        patch_json(&pool, &cookie, product, json!({ "price": "180" })).await,
+        StatusCode::NO_CONTENT
+    );
+
+    let view = service::get_product(&pool, product).await.unwrap();
+    assert_eq!(view.product.price, Some(dec!(180)));
+    assert_eq!(view.product.cost, Some(dec!(100)));
+    assert_eq!(view.product.markup_percent(), Some(dec!(80)));
+}
+
+#[sqlx::test]
+async fn editing_the_markup_reprices_from_the_stored_cost(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
+
+    patch_json(
+        &pool,
+        &cookie,
+        product,
+        json!({ "cost": "100", "price": "135" }),
+    )
+    .await;
+    assert_eq!(
+        patch_json(&pool, &cookie, product, json!({ "markup_percent": "20.5" })).await,
+        StatusCode::NO_CONTENT
+    );
+
+    let view = service::get_product(&pool, product).await.unwrap();
+    assert_eq!(view.product.price, Some(dec!(120.50)));
+    assert_eq!(view.product.markup_percent(), Some(dec!(20.5)));
+}
+
+#[sqlx::test]
+async fn a_first_cost_on_a_priced_item_does_not_move_the_price(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
+
+    // The catalog predates `cost`: recording it is data entry, not a repricing.
+    patch_json(&pool, &cookie, product, json!({ "price": "100" })).await;
+    assert_eq!(
+        patch_json(&pool, &cookie, product, json!({ "cost": "40" })).await,
+        StatusCode::NO_CONTENT
+    );
+
+    let view = service::get_product(&pool, product).await.unwrap();
+    assert_eq!(view.product.price, Some(dec!(100)));
+    assert_eq!(view.product.markup_percent(), Some(dec!(150)));
+}
+
+#[sqlx::test]
+async fn a_markup_without_a_cost_is_rejected_and_stores_nothing(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
+
+    // A brand-new row cannot store a percentage of nothing either.
+    assert_eq!(
+        post_json(
+            &pool,
+            &cookie,
+            json!({ "kind": "product", "name": "Sin costo", "markup_percent": "35" })
+        )
+        .await
+        .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    patch_json(&pool, &cookie, product, json!({ "price": "100" })).await;
+    assert_eq!(
+        patch_json(&pool, &cookie, product, json!({ "markup_percent": "35" })).await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let view = service::get_product(&pool, product).await.unwrap();
+    assert_eq!(view.product.cost, None);
+    assert_eq!(view.product.price, Some(dec!(100)));
+    assert_eq!(view.product.markup_percent(), None);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM products")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1, "a rejected create must leave no row behind");
+}
+
+#[sqlx::test]
+async fn stating_the_sale_price_twice_is_rejected(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
+
+    assert_eq!(
+        patch_json(
+            &pool,
+            &cookie,
+            product,
+            json!({ "cost": "100", "price": "140", "markup_percent": "40" })
+        )
+        .await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let view = service::get_product(&pool, product).await.unwrap();
+    assert_eq!(view.product.cost, None);
+    assert_eq!(view.product.price, Some(dec!(1000)));
+}
+
+#[sqlx::test]
+async fn the_last_purchase_cost_is_exposed_next_to_the_manual_cost(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
+    patch_json(
+        &pool,
+        &cookie,
+        product,
+        json!({ "cost": "100", "price": "135" }),
+    )
+    .await;
+
+    let supplier = Uuid::now_v7();
+    sqlx::query("INSERT INTO suppliers (id, name) VALUES ($1, 'Molino')")
+        .bind(supplier)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // A purchase's lines are frozen once the document is closed, so the line
+    // must exist while it is still a draft; closing it is what makes that cost
+    // money that was actually paid.
+    let completed = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO purchases (id, supplier_id, supplier_name, created_by)\n         VALUES ($1, $2, 'Molino', $3)",
+    )
+    .bind(completed)
+    .bind(supplier)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n         VALUES ($1, $2, $3, 10, 120)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(completed)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE purchases\n            SET status = 'completed', total = 1200, completed_at = now(), completed_by = $2\n          WHERE id = $1",
+    )
+    .bind(completed)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // A newer draft is not a price that was paid.
+    let draft = Uuid::now_v7();
+    sqlx::query("INSERT INTO purchases (id, status, created_by) VALUES ($1, 'draft', $2)")
+        .bind(draft)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n         VALUES ($1, $2, $3, 5, 999)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(draft)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let view = service::get_product(&pool, product).await.unwrap();
+    assert_eq!(view.last_purchase_unit_cost, Some(dec!(120)));
+    // A purchase never writes the manual cost: it only gives something to
+    // compare it against.
+    assert_eq!(view.product.cost, Some(dec!(100)));
+    assert_eq!(view.product.price, Some(dec!(135)));
 }
 
 #[sqlx::test]

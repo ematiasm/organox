@@ -113,6 +113,43 @@ showing "out of stock" for a delivery service.
 A service cannot receive movements either: the service layer checks this, backed
 by the fact that `kind` is read inside the transaction.
 
+## Cost, sale price and markup
+
+Every catalog item — product or service — stores a manual `cost`. The sale
+`price` and the markup percent are two ways of stating the same relationship:
+
+```
+price = round(cost * (1 + markup_percent / 100), 2)
+```
+
+`cost` and `price` are columns. The percent is **derived** from them on read
+(`markup_percent`), so it can never disagree with the two numbers an operator
+edits. Because three numbers describe two stored values, a request may name only
+one side of the price:
+
+| The request names | What happens |
+|---|---|
+| `cost` only | The price keeps the exact ratio it had to the previous cost |
+| `price` only | The price is stored; `markup_percent` follows it on read |
+| `markup_percent` only | The price is recomputed from the stored cost |
+| `cost` + `markup_percent` | The same, priced from the cost being written |
+| `price` + `markup_percent` | `422`: the sale price stated twice |
+
+Rules that follow from it:
+
+- A markup with no positive cost is `422`: there is no basis for a percentage.
+- The first cost recorded for an item that already had a price does **not** move
+  the price. The catalog predates `cost`; recording it is data entry, not a
+  repricing. Its markup is then derived from the price that was already there.
+- A cost edit preserves the exact ratio (`price_new = round(cost_new *
+  price_old / cost_old)`) instead of reusing the rounded percent, so a cost
+  change never shifts the margin by a cent through two roundings.
+- A purchase never writes `cost`. `purchase_items.unit_cost` keeps what each
+  purchase actually paid; the latest one is exposed as `last_purchase_unit_cost`
+  so a client can flag a manual cost that drifted from reality.
+- Rounding is half-away-from-zero to cents, the same rule as Postgres
+  `ROUND(..., 2)` (`src/money.rs`).
+
 ## Deactivate, never delete
 
 A product with movements is not deleted (`ON DELETE RESTRICT`). It is
@@ -126,14 +163,16 @@ catalog deletion cannot be undone by definition.
 Every decimal travels as a **string**:
 
 ```json
-{"price": "1500.50", "stock": "12.5", "quantity": "12.5"}
+{"price": "1500.50", "cost": "1000.00", "markup_percent": "50.05", "stock": "12.5", "quantity": "12.5"}
 ```
 
 An `f64` in JSON loses precision for money and fractional quantities. The client
 parses to decimal (`decimal.js`, `Decimal` in Go, `BigDecimal` in Java).
 
 Format by type:
-- **money** (`price`, `unit_cost`): always 2 decimal places → `"1500.50"`
+- **money** (`price`, `cost`, `unit_cost`, `last_purchase_unit_cost`): always 2
+  decimal places → `"1500.50"`
+- **percents** (`markup_percent`): always 2 decimal places → `"35.00"`
 - **quantities** (`stock`, `quantity`, `min_stock`): no trailing zeros → `"12.5"`
 
 The column is `numeric(12,3)`, so `SUM` returns `"12.500"` without normalization;
@@ -179,7 +218,7 @@ Example of creation and stock entry:
 ```bash
 curl -b jar.txt -X POST localhost:3000/api/v1/products \
   -H 'content-type: application/json' \
-  -d '{"kind":"product","name":"Flour 000","sku":"HAR-001","price":"1500.50","min_stock":"10"}'
+  -d '{"kind":"product","name":"Flour 000","sku":"HAR-001","cost":"1200.00","markup_percent":"25","min_stock":"10"}'
 
 curl -b jar.txt -X POST localhost:3000/api/v1/products/<id>/movements \
   -H 'content-type: application/json' \
@@ -193,6 +232,8 @@ curl -b jar.txt -X POST localhost:3000/api/v1/products/<id>/movements \
 | `name` | nonempty, ≤ 200 chars, trimmed | service |
 | `sku` | ≤ 64 chars, unique when present, `""` → `NULL` | service + partial index |
 | `price` | ≥ 0, ≤ 2 decimal places | service |
+| `cost` | ≥ 0, ≤ 2 decimal places | service + `CHECK` |
+| `markup_percent` | ≥ 0, ≤ 2 decimal places, ≤ 1 000 000 | service |
 | `quantity` | > 0, ≤ 3 decimal places | service + `CHECK` |
 | `note` | truncated to 500 chars (not rejected) | service |
 

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO products (id, kind, sku, name, description, price, min_stock)\n        VALUES ($1, $2, $3, $4, $5, $6, $7)\n        ",
+  "query": "\n        INSERT INTO products (id, kind, sku, name, description, cost, price, min_stock)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)\n        ",
   "describe": {
     "columns": [],
     "parameters": {
@@ -21,10 +21,11 @@
         "Text",
         "Text",
         "Numeric",
+        "Numeric",
         "Numeric"
       ]
     },
     "nullable": []
   },
-  "hash": "c152366c4b486fbc2194b9580d7bc6c1b74445e6e723d0c986720d57003e26b1"
+  "hash": "f111e5f4e620f0f0e3812e1b88e39754bb256373444c0aeb2da1205803a3ccd6"
 }

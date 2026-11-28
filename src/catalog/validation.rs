@@ -28,6 +28,30 @@ pub enum ValidationError {
     #[error("the price cannot exceed {max}")]
     PriceTooLarge { max: Decimal },
 
+    #[error("the cost cannot be negative")]
+    CostNegative,
+
+    #[error("the cost has more than 2 decimal places")]
+    CostPrecision,
+
+    #[error("the cost cannot exceed {max}")]
+    CostTooLarge { max: Decimal },
+
+    #[error("the markup percent cannot be negative")]
+    MarkupNegative,
+
+    #[error("the markup percent has more than 2 decimal places")]
+    MarkupPrecision,
+
+    #[error("the markup percent cannot exceed {max}")]
+    MarkupTooLarge { max: Decimal },
+
+    #[error("the markup percent needs a cost to be a percentage of: set the cost first")]
+    MarkupNeedsCost,
+
+    #[error("send the price or the markup percent, not both: each one determines the other")]
+    AmbiguousPriceInput,
+
     #[error("minimum stock cannot be negative")]
     MinStockNegative,
 
@@ -75,6 +99,12 @@ pub use crate::text::MAX_NOTE_LEN;
 pub const QUANTITY_SCALE: u32 = 3;
 /// Money uses `numeric(12,2)`.
 pub const MONEY_SCALE: u32 = 2;
+/// A markup is a ratio, not money: two decimals is what an operator types
+/// (`35.50`), and the derived sale price is rounded once, with `round_money`.
+pub const MARKUP_SCALE: u32 = 2;
+/// Above this a markup is a typo, not a business decision: at a cost of 1 it
+/// already prices an item past the `numeric(12,2)` ceiling.
+pub const MAX_MARKUP_PERCENT: Decimal = Decimal::from_parts(1_000_000, 0, 0, false, 0);
 
 fn non_manual_reason_detail(reason: MovementReason) -> String {
     match reason {
@@ -127,6 +157,44 @@ pub fn validate_price(raw: Option<Decimal>) -> Result<Option<Decimal>, Validatio
         });
     }
     Ok(Some(price))
+}
+
+/// The manual unit cost of a catalog item.
+///
+/// Same bounds as `price`: both are `numeric(12,2)`, and a negative cost would
+/// make a derived sale price quietly meaningless.
+pub fn validate_cost(raw: Option<Decimal>) -> Result<Option<Decimal>, ValidationError> {
+    let Some(cost) = raw else { return Ok(None) };
+    if cost.is_sign_negative() {
+        return Err(ValidationError::CostNegative);
+    }
+    if cost.normalize().scale() > MONEY_SCALE {
+        return Err(ValidationError::CostPrecision);
+    }
+    if cost > crate::money::MAX_UNIT_PRICE {
+        return Err(ValidationError::CostTooLarge {
+            max: crate::money::MAX_UNIT_PRICE,
+        });
+    }
+    Ok(Some(cost))
+}
+
+/// A markup percent is input only: the product row stores cost and price, and
+/// the percent is computed from them on read.
+pub fn validate_markup_percent(raw: Option<Decimal>) -> Result<Option<Decimal>, ValidationError> {
+    let Some(markup) = raw else { return Ok(None) };
+    if markup.is_sign_negative() {
+        return Err(ValidationError::MarkupNegative);
+    }
+    if markup.normalize().scale() > MARKUP_SCALE {
+        return Err(ValidationError::MarkupPrecision);
+    }
+    if markup > MAX_MARKUP_PERCENT {
+        return Err(ValidationError::MarkupTooLarge {
+            max: MAX_MARKUP_PERCENT,
+        });
+    }
+    Ok(Some(markup))
 }
 
 pub fn validate_min_stock(raw: Option<Decimal>) -> Result<Option<Decimal>, ValidationError> {
@@ -222,6 +290,44 @@ mod tests {
     }
 
     #[test]
+    fn cost_and_markup_reject_negative_and_excess_precision() {
+        assert_eq!(validate_cost(Some(dec!(80))).unwrap(), Some(dec!(80)));
+        assert_eq!(
+            validate_cost(Some(dec!(-0.01))).unwrap_err(),
+            ValidationError::CostNegative
+        );
+        assert_eq!(
+            validate_cost(Some(dec!(10.999))).unwrap_err(),
+            ValidationError::CostPrecision
+        );
+        assert!(validate_cost(Some(dec!(10.000))).is_ok());
+
+        assert_eq!(
+            validate_markup_percent(Some(dec!(35.5))).unwrap(),
+            Some(dec!(35.5))
+        );
+        // Zero is a valid markup: selling at cost.
+        assert_eq!(
+            validate_markup_percent(Some(dec!(0))).unwrap(),
+            Some(dec!(0))
+        );
+        assert_eq!(
+            validate_markup_percent(Some(dec!(-1))).unwrap_err(),
+            ValidationError::MarkupNegative
+        );
+        assert_eq!(
+            validate_markup_percent(Some(dec!(35.555))).unwrap_err(),
+            ValidationError::MarkupPrecision
+        );
+        assert_eq!(
+            validate_markup_percent(Some(dec!(1_000_001))).unwrap_err(),
+            ValidationError::MarkupTooLarge {
+                max: MAX_MARKUP_PERCENT
+            }
+        );
+    }
+
+    #[test]
     fn quantity_must_be_positive_and_within_scale() {
         assert_eq!(validate_quantity(dec!(3.5)).unwrap(), dec!(3.5));
         assert_eq!(
@@ -252,6 +358,8 @@ mod tests {
         assert!(validate_price(Some(dec!(10_000_000_000.00))).is_err());
         assert!(validate_unit_cost(Some(dec!(9_999_999_999.99))).is_ok());
         assert!(validate_unit_cost(Some(dec!(10_000_000_000.00))).is_err());
+        assert!(validate_cost(Some(dec!(9_999_999_999.99))).is_ok());
+        assert!(validate_cost(Some(dec!(10_000_000_000.00))).is_err());
 
         // numeric(12,3): max 999_999_999.999
         assert!(validate_min_stock(Some(dec!(999_999_999.999))).is_ok());

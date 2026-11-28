@@ -1290,8 +1290,16 @@ export interface components {
             wallet_id: string;
         };
         CreateProductRequest: {
+            /** @example 1000.00 */
+            cost?: string | null;
             description?: string | null;
             kind: components["schemas"]["ProductKind"];
+            /**
+             * @description The other way to state the sale price: `price = cost * (1 + markup/100)`.
+             *     Sending both `price` and `markup_percent` is 422.
+             * @example 35.50
+             */
+            markup_percent?: string | null;
             /** @example 10 */
             min_stock?: string | null;
             name: string;
@@ -1734,6 +1742,8 @@ export interface components {
             total: number;
         };
         ProductResponse: {
+            /** @description Manual unit cost. `null` when the catalog item has no cost recorded. */
+            cost?: string | null;
             /** Format: date-time */
             created_at: string;
             description?: string | null;
@@ -1741,8 +1751,19 @@ export interface components {
             id: string;
             is_active: boolean;
             kind: components["schemas"]["ProductKind"];
+            /**
+             * @description Unit cost of the last completed purchase of this item, if any. The manual
+             *     `cost` is never written from a purchase, so this is what a client
+             *     compares it against to flag a drifted cost.
+             */
+            last_purchase_unit_cost?: string | null;
             /** @description `null` when not applicable (service) or no threshold is configured. */
             low_stock?: boolean | null;
+            /**
+             * @description Derived from `cost` and `price` on read, never stored. `null` when either
+             *     is missing or the cost is zero, because there is no basis for a margin.
+             */
+            markup_percent?: string | null;
             min_stock?: string | null;
             name: string;
             /**
@@ -2491,8 +2512,18 @@ export interface components {
             wallet_id?: string | null;
         };
         UpdateProductRequest: {
+            /**
+             * @description Recomputes `price` so the item keeps the margin it already had.
+             * @example 1000.00
+             */
+            cost?: string | null;
             description?: string | null;
             is_active?: boolean | null;
+            /**
+             * @description Recomputes `price` from the stored (or newly sent) `cost`.
+             * @example 35.50
+             */
+            markup_percent?: string | null;
             /** @example 10 */
             min_stock?: string | null;
             name?: string | null;

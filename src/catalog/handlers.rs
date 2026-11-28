@@ -45,14 +45,23 @@ pub struct ProductResponse {
     pub sku: Option<String>,
     pub name: String,
     pub description: Option<String>,
+    /// Manual unit cost. `null` when the catalog item has no cost recorded.
+    pub cost: Option<String>,
     /// String, not number: a JSON `float` loses precision for money and
     /// fractional quantities. The client parses it as a decimal.
     pub price: Option<String>,
+    /// Derived from `cost` and `price` on read, never stored. `null` when either
+    /// is missing or the cost is zero, because there is no basis for a margin.
+    pub markup_percent: Option<String>,
     pub min_stock: Option<String>,
     /// `null` for services: not zero, but "not applicable".
     pub stock: Option<String>,
     /// `null` when not applicable (service) or no threshold is configured.
     pub low_stock: Option<bool>,
+    /// Unit cost of the last completed purchase of this item, if any. The manual
+    /// `cost` is never written from a purchase, so this is what a client
+    /// compares it against to flag a drifted cost.
+    pub last_purchase_unit_cost: Option<String>,
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -111,6 +120,12 @@ pub struct CreateProductRequest {
     /// one preserving precision—is the string. See `docs/api-contract.md`.
     #[schema(value_type = Option<String>, example = "1500.50")]
     pub price: Option<Decimal>,
+    /// The other way to state the sale price: `price = cost * (1 + markup/100)`.
+    /// Sending both `price` and `markup_percent` is 422.
+    #[schema(value_type = Option<String>, example = "35.50")]
+    pub markup_percent: Option<Decimal>,
+    #[schema(value_type = Option<String>, example = "1000.00")]
+    pub cost: Option<Decimal>,
     #[schema(value_type = Option<String>, example = "10")]
     pub min_stock: Option<Decimal>,
 }
@@ -122,6 +137,12 @@ pub struct UpdateProductRequest {
     pub description: Option<String>,
     #[schema(value_type = Option<String>, example = "1500.50")]
     pub price: Option<Decimal>,
+    /// Recomputes `price` from the stored (or newly sent) `cost`.
+    #[schema(value_type = Option<String>, example = "35.50")]
+    pub markup_percent: Option<Decimal>,
+    /// Recomputes `price` so the item keeps the margin it already had.
+    #[schema(value_type = Option<String>, example = "1000.00")]
+    pub cost: Option<Decimal>,
     #[schema(value_type = Option<String>, example = "10")]
     pub min_stock: Option<Decimal>,
     pub is_active: Option<bool>,
@@ -215,7 +236,9 @@ async fn create_product(
             sku: body.sku,
             name: body.name,
             description: body.description,
+            cost: body.cost,
             price: body.price,
+            markup_percent: body.markup_percent,
             min_stock: body.min_stock,
         },
     )
@@ -281,7 +304,9 @@ async fn update_product(
             sku: body.sku,
             name: body.name,
             description: body.description,
+            cost: body.cost,
             price: body.price,
+            markup_percent: body.markup_percent,
             min_stock: body.min_stock,
             is_active: body.is_active,
         },
@@ -394,10 +419,11 @@ async fn list_movements(
 
 // --- Conversions --------------------------------------------------------
 
-use crate::money::{format_money, format_quantity};
+use crate::money::{format_money, format_percent, format_quantity};
 
 fn to_response(item: model::ProductWithStock) -> ProductResponse {
     let low_stock = model::is_low_stock(&item.product, item.stock);
+    let markup_percent = item.product.markup_percent();
 
     ProductResponse {
         id: item.product.id,
@@ -405,10 +431,13 @@ fn to_response(item: model::ProductWithStock) -> ProductResponse {
         sku: item.product.sku,
         name: item.product.name,
         description: item.product.description,
+        cost: item.product.cost.map(format_money),
         price: item.product.price.map(format_money),
+        markup_percent: markup_percent.map(format_percent),
         min_stock: item.product.min_stock.map(format_quantity),
         stock: item.stock.map(format_quantity),
         low_stock,
+        last_purchase_unit_cost: item.last_purchase_unit_cost.map(format_money),
         is_active: item.product.is_active,
         created_at: item.product.created_at,
         updated_at: item.product.updated_at,

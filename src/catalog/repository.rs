@@ -37,6 +37,7 @@ struct ProductRow {
     sku: Option<String>,
     name: String,
     description: Option<String>,
+    cost: Option<Decimal>,
     price: Option<Decimal>,
     min_stock: Option<Decimal>,
     is_active: bool,
@@ -52,6 +53,7 @@ impl From<ProductRow> for Product {
             sku: row.sku,
             name: row.name,
             description: row.description,
+            cost: row.cost,
             price: row.price,
             min_stock: row.min_stock,
             is_active: row.is_active,
@@ -66,6 +68,7 @@ pub struct NewProduct<'a> {
     pub sku: Option<&'a str>,
     pub name: &'a str,
     pub description: Option<&'a str>,
+    pub cost: Option<Decimal>,
     pub price: Option<Decimal>,
     pub min_stock: Option<Decimal>,
 }
@@ -75,14 +78,15 @@ pub async fn create_product(pool: &PgPool, new: NewProduct<'_>) -> Result<Uuid, 
 
     sqlx::query!(
         r#"
-        INSERT INTO products (id, kind, sku, name, description, price, min_stock)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        INSERT INTO products (id, kind, sku, name, description, cost, price, min_stock)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         "#,
         id,
         new.kind as ProductKind,
         new.sku,
         new.name,
         new.description,
+        new.cost,
         new.price,
         new.min_stock,
     )
@@ -138,12 +142,26 @@ pub async fn list_products(
             p.sku,
             p.name,
             p.description,
+            p.cost,
             p.price,
             p.min_stock,
             p.is_active,
             p.created_at,
             p.updated_at,
             s.stock,
+            -- Latest unit cost actually paid, for the UI warning that compares
+            -- it with the manual cost. `purchase_items_product_id_idx` serves
+            -- the lookup and the join keeps returned goods out: a purchase
+            -- return is a separate document, not a lower price.
+            (
+                SELECT pi.unit_cost
+                FROM purchase_items pi
+                JOIN purchases pu ON pu.id = pi.purchase_id
+                WHERE pi.product_id = p.id
+                  AND pu.status = 'completed'
+                ORDER BY pu.completed_at DESC, pu.id DESC
+                LIMIT 1
+            ) AS last_purchase_unit_cost,
             -- Window function, not a second query: the count of every matching
             -- row is computed in the same pass as the page. `COUNT(*) OVER ()`
             -- is evaluated after the WHERE clause and before LIMIT/OFFSET, so it
@@ -195,6 +213,7 @@ pub async fn list_products(
                 sku: r.sku,
                 name: r.name,
                 description: r.description,
+                cost: r.cost,
                 price: r.price,
                 min_stock: r.min_stock,
                 is_active: r.is_active,
@@ -209,6 +228,7 @@ pub async fn list_products(
                     .tracks_stock()
                     .then_some(r.stock.unwrap_or(Decimal::ZERO)),
                 product,
+                last_purchase_unit_cost: r.last_purchase_unit_cost,
             }
         })
         .collect();
@@ -256,12 +276,22 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             p.sku,
             p.name,
             p.description,
+            p.cost,
             p.price,
             p.min_stock,
             p.is_active,
             p.created_at,
             p.updated_at,
-            s.stock
+            s.stock,
+            (
+                SELECT pi.unit_cost
+                FROM purchase_items pi
+                JOIN purchases pu ON pu.id = pi.purchase_id
+                WHERE pi.product_id = p.id
+                  AND pu.status = 'completed'
+                ORDER BY pu.completed_at DESC, pu.id DESC
+                LIMIT 1
+            ) AS last_purchase_unit_cost
         FROM products p
         LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(
@@ -292,6 +322,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             sku: r.sku,
             name: r.name,
             description: r.description,
+            cost: r.cost,
             price: r.price,
             min_stock: r.min_stock,
             is_active: r.is_active,
@@ -304,6 +335,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
                 .tracks_stock()
                 .then_some(r.stock.unwrap_or(Decimal::ZERO)),
             product,
+            last_purchase_unit_cost: r.last_purchase_unit_cost,
         }
     }))
 }
@@ -312,6 +344,7 @@ pub struct ProductUpdate<'a> {
     pub sku: Option<&'a str>,
     pub name: Option<&'a str>,
     pub description: Option<&'a str>,
+    pub cost: Option<Decimal>,
     pub price: Option<Decimal>,
     pub min_stock: Option<Decimal>,
     pub is_active: Option<bool>,
@@ -320,8 +353,11 @@ pub struct ProductUpdate<'a> {
 /// Update only fields that are present.
 ///
 /// `COALESCE($n, column)` makes `NULL` mean "do not touch". It deliberately
-/// does not allow setting `price` to NULL (clearing a product's price); that
+/// does not allow setting `price` or `cost` back to NULL (clearing them); that
 /// requires an explicit marker, to be added when a real use case calls for it.
+///
+/// `price` is written here even when the request did not name it: the service
+/// derives it from a new `cost` so the row keeps its margin.
 pub async fn update_product(
     pool: &PgPool,
     id: Uuid,
@@ -333,15 +369,17 @@ pub async fn update_product(
         SET sku         = COALESCE($2, sku),
             name        = COALESCE($3, name),
             description = COALESCE($4, description),
-            price       = COALESCE($5, price),
-            min_stock   = COALESCE($6, min_stock),
-            is_active   = COALESCE($7, is_active)
+            cost        = COALESCE($5, cost),
+            price       = COALESCE($6, price),
+            min_stock   = COALESCE($7, min_stock),
+            is_active   = COALESCE($8, is_active)
         WHERE id = $1
         "#,
         id,
         update.sku,
         update.name,
         update.description,
+        update.cost,
         update.price,
         update.min_stock,
         update.is_active,

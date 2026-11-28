@@ -106,7 +106,9 @@ async fn seed_product(pool: &PgPool, name: &str) -> Uuid {
             sku: None,
             name: name.to_string(),
             description: None,
+            cost: None,
             price: Some(dec!(50.00)),
+            markup_percent: None,
             min_stock: None,
         },
     )

@@ -165,8 +165,6 @@ All routes require a session (`401` without a cookie). Errors use
 
 ## What is missing
 
-- **Product cost & markup pricing**: storing a current product cost and deriving
-  sale price from `cost + %` is deferred to its own feature.
 - **Invoice number / VAT breakdown**: supplier invoice references can be stored
   in `note`, without structured fiscal numbering or tax lines.
 - **Orphan drafts**: old abandoned drafts are not cleaned up automatically.
