@@ -405,7 +405,7 @@ async fn supplier_credit_surplus_applies_to_next_purchase_and_blocks_wallet_refu
         .await
         .unwrap();
     assert_eq!(pos.balance, dec!(-80.00));
-    assert_eq!(pos.unapplied_credit, dec!(80.00));
+    assert_eq!(pos.available_credit, dec!(80.00));
     assert_eq!(pos.outstanding_total, dec!(0.00));
     assert!(pos.is_consistent());
 
@@ -424,7 +424,7 @@ async fn supplier_credit_surplus_applies_to_next_purchase_and_blocks_wallet_refu
         .await
         .unwrap();
     assert_eq!(pos2.balance, dec!(0.00));
-    assert_eq!(pos2.unapplied_credit, dec!(0.00));
+    assert_eq!(pos2.available_credit, dec!(0.00));
     assert_eq!(pos2.outstanding_total, dec!(0.00));
     assert!(pos2.is_consistent());
 
@@ -485,7 +485,7 @@ async fn supplier_credit_surplus_applies_to_next_purchase_and_blocks_wallet_refu
     .await;
     assert_eq!(status_cf, StatusCode::CREATED);
     assert_eq!(cf["balance"], "0.00");
-    assert_eq!(cf["unapplied_credit"], "0.00");
+    assert_eq!(cf["available_credit"], "0.00");
     assert_eq!(
         payments::get_wallet(&pool, wallet).await.unwrap().balance,
         dec!(-160.00)
@@ -584,7 +584,7 @@ async fn mixed_on_account_purchase_cancels_debt_first_then_settles_surplus_by_mo
         .await
         .unwrap();
     assert_eq!(pos.balance, dec!(-20.00));
-    assert_eq!(pos.unapplied_credit, dec!(20.00));
+    assert_eq!(pos.available_credit, dec!(20.00));
     assert_eq!(pos.outstanding_total, dec!(0.00));
     assert!(pos.is_consistent());
 }
@@ -989,7 +989,7 @@ async fn concurrent_purchase_return_and_supplier_payment_allocation_do_not_deadl
         .await
         .unwrap();
     assert_eq!(pos.balance, dec!(10.00));
-    assert_eq!(pos.unapplied_credit, dec!(0.00));
+    assert_eq!(pos.available_credit, dec!(0.00));
     assert_eq!(pos.outstanding_total, dec!(10.00));
     assert!(pos.is_consistent());
 }

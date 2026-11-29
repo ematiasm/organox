@@ -2367,7 +2367,7 @@ async fn concurrent_credit_note_and_receipt_allocation_do_not_deadlock(pool: PgP
         .await
         .expect("position");
     assert_eq!(position.balance, dec!(20.00));
-    assert_eq!(position.unapplied_credit, dec!(0.00));
+    assert_eq!(position.available_credit, dec!(0.00));
     assert_eq!(position.outstanding_total, dec!(20.00));
     assert!(position.is_consistent());
 }

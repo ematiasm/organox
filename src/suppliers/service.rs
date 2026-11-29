@@ -2,7 +2,7 @@
 //!
 //! Business rules:
 //!  * a supplier is deactivated, never deleted, because purchases reference it;
-//!  * a supplier with a non-zero account balance or unapplied credit cannot be
+//!  * a supplier with a non-zero account balance or available credit cannot be
 //!    deactivated (checked under the supplier advisory lock);
 //!  * `tax_id` is unique when present, compared without case;
 //!  * `credit_limit` is `None` (unlimited), `0` (cash only), or a positive cap;
@@ -27,11 +27,11 @@ pub enum SupplierError {
     TaxIdTaken,
 
     #[error(
-        "the supplier still has an open account position (balance {balance:.2}, unapplied credit {unapplied_credit:.2}) and cannot be deactivated"
+        "the supplier still has an open account position (balance {balance:.2}, available credit {available_credit:.2}) and cannot be deactivated"
     )]
     OpenAccountPosition {
         balance: Decimal,
-        unapplied_credit: Decimal,
+        available_credit: Decimal,
     },
 
     #[error("the supplier account is busy, retry")]
@@ -189,7 +189,7 @@ pub async fn deactivate_supplier(pool: &PgPool, id: Uuid) -> Result<(), Supplier
 }
 
 /// Acquire the supplier advisory lock first — matching `authorize_credit` —
-/// and verify the account holds neither a balance nor unapplied credit before
+/// and verify the account holds neither a balance nor available credit before
 /// deactivating.
 async fn ensure_zero_position_in(conn: &mut PgConnection, id: Uuid) -> Result<(), SupplierError> {
     accounts::lock_supplier(conn, id)
@@ -198,10 +198,10 @@ async fn ensure_zero_position_in(conn: &mut PgConnection, id: Uuid) -> Result<()
     let position = accounts::account_position_in(conn, id)
         .await
         .map_err(map_account_error)?;
-    if !position.balance.is_zero() || !position.unapplied_credit.is_zero() {
+    if !position.balance.is_zero() || !position.available_credit.is_zero() {
         return Err(SupplierError::OpenAccountPosition {
             balance: position.balance,
-            unapplied_credit: position.unapplied_credit,
+            available_credit: position.available_credit,
         });
     }
     Ok(())

@@ -18,7 +18,6 @@
 
 use std::time::Duration;
 
-use organox::customer_accounts::model::CustomerAccountEntryKind;
 use organox::customer_accounts::repository;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -164,17 +163,6 @@ impl<'a> NewEntry<'a> {
             note: None,
         }
     }
-
-    fn adjustment(customer: Uuid, amount: Decimal, note: &'a str) -> Self {
-        Self {
-            customer,
-            kind: "adjustment_in",
-            amount,
-            sale: None,
-            movement: None,
-            note: Some(note),
-        }
-    }
 }
 
 async fn insert_entry<'e, E>(executor: E, entry: NewEntry<'_>) -> Result<Uuid, sqlx::Error>
@@ -238,9 +226,8 @@ async fn an_account_without_entries_owes_nothing(pool: PgPool) {
         .expect("position");
 
     assert_eq!(position.balance, Decimal::ZERO);
-    assert_eq!(position.unapplied_credit, Decimal::ZERO);
+    assert_eq!(position.available_credit, Decimal::ZERO);
     assert_eq!(position.outstanding_total, Decimal::ZERO);
-    assert_eq!(position.adjustments, Decimal::ZERO);
     assert!(position.is_consistent());
 
     assert!(
@@ -263,39 +250,15 @@ async fn the_balance_is_the_signed_sum_of_the_entries(pool: PgPool) {
     insert_entry(&pool, NewEntry::receipt(customer, movement, dec!(150.00)))
         .await
         .expect("receipt");
-    insert_entry(
-        &pool,
-        NewEntry::adjustment(customer, dec!(20.00), "opening"),
-    )
-    .await
-    .expect("adjustment in");
-
-    // An outflow, which the adjustment helper does not build.
-    let outflow = Uuid::now_v7();
-    sqlx::query(
-        r#"
-        INSERT INTO customer_account_entries
-            (id, customer_id, kind, amount, note, created_by)
-        VALUES ($1, $2, 'adjustment_out', $3, 'correction', $4)
-        "#,
-    )
-    .bind(outflow)
-    .bind(customer)
-    .bind(dec!(-5.00))
-    .bind(Uuid::now_v7())
-    .execute(&pool)
-    .await
-    .expect("adjustment out");
 
     let position = repository::account_position(&pool, customer)
         .await
         .expect("position");
 
-    // 100 charged - 150 collected + 20 - 5
-    assert_eq!(position.balance, dec!(-35.00));
-    assert_eq!(position.unapplied_credit, dec!(150.00));
+    // 100 charged - 150 collected
+    assert_eq!(position.balance, dec!(-50.00));
+    assert_eq!(position.available_credit, dec!(150.00));
     assert_eq!(position.outstanding_total, dec!(100.00));
-    assert_eq!(position.adjustments, dec!(15.00));
     assert!(position.is_consistent());
 }
 
@@ -323,7 +286,7 @@ async fn allocating_a_receipt_lowers_the_outstanding_and_the_usable_credit(pool:
     // The receipt already moved the balance when it arrived; allocating it says
     // which sale the money paid, and only that changes.
     assert_eq!(position.balance, dec!(-50.00));
-    assert_eq!(position.unapplied_credit, dec!(90.00));
+    assert_eq!(position.available_credit, dec!(90.00));
     assert_eq!(position.outstanding_total, dec!(40.00));
     assert!(position.is_consistent());
 
@@ -408,11 +371,11 @@ async fn an_entry_cannot_be_stored_with_the_sign_its_kind_forbids(pool: PgPool) 
         &pool,
         NewEntry {
             customer,
-            kind: "adjustment_in",
+            kind: "sale_charge",
             amount: Decimal::ZERO,
-            sale: None,
+            sale: Some(sale),
             movement: None,
-            note: Some("nothing"),
+            note: None,
         },
     )
     .await;
@@ -459,24 +422,6 @@ async fn an_entry_must_name_the_document_its_kind_needs(pool: PgPool) {
     assert!(
         receipt_without_movement.is_err(),
         "a receipt without a movement was stored"
-    );
-
-    // An adjustment without a reason is untraceable money.
-    let adjustment_without_note = insert_entry(
-        &pool,
-        NewEntry {
-            customer,
-            kind: "adjustment_in",
-            amount: dec!(10.00),
-            sale: None,
-            movement: None,
-            note: None,
-        },
-    )
-    .await;
-    assert!(
-        adjustment_without_note.is_err(),
-        "an adjustment without a reason was stored"
     );
 
     // A charge cannot also claim a movement: it never moved money.
@@ -656,7 +601,7 @@ async fn charging_a_sale_raises_the_debt(pool: PgPool) {
         .expect("position");
     assert_eq!(position.balance, dec!(100.00));
     assert_eq!(position.outstanding_total, dec!(100.00));
-    assert_eq!(position.unapplied_credit, Decimal::ZERO);
+    assert_eq!(position.available_credit, Decimal::ZERO);
     assert!(position.is_consistent());
 }
 
@@ -691,7 +636,7 @@ async fn a_receipt_collects_money_and_pays_the_sale(pool: PgPool) {
         .await
         .expect("position");
     assert_eq!(position.balance, dec!(40.00));
-    assert_eq!(position.unapplied_credit, Decimal::ZERO);
+    assert_eq!(position.available_credit, Decimal::ZERO);
     assert_eq!(position.outstanding_total, dec!(40.00));
     assert!(position.is_consistent());
 
@@ -732,7 +677,7 @@ async fn a_receipt_can_leave_money_unapplied(pool: PgPool) {
         .await
         .expect("position");
     assert_eq!(position.balance, dec!(-50.00));
-    assert_eq!(position.unapplied_credit, dec!(50.00));
+    assert_eq!(position.available_credit, dec!(50.00));
     assert_eq!(position.outstanding_total, Decimal::ZERO);
     assert!(position.is_consistent());
 }
@@ -1069,7 +1014,7 @@ async fn two_concurrent_receipts_cannot_over_collect(pool: PgPool) {
         .await
         .expect("position");
     assert_eq!(position.balance, dec!(40.00));
-    assert_eq!(position.unapplied_credit, Decimal::ZERO);
+    assert_eq!(position.available_credit, Decimal::ZERO);
     assert_eq!(position.outstanding_total, dec!(40.00));
     assert!(position.is_consistent());
 
@@ -1157,7 +1102,7 @@ async fn a_credit_note_cancels_debt_and_lowers_the_outstanding(pool: PgPool) {
         .await
         .expect("position");
     assert_eq!(position.balance, dec!(70.00));
-    assert_eq!(position.unapplied_credit, Decimal::ZERO);
+    assert_eq!(position.available_credit, Decimal::ZERO);
     assert_eq!(position.outstanding_total, dec!(70.00));
     assert!(position.is_consistent());
 
@@ -1300,7 +1245,7 @@ async fn a_credit_refund_returns_money_and_clears_the_credit(pool: PgPool) {
         .await
         .expect("position");
     assert_eq!(position.balance, Decimal::ZERO);
-    assert_eq!(position.unapplied_credit, Decimal::ZERO);
+    assert_eq!(position.available_credit, Decimal::ZERO);
     assert!(position.is_consistent());
 }
 
@@ -1413,166 +1358,6 @@ async fn a_credit_refund_is_recorded_once_per_movement(pool: PgPool) {
     assert_eq!(refunds, 1);
 }
 
-// --- Adjustments --------------------------------------------------------
-
-#[sqlx::test]
-async fn an_opening_balance_can_be_loaded_with_an_adjustment(pool: PgPool) {
-    let customer = seed_customer(&pool, "Ana").await;
-
-    let mut tx = pool.begin().await.expect("transaction");
-    repository::record_adjustment(
-        &mut tx,
-        customer,
-        CustomerAccountEntryKind::AdjustmentIn,
-        dec!(500.00),
-        "opening balance carried over from the previous books",
-        Uuid::now_v7(),
-    )
-    .await
-    .expect("adjustment");
-    tx.commit().await.expect("commit");
-
-    let position = repository::account_position(&pool, customer)
-        .await
-        .expect("position");
-    assert_eq!(position.balance, dec!(500.00));
-    assert_eq!(position.adjustments, dec!(500.00));
-    assert_eq!(position.outstanding_total, Decimal::ZERO);
-    assert!(position.is_consistent());
-}
-
-#[sqlx::test]
-async fn an_adjustment_cannot_cross_zero(pool: PgPool) {
-    let customer = seed_customer(&pool, "Ana").await;
-    let sale = seed_completed_sale(&pool, customer, dec!(100.00)).await;
-    let movement = seed_account_payment(&pool, customer, dec!(150.00)).await;
-
-    let mut tx = pool.begin().await.expect("transaction");
-    repository::record_charge(&mut tx, customer, sale, dec!(100.00), Uuid::now_v7())
-        .await
-        .expect("charge");
-    tx.commit().await.expect("commit");
-
-    // Taking out more than the customer owes would flip the balance negative
-    // and invent credit no receipt ever backed.
-    let mut tx = pool.begin().await.expect("transaction");
-    let out = repository::record_adjustment(
-        &mut tx,
-        customer,
-        CustomerAccountEntryKind::AdjustmentOut,
-        dec!(150.00),
-        "correction",
-        Uuid::now_v7(),
-    )
-    .await;
-    assert!(matches!(
-        out,
-        Err(repository::RepoError::AdjustmentCrossesZero { balance })
-            if balance == dec!(100.00)
-    ));
-    tx.rollback().await.expect("rollback");
-
-    // And once the customer holds credit, no adjustment may add debt on top of
-    // it: the balance would cross zero in the other direction.
-    let mut tx = pool.begin().await.expect("transaction");
-    repository::record_receipt(
-        &mut tx,
-        repository::NewReceipt {
-            customer_id: customer,
-            wallet_movement_id: movement,
-            amount: dec!(150.00),
-            allocations: &[],
-            idempotency_key: None,
-            note: None,
-            created_by: Uuid::now_v7(),
-        },
-    )
-    .await
-    .expect("receipt");
-    tx.commit().await.expect("commit");
-
-    let mut tx = pool.begin().await.expect("transaction");
-    let into_debt = repository::record_adjustment(
-        &mut tx,
-        customer,
-        CustomerAccountEntryKind::AdjustmentIn,
-        dec!(10.00),
-        "correction",
-        Uuid::now_v7(),
-    )
-    .await;
-    assert!(matches!(
-        into_debt,
-        Err(repository::RepoError::AdjustmentCrossesZero { balance })
-            if balance == dec!(-50.00)
-    ));
-    tx.rollback().await.expect("rollback");
-
-    // Both rejections left nothing: the account still says one charge and one
-    // receipt, and no adjustment at all.
-    let adjustments: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*) FROM customer_account_entries
-        WHERE customer_id = $1 AND kind IN ('adjustment_in', 'adjustment_out')
-        "#,
-    )
-    .bind(customer)
-    .fetch_one(&pool)
-    .await
-    .expect("adjustment count");
-    assert_eq!(adjustments, 0);
-}
-
-#[sqlx::test]
-async fn an_adjustment_needs_a_reason(pool: PgPool) {
-    let customer = seed_customer(&pool, "Ana").await;
-
-    let mut tx = pool.begin().await.expect("transaction");
-    let blank = repository::record_adjustment(
-        &mut tx,
-        customer,
-        CustomerAccountEntryKind::AdjustmentIn,
-        dec!(10.00),
-        "   ",
-        Uuid::now_v7(),
-    )
-    .await;
-    assert!(matches!(
-        blank,
-        Err(repository::RepoError::AdjustmentNoteRequired)
-    ));
-    tx.rollback().await.expect("rollback");
-
-    // A charge is never typed by hand: it belongs to the sale that produced it.
-    let mut tx = pool.begin().await.expect("transaction");
-    let not_manual = repository::record_adjustment(
-        &mut tx,
-        customer,
-        CustomerAccountEntryKind::SaleCharge,
-        dec!(10.00),
-        "reason",
-        Uuid::now_v7(),
-    )
-    .await;
-    assert!(matches!(
-        not_manual,
-        Err(repository::RepoError::NotAnAdjustment)
-    ));
-    tx.rollback().await.expect("rollback");
-
-    let adjustments: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*) FROM customer_account_entries
-        WHERE customer_id = $1 AND kind IN ('adjustment_in', 'adjustment_out')
-        "#,
-    )
-    .bind(customer)
-    .fetch_one(&pool)
-    .await
-    .expect("adjustment count");
-    assert_eq!(adjustments, 0);
-}
-
 #[sqlx::test]
 async fn refunded_credit_cannot_be_allocated_again(pool: PgPool) {
     let customer = seed_customer(&pool, "Ana").await;
@@ -1635,7 +1420,7 @@ async fn refunded_credit_cannot_be_allocated_again(pool: PgPool) {
     let position = repository::account_position(&pool, customer)
         .await
         .expect("position");
-    assert_eq!(position.unapplied_credit, dec!(120.00));
+    assert_eq!(position.available_credit, dec!(120.00));
     assert!(position.is_consistent(), "the books stopped balancing");
 }
 
@@ -2021,7 +1806,7 @@ async fn allocating_a_receipt_succeeds_and_moves_the_debt(pool: PgPool) {
         .await
         .expect("position");
     assert_eq!(position.balance, dec!(40.00));
-    assert_eq!(position.unapplied_credit, Decimal::ZERO);
+    assert_eq!(position.available_credit, Decimal::ZERO);
     assert_eq!(position.outstanding_total, dec!(40.00));
     assert!(position.is_consistent());
 }
@@ -2278,23 +2063,15 @@ async fn an_inactive_customer_cannot_be_charged(pool: PgPool) {
 #[sqlx::test]
 async fn lowering_the_limit_below_the_balance_blocks_only_new_credit(pool: PgPool) {
     let customer = seed_customer(&pool, "Ana").await;
-    set_credit_limit(&pool, customer, Some(dec!(100.00))).await;
+    let sale = seed_completed_sale(&pool, customer, dec!(120.00)).await;
 
-    // The debt is loaded the way the books load it: an opening balance, not
-    // a sale, because a charge this size would itself be refused by the gate
-    // the test is about to exercise.
     let mut tx = pool.begin().await.expect("transaction");
-    repository::record_adjustment(
-        &mut tx,
-        customer,
-        CustomerAccountEntryKind::AdjustmentIn,
-        dec!(120.00),
-        "opening balance from the previous books",
-        Uuid::now_v7(),
-    )
-    .await
-    .expect("opening balance");
+    repository::record_charge(&mut tx, customer, sale, dec!(120.00), Uuid::now_v7())
+        .await
+        .expect("charge");
     tx.commit().await.expect("commit");
+
+    set_credit_limit(&pool, customer, Some(dec!(100.00))).await;
 
     // The limit is now below the balance, and that is allowed: the operator
     // decided no NEW credit leaves the shop. The existing 120 is untouched —
@@ -2494,7 +2271,7 @@ async fn applying_credit_consumes_the_oldest_receipt_first(pool: PgPool) {
     let position = repository::account_position(&pool, customer)
         .await
         .expect("position");
-    assert_eq!(position.unapplied_credit, dec!(60.00));
+    assert_eq!(position.available_credit, dec!(60.00));
     assert_eq!(position.outstanding_total, dec!(80.00));
     assert_eq!(position.balance, dec!(20.00));
     assert!(position.is_consistent());
@@ -2568,7 +2345,7 @@ async fn applying_credit_never_exceeds_the_usable_credit(pool: PgPool) {
     let position = repository::account_position(&pool, customer)
         .await
         .expect("position");
-    assert_eq!(position.unapplied_credit, Decimal::ZERO);
+    assert_eq!(position.available_credit, Decimal::ZERO);
     assert_eq!(position.outstanding_total, dec!(100.00));
     assert_eq!(position.balance, dec!(100.00));
     assert!(position.is_consistent());
@@ -2676,7 +2453,7 @@ async fn applying_credit_consumes_more_than_100_receipts_oldest_first(pool: PgPo
     let position = repository::account_position(&pool, customer)
         .await
         .expect("position");
-    assert_eq!(position.unapplied_credit, dec!(4.50));
+    assert_eq!(position.available_credit, dec!(4.50));
     assert_eq!(position.outstanding_total, Decimal::ZERO);
     assert_eq!(position.balance, dec!(-4.50));
     assert!(position.is_consistent());
@@ -2768,219 +2545,6 @@ async fn account_movements_cannot_back_entries_of_the_opposite_direction(pool: P
             if kind == "account_payment"
     ));
     tx.rollback().await.expect("rollback");
-}
-
-#[sqlx::test]
-async fn adjustment_in_respects_non_credit_drift_across_mixed_states(pool: PgPool) {
-    let actor = Uuid::now_v7();
-
-    // Case A: O > 0, U > 0, A < 0, B < 0 with O + A < 0.
-    // Sales 100 + 50, adjustment_out 140, receipt 100 allocated to sale 1,
-    // unallocated receipt 20 -> B = -110, U = 20, O = 50, A = -140, drift = 90.
-    let ana = seed_customer(&pool, "Ana Mixed").await;
-    let s1 = seed_completed_sale(&pool, ana, dec!(100.00)).await;
-    let s2 = seed_completed_sale(&pool, ana, dec!(50.00)).await;
-    let m1 = seed_account_payment(&pool, ana, dec!(100.00)).await;
-    let m2 = seed_account_payment(&pool, ana, dec!(20.00)).await;
-
-    let mut tx = pool.begin().await.unwrap();
-    repository::record_charge(&mut tx, ana, s1, dec!(100.00), actor)
-        .await
-        .unwrap();
-    repository::record_charge(&mut tx, ana, s2, dec!(50.00), actor)
-        .await
-        .unwrap();
-    repository::record_adjustment(
-        &mut tx,
-        ana,
-        CustomerAccountEntryKind::AdjustmentOut,
-        dec!(140.00),
-        "over-adjustment",
-        actor,
-    )
-    .await
-    .unwrap();
-    repository::record_receipt(
-        &mut tx,
-        repository::NewReceipt {
-            customer_id: ana,
-            wallet_movement_id: m1,
-            amount: dec!(100.00),
-            allocations: &[(s1, dec!(100.00))],
-            idempotency_key: None,
-            note: None,
-            created_by: actor,
-        },
-    )
-    .await
-    .unwrap();
-    repository::record_receipt(
-        &mut tx,
-        repository::NewReceipt {
-            customer_id: ana,
-            wallet_movement_id: m2,
-            amount: dec!(20.00),
-            allocations: &[],
-            idempotency_key: None,
-            note: None,
-            created_by: actor,
-        },
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    // 90.01 exceeds non-credit drift (90.00) -> rejected.
-    let mut tx = pool.begin().await.unwrap();
-    let err = repository::record_adjustment(
-        &mut tx,
-        ana,
-        CustomerAccountEntryKind::AdjustmentIn,
-        dec!(90.01),
-        "exceeds drift",
-        actor,
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        err,
-        repository::RepoError::AdjustmentCrossesZero { balance } if balance == dec!(-110.00)
-    ));
-    tx.rollback().await.unwrap();
-
-    // Exact 90.00 drift succeeds -> B = -20, U = 20, O = 50, A = -50.
-    let mut tx = pool.begin().await.unwrap();
-    repository::record_adjustment(
-        &mut tx,
-        ana,
-        CustomerAccountEntryKind::AdjustmentIn,
-        dec!(90.00),
-        "reconcile drift",
-        actor,
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let pos = repository::account_position(&pool, ana).await.unwrap();
-    assert_eq!(pos.balance, dec!(-20.00));
-    assert_eq!(pos.unapplied_credit, dec!(20.00));
-    assert_eq!(pos.outstanding_total, dec!(50.00));
-    assert!(pos.is_consistent());
-
-    // Refunding the full 20.00 real credit remains possible (0 cents buried).
-    let wallet: Uuid = sqlx::query_scalar("SELECT wallet_id FROM wallet_movements WHERE id = $1")
-        .bind(m2)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let method: Uuid =
-        sqlx::query_scalar("SELECT payment_method_id FROM wallet_movements WHERE id = $1")
-            .bind(m2)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    let refund_mv = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO wallet_movements
-            (id, wallet_id, kind, amount, payment_method_id, customer_id)
-         VALUES ($1, $2, 'account_payment_refund', $3, $4, $5)",
-    )
-    .bind(refund_mv)
-    .bind(wallet)
-    .bind(dec!(20.00))
-    .bind(method)
-    .bind(ana)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    repository::record_credit_refund(&mut tx, ana, refund_mv, dec!(20.00), Some("refund"), actor)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-
-    let pos = repository::account_position(&pool, ana).await.unwrap();
-    assert_eq!(pos.balance, Decimal::ZERO);
-    assert_eq!(pos.unapplied_credit, Decimal::ZERO);
-    assert!(pos.is_consistent());
-
-    // Case B: O > 0, U > 0, A < 0, B < 0 with O + A >= 0.
-    // Sale 100, adjustment_out 10, unallocated receipt 120 -> B = -30, U = 120, O = 100.
-    // non_credit_drift = (30 - 120).max(0) = 0 -> rejected until allocated.
-    let beto = seed_customer(&pool, "Beto Mixed").await;
-    let bs1 = seed_completed_sale(&pool, beto, dec!(100.00)).await;
-    let bm1 = seed_account_payment(&pool, beto, dec!(120.00)).await;
-
-    let mut tx = pool.begin().await.unwrap();
-    repository::record_charge(&mut tx, beto, bs1, dec!(100.00), actor)
-        .await
-        .unwrap();
-    repository::record_adjustment(
-        &mut tx,
-        beto,
-        CustomerAccountEntryKind::AdjustmentOut,
-        dec!(10.00),
-        "discount",
-        actor,
-    )
-    .await
-    .unwrap();
-    let receipt = repository::record_receipt(
-        &mut tx,
-        repository::NewReceipt {
-            customer_id: beto,
-            wallet_movement_id: bm1,
-            amount: dec!(120.00),
-            allocations: &[],
-            idempotency_key: None,
-            note: None,
-            created_by: actor,
-        },
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let mut tx = pool.begin().await.unwrap();
-    let err = repository::record_adjustment(
-        &mut tx,
-        beto,
-        CustomerAccountEntryKind::AdjustmentIn,
-        dec!(0.01),
-        "cannot shrink refundable -B",
-        actor,
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        err,
-        repository::RepoError::AdjustmentCrossesZero { balance } if balance == dec!(-30.00)
-    ));
-    tx.rollback().await.unwrap();
-
-    // Allocate 100 to the sale -> B = -30, U = 20, O = 0, drift = 10 -> unlocks reconciliation.
-    let mut tx = pool.begin().await.unwrap();
-    repository::allocate(&mut tx, receipt.entry_id, bs1, dec!(100.00))
-        .await
-        .unwrap();
-    repository::record_adjustment(
-        &mut tx,
-        beto,
-        CustomerAccountEntryKind::AdjustmentIn,
-        dec!(10.00),
-        "reconcile drift after allocation",
-        actor,
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let pos = repository::account_position(&pool, beto).await.unwrap();
-    assert_eq!(pos.balance, dec!(-20.00));
-    assert_eq!(pos.unapplied_credit, dec!(20.00));
-    assert_eq!(pos.outstanding_total, Decimal::ZERO);
-    assert!(pos.is_consistent());
 }
 
 #[sqlx::test]

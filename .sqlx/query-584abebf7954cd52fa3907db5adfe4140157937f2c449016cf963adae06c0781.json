@@ -35,11 +35,9 @@
               "Enum": [
                 "purchase_charge",
                 "payment",
-                "credit_refund",
-                "adjustment_in",
-                "adjustment_out",
                 "purchase_return",
-                "purchase_return_credit"
+                "purchase_return_credit",
+                "credit_refund"
               ]
             }
           }

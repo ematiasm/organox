@@ -23,13 +23,10 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::customer_accounts::model::{
-    AccountStatement, AccountStatementEntry, AdjustmentLogItem, AgingBuckets,
-    CustomerAccountEntryKind, ReceiptLogItem, ReceivableCustomer, ReceivablesSummary,
-    SaleOutstanding,
+    AccountStatement, AccountStatementEntry, AgingBuckets, CustomerAccountEntryKind,
+    ReceiptLogItem, ReceivableCustomer, ReceivablesSummary, SaleOutstanding,
 };
-use crate::customer_accounts::service::{
-    self, CollectedReceipt, ReceiptsError, RecordedAdjustment, RefundedCredit,
-};
+use crate::customer_accounts::service::{self, CollectedReceipt, ReceiptsError, RefundedCredit};
 use crate::error::AppError;
 use crate::extract::{AppJson, AppPath, AppQuery};
 
@@ -41,10 +38,6 @@ pub fn router() -> Router<AppState> {
             get(list_receipts).post(collect_receipt),
         )
         .route("/customers/{id}/credit-refunds", post(refund_credit))
-        .route(
-            "/customers/{id}/adjustments",
-            get(list_adjustments).post(record_adjustment),
-        )
         .route("/accounts/receivables", get(list_receivables))
 }
 
@@ -72,6 +65,7 @@ pub struct CollectReceiptRequest {
     pub payment_method_id: Uuid,
     #[schema(value_type = String, example = "150.00")]
     pub amount: Decimal,
+    #[serde(default)]
     pub allocations: Vec<ReceiptAllocationRequest>,
     pub note: Option<String>,
 }
@@ -98,7 +92,7 @@ pub struct ReceiptResponse {
     /// Money collected that no allocation consumed yet, and no refund has
     /// returned: what the next sale on account may consume.
     #[schema(value_type = String, example = "90.00")]
-    pub unapplied_credit: String,
+    pub available_credit: String,
     pub allocations: Vec<ReceiptAllocationResponse>,
 }
 
@@ -128,48 +122,7 @@ pub struct CreditRefundResponse {
     pub balance: String,
     /// Usable credit remaining after the refund.
     #[schema(value_type = String, example = "20.00")]
-    pub unapplied_credit: String,
-}
-
-/// Direction of a manual debt adjustment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum AdjustmentDirection {
-    /// Increase the customer's debt (for example, loading an opening balance).
-    In,
-    /// Decrease the customer's debt without crossing below zero.
-    Out,
-}
-
-impl AdjustmentDirection {
-    fn into_kind(self) -> CustomerAccountEntryKind {
-        match self {
-            AdjustmentDirection::In => CustomerAccountEntryKind::AdjustmentIn,
-            AdjustmentDirection::Out => CustomerAccountEntryKind::AdjustmentOut,
-        }
-    }
-}
-
-/// A manual adjustment against a customer's debt ledger. Touches no wallet.
-#[derive(Deserialize, ToSchema)]
-pub struct RecordAdjustmentRequest {
-    pub direction: AdjustmentDirection,
-    #[schema(value_type = String, example = "250.00")]
-    pub amount: Decimal,
-    /// Why the balance was adjusted. Required and non-blank.
-    pub note: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct AdjustmentResponse {
-    /// The ledger entry that recorded the adjustment.
-    pub adjustment_id: Uuid,
-    pub kind: CustomerAccountEntryKind,
-    /// The customer's balance after the adjustment. Always `>= 0.00`.
-    #[schema(value_type = String, example = "250.00")]
-    pub balance: String,
-    #[schema(value_type = String, example = "0.00")]
-    pub unapplied_credit: String,
+    pub available_credit: String,
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -254,9 +207,9 @@ pub struct CustomerAccountResponse {
     /// Current signed balance. Positive: the customer owes. Negative: credit.
     #[schema(value_type = String, example = "100.00")]
     pub balance: String,
-    /// Collected money not yet allocated to a sale or refunded (`U`).
+    /// Collected money not yet allocated to a sale or refunded.
     #[schema(value_type = String, example = "0.00")]
-    pub unapplied_credit: String,
+    pub available_credit: String,
     /// Sum of what every open sale still owes.
     #[schema(value_type = String, example = "100.00")]
     pub outstanding_total: String,
@@ -298,20 +251,6 @@ pub struct ReceiptLogResponse {
     pub created_at: DateTime<Utc>,
 }
 
-/// One manual adjustment returned by `GET /customers/{id}/adjustments`.
-#[derive(Serialize, ToSchema)]
-pub struct AdjustmentLogResponse {
-    pub adjustment_id: Uuid,
-    pub kind: CustomerAccountEntryKind,
-    /// Signed effect on the balance: positive for `adjustment_in`, negative
-    /// for `adjustment_out`.
-    #[schema(value_type = String, example = "250.00")]
-    pub amount: String,
-    pub note: String,
-    pub created_by: Uuid,
-    pub created_at: DateTime<Utc>,
-}
-
 /// Open sale debt split into aging buckets from each sale's `completed_at`
 /// date (`0-30`, `31-60`, `61-90`, `90+`). No due date in this delivery.
 #[derive(Serialize, ToSchema)]
@@ -327,7 +266,7 @@ pub struct AgingBucketsResponse {
 }
 
 /// One customer with an open account position (`balance != 0` or
-/// `unapplied_credit != 0`).
+/// `available_credit != 0`).
 #[derive(Serialize, ToSchema)]
 pub struct ReceivableCustomerResponse {
     pub customer_id: Uuid,
@@ -337,11 +276,9 @@ pub struct ReceivableCustomerResponse {
     #[schema(value_type = String, example = "175.00")]
     pub balance: String,
     #[schema(value_type = String, example = "0.00")]
-    pub unapplied_credit: String,
+    pub available_credit: String,
     #[schema(value_type = String, example = "175.00")]
     pub outstanding_total: String,
-    #[schema(value_type = String, example = "0.00")]
-    pub adjustments: String,
     pub aging: AgingBucketsResponse,
 }
 
@@ -352,11 +289,9 @@ pub struct ReceivablesResponse {
     #[schema(value_type = String, example = "175.00")]
     pub total_balance: String,
     #[schema(value_type = String, example = "0.00")]
-    pub total_unapplied_credit: String,
+    pub total_available_credit: String,
     #[schema(value_type = String, example = "175.00")]
     pub total_outstanding: String,
-    #[schema(value_type = String, example = "0.00")]
-    pub total_adjustments: String,
     pub aging: AgingBucketsResponse,
     /// Customers on this page.
     pub items: Vec<ReceivableCustomerResponse>,
@@ -444,7 +379,7 @@ async fn collect_receipt(
 ///
 /// One request, one transaction: an `account_payment_refund` outflow leaves
 /// the method's wallet and a `credit_refund` entry moves the customer's
-/// balance toward zero. Refused unless `amount <= unapplied_credit` and
+/// balance toward zero. Refused unless `amount <= available_credit` and
 /// `balance + amount <= 0`. An optional idempotency key returns the first
 /// refund with `200` instead of handing money back twice.
 #[utoipa::path(
@@ -494,52 +429,6 @@ async fn refund_credit(
         StatusCode::CREATED
     };
     Ok((status, Json(to_refund_response(refunded))))
-}
-
-/// Record a manual debt adjustment on a customer's account.
-///
-/// Writes `adjustment_in` or `adjustment_out` without touching any wallet.
-/// Both directions require the balance to stay `>= 0`: an adjustment may
-/// load an opening balance or correct a debt, never create or consume
-/// available credit.
-#[utoipa::path(
-    post,
-    operation_id = "customer_accounts_record_adjustment",
-    path = "/api/v1/customers/{id}/adjustments",
-    tag = "customer_accounts",
-    params(("id" = Uuid, Path, description = "Customer ID")),
-    request_body = RecordAdjustmentRequest,
-    responses(
-        (status = 201, description = "Adjustment recorded", body = AdjustmentResponse),
-        (status = 401, description = "No session", body = crate::openapi::Problem,
-         content_type = "application/problem+json"),
-        (status = 404, description = "Unknown customer", body = crate::openapi::Problem,
-         content_type = "application/problem+json"),
-        (status = 409, description = "The customer account is busy, retry", body = crate::openapi::Problem,
-         content_type = "application/problem+json"),
-        (status = 422, description = "Blank note, invalid amount, or adjustment crossing zero", body = crate::openapi::Problem,
-         content_type = "application/problem+json"),
-    )
-)]
-async fn record_adjustment(
-    State(state): State<AppState>,
-    user: AuthUser,
-    AppPath(id): AppPath<Uuid>,
-    AppJson(body): AppJson<RecordAdjustmentRequest>,
-) -> Result<(StatusCode, Json<AdjustmentResponse>), AppError> {
-    let recorded = service::adjust(
-        &state.pool,
-        id,
-        service::AdjustInput {
-            kind: body.direction.into_kind(),
-            amount: body.amount,
-            note: &body.note,
-            actor: user.id(),
-        },
-    )
-    .await?;
-
-    Ok((StatusCode::CREATED, Json(to_adjustment_response(recorded))))
 }
 
 /// Customer account statement.
@@ -611,43 +500,9 @@ async fn list_receipts(
     Ok(Json(receipts.into_iter().map(to_receipt_log).collect()))
 }
 
-/// Manual debt adjustment write log for one customer, newest first.
-///
-/// Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
-/// of the last entry the caller saw, to page through the log by cursor.
-#[utoipa::path(
-    get,
-    operation_id = "customer_accounts_list_adjustments",
-    path = "/api/v1/customers/{id}/adjustments",
-    tag = "customer_accounts",
-    params(
-        ("id" = Uuid, Path, description = "Customer ID"),
-        ListAccountLogQuery,
-    ),
-    responses(
-        (status = 200, description = "Manual adjustments recorded for this customer", body = [AdjustmentLogResponse]),
-        (status = 401, description = "No session", body = crate::openapi::Problem,
-         content_type = "application/problem+json"),
-        (status = 404, description = "Unknown customer", body = crate::openapi::Problem,
-         content_type = "application/problem+json"),
-    )
-)]
-async fn list_adjustments(
-    State(state): State<AppState>,
-    _user: AuthUser,
-    AppPath(id): AppPath<Uuid>,
-    AppQuery(query): AppQuery<ListAccountLogQuery>,
-) -> Result<Json<Vec<AdjustmentLogResponse>>, AppError> {
-    let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    let adjustments = service::list_adjustments(&state.pool, id, limit, query.before_id).await?;
-    Ok(Json(
-        adjustments.into_iter().map(to_adjustment_log).collect(),
-    ))
-}
-
 /// Accounts receivable report across customers with an open position.
 ///
-/// Lists customers whose `balance != 0` or `unapplied_credit != 0`, ordered by
+/// Lists customers whose `balance != 0` or `available_credit != 0`, ordered by
 /// highest balance first, with open-sale aging buckets computed from each
 /// sale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is
 /// bounded with `limit` (default 50, clamped to 1..=200) and `offset`
@@ -686,7 +541,7 @@ fn to_response(collected: CollectedReceipt) -> ReceiptResponse {
         receipt_id: collected.entry_id,
         wallet_movement_id: collected.wallet_movement_id,
         balance: format_money(collected.balance),
-        unapplied_credit: format_money(collected.unapplied_credit),
+        available_credit: format_money(collected.available_credit),
         allocations: collected
             .allocations
             .into_iter()
@@ -703,16 +558,7 @@ fn to_refund_response(refunded: RefundedCredit) -> CreditRefundResponse {
         refund_id: refunded.entry_id,
         wallet_movement_id: refunded.wallet_movement_id,
         balance: format_money(refunded.balance),
-        unapplied_credit: format_money(refunded.unapplied_credit),
-    }
-}
-
-fn to_adjustment_response(recorded: RecordedAdjustment) -> AdjustmentResponse {
-    AdjustmentResponse {
-        adjustment_id: recorded.entry_id,
-        kind: recorded.kind,
-        balance: format_money(recorded.balance),
-        unapplied_credit: format_money(recorded.unapplied_credit),
+        available_credit: format_money(refunded.available_credit),
     }
 }
 
@@ -746,7 +592,7 @@ fn to_account_response(statement: AccountStatement) -> CustomerAccountResponse {
     CustomerAccountResponse {
         customer_id: statement.customer_id,
         balance: format_money(statement.position.balance),
-        unapplied_credit: format_money(statement.position.unapplied_credit),
+        available_credit: format_money(statement.position.available_credit),
         outstanding_total: format_money(statement.position.outstanding_total),
         entries: statement
             .entries
@@ -785,17 +631,6 @@ fn to_receipt_log(item: ReceiptLogItem) -> ReceiptLogResponse {
     }
 }
 
-fn to_adjustment_log(item: AdjustmentLogItem) -> AdjustmentLogResponse {
-    AdjustmentLogResponse {
-        adjustment_id: item.entry_id,
-        kind: item.kind,
-        amount: format_money(item.amount),
-        note: item.note,
-        created_by: item.created_by,
-        created_at: item.created_at,
-    }
-}
-
 fn to_aging_response(aging: AgingBuckets) -> AgingBucketsResponse {
     AgingBucketsResponse {
         days_0_30: format_money(aging.days_0_30),
@@ -812,9 +647,8 @@ fn to_receivable_customer(item: ReceivableCustomer) -> ReceivableCustomerRespons
         tax_id: item.tax_id,
         is_active: item.is_active,
         balance: format_money(item.balance),
-        unapplied_credit: format_money(item.unapplied_credit),
+        available_credit: format_money(item.available_credit),
         outstanding_total: format_money(item.outstanding_total),
-        adjustments: format_money(item.adjustments),
         aging: to_aging_response(item.aging),
     }
 }
@@ -822,9 +656,8 @@ fn to_receivable_customer(item: ReceivableCustomer) -> ReceivableCustomerRespons
 fn to_receivables_response(summary: ReceivablesSummary) -> ReceivablesResponse {
     ReceivablesResponse {
         total_balance: format_money(summary.total_balance),
-        total_unapplied_credit: format_money(summary.total_unapplied_credit),
+        total_available_credit: format_money(summary.total_available_credit),
         total_outstanding: format_money(summary.total_outstanding),
-        total_adjustments: format_money(summary.total_adjustments),
         aging: to_aging_response(summary.aging),
         items: summary
             .items

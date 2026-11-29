@@ -1,5 +1,5 @@
-//! Supplier account use cases: payments, credit refunds, manual adjustments,
-//! account statements, logs, and payables aging reports.
+//! Supplier account use cases: payments, credit refunds, account statements,
+//! logs, and payables aging reports.
 //!
 //! Mirrors [`crate::customer_accounts::service`]: one transaction, one lock
 //! order — the supplier advisory lock (`seed = 1`) first, replay lookup under
@@ -15,8 +15,8 @@ use crate::money::MAX_AMOUNT;
 use crate::payments::model::WalletMovementKind;
 use crate::payments::repository as wallets;
 use crate::supplier_accounts::model::{
-    PayablesSummary, SupplierAccountEntryKind, SupplierAccountStatement,
-    SupplierAccountStatementEntry, SupplierAdjustmentLogItem, SupplierPaymentLogItem,
+    PayablesSummary, SupplierAccountStatement, SupplierAccountStatementEntry,
+    SupplierPaymentLogItem,
 };
 use crate::supplier_accounts::repository::{self, RepoError};
 
@@ -77,10 +77,7 @@ impl From<RepoError> for SupplierAccountError {
             | RepoError::PaymentOverAllocated { .. }
             | RepoError::DuplicateAllocation { .. }
             | RepoError::MovementOfAnotherSupplier
-            | RepoError::CreditRefundExceedsCredit { .. }
-            | RepoError::AdjustmentCrossesZero { .. }
-            | RepoError::AdjustmentNoteRequired
-            | RepoError::NotAnAdjustment => SupplierAccountError::Validation(err),
+            | RepoError::CreditRefundExceedsCredit { .. } => SupplierAccountError::Validation(err),
             other => SupplierAccountError::Internal(other),
         }
     }
@@ -143,7 +140,7 @@ pub struct RecordedPayment {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub balance: Decimal,
-    pub unapplied_credit: Decimal,
+    pub available_credit: Decimal,
     /// Each allocated purchase and its outstanding payable after this payment.
     pub allocations: Vec<(Uuid, Decimal)>,
     pub replayed: bool,
@@ -160,7 +157,7 @@ async fn position_with_outstanding(
         let owed = repository::outstanding_for_purchase_in(conn, purchase_id).await?;
         outstanding.push((purchase_id, owed));
     }
-    Ok((position.balance, position.unapplied_credit, outstanding))
+    Ok((position.balance, position.available_credit, outstanding))
 }
 
 /// Validate and trim an optional idempotency key, matching `credit_notes`,
@@ -197,7 +194,7 @@ pub async fn record_payment(
     if let Some(key) = idempotency_key
         && let Some(existing) = repository::payment_by_key_in(&mut tx, supplier_id, key).await?
     {
-        let (balance, unapplied_credit, allocations) =
+        let (balance, available_credit, allocations) =
             position_with_outstanding(&mut tx, supplier_id, existing.purchase_ids.iter().copied())
                 .await?;
         tx.commit().await?;
@@ -206,7 +203,7 @@ pub async fn record_payment(
             entry_id: existing.entry_id,
             wallet_movement_id: existing.wallet_movement_id,
             balance,
-            unapplied_credit,
+            available_credit,
             allocations,
             replayed: true,
         });
@@ -252,7 +249,7 @@ pub async fn record_payment(
     )
     .await?;
 
-    let (balance, unapplied_credit, allocations) = position_with_outstanding(
+    let (balance, available_credit, allocations) = position_with_outstanding(
         &mut tx,
         supplier_id,
         input
@@ -268,7 +265,7 @@ pub async fn record_payment(
         entry_id: recorded.entry_id,
         wallet_movement_id: movement_id,
         balance,
-        unapplied_credit,
+        available_credit,
         allocations,
         replayed: recorded.replayed,
     })
@@ -288,7 +285,7 @@ pub struct RefundedCredit {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub balance: Decimal,
-    pub unapplied_credit: Decimal,
+    pub available_credit: Decimal,
     pub replayed: bool,
 }
 
@@ -320,7 +317,7 @@ pub async fn refund_credit(
             entry_id: existing.entry_id,
             wallet_movement_id: existing.wallet_movement_id,
             balance: position.balance,
-            unapplied_credit: position.unapplied_credit,
+            available_credit: position.available_credit,
             replayed: true,
         });
     }
@@ -371,62 +368,8 @@ pub async fn refund_credit(
         entry_id,
         wallet_movement_id: movement_id,
         balance: position.balance,
-        unapplied_credit: position.unapplied_credit,
+        available_credit: position.available_credit,
         replayed: false,
-    })
-}
-
-// --- Manual adjustments -------------------------------------------------
-
-pub struct AdjustInput<'a> {
-    pub kind: SupplierAccountEntryKind,
-    pub amount: Decimal,
-    pub note: &'a str,
-    pub actor: Uuid,
-}
-
-pub struct RecordedAdjustment {
-    pub entry_id: Uuid,
-    pub kind: SupplierAccountEntryKind,
-    pub balance: Decimal,
-    pub unapplied_credit: Decimal,
-}
-
-/// Record a manual `adjustment_in` or `adjustment_out` without touching any
-/// wallet. The ledger prevents `adjustment_out` from crossing zero and limits
-/// `adjustment_in` on a negative balance to non-credit drift so refundable
-/// `unapplied_credit` is never buried.
-pub async fn adjust(
-    pool: &PgPool,
-    supplier_id: Uuid,
-    input: AdjustInput<'_>,
-) -> Result<RecordedAdjustment, SupplierAccountError> {
-    let note = input.note.trim();
-    if note.is_empty() {
-        return Err(SupplierAccountError::Validation(
-            RepoError::AdjustmentNoteRequired,
-        ));
-    }
-    validate_amount(input.amount)?;
-
-    let mut tx = pool.begin().await?;
-    let entry_id = repository::record_adjustment(
-        &mut tx,
-        supplier_id,
-        input.kind,
-        input.amount,
-        note,
-        input.actor,
-    )
-    .await?;
-    let position = repository::account_position_in(&mut tx, supplier_id).await?;
-    tx.commit().await?;
-
-    Ok(RecordedAdjustment {
-        entry_id,
-        kind: input.kind,
-        balance: position.balance,
-        unapplied_credit: position.unapplied_credit,
     })
 }
 
@@ -510,29 +453,8 @@ pub async fn list_payments(
     Ok(payments)
 }
 
-/// Manual adjustment write log (`POST /suppliers/{id}/adjustments`), newest
-/// first.
-pub async fn list_adjustments(
-    pool: &PgPool,
-    supplier_id: Uuid,
-    limit: i64,
-    before_id: Option<Uuid>,
-) -> Result<Vec<SupplierAdjustmentLogItem>, SupplierAccountError> {
-    let limit = limit.clamp(1, 200);
-    let mut tx = begin_read_snapshot(pool).await?;
-
-    if !repository::supplier_exists_in(&mut tx, supplier_id).await? {
-        return Err(SupplierAccountError::SupplierNotFound);
-    }
-
-    let adjustments =
-        repository::list_adjustments_in(&mut tx, supplier_id, limit, before_id).await?;
-    tx.commit().await?;
-    Ok(adjustments)
-}
-
 /// Portfolio payables report: suppliers with `balance != 0` or
-/// `unapplied_credit != 0`, aging buckets from open purchases, and totals
+/// `available_credit != 0`, aging buckets from open purchases, and totals
 /// summed across all listed suppliers in one consistent read-only snapshot.
 pub async fn payables(
     pool: &PgPool,
@@ -550,9 +472,8 @@ pub async fn payables(
 
     Ok(PayablesSummary {
         total_balance: totals.total_balance,
-        total_unapplied_credit: totals.total_unapplied_credit,
+        total_available_credit: totals.total_available_credit,
         total_outstanding: totals.total_outstanding,
-        total_adjustments: totals.total_adjustments,
         aging: totals.aging,
         items,
         items_total: totals.items_total,

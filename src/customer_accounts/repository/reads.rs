@@ -11,9 +11,8 @@ use uuid::Uuid;
 
 use super::{ExistingCreditRefund, ExistingReceipt, RepoError};
 use crate::customer_accounts::model::{
-    AccountPosition, AdjustmentLogItem, AgingBuckets, CustomerAccountEntry,
-    CustomerAccountEntryKind, ReceiptLogAllocation, ReceiptLogItem, ReceivableCustomer,
-    ReceivablesTotals, SaleOutstanding,
+    AccountPosition, AgingBuckets, CustomerAccountEntry, CustomerAccountEntryKind,
+    ReceiptLogAllocation, ReceiptLogItem, ReceivableCustomer, ReceivablesTotals, SaleOutstanding,
 };
 
 /// The customer's account as of now: balance, usable credit, what is owed.
@@ -44,10 +43,7 @@ pub async fn account_position_in(
                    COALESCE(SUM(CASE WHEN kind = 'receipt' THEN -amount ELSE 0 END), 0)
                        AS received,
                    COALESCE(SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END), 0)
-                       AS refunded,
-                   COALESCE(SUM(CASE WHEN kind IN ('adjustment_in', 'adjustment_out')
-                                     THEN amount ELSE 0 END), 0)
-                       AS adjustments
+                       AS refunded
             FROM customer_account_entries
             WHERE customer_id = $1
         ),
@@ -85,8 +81,7 @@ pub async fn account_position_in(
         )
         SELECT balance::numeric(14, 2)                       AS "balance!: Decimal",
                (received - refunded - allocated.total)::numeric(14, 2)
-                                                             AS "unapplied_credit!: Decimal",
-               adjustments::numeric(14, 2)                   AS "adjustments!: Decimal",
+                                                             AS "available_credit!: Decimal",
                COALESCE((SELECT SUM(outstanding) FROM debts WHERE outstanding > 0), 0)
                    ::numeric(14, 2)                          AS "outstanding_total!: Decimal"
         FROM entries, allocated
@@ -98,9 +93,8 @@ pub async fn account_position_in(
 
     Ok(AccountPosition {
         balance: row.balance,
-        unapplied_credit: row.unapplied_credit,
+        available_credit: row.available_credit,
         outstanding_total: row.outstanding_total,
-        adjustments: row.adjustments,
     })
 }
 
@@ -465,116 +459,8 @@ pub async fn list_receipts_in(
         .collect())
 }
 
-/// Manual adjustment write log (`adjustment_in` / `adjustment_out`), newest
-/// first, paged by the same resolved-cursor shape as [`list_receipts_in`]:
-/// the primary-key probe carries the customer predicate and this log's own
-/// kind filter, so a receipt's or a charge's id — an entry of another log
-/// of this customer — resolves to nothing and the answer is an empty page.
-///
-/// The page statements compare the row constructor `(created_at, id)` against
-/// the resolved pair as two scalar parameters, which
-/// `customer_account_entries_customer_created_id_idx` serves as one bounded
-/// index range in a custom or a generic plan alike.
-pub async fn list_adjustments_in(
-    conn: &mut PgConnection,
-    customer_id: Uuid,
-    limit: i64,
-    before_id: Option<Uuid>,
-) -> Result<Vec<AdjustmentLogItem>, RepoError> {
-    let adjustments = match before_id {
-        // First page: no cursor in the WHERE at all.
-        None => sqlx::query!(
-            r#"
-            SELECT id AS entry_id,
-                   kind AS "kind: CustomerAccountEntryKind",
-                   amount,
-                   note AS "note!: String",
-                   created_by,
-                   created_at
-            FROM customer_account_entries
-            WHERE customer_id = $1
-              AND kind IN ('adjustment_in', 'adjustment_out')
-            ORDER BY created_at DESC, id DESC
-            LIMIT $2
-            "#,
-            customer_id,
-            limit
-        )
-        .fetch_all(&mut *conn)
-        .await?
-        .into_iter()
-        .map(|row| AdjustmentLogItem {
-            entry_id: row.entry_id,
-            kind: row.kind,
-            amount: row.amount,
-            note: row.note,
-            created_by: row.created_by,
-            created_at: row.created_at,
-        })
-        .collect(),
-
-        // Cursor page: `before_id` is resolved first by one primary-key
-        // probe carrying the customer predicate and this log's own kind
-        // filter, so an entry of another log of this customer — or no row
-        // at all — resolves to nothing, and the answer is an empty page.
-        Some(before_id) => {
-            let Some(cursor) = sqlx::query!(
-                r#"
-                SELECT created_at, id
-                FROM customer_account_entries
-                WHERE id = $1
-                  AND customer_id = $2
-                  AND kind IN ('adjustment_in', 'adjustment_out')
-                "#,
-                before_id,
-                customer_id,
-            )
-            .fetch_optional(&mut *conn)
-            .await?
-            else {
-                return Ok(Vec::new());
-            };
-
-            sqlx::query!(
-                r#"
-                SELECT id AS entry_id,
-                       kind AS "kind: CustomerAccountEntryKind",
-                       amount,
-                       note AS "note!: String",
-                       created_by,
-                       created_at
-                FROM customer_account_entries
-                WHERE customer_id = $1
-                  AND kind IN ('adjustment_in', 'adjustment_out')
-                  AND (created_at, id) < ($2, $3)
-                ORDER BY created_at DESC, id DESC
-                LIMIT $4
-                "#,
-                customer_id,
-                cursor.created_at,
-                cursor.id,
-                limit
-            )
-            .fetch_all(&mut *conn)
-            .await?
-            .into_iter()
-            .map(|row| AdjustmentLogItem {
-                entry_id: row.entry_id,
-                kind: row.kind,
-                amount: row.amount,
-                note: row.note,
-                created_by: row.created_by,
-                created_at: row.created_at,
-            })
-            .collect()
-        }
-    };
-
-    Ok(adjustments)
-}
-
 /// Portfolio-wide receivables report: one row per customer with an open
-/// position (`balance != 0` or `unapplied_credit != 0`), plus totals over the
+/// position (`balance != 0` or `available_credit != 0`), plus totals over the
 /// whole report.
 ///
 /// `limit`/`offset` choose which customers come back; the totals are window
@@ -627,9 +513,7 @@ async fn receivables_page(
                 COALESCE(SUM(amount), 0) AS balance,
                 COALESCE(SUM(CASE WHEN kind = 'receipt' THEN -amount ELSE 0 END), 0) AS received,
                 COALESCE(SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END), 0)
-                    AS refunded,
-                COALESCE(SUM(CASE WHEN kind IN ('adjustment_in', 'adjustment_out')
-                                  THEN amount ELSE 0 END), 0) AS adjustments
+                    AS refunded
             FROM customer_account_entries
             GROUP BY customer_id
         ),
@@ -693,9 +577,8 @@ async fn receivables_page(
             c.is_active AS "is_active!",
             et.balance::numeric(14, 2) AS "balance!: Decimal",
             (et.received - et.refunded - COALESCE(ca.total, 0))::numeric(14, 2)
-                AS "unapplied_credit!: Decimal",
+                AS "available_credit!: Decimal",
             COALESCE(ag.outstanding_total, 0)::numeric(14, 2) AS "outstanding_total!: Decimal",
-            et.adjustments::numeric(14, 2) AS "adjustments!: Decimal",
             COALESCE(ag.days_0_30, 0)::numeric(14, 2) AS "days_0_30!: Decimal",
             COALESCE(ag.days_31_60, 0)::numeric(14, 2) AS "days_31_60!: Decimal",
             COALESCE(ag.days_61_90, 0)::numeric(14, 2) AS "days_61_90!: Decimal",
@@ -703,10 +586,9 @@ async fn receivables_page(
             COUNT(*) OVER () AS "items_total!",
             (SUM(et.balance) OVER ())::numeric AS "total_balance!: Decimal",
             (SUM(et.received - et.refunded - COALESCE(ca.total, 0)) OVER ())
-                ::numeric AS "total_unapplied_credit!: Decimal",
+                ::numeric AS "total_available_credit!: Decimal",
             (SUM(COALESCE(ag.outstanding_total, 0)) OVER ())::numeric
                 AS "total_outstanding!: Decimal",
-            (SUM(et.adjustments) OVER ())::numeric AS "total_adjustments!: Decimal",
             (SUM(COALESCE(ag.days_0_30, 0)) OVER ())::numeric
                 AS "aging_days_0_30!: Decimal",
             (SUM(COALESCE(ag.days_31_60, 0)) OVER ())::numeric
@@ -737,9 +619,8 @@ async fn receivables_page(
     let totals = ReceivablesTotals {
         items_total: first.items_total,
         total_balance: first.total_balance,
-        total_unapplied_credit: first.total_unapplied_credit,
+        total_available_credit: first.total_available_credit,
         total_outstanding: first.total_outstanding,
-        total_adjustments: first.total_adjustments,
         aging: AgingBuckets {
             days_0_30: first.aging_days_0_30,
             days_31_60: first.aging_days_31_60,
@@ -756,9 +637,8 @@ async fn receivables_page(
             tax_id: row.tax_id,
             is_active: row.is_active,
             balance: row.balance,
-            unapplied_credit: row.unapplied_credit,
+            available_credit: row.available_credit,
             outstanding_total: row.outstanding_total,
-            adjustments: row.adjustments,
             aging: AgingBuckets {
                 days_0_30: row.days_0_30,
                 days_31_60: row.days_31_60,

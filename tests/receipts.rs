@@ -179,7 +179,7 @@ async fn collecting_money_credits_the_wallet_and_lowers_the_debt(pool: PgPool) {
     // The debt went down by what was collected, and the sale keeps owing the
     // rest. Money with two decimals, as a string, like every other amount.
     assert_eq!(body["balance"], "40.00");
-    assert_eq!(body["unapplied_credit"], "0.00");
+    assert_eq!(body["available_credit"], "0.00");
     assert_eq!(body["allocations"][0]["sale_id"], sale.to_string());
     assert_eq!(body["allocations"][0]["outstanding"], "40.00");
 
@@ -188,7 +188,7 @@ async fn collecting_money_credits_the_wallet_and_lowers_the_debt(pool: PgPool) {
         .await
         .expect("position");
     assert_eq!(position.balance, dec!(40.00));
-    assert_eq!(position.unapplied_credit, Decimal::ZERO);
+    assert_eq!(position.available_credit, Decimal::ZERO);
     assert_eq!(position.outstanding_total, dec!(40.00));
     assert!(position.is_consistent());
 
@@ -269,13 +269,13 @@ async fn a_collection_can_leave_money_unapplied(pool: PgPool) {
     // remainder is not a second entry anywhere — it is the usable credit.
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(body["balance"], "-50.00");
-    assert_eq!(body["unapplied_credit"], "90.00");
+    assert_eq!(body["available_credit"], "90.00");
     assert_eq!(body["allocations"][0]["outstanding"], "40.00");
 
     let position = ledger::account_position(&pool, customer)
         .await
         .expect("position");
-    assert_eq!(position.unapplied_credit, dec!(90.00));
+    assert_eq!(position.available_credit, dec!(90.00));
     assert!(position.is_consistent());
 }
 

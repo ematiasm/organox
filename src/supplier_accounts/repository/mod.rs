@@ -4,7 +4,7 @@
 //! - `balance` is `SUM(amount)` over `supplier_account_entries` (positive = we
 //!   owe the supplier, negative = advance credit in our favour);
 //! - `outstanding(purchase)` is `purchase_charge - purchase_return - SUM(allocations)`;
-//! - `unapplied_credit` is `(payment + purchase_return_credit) - refunded - allocated >= 0`.
+//! - `available_credit` is `(payment + purchase_return_credit) - refunded - allocated >= 0`.
 //!
 //! Concurrency: every balance-changing writer calls [`lock_supplier`] first,
 //! acquiring `pg_advisory_xact_lock(hashtextextended(supplier_id, 1))` with a
@@ -89,15 +89,6 @@ pub enum RepoError {
         requested: Decimal,
         available: Decimal,
     },
-
-    #[error("an adjustment cannot cross zero: the balance is {balance}")]
-    AdjustmentCrossesZero { balance: Decimal },
-
-    #[error("that kind is not an adjustment")]
-    NotAnAdjustment,
-
-    #[error("an adjustment needs a reason")]
-    AdjustmentNoteRequired,
 
     #[error("that document is already recorded in the ledger")]
     AlreadyRecorded,

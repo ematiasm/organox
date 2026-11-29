@@ -926,3 +926,46 @@ async fn account_unapplied_credit_cannot_go_negative_at_db_level(pool: PgPool) {
         "unexpected error: {err}"
     );
 }
+
+#[sqlx::test]
+async fn account_ledgers_reject_manual_adjustment_kinds_at_db_level(pool: PgPool) {
+    let actor = Uuid::now_v7();
+    let customer = seed_customer(&pool, "Adj Guard Customer").await;
+    let supplier = seed_supplier(&pool, "Adj Guard Supplier").await;
+
+    for (kind, amount) in [("adjustment_in", "10.00"), ("adjustment_out", "-10.00")] {
+        let err = sqlx::query(
+            "INSERT INTO customer_account_entries (id, customer_id, kind, amount, note, created_by)
+             VALUES ($1, $2, $3::text::customer_account_entry_kind, $4::numeric, 'note', $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(customer)
+        .bind(kind)
+        .bind(amount)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect_err("customer account must reject adjustment enum kinds");
+        assert!(
+            err.to_string().contains("invalid input value for enum"),
+            "unexpected customer error: {err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, note, created_by)
+             VALUES ($1, $2, $3::text::supplier_account_entry_kind, $4::numeric, 'note', $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(supplier)
+        .bind(kind)
+        .bind(amount)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect_err("supplier account must reject adjustment enum kinds");
+        assert!(
+            err.to_string().contains("invalid input value for enum"),
+            "unexpected supplier error: {err}"
+        );
+    }
+}

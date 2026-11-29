@@ -22,10 +22,10 @@ pub enum CustomerError {
     #[error("the document is already in use")]
     TaxIdTaken,
 
-    #[error("{}", format_open_position(*.balance, *.unapplied_credit))]
+    #[error("{}", format_open_position(*.balance, *.available_credit))]
     OpenAccountPosition {
         balance: Decimal,
-        unapplied_credit: Decimal,
+        available_credit: Decimal,
     },
 
     #[error("the customer account is busy, retry")]
@@ -38,10 +38,10 @@ pub enum CustomerError {
     Internal(#[from] RepoError),
 }
 
-fn format_open_position(balance: Decimal, unapplied_credit: Decimal) -> String {
-    if !unapplied_credit.is_zero() {
+fn format_open_position(balance: Decimal, available_credit: Decimal) -> String {
+    if !available_credit.is_zero() {
         format!(
-            "the customer cannot be deactivated with balance {balance:.2} and unapplied credit {unapplied_credit:.2}"
+            "the customer cannot be deactivated with balance {balance:.2} and available credit {available_credit:.2}"
         )
     } else {
         format!("the customer cannot be deactivated with balance {balance:.2}")
@@ -209,7 +209,7 @@ pub async fn deactivate_customer(pool: &PgPool, id: Uuid) -> Result<(), Customer
 
 /// Take the customer's advisory lock first — the same lock order
 /// `authorize_credit` uses — and verify the account carries neither a balance
-/// nor unapplied credit before deactivating the row.
+/// nor available credit before deactivating the row.
 async fn ensure_zero_position_in(conn: &mut PgConnection, id: Uuid) -> Result<(), CustomerError> {
     accounts::lock_customer(conn, id)
         .await
@@ -217,10 +217,10 @@ async fn ensure_zero_position_in(conn: &mut PgConnection, id: Uuid) -> Result<()
     let position = accounts::account_position_in(conn, id)
         .await
         .map_err(map_account_error)?;
-    if !position.balance.is_zero() || !position.unapplied_credit.is_zero() {
+    if !position.balance.is_zero() || !position.available_credit.is_zero() {
         return Err(CustomerError::OpenAccountPosition {
             balance: position.balance,
-            unapplied_credit: position.unapplied_credit,
+            available_credit: position.available_credit,
         });
     }
     Ok(())

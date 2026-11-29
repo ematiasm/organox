@@ -1064,7 +1064,7 @@ async fn deactivation_guard_blocks_open_balance_or_unapplied_credit_and_allows_o
         .await
         .unwrap();
     assert_eq!(pos.balance, dec!(0.00));
-    assert_eq!(pos.unapplied_credit, dec!(200.00));
+    assert_eq!(pos.available_credit, dec!(200.00));
 
     let res = router
         .clone()

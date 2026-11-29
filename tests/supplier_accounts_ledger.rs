@@ -3,7 +3,6 @@
 
 use organox::payments::model::WalletMovementKind;
 use organox::payments::repository::{self as wallets, NewMethod, NewWalletMovement};
-use organox::supplier_accounts::model::SupplierAccountEntryKind;
 use organox::supplier_accounts::repository::{
     self as ledger, NewSupplierCreditRefund, NewSupplierPayment, RepoError,
 };
@@ -164,7 +163,7 @@ async fn charge_payment_allocation_and_invariant_hold(pool: PgPool) {
 
     let pos = ledger::account_position(&pool, supplier).await.unwrap();
     assert_eq!(pos.balance, dec!(50.00));
-    assert_eq!(pos.unapplied_credit, dec!(50.00));
+    assert_eq!(pos.available_credit, dec!(50.00));
     assert_eq!(pos.outstanding_total, dec!(100.00));
     assert!(pos.is_consistent());
 
@@ -179,7 +178,7 @@ async fn charge_payment_allocation_and_invariant_hold(pool: PgPool) {
 
     let pos = ledger::account_position(&pool, supplier).await.unwrap();
     assert_eq!(pos.balance, dec!(50.00));
-    assert_eq!(pos.unapplied_credit, dec!(0.00));
+    assert_eq!(pos.available_credit, dec!(0.00));
     assert_eq!(pos.outstanding_total, dec!(50.00));
     assert!(pos.is_consistent());
 }
@@ -253,12 +252,12 @@ async fn credit_limit_authorization_enforces_null_zero_and_cap(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn credit_refund_and_adjustments_enforce_guards(pool: PgPool) {
+async fn credit_refund_enforces_guards(pool: PgPool) {
     let actor = setup_actor();
     let supplier = setup_supplier(&pool, "RefundCo", None).await;
     let (wallet, method) = setup_method(&pool, "Cash").await;
 
-    // Prepay 100 without allocations -> balance -100, unapplied_credit 100.
+    // Prepay 100 without allocations -> balance -100, available_credit 100.
     let pay_mv = insert_supplier_movement(
         &pool,
         wallet,
@@ -285,21 +284,6 @@ async fn credit_refund_and_adjustments_enforce_guards(pool: PgPool) {
     .await
     .unwrap();
     tx.commit().await.unwrap();
-
-    // Adjustment while holding credit is rejected.
-    let mut tx = pool.begin().await.unwrap();
-    let err = ledger::record_adjustment(
-        &mut tx,
-        supplier,
-        SupplierAccountEntryKind::AdjustmentIn,
-        dec!(10.00),
-        "bad while negative",
-        actor,
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(err, RepoError::AdjustmentCrossesZero { .. }));
-    tx.rollback().await.unwrap();
 
     // Supplier refunds 60 back into wallet.
     let ref_mv = insert_supplier_movement(
@@ -330,7 +314,7 @@ async fn credit_refund_and_adjustments_enforce_guards(pool: PgPool) {
 
     let pos = ledger::account_position(&pool, supplier).await.unwrap();
     assert_eq!(pos.balance, dec!(-40.00));
-    assert_eq!(pos.unapplied_credit, dec!(40.00));
+    assert_eq!(pos.available_credit, dec!(40.00));
     assert!(pos.is_consistent());
 
     // Wallet net balance: -100 + 60 = -40.
@@ -795,85 +779,6 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
         } if requested == dec!(50.00) && available == dec!(40.00)
     ));
     tx.rollback().await.unwrap();
-
-    // --- record_adjustment: non-manual kind, blank note, happy path (in + out), crossing zero ---
-    let adj_supplier = setup_supplier(&pool, "AdjCo", None).await;
-
-    let mut tx = pool.begin().await.unwrap();
-    let err = ledger::record_adjustment(
-        &mut tx,
-        adj_supplier,
-        SupplierAccountEntryKind::Payment,
-        dec!(10.00),
-        "wrong kind",
-        actor,
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(err, RepoError::NotAnAdjustment));
-    tx.rollback().await.unwrap();
-
-    let mut tx = pool.begin().await.unwrap();
-    let err = ledger::record_adjustment(
-        &mut tx,
-        adj_supplier,
-        SupplierAccountEntryKind::AdjustmentIn,
-        dec!(10.00),
-        "   ",
-        actor,
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(err, RepoError::AdjustmentNoteRequired));
-    tx.rollback().await.unwrap();
-
-    let mut tx = pool.begin().await.unwrap();
-    ledger::record_adjustment(
-        &mut tx,
-        adj_supplier,
-        SupplierAccountEntryKind::AdjustmentIn,
-        dec!(75.00),
-        "opening balance",
-        actor,
-    )
-    .await
-    .unwrap();
-    ledger::record_adjustment(
-        &mut tx,
-        adj_supplier,
-        SupplierAccountEntryKind::AdjustmentOut,
-        dec!(25.00),
-        "invoice discount",
-        actor,
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let pos = ledger::account_position(&pool, adj_supplier).await.unwrap();
-    assert_eq!(pos.balance, dec!(50.00));
-    assert_eq!(pos.unapplied_credit, dec!(0.00));
-    assert!(pos.is_consistent());
-
-    let mut tx = pool.begin().await.unwrap();
-    let err = ledger::record_adjustment(
-        &mut tx,
-        adj_supplier,
-        SupplierAccountEntryKind::AdjustmentOut,
-        dec!(50.01),
-        "too large",
-        actor,
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        err,
-        RepoError::AdjustmentCrossesZero { balance } if balance == dec!(50.00)
-    ));
-    tx.rollback().await.unwrap();
-
-    let pos_after = ledger::account_position(&pool, adj_supplier).await.unwrap();
-    assert_eq!(pos_after.balance, dec!(50.00));
 }
 
 #[sqlx::test]
@@ -985,7 +890,7 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
     // Identity: 80 + 40 == 120 + 0.
     let pos = ledger::account_position(&pool, supplier).await.unwrap();
     assert_eq!(pos.balance, dec!(80.00));
-    assert_eq!(pos.unapplied_credit, dec!(40.00));
+    assert_eq!(pos.available_credit, dec!(40.00));
     assert_eq!(pos.outstanding_total, dec!(120.00));
     assert!(pos.is_consistent());
 
@@ -1046,7 +951,7 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
 
     let pos = ledger::account_position(&pool, supplier).await.unwrap();
     assert_eq!(pos.balance, dec!(180.00));
-    assert_eq!(pos.unapplied_credit, dec!(0.00));
+    assert_eq!(pos.available_credit, dec!(0.00));
     assert_eq!(pos.outstanding_total, dec!(180.00));
     assert!(pos.is_consistent());
 
@@ -1077,159 +982,6 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
     .await
     .unwrap();
     assert!(tx.commit().await.is_err());
-}
-
-#[sqlx::test]
-async fn supplier_adjustment_in_reconciles_after_purchase_return_and_protects_return_credit(
-    pool: PgPool,
-) {
-    let actor = Uuid::now_v7();
-    let (wallet, method) = setup_method(&pool, "Bank").await;
-    let supplier = setup_supplier(&pool, "ReturnParityCo", None).await;
-    let purchase =
-        setup_completed_purchase(&pool, supplier, "ReturnParityCo", dec!(100.00), actor).await;
-
-    // 1. Charge $100, adjustment_out $30 -> B = 70, O = 100.
-    let mut tx = pool.begin().await.unwrap();
-    ledger::record_charge(&mut tx, supplier, purchase, dec!(100.00), actor)
-        .await
-        .unwrap();
-    ledger::record_adjustment(
-        &mut tx,
-        supplier,
-        SupplierAccountEntryKind::AdjustmentOut,
-        dec!(30.00),
-        "over-adjustment",
-        actor,
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    // 2. Full purchase_return ($100) + purchase_return_credit ($40) -> B = -70, U = 40, O = 0.
-    let ret = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO purchase_returns (id, purchase_id, total, surplus_mode, reason, created_by)
-         VALUES ($1, $2, 140.00, 'supplier_credit', 'Return parity probe', $3)",
-    )
-    .bind(ret)
-    .bind(purchase)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let mut tx = pool.begin().await.unwrap();
-    ledger::record_purchase_return(
-        &mut tx,
-        supplier,
-        purchase,
-        ret,
-        dec!(100.00),
-        Some("ret cancel"),
-        actor,
-    )
-    .await
-    .unwrap();
-    ledger::record_purchase_return_credit(
-        &mut tx,
-        supplier,
-        ret,
-        dec!(40.00),
-        Some("ret credit"),
-        actor,
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    // 30.01 exceeds non-credit drift (30.00) -> rejected.
-    let mut tx = pool.begin().await.unwrap();
-    let err = ledger::record_adjustment(
-        &mut tx,
-        supplier,
-        SupplierAccountEntryKind::AdjustmentIn,
-        dec!(30.01),
-        "would bury purchase_return_credit",
-        actor,
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        err,
-        RepoError::AdjustmentCrossesZero { balance } if balance == dec!(-70.00)
-    ));
-    tx.rollback().await.unwrap();
-
-    // Exact 30.00 drift succeeds -> B = -40, U = 40, consistent.
-    let mut tx = pool.begin().await.unwrap();
-    ledger::record_adjustment(
-        &mut tx,
-        supplier,
-        SupplierAccountEntryKind::AdjustmentIn,
-        dec!(30.00),
-        "reconcile drift",
-        actor,
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let pos = ledger::account_position(&pool, supplier).await.unwrap();
-    assert_eq!(pos.balance, dec!(-40.00));
-    assert_eq!(pos.unapplied_credit, dec!(40.00));
-    assert_eq!(pos.outstanding_total, Decimal::ZERO);
-    assert!(pos.is_consistent());
-
-    // Any further adjustment_in is refused (drift = 0).
-    let mut tx = pool.begin().await.unwrap();
-    let err = ledger::record_adjustment(
-        &mut tx,
-        supplier,
-        SupplierAccountEntryKind::AdjustmentIn,
-        dec!(0.01),
-        "drift is now zero",
-        actor,
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        err,
-        RepoError::AdjustmentCrossesZero { balance } if balance == dec!(-40.00)
-    ));
-    tx.rollback().await.unwrap();
-
-    // Refund the 40.00 return credit -> B = 0, U = 0.
-    let refund_mv = insert_supplier_movement(
-        &pool,
-        wallet,
-        method,
-        supplier,
-        WalletMovementKind::SupplierAccountRefund,
-        dec!(40.00),
-        actor,
-    )
-    .await;
-    let mut tx = pool.begin().await.unwrap();
-    ledger::record_credit_refund(
-        &mut tx,
-        ledger::NewSupplierCreditRefund {
-            supplier_id: supplier,
-            wallet_movement_id: refund_mv,
-            amount: dec!(40.00),
-            idempotency_key: None,
-            note: Some("refund return credit"),
-            created_by: actor,
-        },
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let pos = ledger::account_position(&pool, supplier).await.unwrap();
-    assert_eq!(pos.balance, Decimal::ZERO);
-    assert_eq!(pos.unapplied_credit, Decimal::ZERO);
-    assert!(pos.is_consistent());
 }
 
 #[sqlx::test]
@@ -1644,7 +1396,7 @@ async fn applying_credit_consumes_more_than_100_payments_oldest_first(pool: PgPo
     assert_eq!(allocs, expected);
 
     let position = ledger::account_position(&pool, supplier).await.unwrap();
-    assert_eq!(position.unapplied_credit, dec!(4.50));
+    assert_eq!(position.available_credit, dec!(4.50));
     assert_eq!(position.outstanding_total, Decimal::ZERO);
     assert_eq!(position.balance, dec!(-4.50));
     assert!(position.is_consistent());

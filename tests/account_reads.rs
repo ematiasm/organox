@@ -1,12 +1,11 @@
-//! Customer account read surfaces over HTTP (S13):
+//! Customer account read surfaces over HTTP:
 //!
 //! - `GET /api/v1/customers/{id}/account`: statement entries oldest first with
-//!   running balance, current balance, `unapplied_credit`, `outstanding_total`,
+//!   running balance, current balance, `available_credit`, `outstanding_total`,
 //!   and every sale with `outstanding > 0`.
-//! - `GET /api/v1/customers/{id}/receipts`: S6 collection write log.
-//! - `GET /api/v1/customers/{id}/adjustments`: S11 adjustment write log.
+//! - `GET /api/v1/customers/{id}/receipts`: collection write log.
 //! - `GET /api/v1/accounts/receivables`: customers with `balance != 0` or
-//!   `unapplied_credit != 0`, with aging buckets computed from each open sale's
+//!   `available_credit != 0`, with aging buckets computed from each open sale's
 //!   `completed_at` date (`0-30`, `31-60`, `61-90`, `90+`).
 //! - `GET /api/v1/customers` and `GET /api/v1/customers/{id}` expose `balance`,
 //!   `available_credit`, and `credit_limit`.
@@ -291,23 +290,12 @@ async fn account_statement_lists_entries_oldest_first_with_running_balance_and_o
     assert_eq!(status, StatusCode::OK, "empty account: {empty}");
     assert_eq!(empty["customer_id"], customer_id.to_string());
     assert_eq!(empty["balance"], "0.00");
-    assert_eq!(empty["unapplied_credit"], "0.00");
+    assert_eq!(empty["available_credit"], "0.00");
     assert_eq!(empty["outstanding_total"], "0.00");
     assert_eq!(empty["entries"].as_array().unwrap().len(), 0);
     assert_eq!(empty["outstanding_sales"].as_array().unwrap().len(), 0);
 
-    // 1. Opening adjustment +50.00 -> balance = 50.00
-    let (status, _) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/customers/{customer_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "in", "amount": "50.00", "note": "Opening balance" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
-
-    // 2. Sale 1 on account +200.00 -> balance = 250.00
+    // 1. Sale 1 on account +200.00 -> balance = 200.00
     let (sale1_id, _) = complete_on_account_sale(
         &app,
         &cookie,
@@ -319,7 +307,7 @@ async fn account_statement_lists_entries_oldest_first_with_running_balance_and_o
     )
     .await;
 
-    // 3. Receipt 180.00: allocate 120.00 to sale 1, leave 60.00 as unapplied credit -> balance = 70.00
+    // 2. Receipt 180.00: allocate 120.00 to sale 1, leave 60.00 as available credit -> balance = 20.00
     let (status, _) = send(
         &app,
         "POST",
@@ -335,7 +323,7 @@ async fn account_statement_lists_entries_oldest_first_with_running_balance_and_o
     .await;
     assert_eq!(status, StatusCode::CREATED);
 
-    // 4. Sale 2 on account +100.00 -> auto-applies 60.00 credit, owes 40.00 -> balance = 170.00
+    // 3. Sale 2 on account +100.00 -> auto-applies 60.00 credit, owes 40.00 -> balance = 120.00
     let (sale2_id, completed2) = complete_on_account_sale(
         &app,
         &cookie,
@@ -348,8 +336,8 @@ async fn account_statement_lists_entries_oldest_first_with_running_balance_and_o
     .await;
     assert_eq!(completed2["credit_applied"], "60.00");
 
-    // 5. Credit note on sale 1 for 1 unit (100.00): cancels 80.00 remaining debt on sale 1,
-    //    refunds 20.00 cash -> balance = 90.00, sale 1 fully settled (outstanding 0).
+    // 4. Credit note on sale 1 for 1 unit (100.00): cancels 80.00 remaining debt on sale 1,
+    //    refunds 20.00 cash -> balance = 40.00, sale 1 fully settled (outstanding 0).
     let (status, _) = send(
         &app,
         "POST",
@@ -359,17 +347,6 @@ async fn account_statement_lists_entries_oldest_first_with_running_balance_and_o
             "reason": "Damaged unit",
             "items": [{ "product_id": product_id, "quantity": "1.00" }],
         })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
-
-    // 6. Adjustment out -20.00 -> balance = 70.00 (adj net = +30.00, sale2 outstanding = 40.00, U = 0)
-    let (status, _) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/customers/{customer_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "out", "amount": "20.00", "note": "Rounding correction" })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -384,20 +361,18 @@ async fn account_statement_lists_entries_oldest_first_with_running_balance_and_o
     )
     .await;
     assert_eq!(status, StatusCode::OK, "statement: {stmt}");
-    assert_eq!(stmt["balance"], "70.00");
-    assert_eq!(stmt["unapplied_credit"], "0.00");
+    assert_eq!(stmt["balance"], "40.00");
+    assert_eq!(stmt["available_credit"], "0.00");
     assert_eq!(stmt["outstanding_total"], "40.00");
 
     let entries = stmt["entries"].as_array().expect("entries array");
-    assert_eq!(entries.len(), 6);
+    assert_eq!(entries.len(), 4);
 
     let expected = [
-        ("adjustment_in", "50.00", "50.00"),
-        ("sale_charge", "200.00", "250.00"),
-        ("receipt", "-180.00", "70.00"),
-        ("sale_charge", "100.00", "170.00"),
-        ("credit_note", "-80.00", "90.00"),
-        ("adjustment_out", "-20.00", "70.00"),
+        ("sale_charge", "200.00", "200.00"),
+        ("receipt", "-180.00", "20.00"),
+        ("sale_charge", "100.00", "120.00"),
+        ("credit_note", "-80.00", "40.00"),
     ];
     for (idx, (kind, amount, running)) in expected.iter().enumerate() {
         assert_eq!(entries[idx]["kind"], *kind, "entry {idx} kind");
@@ -430,7 +405,6 @@ async fn account_read_routes_reject_unknown_customer_and_missing_session(pool: P
     for path in [
         format!("/api/v1/customers/{missing}/account"),
         format!("/api/v1/customers/{missing}/receipts"),
-        format!("/api/v1/customers/{missing}/adjustments"),
     ] {
         let (status, _) = send(&app, "GET", &path, None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "unauth {path}");
@@ -446,6 +420,7 @@ async fn account_read_routes_reject_unknown_customer_and_missing_session(pool: P
 #[sqlx::test(migrations = "./migrations")]
 async fn account_statement_windows_entries_and_keeps_the_running_balance(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
     let cookie = login(&app, "owner@pyme.com", &pw).await;
     let customer_id = create_customer(&app, &cookie, "Window Co", None, None).await;
@@ -454,12 +429,17 @@ async fn account_statement_windows_entries_and_keeps_the_running_balance(pool: P
         let (status, body) = send(
             &app,
             "POST",
-            &format!("/api/v1/customers/{customer_id}/adjustments"),
+            &format!("/api/v1/customers/{customer_id}/receipts"),
             Some(&cookie),
-            Some(json!({ "direction": "in", "amount": amount, "note": note })),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": note,
+            })),
         )
         .await;
-        assert_eq!(status, StatusCode::CREATED, "adjustment: {body}");
+        assert_eq!(status, StatusCode::CREATED, "receipt: {body}");
     }
 
     let (status, full) = send(
@@ -475,7 +455,7 @@ async fn account_statement_windows_entries_and_keeps_the_running_balance(pool: P
     assert_eq!(full["entries_total"], 3);
 
     // The window keeps the running balance of the whole ledger: the entry at
-    // offset 1 still reports 30.00, not 20.00 counted from the page start.
+    // offset 1 still reports -30.00, not -20.00 counted from the page start.
     let (status, page) = send(
         &app,
         "GET",
@@ -488,10 +468,10 @@ async fn account_statement_windows_entries_and_keeps_the_running_balance(pool: P
     let entries = page["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(page["entries_total"], 3);
-    assert_eq!(entries[0]["running_balance"], "30.00");
-    assert_eq!(entries[1]["running_balance"], "60.00");
+    assert_eq!(entries[0]["running_balance"], "-30.00");
+    assert_eq!(entries[1]["running_balance"], "-60.00");
     // The position is the whole account, never the page.
-    assert_eq!(page["balance"], "60.00");
+    assert_eq!(page["balance"], "-60.00");
     assert_eq!(page["balance"], full["balance"]);
 
     // Past the end: no entries, the real total, and the same position.
@@ -506,12 +486,13 @@ async fn account_statement_windows_entries_and_keeps_the_running_balance(pool: P
     assert_eq!(status, StatusCode::OK, "past the end: {beyond}");
     assert_eq!(beyond["entries"].as_array().unwrap().len(), 0);
     assert_eq!(beyond["entries_total"], 3);
-    assert_eq!(beyond["balance"], "60.00");
+    assert_eq!(beyond["balance"], "-60.00");
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn account_statement_service_clamps_limit_and_offset(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool.clone());
     let cookie = login(&app, "owner@pyme.com", &pw).await;
     let customer_id = create_customer(&app, &cookie, "Clamp Co", None, None).await;
@@ -527,12 +508,17 @@ async fn account_statement_service_clamps_limit_and_offset(pool: PgPool) {
         let (status, body) = send(
             &app,
             "POST",
-            &format!("/api/v1/customers/{customer_id}/adjustments"),
+            &format!("/api/v1/customers/{customer_id}/receipts"),
             Some(&cookie),
-            Some(json!({ "direction": "in", "amount": amount, "note": note })),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": note,
+            })),
         )
         .await;
-        assert_eq!(status, StatusCode::CREATED, "adjustment: {body}");
+        assert_eq!(status, StatusCode::CREATED, "receipt: {body}");
     }
 
     // Service must clamp limit to 1..=500 and negative offset to 0 even when
@@ -542,23 +528,38 @@ async fn account_statement_service_clamps_limit_and_offset(pool: PgPool) {
         .expect("service clamps limit and negative offset");
     assert_eq!(clamped.entries.len(), 1);
     assert_eq!(clamped.entries_total, 3);
-    assert_eq!(clamped.entries[0].running_balance, dec!(10.00));
+    assert_eq!(clamped.entries[0].running_balance, dec!(-10.00));
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn account_statement_defaults_to_100_entries_per_page(pool: PgPool) {
     let (owner_id, pw) = seed_owner(&pool).await;
+    let (wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool.clone());
     let cookie = login(&app, "owner@pyme.com", &pw).await;
     let customer_id = create_customer(&app, &cookie, "High Volume Co", None, None).await;
 
     for i in 0..101 {
+        let movement_id = Uuid::now_v7();
         sqlx::query(
-            "INSERT INTO customer_account_entries (id, customer_id, kind, amount, note, created_by) \
-             VALUES ($1, $2, 'adjustment_in', 1.00, $3, $4)",
+            "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, customer_id, created_by) \
+             VALUES ($1, $2, $3, 'account_payment', 1.00, $4, $5)",
+        )
+        .bind(movement_id)
+        .bind(wallet_id)
+        .bind(method_id)
+        .bind(customer_id)
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO customer_account_entries (id, customer_id, kind, amount, wallet_movement_id, note, created_by) \
+             VALUES ($1, $2, 'receipt', -1.00, $3, $4, $5)",
         )
         .bind(Uuid::now_v7())
         .bind(customer_id)
+        .bind(movement_id)
         .bind(format!("entry-{i}"))
         .bind(owner_id)
         .execute(&pool)
@@ -579,7 +580,7 @@ async fn account_statement_defaults_to_100_entries_per_page(pool: PgPool) {
     let entries1 = page1["entries"].as_array().unwrap();
     assert_eq!(entries1.len(), 100);
     assert_eq!(page1["entries_total"], 101);
-    assert_eq!(entries1[99]["running_balance"], "100.00");
+    assert_eq!(entries1[99]["running_balance"], "-100.00");
 
     let (status, page2) = send(
         &app,
@@ -593,11 +594,11 @@ async fn account_statement_defaults_to_100_entries_per_page(pool: PgPool) {
     let entries2 = page2["entries"].as_array().unwrap();
     assert_eq!(entries2.len(), 1);
     assert_eq!(page2["entries_total"], 101);
-    assert_eq!(entries2[0]["running_balance"], "101.00");
+    assert_eq!(entries2[0]["running_balance"], "-101.00");
 }
 
 // =========================================================================
-// 2. GET /customers/{id}/receipts & GET /customers/{id}/adjustments
+// 2. GET /customers/{id}/receipts
 // =========================================================================
 
 /// The cursor is the id of the last row the caller received, sent as
@@ -651,17 +652,6 @@ async fn receipts_log_returns_newest_first_with_allocations_wallet_and_note(pool
     )
     .await;
     assert_eq!(s2, StatusCode::CREATED);
-
-    // Also write an adjustment to prove it does not leak into receipts.
-    let (sa, adjustment) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/customers/{customer_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "in", "amount": "10.00", "note": "Not a receipt" })),
-    )
-    .await;
-    assert_eq!(sa, StatusCode::CREATED);
 
     let (status, list) = send(
         &app,
@@ -793,15 +783,23 @@ async fn receipts_log_returns_newest_first_with_allocations_wallet_and_note(pool
         "a foreign customer's row must not become this customer's cursor"
     );
 
-    // The probe also carries this log's own kind filter, so the adjustment
-    // seeded above — an entry of another log of this customer — cannot
+    // The probe also carries this log's own kind filter, so the initial
+    // sale_charge entry — a non-receipt entry of this customer — cannot
     // become the receipts cursor either: the page is empty.
-    let adjustment_id: Uuid =
-        Uuid::parse_str(adjustment["adjustment_id"].as_str().unwrap()).unwrap();
+    let (sa, account) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(sa, StatusCode::OK);
+    let charge_id: Uuid = Uuid::parse_str(account["entries"][0]["id"].as_str().unwrap()).unwrap();
     let (status, same_customer_page) = send(
         &app,
         "GET",
-        &format!("/api/v1/customers/{customer_id}/receipts?limit=1&before_id={adjustment_id}"),
+        &format!("/api/v1/customers/{customer_id}/receipts?limit=1&before_id={charge_id}"),
         Some(&cookie),
         None,
     )
@@ -890,251 +888,6 @@ async fn receipts_log_walk_with_before_id_reaches_the_oldest_row(pool: PgPool) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
 }
 
-/// The receipts walk proves the shape; this log is a separate implementation of
-/// it, so it gets its own proof that chaining past a page boundary ends on the
-/// oldest adjustment instead of on the second page.
-#[sqlx::test(migrations = "./migrations")]
-async fn adjustments_log_walk_with_before_id_reaches_the_oldest_row(pool: PgPool) {
-    let (_owner_id, pw) = seed_owner(&pool).await;
-    let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
-    let customer_id = create_customer(&app, &cookie, "Walk Adjusted Co", None, None).await;
-
-    let mut seeded: Vec<String> = Vec::new();
-    for i in 1..=7 {
-        let amount = format!("{i}0.00");
-        let (status, body) = send(
-            &app,
-            "POST",
-            &format!("/api/v1/customers/{customer_id}/adjustments"),
-            Some(&cookie),
-            Some(json!({ "direction": "in", "amount": amount, "note": "walk" })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CREATED, "adjustment: {body}");
-        seeded.push(amount);
-    }
-
-    let mut visited: Vec<String> = Vec::new();
-    let mut before_id: Option<Uuid> = None;
-    let mut reached_short_page = false;
-    for _ in 0..10 {
-        let uri = match before_id {
-            Some(id) => {
-                format!("/api/v1/customers/{customer_id}/adjustments?limit=3&before_id={id}")
-            }
-            None => format!("/api/v1/customers/{customer_id}/adjustments?limit=3"),
-        };
-        let (status, body) = send(&app, "GET", &uri, Some(&cookie), None).await;
-        assert_eq!(status, StatusCode::OK, "body: {body}");
-        let page = body.as_array().unwrap();
-
-        let full = page.len() == 3;
-        for row in page {
-            visited.push(row["amount"].as_str().unwrap().to_string());
-            before_id = Some(Uuid::parse_str(row["adjustment_id"].as_str().unwrap()).unwrap());
-        }
-        if !full {
-            reached_short_page = true;
-            break;
-        }
-    }
-    assert!(
-        reached_short_page,
-        "the walk never came back short: ten pages and the ledger did not end"
-    );
-
-    let mut expected = seeded;
-    expected.reverse(); // the ledger reads newest first
-    assert_eq!(
-        visited, expected,
-        "a repeated amount is an overlap, a missing one is a gap"
-    );
-}
-
-/// The cursor is the id of the last row the caller received, sent as
-/// `before_id`. Pages must not overlap, must not skip a row, and the
-/// newest-first order must hold across the walk.
-#[sqlx::test(migrations = "./migrations")]
-async fn adjustments_log_returns_newest_first_with_signed_amount_and_note(pool: PgPool) {
-    let (owner_id, pw) = seed_owner(&pool).await;
-    let (_wallet_id, method_id) = seed_method(&pool).await;
-    let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
-
-    let customer_id = create_customer(&app, &cookie, "Gamma SA", None, None).await;
-
-    let (s1, a1) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/customers/{customer_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "in", "amount": "120.00", "note": "Opening balance" })),
-    )
-    .await;
-    assert_eq!(s1, StatusCode::CREATED);
-
-    let (s2, a2) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/customers/{customer_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "out", "amount": "35.50", "note": "Discount error" })),
-    )
-    .await;
-    assert_eq!(s2, StatusCode::CREATED);
-
-    // Write a receipt to verify it does not appear in adjustments.
-    let (sr, receipt) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/customers/{customer_id}/receipts"),
-        Some(&cookie),
-        Some(json!({
-            "payment_method_id": method_id,
-            "amount": "10.00",
-            "allocations": [],
-        })),
-    )
-    .await;
-    assert_eq!(sr, StatusCode::CREATED);
-
-    let (status, list) = send(
-        &app,
-        "GET",
-        &format!("/api/v1/customers/{customer_id}/adjustments"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "adjustments: {list}");
-    let items = list.as_array().expect("adjustments array");
-    assert_eq!(items.len(), 2);
-
-    assert_eq!(items[0]["adjustment_id"], a2["adjustment_id"]);
-    assert_eq!(items[0]["kind"], "adjustment_out");
-    assert_eq!(items[0]["amount"], "-35.50");
-    assert_eq!(items[0]["note"], "Discount error");
-    assert_eq!(items[0]["created_by"], owner_id.to_string());
-
-    assert_eq!(items[1]["adjustment_id"], a1["adjustment_id"]);
-    assert_eq!(items[1]["kind"], "adjustment_in");
-    assert_eq!(items[1]["amount"], "120.00");
-    assert_eq!(items[1]["note"], "Opening balance");
-
-    // The cursor is the id of the last row the caller received, sent as
-    // `before_id`.
-    let (status, limited) = send(
-        &app,
-        "GET",
-        &format!("/api/v1/customers/{customer_id}/adjustments?limit=1"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(limited.as_array().unwrap().len(), 1);
-    assert_eq!(limited[0]["adjustment_id"], a2["adjustment_id"]);
-    let newest: Uuid = Uuid::parse_str(limited[0]["adjustment_id"].as_str().unwrap()).unwrap();
-
-    let (status, page1) = send(
-        &app,
-        "GET",
-        &format!("/api/v1/customers/{customer_id}/adjustments?limit=1&before_id={newest}"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let page1_items = page1.as_array().unwrap();
-    assert_eq!(page1_items.len(), 1);
-    assert_eq!(page1_items[0]["adjustment_id"], a1["adjustment_id"]);
-    let oldest: Uuid = Uuid::parse_str(page1_items[0]["adjustment_id"].as_str().unwrap()).unwrap();
-    assert_ne!(
-        oldest, newest,
-        "the page after a cursor must not repeat the row the cursor names"
-    );
-
-    // Past the oldest row the log ends the way a paging client expects: 200
-    // and an empty array, never an error or the last row again.
-    let (status, beyond) = send(
-        &app,
-        "GET",
-        &format!("/api/v1/customers/{customer_id}/adjustments?limit=1&before_id={oldest}"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(beyond.as_array().unwrap().is_empty());
-
-    // A cursor nobody holds is an empty page, not an error: the probe that
-    // resolves it finds no such row.
-    let (status, unknown) = send(
-        &app,
-        "GET",
-        &format!(
-            "/api/v1/customers/{customer_id}/adjustments?limit=1&before_id={}",
-            Uuid::now_v7()
-        ),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(unknown.as_array().unwrap().is_empty());
-
-    // The cursor probe carries the customer predicate, so a row from another
-    // customer's ledger cannot become this one's cursor: the page is empty.
-    let other_id = create_customer(&app, &cookie, "Other SA", None, None).await;
-    let (status, other_adjustment) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/customers/{other_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "in", "amount": "5.00", "note": "other ledger" })),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::CREATED,
-        "other adjustment: {other_adjustment}"
-    );
-    let foreign: Uuid =
-        Uuid::parse_str(other_adjustment["adjustment_id"].as_str().unwrap()).unwrap();
-    let (status, foreign_page) = send(
-        &app,
-        "GET",
-        &format!("/api/v1/customers/{customer_id}/adjustments?limit=1&before_id={foreign}"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        foreign_page.as_array().unwrap().is_empty(),
-        "a foreign customer's row must not become this customer's cursor"
-    );
-
-    // The probe also carries this log's own kind filter, so the receipt seeded
-    // above — an entry of another log of this customer — cannot become the
-    // adjustments cursor either: the page is empty.
-    let receipt_id: Uuid = Uuid::parse_str(receipt["receipt_id"].as_str().unwrap()).unwrap();
-    let (status, same_customer_page) = send(
-        &app,
-        "GET",
-        &format!("/api/v1/customers/{customer_id}/adjustments?limit=1&before_id={receipt_id}"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        same_customer_page.as_array().unwrap().is_empty(),
-        "an entry of another log of this customer must not become the adjustments cursor"
-    );
-}
-
 // =========================================================================
 // 3. GET /accounts/receivables — filter (balance != 0 OR U != 0) & aging
 // =========================================================================
@@ -1175,7 +928,7 @@ async fn receivables_filters_open_positions_and_buckets_aging_from_sale_date(poo
     // - 61 days:  60.00 (61-90)
     // - 90 days:  70.00 (61-90) -> days_61_90 = 130.00
     // - 91 days:  80.00 (90+)   -> days_90_plus = 80.00
-    // Total outstanding = 330.00, plus opening adjustment +25.00 -> balance = 355.00.
+    // Total outstanding = 330.00 -> balance = 330.00.
     let aging_id =
         create_customer(&app, &cookie, "Aging Debtor", Some("30-11111111-9"), None).await;
     let bucket_cases = [
@@ -1194,17 +947,8 @@ async fn receivables_filters_open_positions_and_buckets_aging_from_sale_date(poo
             backdate_completed_sale(&pool, sale_id, days_ago).await;
         }
     }
-    let (st, _) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/customers/{aging_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "in", "amount": "25.00", "note": "Legacy balance" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED);
 
-    // Customer 3: balance == 0 BUT unapplied_credit == 100.00 != 0 -> MUST be included!
+    // Customer 3: balance == 0 BUT available_credit == 100.00 != 0 -> MUST be included!
     let zero_bal_u_id = create_customer(&app, &cookie, "Offsetting Position", None, None).await;
     let (offset_sale, _) = complete_on_account_sale(
         &app,
@@ -1231,7 +975,7 @@ async fn receivables_filters_open_positions_and_buckets_aging_from_sale_date(poo
     .await;
     assert_eq!(st, StatusCode::CREATED);
 
-    // Customer 4: pure unapplied credit (balance = -45.00, U = 45.00) -> MUST be included!
+    // Customer 4: pure available credit (balance = -45.00, available_credit = 45.00) -> MUST be included!
     let credit_only_id = create_customer(&app, &cookie, "Advance Credit", None, None).await;
     let (st, _) = send(
         &app,
@@ -1261,15 +1005,14 @@ async fn receivables_filters_open_positions_and_buckets_aging_from_sale_date(poo
     let items = body["items"].as_array().expect("items array");
     assert_eq!(items.len(), 3, "settled customer must be excluded: {body}");
 
-    // Ordered by balance DESC: Aging Debtor (355.00), Offsetting Position (0.00), Advance Credit (-45.00)
+    // Ordered by balance DESC: Aging Debtor (330.00), Offsetting Position (0.00), Advance Credit (-45.00)
     assert_eq!(items[0]["customer_id"], aging_id.to_string());
     assert_eq!(items[0]["customer_name"], "Aging Debtor");
     assert_eq!(items[0]["tax_id"], "30-11111111-9");
     assert_eq!(items[0]["is_active"], true);
-    assert_eq!(items[0]["balance"], "355.00");
-    assert_eq!(items[0]["unapplied_credit"], "0.00");
+    assert_eq!(items[0]["balance"], "330.00");
+    assert_eq!(items[0]["available_credit"], "0.00");
     assert_eq!(items[0]["outstanding_total"], "330.00");
-    assert_eq!(items[0]["adjustments"], "25.00");
     assert_eq!(items[0]["aging"]["days_0_30"], "30.00");
     assert_eq!(items[0]["aging"]["days_31_60"], "90.00");
     assert_eq!(items[0]["aging"]["days_61_90"], "130.00");
@@ -1277,9 +1020,8 @@ async fn receivables_filters_open_positions_and_buckets_aging_from_sale_date(poo
 
     assert_eq!(items[1]["customer_id"], zero_bal_u_id.to_string());
     assert_eq!(items[1]["balance"], "0.00");
-    assert_eq!(items[1]["unapplied_credit"], "100.00");
+    assert_eq!(items[1]["available_credit"], "100.00");
     assert_eq!(items[1]["outstanding_total"], "100.00");
-    assert_eq!(items[1]["adjustments"], "0.00");
     assert_eq!(items[1]["aging"]["days_0_30"], "0.00");
     assert_eq!(items[1]["aging"]["days_31_60"], "100.00");
     assert_eq!(items[1]["aging"]["days_61_90"], "0.00");
@@ -1287,30 +1029,27 @@ async fn receivables_filters_open_positions_and_buckets_aging_from_sale_date(poo
 
     assert_eq!(items[2]["customer_id"], credit_only_id.to_string());
     assert_eq!(items[2]["balance"], "-45.00");
-    assert_eq!(items[2]["unapplied_credit"], "45.00");
+    assert_eq!(items[2]["available_credit"], "45.00");
     assert_eq!(items[2]["outstanding_total"], "0.00");
-    assert_eq!(items[2]["adjustments"], "0.00");
     assert_eq!(items[2]["aging"]["days_0_30"], "0.00");
     assert_eq!(items[2]["aging"]["days_31_60"], "0.00");
     assert_eq!(items[2]["aging"]["days_61_90"], "0.00");
     assert_eq!(items[2]["aging"]["days_90_plus"], "0.00");
 
     // Portfolio totals match sum across items.
-    assert_eq!(body["total_balance"], "310.00");
-    assert_eq!(body["total_unapplied_credit"], "145.00");
+    assert_eq!(body["total_balance"], "285.00");
+    assert_eq!(body["total_available_credit"], "145.00");
     assert_eq!(body["total_outstanding"], "430.00");
-    assert_eq!(body["total_adjustments"], "25.00");
     assert_eq!(body["aging"]["days_0_30"], "30.00");
     assert_eq!(body["aging"]["days_31_60"], "190.00");
     assert_eq!(body["aging"]["days_61_90"], "130.00");
     assert_eq!(body["aging"]["days_90_plus"], "80.00");
 
-    // S2 invariant holds at portfolio level too: balance + U == outstanding + adjustments.
+    // Invariant holds at portfolio level too: balance + available_credit == outstanding.
     let total_balance = parse_dec(&body["total_balance"]);
-    let total_u = parse_dec(&body["total_unapplied_credit"]);
+    let total_u = parse_dec(&body["total_available_credit"]);
     let total_out = parse_dec(&body["total_outstanding"]);
-    let total_adj = parse_dec(&body["total_adjustments"]);
-    assert_eq!(total_balance + total_u, total_out + total_adj);
+    assert_eq!(total_balance + total_u, total_out);
     assert_eq!(
         parse_dec(&body["aging"]["days_0_30"])
             + parse_dec(&body["aging"]["days_31_60"])
@@ -1323,6 +1062,7 @@ async fn receivables_filters_open_positions_and_buckets_aging_from_sale_date(poo
 #[sqlx::test(migrations = "./migrations")]
 async fn receivables_windows_items_and_keeps_the_portfolio_totals(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
     let cookie = login(&app, "owner@pyme.com", &pw).await;
 
@@ -1331,12 +1071,17 @@ async fn receivables_windows_items_and_keeps_the_portfolio_totals(pool: PgPool) 
         let (status, body) = send(
             &app,
             "POST",
-            &format!("/api/v1/customers/{customer_id}/adjustments"),
+            &format!("/api/v1/customers/{customer_id}/receipts"),
             Some(&cookie),
-            Some(json!({ "direction": "in", "amount": amount, "note": "opening" })),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": "advance",
+            })),
         )
         .await;
-        assert_eq!(status, StatusCode::CREATED, "adjustment: {body}");
+        assert_eq!(status, StatusCode::CREATED, "receipt: {body}");
     }
 
     let (status, full) = send(
@@ -1365,8 +1110,8 @@ async fn receivables_windows_items_and_keeps_the_portfolio_totals(pool: PgPool) 
     assert_eq!(page["items_total"], 2);
     assert_eq!(page["total_balance"], full["total_balance"]);
     assert_eq!(
-        page["total_unapplied_credit"],
-        full["total_unapplied_credit"]
+        page["total_available_credit"],
+        full["total_available_credit"]
     );
     assert_eq!(page["total_outstanding"], full["total_outstanding"]);
     assert_eq!(page["aging"], full["aging"]);
@@ -1391,6 +1136,7 @@ async fn receivables_windows_items_and_keeps_the_portfolio_totals(pool: PgPool) 
 #[sqlx::test(migrations = "./migrations")]
 async fn receivables_orders_equal_balances_case_insensitively_by_name(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
     let cookie = login(&app, "owner@pyme.com", &pw).await;
 
@@ -1399,12 +1145,17 @@ async fn receivables_orders_equal_balances_case_insensitively_by_name(pool: PgPo
         let (status, body) = send(
             &app,
             "POST",
-            &format!("/api/v1/customers/{customer_id}/adjustments"),
+            &format!("/api/v1/customers/{customer_id}/receipts"),
             Some(&cookie),
-            Some(json!({ "direction": "in", "amount": "100.00", "note": "opening" })),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": "100.00",
+                "allocations": [],
+                "note": "advance",
+            })),
         )
         .await;
-        assert_eq!(status, StatusCode::CREATED, "adjustment: {body}");
+        assert_eq!(status, StatusCode::CREATED, "receipt: {body}");
     }
 
     let (status, page) = send(
@@ -1430,6 +1181,7 @@ async fn receivables_handles_empty_window_and_portfolio_totals_above_single_colu
     pool: PgPool,
 ) {
     let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
     let cookie = login(&app, "owner@pyme.com", &pw).await;
 
@@ -1454,12 +1206,17 @@ async fn receivables_handles_empty_window_and_portfolio_totals_above_single_colu
         let (status, body) = send(
             &app,
             "POST",
-            &format!("/api/v1/customers/{customer_id}/adjustments"),
+            &format!("/api/v1/customers/{customer_id}/receipts"),
             Some(&cookie),
-            Some(json!({ "direction": "in", "amount": "600000000000.00", "note": "opening" })),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": "600000000000.00",
+                "allocations": [],
+                "note": "advance",
+            })),
         )
         .await;
-        assert_eq!(status, StatusCode::CREATED, "adjustment: {body}");
+        assert_eq!(status, StatusCode::CREATED, "receipt: {body}");
     }
 
     let (status, page) = send(
@@ -1473,8 +1230,8 @@ async fn receivables_handles_empty_window_and_portfolio_totals_above_single_colu
     assert_eq!(status, StatusCode::OK, "large portfolio page: {page}");
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
     assert_eq!(page["items_total"], 2);
-    assert_eq!(page["total_balance"], "1200000000000.00");
-    assert_eq!(page["total_adjustments"], "1200000000000.00");
+    assert_eq!(page["total_balance"], "-1200000000000.00");
+    assert_eq!(page["total_available_credit"], "1200000000000.00");
 
     let (status, beyond) = send(
         &app,
@@ -1487,12 +1244,13 @@ async fn receivables_handles_empty_window_and_portfolio_totals_above_single_colu
     assert_eq!(status, StatusCode::OK, "large portfolio past end: {beyond}");
     assert_eq!(beyond["items"].as_array().unwrap().len(), 0);
     assert_eq!(beyond["items_total"], 2);
-    assert_eq!(beyond["total_balance"], "1200000000000.00");
+    assert_eq!(beyond["total_balance"], "-1200000000000.00");
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn receivables_defaults_to_50_items_per_page(pool: PgPool) {
     let (owner_id, pw) = seed_owner(&pool).await;
+    let (wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool.clone());
     let cookie = login(&app, "owner@pyme.com", &pw).await;
 
@@ -1504,12 +1262,26 @@ async fn receivables_defaults_to_50_items_per_page(pool: PgPool) {
             .execute(&pool)
             .await
             .unwrap();
+        let movement_id = Uuid::now_v7();
         sqlx::query(
-            "INSERT INTO customer_account_entries (id, customer_id, kind, amount, note, created_by) \
-             VALUES ($1, $2, 'adjustment_in', 10.00, 'opening', $3)",
+            "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, customer_id, created_by) \
+             VALUES ($1, $2, $3, 'account_payment', 10.00, $4, $5)",
+        )
+        .bind(movement_id)
+        .bind(wallet_id)
+        .bind(method_id)
+        .bind(customer_id)
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO customer_account_entries (id, customer_id, kind, amount, wallet_movement_id, note, created_by) \
+             VALUES ($1, $2, 'receipt', -10.00, $3, 'advance', $4)",
         )
         .bind(Uuid::now_v7())
         .bind(customer_id)
+        .bind(movement_id)
         .bind(owner_id)
         .execute(&pool)
         .await
@@ -1528,7 +1300,7 @@ async fn receivables_defaults_to_50_items_per_page(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "default receivables: {page1}");
     assert_eq!(page1["items"].as_array().unwrap().len(), 50);
     assert_eq!(page1["items_total"], 51);
-    assert_eq!(page1["total_balance"], "510.00");
+    assert_eq!(page1["total_balance"], "-510.00");
 
     let (status, page2) = send(
         &app,
@@ -1541,7 +1313,7 @@ async fn receivables_defaults_to_50_items_per_page(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "second receivables page: {page2}");
     assert_eq!(page2["items"].as_array().unwrap().len(), 1);
     assert_eq!(page2["items_total"], 51);
-    assert_eq!(page2["total_balance"], "510.00");
+    assert_eq!(page2["total_balance"], "-510.00");
 }
 
 // =========================================================================
@@ -1686,9 +1458,8 @@ async fn statement_and_receivables_cover_credit_refunds_partial_aging_empty_and_
     assert_eq!(status, StatusCode::OK);
     assert_eq!(empty_rec["items"].as_array().unwrap().len(), 0);
     assert_eq!(empty_rec["total_balance"], "0.00");
-    assert_eq!(empty_rec["total_unapplied_credit"], "0.00");
+    assert_eq!(empty_rec["total_available_credit"], "0.00");
     assert_eq!(empty_rec["total_outstanding"], "0.00");
-    assert_eq!(empty_rec["total_adjustments"], "0.00");
     assert_eq!(empty_rec["aging"]["days_0_30"], "0.00");
     assert_eq!(empty_rec["aging"]["days_90_plus"], "0.00");
 

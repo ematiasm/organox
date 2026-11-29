@@ -1,6 +1,6 @@
 //! Every write path of the customer account ledger: charges, collections and
-//! their allocations, credit notes, credit refunds and adjustments, plus
-//! the lock and credit-authorization steps every writer passes through.
+//! their allocations, credit notes, and credit refunds, plus the lock and
+//! credit-authorization steps every writer passes through.
 
 use rust_decimal::Decimal;
 use sqlx::PgConnection;
@@ -544,11 +544,11 @@ async fn ensure_allocation_within_receipt(
     Ok(already)
 }
 
-/// Both the account-level `unapplied_credit` ceiling and this receipt's own
+/// Both the account-level `available_credit` ceiling and this receipt's own
 /// unrefunded remainder must cover the allocation: money handed back via a
 /// `credit_refund` is attributed to specific receipts, so a refunded receipt
 /// cannot be reused to back future sales even when newer receipts keep
-/// account-level `unapplied_credit` positive.
+/// account-level `available_credit` positive.
 async fn ensure_allocation_within_credit(
     conn: &mut PgConnection,
     entry_id: Uuid,
@@ -574,7 +574,7 @@ async fn ensure_allocation_within_credit(
         .and_then(|rem| rem.checked_sub(refunded))
         .unwrap_or(Decimal::ZERO)
         .max(Decimal::ZERO);
-    let available = position.unapplied_credit.min(entry_available);
+    let available = position.available_credit.min(entry_available);
     if amount > available {
         return Err(RepoError::AllocationExceedsCredit {
             requested: amount,
@@ -659,7 +659,7 @@ async fn credit_application_cap(
     up_to: Decimal,
 ) -> Result<Decimal, RepoError> {
     let position = account_position_in(conn, customer_id).await?;
-    Ok(up_to.min(position.unapplied_credit))
+    Ok(up_to.min(position.available_credit))
 }
 
 /// All receipts that still carry unallocated and unrefunded money, oldest
@@ -943,14 +943,12 @@ pub async fn record_credit_refund(
 }
 
 /// Money is only handed back against money the shop actually holds: the
-/// unapplied credit says it was collected, the negative balance says it was
-/// never spent on debt. Either alone could lie — unapplied credit next to
-/// a debt, or a negative balance with the credit already refunded — so the
-/// refund sees the smaller of the two, floored at zero because a customer
-/// who owes has nothing to claim back at all.
+/// available credit says it was collected, the negative balance says it was
+/// never spent on debt. So the refund sees the smaller of the two, floored at
+/// zero because a customer who owes has nothing to claim back at all.
 fn refundable_credit(position: &AccountPosition) -> Decimal {
     position
-        .unapplied_credit
+        .available_credit
         .min(-position.balance)
         .max(Decimal::ZERO)
 }
@@ -1137,78 +1135,6 @@ pub async fn record_credit_refund_with_key(
     let receipts =
         unapplied_receipts_wallet_first(conn, refund.customer_id, refund_wallet_id).await?;
     attribute_refund_to_receipts(conn, id, receipts, refund.amount).await?;
-
-    Ok(id)
-}
-
-/// Record a manual adjustment: the only way to load an opening balance or
-/// correct the books by hand. It moves the balance without touching any sale,
-/// so it must never create or destroy an available credit — that credit is
-/// backed by receipts, and only receipts and refunds may move it.
-pub async fn record_adjustment(
-    conn: &mut PgConnection,
-    customer_id: Uuid,
-    kind: CustomerAccountEntryKind,
-    amount: Decimal,
-    note: &str,
-    created_by: Uuid,
-) -> Result<Uuid, RepoError> {
-    // The kind is checked before anything is read: an operator cannot smuggle
-    // a charge or a receipt through the adjustment form.
-    if !kind.is_manual() {
-        return Err(RepoError::NotAnAdjustment);
-    }
-    if note.trim().is_empty() {
-        return Err(RepoError::AdjustmentNoteRequired);
-    }
-
-    ensure_cents(amount)?;
-    lock_customer(conn, customer_id).await?;
-
-    let position = account_position_in(conn, customer_id).await?;
-
-    // When `balance >= 0`, `AdjustmentIn` adds manual debt freely and
-    // `AdjustmentOut` cannot cross zero (`amount <= balance`).
-    // When `balance < 0`, `AdjustmentOut` is always refused, while
-    // `AdjustmentIn` is permitted up to the non-credit negative drift
-    // `(-balance - unapplied_credit).max(0)` so operators can reconcile an
-    // over-adjusted account back to zero without burying refundable credit.
-    let rejected = if position.balance < Decimal::ZERO {
-        match kind {
-            CustomerAccountEntryKind::AdjustmentIn => {
-                let non_credit_drift = (-position.balance)
-                    .checked_sub(position.unapplied_credit)
-                    .unwrap_or(Decimal::ZERO)
-                    .max(Decimal::ZERO);
-                amount > non_credit_drift
-            }
-            _ => true,
-        }
-    } else {
-        kind == CustomerAccountEntryKind::AdjustmentOut && amount > position.balance
-    };
-
-    if rejected {
-        return Err(RepoError::AdjustmentCrossesZero {
-            balance: position.balance,
-        });
-    }
-
-    let id = Uuid::now_v7();
-    sqlx::query!(
-        r#"
-        INSERT INTO customer_account_entries (id, customer_id, kind, amount, note, created_by)
-        VALUES ($1, $2, $3, $4, $5, $6)
-        "#,
-        id,
-        customer_id,
-        kind as CustomerAccountEntryKind,
-        amount * Decimal::from(kind.sign()),
-        note,
-        created_by,
-    )
-    .execute(&mut *conn)
-    .await?;
 
     Ok(id)
 }

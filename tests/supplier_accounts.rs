@@ -294,16 +294,6 @@ async fn unauthenticated_requests_return_401_on_all_supplier_account_routes(pool
                 "note": "refund",
             })),
         ),
-        (
-            "POST",
-            format!("/api/v1/suppliers/{id}/adjustments"),
-            Some(json!({
-                "direction": "in",
-                "amount": "10.00",
-                "note": "opening",
-            })),
-        ),
-        ("GET", format!("/api/v1/suppliers/{id}/adjustments"), None),
         ("GET", "/api/v1/accounts/payables".to_string(), None),
     ];
 
@@ -359,23 +349,12 @@ async fn account_statement_lists_entries_chronologically_with_running_balance_an
     assert_eq!(status, StatusCode::OK, "empty account: {empty}");
     assert_eq!(empty["supplier_id"], supplier_id.to_string());
     assert_eq!(empty["balance"], "0.00");
-    assert_eq!(empty["unapplied_credit"], "0.00");
+    assert_eq!(empty["available_credit"], "0.00");
     assert_eq!(empty["outstanding_total"], "0.00");
     assert_eq!(empty["entries"].as_array().unwrap().len(), 0);
     assert_eq!(empty["outstanding_purchases"].as_array().unwrap().len(), 0);
 
-    // 1. Opening adjustment +50.00 -> balance = 50.00
-    let (st, _, _) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "in", "amount": "50.00", "note": "Opening balance" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED);
-
-    // 2. Purchase 1 on account +200.00 -> balance = 250.00
+    // 1. Purchase 1 on account +200.00 -> balance = 200.00
     let (p1_id, _) = complete_on_account_purchase(
         &app,
         &cookie,
@@ -387,7 +366,7 @@ async fn account_statement_lists_entries_chronologically_with_running_balance_an
     )
     .await;
 
-    // 3. Purchase 2 on account +120.00 -> balance = 370.00
+    // 2. Purchase 2 on account +120.00 -> balance = 320.00
     let (p2_id, _) = complete_on_account_purchase(
         &app,
         &cookie,
@@ -399,8 +378,8 @@ async fn account_statement_lists_entries_chronologically_with_running_balance_an
     )
     .await;
 
-    // 4. Payment -230.00: allocate 200.00 to p1 (closes p1) and 20.00 to p2; 10.00 unapplied
-    //    balance = 140.00, unapplied_credit = 10.00, outstanding_total = 100.00 (p2 only)
+    // 3. Payment -230.00: allocate 200.00 to p1 (closes p1) and 20.00 to p2; 10.00 unapplied
+    //    balance = 90.00, available_credit = 10.00, outstanding_total = 100.00 (p2 only)
     let (st, _, _) = send(
         &app,
         "POST",
@@ -429,31 +408,27 @@ async fn account_statement_lists_entries_chronologically_with_running_balance_an
     .await;
     assert_eq!(status, StatusCode::OK, "statement: {stmt}");
     assert_eq!(stmt["supplier_id"], supplier_id.to_string());
-    assert_eq!(stmt["balance"], "140.00");
-    assert_eq!(stmt["unapplied_credit"], "10.00");
+    assert_eq!(stmt["balance"], "90.00");
+    assert_eq!(stmt["available_credit"], "10.00");
     assert_eq!(stmt["outstanding_total"], "100.00");
 
     let entries = stmt["entries"].as_array().expect("entries");
-    assert_eq!(entries.len(), 4);
-    assert_eq!(entries[0]["kind"], "adjustment_in");
-    assert_eq!(entries[0]["amount"], "50.00");
-    assert_eq!(entries[0]["running_balance"], "50.00");
-    assert_eq!(entries[0]["note"], "Opening balance");
+    assert_eq!(entries.len(), 3);
+
+    assert_eq!(entries[0]["kind"], "purchase_charge");
+    assert_eq!(entries[0]["purchase_id"], p1_id.to_string());
+    assert_eq!(entries[0]["amount"], "200.00");
+    assert_eq!(entries[0]["running_balance"], "200.00");
 
     assert_eq!(entries[1]["kind"], "purchase_charge");
-    assert_eq!(entries[1]["purchase_id"], p1_id.to_string());
-    assert_eq!(entries[1]["amount"], "200.00");
-    assert_eq!(entries[1]["running_balance"], "250.00");
+    assert_eq!(entries[1]["purchase_id"], p2_id.to_string());
+    assert_eq!(entries[1]["amount"], "120.00");
+    assert_eq!(entries[1]["running_balance"], "320.00");
 
-    assert_eq!(entries[2]["kind"], "purchase_charge");
-    assert_eq!(entries[2]["purchase_id"], p2_id.to_string());
-    assert_eq!(entries[2]["amount"], "120.00");
-    assert_eq!(entries[2]["running_balance"], "370.00");
-
-    assert_eq!(entries[3]["kind"], "payment");
-    assert_eq!(entries[3]["amount"], "-230.00");
-    assert_eq!(entries[3]["running_balance"], "140.00");
-    assert!(entries[3]["wallet_movement_id"].is_string());
+    assert_eq!(entries[2]["kind"], "payment");
+    assert_eq!(entries[2]["amount"], "-230.00");
+    assert_eq!(entries[2]["running_balance"], "90.00");
+    assert!(entries[2]["wallet_movement_id"].is_string());
 
     let open = stmt["outstanding_purchases"].as_array().expect("open");
     assert_eq!(open.len(), 1, "p1 is fully paid, only p2 remains open");
@@ -467,6 +442,7 @@ async fn account_statement_lists_entries_chronologically_with_running_balance_an
 #[sqlx::test(migrations = "./migrations")]
 async fn supplier_statement_windows_entries_and_keeps_the_running_balance(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let app = app(pool);
     let cookie = login(&app, "owner@pyme.com", &pw).await;
     let supplier_id = create_supplier(&app, &cookie, "Window Mill", None, None).await;
@@ -475,12 +451,17 @@ async fn supplier_statement_windows_entries_and_keeps_the_running_balance(pool: 
         let (status, _, body) = send(
             &app,
             "POST",
-            &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
+            &format!("/api/v1/suppliers/{supplier_id}/payments"),
             Some(&cookie),
-            Some(json!({ "direction": "in", "amount": amount, "note": note })),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": note,
+            })),
         )
         .await;
-        assert_eq!(status, StatusCode::CREATED, "adjustment: {body}");
+        assert_eq!(status, StatusCode::CREATED, "payment: {body}");
     }
 
     let (status, _, full) = send(
@@ -496,7 +477,7 @@ async fn supplier_statement_windows_entries_and_keeps_the_running_balance(pool: 
     assert_eq!(full["entries_total"], 3);
 
     // The window keeps the running balance of the whole ledger: the entry at
-    // offset 1 still reports 30.00, not 20.00 counted from the page start.
+    // offset 1 still reports -30.00, not -20.00 counted from the page start.
     let (status, _, page) = send(
         &app,
         "GET",
@@ -509,10 +490,10 @@ async fn supplier_statement_windows_entries_and_keeps_the_running_balance(pool: 
     let entries = page["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(page["entries_total"], 3);
-    assert_eq!(entries[0]["running_balance"], "30.00");
-    assert_eq!(entries[1]["running_balance"], "60.00");
+    assert_eq!(entries[0]["running_balance"], "-30.00");
+    assert_eq!(entries[1]["running_balance"], "-60.00");
     // The position is the whole account, never the page.
-    assert_eq!(page["balance"], "60.00");
+    assert_eq!(page["balance"], "-60.00");
     assert_eq!(page["balance"], full["balance"]);
 
     // Past the end: no entries, the real total, and the same position.
@@ -527,12 +508,13 @@ async fn supplier_statement_windows_entries_and_keeps_the_running_balance(pool: 
     assert_eq!(status, StatusCode::OK, "past the end: {beyond}");
     assert_eq!(beyond["entries"].as_array().unwrap().len(), 0);
     assert_eq!(beyond["entries_total"], 3);
-    assert_eq!(beyond["balance"], "60.00");
+    assert_eq!(beyond["balance"], "-60.00");
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn supplier_statement_service_clamps_limit_and_offset(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let app = app(pool.clone());
     let cookie = login(&app, "owner@pyme.com", &pw).await;
     let supplier_id = create_supplier(&app, &cookie, "Clamp Mill", None, None).await;
@@ -547,12 +529,17 @@ async fn supplier_statement_service_clamps_limit_and_offset(pool: PgPool) {
         let (status, _, body) = send(
             &app,
             "POST",
-            &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
+            &format!("/api/v1/suppliers/{supplier_id}/payments"),
             Some(&cookie),
-            Some(json!({ "direction": "in", "amount": amount, "note": note })),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": note,
+            })),
         )
         .await;
-        assert_eq!(status, StatusCode::CREATED, "adjustment: {body}");
+        assert_eq!(status, StatusCode::CREATED, "payment: {body}");
     }
 
     let clamped = organox::supplier_accounts::service::account_statement(&pool, supplier_id, 0, -5)
@@ -560,23 +547,38 @@ async fn supplier_statement_service_clamps_limit_and_offset(pool: PgPool) {
         .expect("service clamps limit and negative offset");
     assert_eq!(clamped.entries.len(), 1);
     assert_eq!(clamped.entries_total, 3);
-    assert_eq!(clamped.entries[0].running_balance, dec!(10.00));
+    assert_eq!(clamped.entries[0].running_balance, dec!(-10.00));
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn supplier_statement_defaults_to_100_entries_per_page(pool: PgPool) {
     let (owner_id, pw) = seed_owner(&pool).await;
+    let (wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let app = app(pool.clone());
     let cookie = login(&app, "owner@pyme.com", &pw).await;
     let supplier_id = create_supplier(&app, &cookie, "High Volume Mill", None, None).await;
 
     for i in 0..101 {
+        let movement_id = Uuid::now_v7();
         sqlx::query(
-            "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, note, created_by) \
-             VALUES ($1, $2, 'adjustment_in', 1.00, $3, $4)",
+            "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, supplier_id, created_by) \
+             VALUES ($1, $2, $3, 'supplier_account_payment', 1.00, $4, $5)",
+        )
+        .bind(movement_id)
+        .bind(wallet_id)
+        .bind(method_id)
+        .bind(supplier_id)
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, wallet_movement_id, note, created_by) \
+             VALUES ($1, $2, 'payment', -1.00, $3, $4, $5)",
         )
         .bind(Uuid::now_v7())
         .bind(supplier_id)
+        .bind(movement_id)
         .bind(format!("entry-{i}"))
         .bind(owner_id)
         .execute(&pool)
@@ -597,7 +599,7 @@ async fn supplier_statement_defaults_to_100_entries_per_page(pool: PgPool) {
     let entries1 = page1["entries"].as_array().unwrap();
     assert_eq!(entries1.len(), 100);
     assert_eq!(page1["entries_total"], 101);
-    assert_eq!(entries1[99]["running_balance"], "100.00");
+    assert_eq!(entries1[99]["running_balance"], "-100.00");
 
     let (status, _, page2) = send(
         &app,
@@ -611,7 +613,7 @@ async fn supplier_statement_defaults_to_100_entries_per_page(pool: PgPool) {
     let entries2 = page2["entries"].as_array().unwrap();
     assert_eq!(entries2.len(), 1);
     assert_eq!(page2["entries_total"], 101);
-    assert_eq!(entries2[0]["running_balance"], "101.00");
+    assert_eq!(entries2[0]["running_balance"], "-101.00");
 }
 
 // =========================================================================
@@ -658,7 +660,7 @@ async fn supplier_payments_allocated_unallocated_idempotency_and_wallet_outflow(
     .await;
     assert_eq!(status, StatusCode::CREATED, "fresh payment: {body}");
     assert_eq!(body["balance"], "120.00");
-    assert_eq!(body["unapplied_credit"], "30.00");
+    assert_eq!(body["available_credit"], "30.00");
     assert_eq!(body["allocations"].as_array().unwrap().len(), 1);
     assert_eq!(
         body["allocations"][0]["purchase_id"],
@@ -688,7 +690,7 @@ async fn supplier_payments_allocated_unallocated_idempotency_and_wallet_outflow(
     assert_eq!(replay["payment_id"], payment_id);
     assert_eq!(replay["wallet_movement_id"], movement_id);
     assert_eq!(replay["balance"], "120.00");
-    assert_eq!(replay["unapplied_credit"], "30.00");
+    assert_eq!(replay["available_credit"], "30.00");
     assert_eq!(
         replay["allocations"][0]["purchase_id"],
         purchase_id.to_string()
@@ -1427,7 +1429,7 @@ async fn credit_refunds_enforce_cap_increase_wallet_and_support_idempotency(pool
     .await;
     assert_eq!(st, StatusCode::CREATED, "refund: {refund}");
     assert_eq!(refund["balance"], "0.00");
-    assert_eq!(refund["unapplied_credit"], "80.00");
+    assert_eq!(refund["available_credit"], "80.00");
     assert_eq!(wallet_balance(&pool, wallet_id).await, dec!(-80.00));
 
     // Replay -> 200 with same IDs, wallet unchanged.
@@ -1466,324 +1468,10 @@ async fn credit_refunds_enforce_cap_increase_wallet_and_support_idempotency(pool
     assert_eq!(wallet_balance(&pool, wallet_id).await, dec!(-80.00));
 }
 
-// =========================================================================
-// 6. POST & GET /suppliers/{id}/adjustments — guards, no wallet movement, log
-// =========================================================================
-
-/// The cursor is the id of the last row the caller received, sent as
-/// `before_id`. Pages must not overlap, must not skip a row, and the
-/// newest-first order must hold across the walk.
-/// The supplier adjustments log is its own cursor implementation; the payments
-/// walk does not prove it, so walk this one to the oldest row too.
-#[sqlx::test(migrations = "./migrations")]
-async fn supplier_adjustments_log_walk_with_before_id_reaches_the_oldest_row(pool: PgPool) {
-    let (_owner_id, pw) = seed_owner(&pool).await;
-    let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
-    let supplier_id = create_supplier(&app, &cookie, "Walk Supplier Co", None, None).await;
-
-    let mut seeded: Vec<String> = Vec::new();
-    for i in 1..=7 {
-        let amount = format!("{i}0.00");
-        let (st, _, body) = send(
-            &app,
-            "POST",
-            &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
-            Some(&cookie),
-            Some(json!({ "direction": "in", "amount": amount, "note": "walk" })),
-        )
-        .await;
-        assert_eq!(st, StatusCode::CREATED, "adjustment: {body}");
-        seeded.push(amount);
-    }
-
-    let mut visited: Vec<String> = Vec::new();
-    let mut before_id: Option<Uuid> = None;
-    let mut reached_short_page = false;
-    for _ in 0..10 {
-        let uri = match before_id {
-            Some(id) => {
-                format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=3&before_id={id}")
-            }
-            None => format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=3"),
-        };
-        let (st, _, body) = send(&app, "GET", &uri, Some(&cookie), None).await;
-        assert_eq!(st, StatusCode::OK, "body: {body}");
-        let page = body.as_array().unwrap();
-
-        let full = page.len() == 3;
-        for row in page {
-            visited.push(row["amount"].as_str().unwrap().to_string());
-            before_id = Some(Uuid::parse_str(row["adjustment_id"].as_str().unwrap()).unwrap());
-        }
-        if !full {
-            reached_short_page = true;
-            break;
-        }
-    }
-    assert!(
-        reached_short_page,
-        "the walk never came back short: ten pages and the ledger did not end"
-    );
-
-    let mut expected = seeded;
-    expected.reverse(); // the ledger reads newest first
-    assert_eq!(
-        visited, expected,
-        "a repeated amount is an overlap, a missing one is a gap"
-    );
-}
-
-#[sqlx::test(migrations = "./migrations")]
-async fn adjustments_enforce_note_and_non_negative_balance_without_wallet_movement(pool: PgPool) {
-    let (_owner_id, pw) = seed_owner(&pool).await;
-    let (_wallet_id, method_id) = seed_method(&pool, "Cash").await;
-    let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
-
-    let supplier_id = create_supplier(&app, &cookie, "Paper Mill", None, None).await;
-
-    // Blank note -> 422.
-    let (st, ct, _) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "in", "amount": "50.00", "note": "  " })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(ct, "application/problem+json");
-
-    // adjustment_out on zero balance -> 422.
-    let (st, _, _) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "out", "amount": "1.00", "note": "Cross zero" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // adjustment_in +100.00 -> 201, no wallet movement.
-    let (st, _, adj1) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "in", "amount": "100.00", "note": "Opening balance" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "adj_in: {adj1}");
-    assert_eq!(adj1["kind"], "adjustment_in");
-    assert_eq!(adj1["balance"], "100.00");
-    assert_eq!(adj1["unapplied_credit"], "0.00");
-    assert_eq!(supplier_wallet_movement_count(&pool, supplier_id).await, 0);
-
-    // adjustment_out exceeding balance (100.01) -> 422.
-    let (st, _, _) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "out", "amount": "100.01", "note": "Too large" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // adjustment_out -100.00 down to exact 0.00 -> 201.
-    let (st, _, adj2) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "out", "amount": "100.00", "note": "Written off" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "adj_out: {adj2}");
-    assert_eq!(adj2["kind"], "adjustment_out");
-    assert_eq!(adj2["balance"], "0.00");
-    assert_eq!(supplier_wallet_movement_count(&pool, supplier_id).await, 0);
-
-    // While holding advance credit (balance < 0), adjustment_out -> 422.
-    let (st, _, payment) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/payments"),
-        Some(&cookie),
-        Some(json!({
-            "payment_method_id": method_id,
-            "amount": "25.00",
-            "allocations": [],
-        })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED);
-
-    let (st, _, _) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "out", "amount": "5.00", "note": "While holding credit" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // GET adjustments log: newest first, supports limit clamping.
-    let (st, _, log) = send(
-        &app,
-        "GET",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    let items = log.as_array().unwrap();
-    assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["adjustment_id"], adj2["adjustment_id"]);
-    assert_eq!(items[0]["kind"], "adjustment_out");
-    assert_eq!(items[0]["amount"], "-100.00");
-    assert_eq!(items[0]["note"], "Written off");
-    assert_eq!(items[1]["adjustment_id"], adj1["adjustment_id"]);
-    assert_eq!(items[1]["kind"], "adjustment_in");
-    assert_eq!(items[1]["amount"], "100.00");
-
-    let (st, _, clamped) = send(
-        &app,
-        "GET",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=0"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(clamped.as_array().unwrap().len(), 1);
-    assert_eq!(clamped[0]["adjustment_id"], adj2["adjustment_id"]);
-
-    // The cursor is the id of the last row the caller received, sent as
-    // `before_id`; the clamped page above already read the newest row.
-    let newest: Uuid = Uuid::parse_str(
-        clamped.as_array().unwrap()[0]["adjustment_id"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-
-    let (st, _, page1) = send(
-        &app,
-        "GET",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=1&before_id={newest}"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    let page1_items = page1.as_array().unwrap();
-    assert_eq!(page1_items.len(), 1);
-    assert_eq!(page1_items[0]["adjustment_id"], adj1["adjustment_id"]);
-    let oldest: Uuid = Uuid::parse_str(page1_items[0]["adjustment_id"].as_str().unwrap()).unwrap();
-    assert_ne!(
-        oldest, newest,
-        "the page after a cursor must not repeat the row the cursor names"
-    );
-
-    // Past the oldest row the log ends the way a paging client expects: 200
-    // and an empty array, never an error or the last row again.
-    let (st, _, beyond) = send(
-        &app,
-        "GET",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=1&before_id={oldest}"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(beyond.as_array().unwrap().is_empty());
-
-    // A cursor nobody holds is an empty page, not an error: the probe that
-    // resolves it finds no such row.
-    let (st, _, unknown) = send(
-        &app,
-        "GET",
-        &format!(
-            "/api/v1/suppliers/{supplier_id}/adjustments?limit=1&before_id={}",
-            Uuid::now_v7()
-        ),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(unknown.as_array().unwrap().is_empty());
-
-    // The cursor probe carries the supplier predicate, so a row from another
-    // supplier's ledger cannot become this one's cursor: the page is empty.
-    let other_id = create_supplier(&app, &cookie, "Other Mill", None, None).await;
-    let (st, _, other_adjustment) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{other_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "in", "amount": "5.00", "note": "other ledger" })),
-    )
-    .await;
-    assert_eq!(
-        st,
-        StatusCode::CREATED,
-        "other adjustment: {other_adjustment}"
-    );
-    let foreign: Uuid =
-        Uuid::parse_str(other_adjustment["adjustment_id"].as_str().unwrap()).unwrap();
-    let (st, _, foreign_page) = send(
-        &app,
-        "GET",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=1&before_id={foreign}"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(
-        foreign_page.as_array().unwrap().is_empty(),
-        "a foreign supplier's row must not become this supplier's cursor"
-    );
-
-    // The probe also carries this log's own kind filter, so the payment seeded
-    // above — an entry of another log of this supplier — cannot become the
-    // adjustments cursor either: the page is empty.
-    let payment_id: Uuid = Uuid::parse_str(payment["payment_id"].as_str().unwrap()).unwrap();
-    let (st, _, same_supplier_page) = send(
-        &app,
-        "GET",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments?limit=1&before_id={payment_id}"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(
-        same_supplier_page.as_array().unwrap().is_empty(),
-        "an entry of another log of this supplier must not become the adjustments cursor"
-    );
-
-    // Unknown supplier -> 404.
-    let (st, _, _) = send(
-        &app,
-        "GET",
-        &format!("/api/v1/suppliers/{}/adjustments", Uuid::now_v7()),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::NOT_FOUND);
-}
-
 #[sqlx::test(migrations = "./migrations")]
 async fn payables_windows_items_and_keeps_the_portfolio_totals(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let app = app(pool);
     let cookie = login(&app, "owner@pyme.com", &pw).await;
 
@@ -1792,12 +1480,17 @@ async fn payables_windows_items_and_keeps_the_portfolio_totals(pool: PgPool) {
         let (status, _, body) = send(
             &app,
             "POST",
-            &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
+            &format!("/api/v1/suppliers/{supplier_id}/payments"),
             Some(&cookie),
-            Some(json!({ "direction": "in", "amount": amount, "note": "opening" })),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": "advance",
+            })),
         )
         .await;
-        assert_eq!(status, StatusCode::CREATED, "adjustment: {body}");
+        assert_eq!(status, StatusCode::CREATED, "payment: {body}");
     }
 
     let (status, _, full) = send(
@@ -1826,8 +1519,8 @@ async fn payables_windows_items_and_keeps_the_portfolio_totals(pool: PgPool) {
     assert_eq!(page["items_total"], 2);
     assert_eq!(page["total_balance"], full["total_balance"]);
     assert_eq!(
-        page["total_unapplied_credit"],
-        full["total_unapplied_credit"]
+        page["total_available_credit"],
+        full["total_available_credit"]
     );
     assert_eq!(page["total_outstanding"], full["total_outstanding"]);
     assert_eq!(page["aging"], full["aging"]);
@@ -1850,6 +1543,7 @@ async fn payables_windows_items_and_keeps_the_portfolio_totals(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn payables_handles_empty_window_and_portfolio_totals_above_single_column_cap(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let app = app(pool);
     let cookie = login(&app, "owner@pyme.com", &pw).await;
 
@@ -1871,12 +1565,17 @@ async fn payables_handles_empty_window_and_portfolio_totals_above_single_column_
         let (status, _, body) = send(
             &app,
             "POST",
-            &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
+            &format!("/api/v1/suppliers/{supplier_id}/payments"),
             Some(&cookie),
-            Some(json!({ "direction": "in", "amount": "600000000000.00", "note": "opening" })),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": "600000000000.00",
+                "allocations": [],
+                "note": "advance",
+            })),
         )
         .await;
-        assert_eq!(status, StatusCode::CREATED, "adjustment: {body}");
+        assert_eq!(status, StatusCode::CREATED, "payment: {body}");
     }
 
     let (status, _, page) = send(
@@ -1890,8 +1589,8 @@ async fn payables_handles_empty_window_and_portfolio_totals_above_single_column_
     assert_eq!(status, StatusCode::OK, "large portfolio page: {page}");
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
     assert_eq!(page["items_total"], 2);
-    assert_eq!(page["total_balance"], "1200000000000.00");
-    assert_eq!(page["total_adjustments"], "1200000000000.00");
+    assert_eq!(page["total_balance"], "-1200000000000.00");
+    assert_eq!(page["total_available_credit"], "1200000000000.00");
 
     let (status, _, beyond) = send(
         &app,
@@ -1904,12 +1603,13 @@ async fn payables_handles_empty_window_and_portfolio_totals_above_single_column_
     assert_eq!(status, StatusCode::OK, "large portfolio past end: {beyond}");
     assert_eq!(beyond["items"].as_array().unwrap().len(), 0);
     assert_eq!(beyond["items_total"], 2);
-    assert_eq!(beyond["total_balance"], "1200000000000.00");
+    assert_eq!(beyond["total_balance"], "-1200000000000.00");
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn payables_defaults_to_50_items_per_page(pool: PgPool) {
     let (owner_id, pw) = seed_owner(&pool).await;
+    let (wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let app = app(pool.clone());
     let cookie = login(&app, "owner@pyme.com", &pw).await;
 
@@ -1921,12 +1621,26 @@ async fn payables_defaults_to_50_items_per_page(pool: PgPool) {
             .execute(&pool)
             .await
             .unwrap();
+        let movement_id = Uuid::now_v7();
         sqlx::query(
-            "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, note, created_by) \
-             VALUES ($1, $2, 'adjustment_in', 10.00, 'opening', $3)",
+            "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, supplier_id, created_by) \
+             VALUES ($1, $2, $3, 'supplier_account_payment', 10.00, $4, $5)",
+        )
+        .bind(movement_id)
+        .bind(wallet_id)
+        .bind(method_id)
+        .bind(supplier_id)
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, wallet_movement_id, note, created_by) \
+             VALUES ($1, $2, 'payment', -10.00, $3, 'advance', $4)",
         )
         .bind(Uuid::now_v7())
         .bind(supplier_id)
+        .bind(movement_id)
         .bind(owner_id)
         .execute(&pool)
         .await
@@ -1945,7 +1659,7 @@ async fn payables_defaults_to_50_items_per_page(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "default payables: {page1}");
     assert_eq!(page1["items"].as_array().unwrap().len(), 50);
     assert_eq!(page1["items_total"], 51);
-    assert_eq!(page1["total_balance"], "510.00");
+    assert_eq!(page1["total_balance"], "-510.00");
 
     let (status, _, page2) = send(
         &app,
@@ -1958,7 +1672,7 @@ async fn payables_defaults_to_50_items_per_page(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "second payables page: {page2}");
     assert_eq!(page2["items"].as_array().unwrap().len(), 1);
     assert_eq!(page2["items_total"], 51);
-    assert_eq!(page2["total_balance"], "510.00");
+    assert_eq!(page2["total_balance"], "-510.00");
 }
 
 // =========================================================================
@@ -1973,7 +1687,7 @@ async fn payables_report_computes_totals_aging_buckets_and_sorts_open_positions(
     let app = app(pool.clone());
     let cookie = login(&app, "owner@pyme.com", &pw).await;
 
-    // Supplier 1: settled (balance = 0, unapplied_credit = 0) -> MUST be excluded.
+    // Supplier 1: settled (balance = 0, available_credit = 0) -> MUST be excluded.
     let settled_id = create_supplier(&app, &cookie, "Settled Co", None, None).await;
     let (settled_purchase, _) =
         complete_on_account_purchase(&app, &cookie, settled_id, product_id, "1", "50.00", "50.00")
@@ -1997,7 +1711,7 @@ async fn payables_report_computes_totals_aging_buckets_and_sorts_open_positions(
     // 31d (40) + 60d (50) = 90.00
     // 61d (60) + 90d (70) = 130.00
     // 91d (80) = 80.00
-    // outstanding_total = 330.00, adjustment_in = 25.00 -> balance = 355.00.
+    // outstanding_total = 330.00 -> balance = 330.00.
     let aging_id =
         create_supplier(&app, &cookie, "Aging Vendor", Some("30-99999999-9"), None).await;
     for (unit_cost, days_ago) in [
@@ -2017,17 +1731,8 @@ async fn payables_report_computes_totals_aging_buckets_and_sorts_open_positions(
             backdate_completed_purchase(&pool, purchase_id, days_ago).await;
         }
     }
-    let (st, _, _) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{aging_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({ "direction": "in", "amount": "25.00", "note": "Legacy payable" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED);
 
-    // Supplier 3: balance == 0 BUT unapplied_credit == 100.00 != 0 -> MUST be included.
+    // Supplier 3: balance == 0 BUT available_credit == 100.00 != 0 -> MUST be included.
     let offset_id = create_supplier(&app, &cookie, "Offsetting Vendor", None, None).await;
     let (offset_purchase, _) = complete_on_account_purchase(
         &app, &cookie, offset_id, product_id, "1", "100.00", "100.00",
@@ -2048,7 +1753,7 @@ async fn payables_report_computes_totals_aging_buckets_and_sorts_open_positions(
     .await;
     assert_eq!(st, StatusCode::CREATED);
 
-    // Supplier 4: advance credit only (balance = -45.00, unapplied_credit = 45.00).
+    // Supplier 4: advance credit only (balance = -45.00, available_credit = 45.00).
     let advance_id = create_supplier(&app, &cookie, "Advance Vendor", None, None).await;
     let (st, _, _) = send(
         &app,
@@ -2077,15 +1782,14 @@ async fn payables_report_computes_totals_aging_buckets_and_sorts_open_positions(
     let items = body["items"].as_array().expect("items");
     assert_eq!(items.len(), 3, "settled supplier must be excluded: {body}");
 
-    // Sorted by balance DESC: 355.00, 0.00, -45.00.
+    // Sorted by balance DESC: 330.00, 0.00, -45.00.
     assert_eq!(items[0]["supplier_id"], aging_id.to_string());
     assert_eq!(items[0]["supplier_name"], "Aging Vendor");
     assert_eq!(items[0]["tax_id"], "30-99999999-9");
     assert_eq!(items[0]["is_active"], true);
-    assert_eq!(items[0]["balance"], "355.00");
-    assert_eq!(items[0]["unapplied_credit"], "0.00");
+    assert_eq!(items[0]["balance"], "330.00");
+    assert_eq!(items[0]["available_credit"], "0.00");
     assert_eq!(items[0]["outstanding_total"], "330.00");
-    assert_eq!(items[0]["adjustments"], "25.00");
     assert_eq!(items[0]["aging"]["days_0_30"], "30.00");
     assert_eq!(items[0]["aging"]["days_31_60"], "90.00");
     assert_eq!(items[0]["aging"]["days_61_90"], "130.00");
@@ -2093,20 +1797,19 @@ async fn payables_report_computes_totals_aging_buckets_and_sorts_open_positions(
 
     assert_eq!(items[1]["supplier_id"], offset_id.to_string());
     assert_eq!(items[1]["balance"], "0.00");
-    assert_eq!(items[1]["unapplied_credit"], "100.00");
+    assert_eq!(items[1]["available_credit"], "100.00");
     assert_eq!(items[1]["outstanding_total"], "100.00");
     assert_eq!(items[1]["aging"]["days_31_60"], "100.00");
 
     assert_eq!(items[2]["supplier_id"], advance_id.to_string());
     assert_eq!(items[2]["balance"], "-45.00");
-    assert_eq!(items[2]["unapplied_credit"], "45.00");
+    assert_eq!(items[2]["available_credit"], "45.00");
     assert_eq!(items[2]["outstanding_total"], "0.00");
 
     // Totals match sum across items.
-    assert_eq!(body["total_balance"], "310.00");
-    assert_eq!(body["total_unapplied_credit"], "145.00");
+    assert_eq!(body["total_balance"], "285.00");
+    assert_eq!(body["total_available_credit"], "145.00");
     assert_eq!(body["total_outstanding"], "430.00");
-    assert_eq!(body["total_adjustments"], "25.00");
     assert_eq!(body["aging"]["days_0_30"], "30.00");
     assert_eq!(body["aging"]["days_31_60"], "190.00");
     assert_eq!(body["aging"]["days_61_90"], "130.00");
@@ -2242,17 +1945,15 @@ async fn allocating_the_same_purchase_twice_is_a_typed_conflict(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn adjustment_in_reconciles_over_adjusted_supplier_account_and_preserves_advance_credit(
-    pool: PgPool,
-) {
+async fn supplier_payments_log_ignores_non_payment_cursor_from_same_supplier(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
-    let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
+    let (_wallet_id, _method_id) = seed_method(&pool, "Bank").await;
     let product_id = seed_good(&pool, "Flour").await;
     let app = app(pool.clone());
     let cookie = login(&app, "owner@pyme.com", &pw).await;
 
     let supplier_id = create_supplier(&app, &cookie, "Mill Co", None, None).await;
-    let (purchase_id, _) = complete_on_account_purchase(
+    let (_purchase_id, _) = complete_on_account_purchase(
         &app,
         &cookie,
         supplier_id,
@@ -2263,92 +1964,23 @@ async fn adjustment_in_reconciles_over_adjusted_supplier_account_and_preserves_a
     )
     .await;
 
-    // 1. adjustment_out $30 -> balance = 70, outstanding = 100.
-    let (st, _, adj_out) = send(
+    // Fetch the purchase_charge entry id from the statement — an entry of another kind
+    // for this supplier must not become the payments cursor.
+    let (st, _, stmt) = send(
         &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/account"),
         Some(&cookie),
-        Some(json!({
-            "direction": "out",
-            "amount": "30.00",
-            "note": "manual payable correction",
-        })),
+        None,
     )
     .await;
-    assert_eq!(st, StatusCode::CREATED, "adj_out: {adj_out}");
-    assert_eq!(adj_out["balance"], "70.00");
+    assert_eq!(st, StatusCode::OK);
+    let charge_entry_id = stmt["entries"][0]["id"].as_str().unwrap();
 
-    // 2. Pay the full $100 purchase -> balance = -30, U = 0, outstanding = 0.
-    let (st, _, pay) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/payments"),
-        Some(&cookie),
-        Some(json!({
-            "payment_method_id": method_id,
-            "amount": "100.00",
-            "allocations": [{ "purchase_id": purchase_id, "amount": "100.00" }],
-        })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "payment: {pay}");
-    assert_eq!(pay["balance"], "-30.00");
-    assert_eq!(pay["unapplied_credit"], "0.00");
-
-    // 3. Add $20 unallocated advance -> balance = -50, U = 20, non_credit_drift = 30.
-    let (st, _, _) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/payments"),
-        Some(&cookie),
-        Some(json!({
-            "payment_method_id": method_id,
-            "amount": "20.00",
-            "allocations": [],
-        })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED);
-
-    // adjustment_out and adjustment_in > 30.00 are rejected with 422.
-    for (direction, amount) in [("out", "1.00"), ("in", "30.01")] {
-        let (st, _, _) = send(
-            &app,
-            "POST",
-            &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
-            Some(&cookie),
-            Some(json!({ "direction": direction, "amount": amount, "note": "must fail" })),
-        )
-        .await;
-        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    }
-
-    // Reconciling the exact 30.00 non-credit drift succeeds and preserves 20.00 advance credit.
-    let (st, _, adj_in) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({
-            "direction": "in",
-            "amount": "30.00",
-            "note": "reconcile over-adjustment",
-        })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "reconcile: {adj_in}");
-    assert_eq!(adj_in["balance"], "-20.00");
-    assert_eq!(adj_in["unapplied_credit"], "20.00");
-
-    // The payments log resolves its cursor with its own kind filter, so the
-    // adjustment above — an entry of another log of this supplier — cannot
-    // become the payments cursor: the page is empty.
-    let adjustment_id: Uuid = Uuid::parse_str(adj_in["adjustment_id"].as_str().unwrap()).unwrap();
     let (st, _, payments_page) = send(
         &app,
         "GET",
-        &format!("/api/v1/suppliers/{supplier_id}/payments?limit=1&before_id={adjustment_id}"),
+        &format!("/api/v1/suppliers/{supplier_id}/payments?limit=1&before_id={charge_entry_id}"),
         Some(&cookie),
         None,
     )
@@ -2356,46 +1988,6 @@ async fn adjustment_in_reconciles_over_adjusted_supplier_account_and_preserves_a
     assert_eq!(st, StatusCode::OK);
     assert!(
         payments_page.as_array().unwrap().is_empty(),
-        "an entry of another log of this supplier must not become the payments cursor"
+        "an entry of another kind of this supplier must not become the payments cursor"
     );
-
-    // Once only real advance credit remains (drift = 0), adjustment_in is refused again.
-    let (st, _, _) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/adjustments"),
-        Some(&cookie),
-        Some(json!({
-            "direction": "in",
-            "amount": "0.01",
-            "note": "cannot bury advance credit",
-        })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // Refund the 20.00 advance credit -> balance = 0 -> deactivate succeeds (204).
-    let (st, _, _) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/credit-refunds"),
-        Some(&cookie),
-        Some(json!({
-            "payment_method_id": method_id,
-            "amount": "20.00",
-            "note": "supplier refunded advance",
-        })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED);
-
-    let (st, _, _) = send(
-        &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/deactivate"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::NO_CONTENT);
 }

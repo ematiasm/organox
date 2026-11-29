@@ -2,7 +2,7 @@
 //!
 //! Global lock ordering matches `purchases::complete` to guarantee deadlock
 //! freedom across concurrent completions, returns, supplier payments, credit
-//! refunds, adjustments, sales, and deactivations:
+//! refunds, sales, and deactivations:
 //!
 //! 1. `purchases FOR NO KEY UPDATE` — deliberately not `FOR UPDATE`: it must
 //!    stay compatible with the `FOR KEY SHARE` lock a concurrent

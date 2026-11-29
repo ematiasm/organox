@@ -1,15 +1,13 @@
-//! Credit refunds, manual adjustments and the deactivation guard, over HTTP.
+//! Credit refunds and the deactivation guard, over HTTP.
 //!
-//! Three rules from the customer-accounts design record (S10, S11, S12):
+//! Rules from the customer-accounts design record:
 //!
 //! - `POST /api/v1/customers/{id}/credit-refunds` hands collected credit back
 //!   through an `account_payment_refund` wallet movement and a `credit_refund`
 //!   ledger entry in one transaction, never letting the balance cross positive.
-//! - `POST /api/v1/customers/{id}/adjustments` records an `adjustment_in` or
-//!   `adjustment_out` without touching any wallet, never crossing zero.
 //! - `POST /api/v1/customers/{id}/deactivate` (and `PATCH /api/v1/customers/{id}`
 //!   with `is_active: false`) refuses to deactivate a customer while `balance != 0`
-//!   or `unapplied_credit != 0`, naming the balance in a `409` conflict.
+//!   or `available_credit != 0`, naming the balance in a `409` conflict.
 
 mod common;
 
@@ -262,7 +260,7 @@ async fn refunding_credit_writes_the_outflow_and_moves_balance_toward_zero(pool:
         .parse()
         .expect("uuid");
     assert_eq!(body["balance"], "-70.00");
-    assert_eq!(body["unapplied_credit"], "70.00");
+    assert_eq!(body["available_credit"], "70.00");
 
     // The wallet took 120 in and handed 50 back out -> 70 left in the drawer.
     let wallet_balance = wallets::get_wallet(&pool, wallet)
@@ -311,7 +309,7 @@ async fn refunding_credit_writes_the_outflow_and_moves_balance_toward_zero(pool:
         .await
         .expect("position");
     assert_eq!(position.balance, dec!(-70.00));
-    assert_eq!(position.unapplied_credit, dec!(70.00));
+    assert_eq!(position.available_credit, dec!(70.00));
     assert!(position.is_consistent());
 }
 
@@ -400,7 +398,7 @@ async fn replayed_credit_refund_returns_200_and_writes_no_second_movement(pool: 
     assert_eq!(second["refund_id"], first["refund_id"]);
     assert_eq!(second["wallet_movement_id"], first["wallet_movement_id"]);
     assert_eq!(second["balance"], "-60.00");
-    assert_eq!(second["unapplied_credit"], "60.00");
+    assert_eq!(second["available_credit"], "60.00");
     assert_eq!(
         wallet_movement_count(&pool, customer, "account_payment_refund").await,
         1
@@ -630,20 +628,6 @@ async fn credit_refund_validates_note_key_method_and_amount_precedence(pool: PgP
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    let (status, _) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/adjustments"),
-        None,
-        Some(json!({
-            "direction": "in",
-            "amount": "10.00",
-            "note": "valid note",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-
     // Unknown customer -> 404.
     let (status, _) = send(
         &router,
@@ -663,170 +647,6 @@ async fn credit_refund_validates_note_key_method_and_amount_precedence(pool: PgP
         wallet_movement_count(&pool, customer, "account_payment_refund").await,
         0
     );
-}
-
-// --- S11: Manual adjustments ---------------------------------------------
-
-#[sqlx::test]
-async fn adjustment_in_loads_opening_balance_and_adjustment_out_clears_it(pool: PgPool) {
-    let customer = seed_customer(&pool, "Ana").await;
-
-    let router = app(pool.clone());
-    let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
-
-    // Opening balance: 0 -> 250.00 without writing any wallet movement.
-    let (status, body) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/adjustments"),
-        Some(&cookie),
-        Some(json!({
-            "direction": "in",
-            "amount": "250.00",
-            "note": "opening balance from paper ledger",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
-    assert!(body["adjustment_id"].as_str().is_some());
-    assert_eq!(body["kind"], "adjustment_in");
-    assert_eq!(body["balance"], "250.00");
-    assert_eq!(body["unapplied_credit"], "0.00");
-
-    let movements: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM wallet_movements")
-        .fetch_one(&pool)
-        .await
-        .expect("movement count");
-    assert_eq!(movements, 0, "adjustments never touch wallets");
-
-    // Decrease down to zero: 250.00 -> 0.00.
-    let (status, body) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/adjustments"),
-        Some(&cookie),
-        Some(json!({
-            "direction": "out",
-            "amount": "250.00",
-            "note": "debt forgiven by owner",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(body["kind"], "adjustment_out");
-    assert_eq!(body["balance"], "0.00");
-    assert_eq!(body["unapplied_credit"], "0.00");
-
-    let position = ledger::account_position(&pool, customer)
-        .await
-        .expect("position");
-    assert_eq!(position.balance, Decimal::ZERO);
-    assert!(position.is_consistent());
-}
-
-#[sqlx::test]
-async fn adjustment_cannot_cross_zero_in_either_direction(pool: PgPool) {
-    let customer = seed_customer(&pool, "Ana").await;
-    let (method, _wallet) = seed_method(&pool, "Cash").await;
-
-    let router = app(pool.clone());
-    let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
-
-    // On a zero balance, adjustment_out would mint credit -> refused 422.
-    let (status, _) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/adjustments"),
-        Some(&cookie),
-        Some(json!({
-            "direction": "out",
-            "amount": "10.00",
-            "note": "trying to mint credit",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(entry_count(&pool, customer).await, 0);
-
-    // Give the customer credit (balance = -50.00): neither `in` nor `out` may run.
-    collect_unallocated(&router, &cookie, customer, method, "50.00", None).await;
-    let before = entry_count(&pool, customer).await;
-
-    for direction in ["in", "out"] {
-        let (status, _) = send(
-            &router,
-            "POST",
-            &format!("/api/v1/customers/{customer}/adjustments"),
-            Some(&cookie),
-            Some(json!({
-                "direction": direction,
-                "amount": "10.00",
-                "note": "adjusting while in credit",
-            })),
-        )
-        .await;
-        assert_eq!(
-            status,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "direction {direction} must be refused while balance < 0"
-        );
-    }
-    assert_eq!(entry_count(&pool, customer).await, before);
-}
-
-#[sqlx::test]
-async fn adjustment_requires_non_blank_note_and_valid_amount(pool: PgPool) {
-    let customer = seed_customer(&pool, "Ana").await;
-
-    let router = app(pool.clone());
-    let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
-
-    let (status, problem) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/adjustments"),
-        Some(&cookie),
-        Some(json!({
-            "direction": "in",
-            "amount": "50.00",
-            "note": "   ",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(problem["detail"], "an adjustment needs a reason");
-
-    let (status, _) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/adjustments"),
-        Some(&cookie),
-        Some(json!({
-            "direction": "in",
-            "amount": "1000000000000.00",
-            "note": "too big for column",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    let (status, _) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{}/adjustments", Uuid::now_v7()),
-        Some(&cookie),
-        Some(json!({
-            "direction": "in",
-            "amount": "10.00",
-            "note": "missing customer",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(entry_count(&pool, customer).await, 0);
 }
 
 // --- S12: Deactivation guard ---------------------------------------------
@@ -970,240 +790,6 @@ async fn cannot_deactivate_customer_holding_credit_until_refunded(pool: PgPool) 
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-
-    let (status, _) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/deactivate"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(!customer_is_active(&pool, customer).await);
-}
-
-#[sqlx::test]
-async fn adjustment_in_reconciles_over_adjusted_customer_account_and_preserves_credit(
-    pool: PgPool,
-) {
-    let customer = seed_customer(&pool, "Clara").await;
-    let sale = seed_completed_sale(&pool, customer, dec!(100.00)).await;
-    charge_sale(&pool, customer, sale, dec!(100.00)).await;
-    let (method, _wallet) = seed_method(&pool, "Cash").await;
-
-    let router = app(pool.clone());
-    let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
-
-    // 1. Post adjustment_out $30 against the $100 open debt -> balance = 70, outstanding = 100.
-    let (status, body) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/adjustments"),
-        Some(&cookie),
-        Some(json!({
-            "direction": "out",
-            "amount": "30.00",
-            "note": "manual discount applied before settlement",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "adjustment_out: {body}");
-    assert_eq!(body["balance"], "70.00");
-
-    // 2. Collect $100 allocated to the sale -> balance = -30, U = 0, outstanding = 0.
-    let (status, body) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/receipts"),
-        Some(&cookie),
-        Some(json!({
-            "payment_method_id": method,
-            "amount": "100.00",
-            "allocations": [{ "sale_id": sale, "amount": "100.00" }],
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "receipt: {body}");
-    assert_eq!(body["balance"], "-30.00");
-    assert_eq!(body["unapplied_credit"], "0.00");
-
-    // Refund is refused (no real unapplied credit), adjustment_out is refused,
-    // adjustment_in above the 30.00 non-credit drift is refused, and deactivate is 409.
-    let (status, _) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/credit-refunds"),
-        Some(&cookie),
-        Some(json!({ "payment_method_id": method, "amount": "1.00", "note": "no cash" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    for (direction, amount) in [("out", "1.00"), ("in", "30.01")] {
-        let (status, _) = send(
-            &router,
-            "POST",
-            &format!("/api/v1/customers/{customer}/adjustments"),
-            Some(&cookie),
-            Some(json!({ "direction": direction, "amount": amount, "note": "must fail" })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    }
-
-    let (status, _) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/deactivate"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-
-    // 3. Add $20 of real unapplied credit -> balance = -50, U = 20, non_credit_drift = 30.
-    collect_unallocated(&router, &cookie, customer, method, "20.00", None).await;
-
-    // 30.01 would bury 0.01 of real unapplied credit -> refused 422.
-    let (status, _) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/adjustments"),
-        Some(&cookie),
-        Some(json!({
-            "direction": "in",
-            "amount": "30.01",
-            "note": "would bury credit",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // Reconciling the exact 30.00 non-credit drift succeeds and preserves all 20.00 of credit.
-    let (status, body) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/adjustments"),
-        Some(&cookie),
-        Some(json!({
-            "direction": "in",
-            "amount": "30.00",
-            "note": "reverse over-adjustment after full settlement",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "reconcile: {body}");
-    assert_eq!(body["balance"], "-20.00");
-    assert_eq!(body["unapplied_credit"], "20.00");
-
-    // Once only real unapplied credit remains (drift = 0), adjustment_in is refused again.
-    let (status, _) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/adjustments"),
-        Some(&cookie),
-        Some(json!({
-            "direction": "in",
-            "amount": "0.01",
-            "note": "cannot bury refundable credit",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // Refund the 20.00 real credit -> balance = 0, U = 0 -> deactivate succeeds!
-    let (status, _) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/credit-refunds"),
-        Some(&cookie),
-        Some(json!({
-            "payment_method_id": method,
-            "amount": "20.00",
-            "note": "refund advance credit",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
-
-    let (status, _) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/deactivate"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(!customer_is_active(&pool, customer).await);
-}
-
-#[sqlx::test]
-async fn adjustment_in_reconciles_over_adjusted_customer_account_after_credit_note(pool: PgPool) {
-    let customer = seed_customer(&pool, "Dario").await;
-    let sale = seed_completed_sale(&pool, customer, dec!(100.00)).await;
-    charge_sale(&pool, customer, sale, dec!(100.00)).await;
-
-    let router = app(pool.clone());
-    let (owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
-
-    // 1. Post adjustment_out $30 -> balance = 70.
-    let (status, _) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/adjustments"),
-        Some(&cookie),
-        Some(json!({
-            "direction": "out",
-            "amount": "30.00",
-            "note": "manual adjustment",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
-
-    // 2. Credit note reverses the full $100 sale charge -> balance = -30, U = 0, outstanding = 0.
-    let note_id = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO credit_notes (id, sale_id, total, reason, created_by)
-         VALUES ($1, $2, $3, 'full return', $4)",
-    )
-    .bind(note_id)
-    .bind(sale)
-    .bind(dec!(100.00))
-    .bind(owner)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    ledger::record_credit_note(&mut tx, customer, sale, note_id, dec!(100.00), owner)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-
-    // 3. Reconcile back to 0.00 via adjustment_in $30 -> deactivate now succeeds.
-    let (status, body) = send(
-        &router,
-        "POST",
-        &format!("/api/v1/customers/{customer}/adjustments"),
-        Some(&cookie),
-        Some(json!({
-            "direction": "in",
-            "amount": "30.00",
-            "note": "reconcile after credit note",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "reconcile: {body}");
-    assert_eq!(body["balance"], "0.00");
-    assert_eq!(body["unapplied_credit"], "0.00");
-
-    let position = ledger::account_position(&pool, customer).await.unwrap();
-    assert_eq!(position.balance, Decimal::ZERO);
-    assert!(position.is_consistent());
 
     let (status, _) = send(
         &router,
