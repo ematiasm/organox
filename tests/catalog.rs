@@ -11,7 +11,9 @@ use axum::http::{Request, StatusCode};
 use common::{app, seed_user_with_password};
 use organox::auth::model::Role;
 use organox::catalog::model::{MovementReason, ProductKind};
+use organox::catalog::repository::{self, ProductUpdate};
 use organox::catalog::service::{self, CatalogError, CreateProductInput, RecordMovementInput};
+use organox::catalog::validation::ValidationError;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde_json::{Value, json};
@@ -632,36 +634,86 @@ async fn the_last_purchase_cost_is_exposed_next_to_the_manual_cost(pool: PgPool)
         .await
         .unwrap();
 
-    // A purchase's lines are frozen once the document is closed, so the line
-    // must exist while it is still a draft; closing it is what makes that cost
-    // money that was actually paid.
-    let completed = Uuid::now_v7();
+    // A purchase's lines are frozen once the document is closed, so insert
+    // each line while its purchase is still a draft. The older purchase has a
+    // greater id to prove completed_at, not id alone, drives recency.
+    for (purchase, unit_cost, completed_at) in [
+        (Uuid::from_u128(30_001), dec!(110), "2025-01-01T00:00:00Z"),
+        (Uuid::from_u128(20_001), dec!(140), "2025-02-01T00:00:00Z"),
+    ] {
+        sqlx::query(
+            "INSERT INTO purchases (id, supplier_id, supplier_name, created_by)\n             VALUES ($1, $2, 'Molino', $3)",
+        )
+        .bind(purchase)
+        .bind(supplier)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n             VALUES ($1, $2, $3, 10, $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(purchase)
+        .bind(product)
+        .bind(unit_cost)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE purchases\n                SET status = 'completed', total = $2, completed_at = $4::timestamptz, completed_by = $3\n              WHERE id = $1",
+        )
+        .bind(purchase)
+        .bind(unit_cost * dec!(10))
+        .bind(actor)
+        .bind(completed_at)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let view = service::get_product(&pool, product).await.unwrap();
+    assert_eq!(
+        view.last_purchase_unit_cost,
+        Some(dec!(140)),
+        "the newer completed purchase must beat the older one"
+    );
+
+    // Equal completion timestamps are resolved by the greater purchase id.
+    let tied = Uuid::from_u128(20_002);
     sqlx::query(
         "INSERT INTO purchases (id, supplier_id, supplier_name, created_by)\n         VALUES ($1, $2, 'Molino', $3)",
     )
-    .bind(completed)
+    .bind(tied)
     .bind(supplier)
     .bind(actor)
     .execute(&pool)
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n         VALUES ($1, $2, $3, 10, 120)",
+        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n         VALUES ($1, $2, $3, 10, 160)",
     )
     .bind(Uuid::now_v7())
-    .bind(completed)
+    .bind(tied)
     .bind(product)
     .execute(&pool)
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE purchases\n            SET status = 'completed', total = 1200, completed_at = now(), completed_by = $2\n          WHERE id = $1",
+        "UPDATE purchases\n            SET status = 'completed', total = 1600, completed_at = '2025-02-01T00:00:00Z', completed_by = $2\n          WHERE id = $1",
     )
-    .bind(completed)
+    .bind(tied)
     .bind(actor)
     .execute(&pool)
     .await
     .unwrap();
+
+    let view = service::get_product(&pool, product).await.unwrap();
+    assert_eq!(
+        view.last_purchase_unit_cost,
+        Some(dec!(160)),
+        "the greater id must win an equal completed_at tie"
+    );
 
     // A newer draft is not a price that was paid.
     let draft = Uuid::now_v7();
@@ -682,7 +734,11 @@ async fn the_last_purchase_cost_is_exposed_next_to_the_manual_cost(pool: PgPool)
     .unwrap();
 
     let view = service::get_product(&pool, product).await.unwrap();
-    assert_eq!(view.last_purchase_unit_cost, Some(dec!(120)));
+    assert_eq!(
+        view.last_purchase_unit_cost,
+        Some(dec!(160)),
+        "a draft must not replace the latest completed purchase"
+    );
     // A purchase never writes the manual cost: it only gives something to
     // compare it against.
     assert_eq!(view.product.cost, Some(dec!(100)));
@@ -1181,6 +1237,144 @@ async fn body_json(response: axum::response::Response) -> Value {
 }
 
 // --- Concurrency --------------------------------------------------------
+/// A cost-only edit must derive from the price committed by an explicit edit
+/// that held the row lock while the cost edit was waiting.
+#[sqlx::test]
+async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
+    let product = service::create_product(
+        &pool,
+        CreateProductInput {
+            kind: ProductKind::Product,
+            sku: None,
+            name: "Harina".into(),
+            description: None,
+            cost: Some(dec!(700)),
+            price: Some(dec!(1000)),
+            markup_percent: None,
+            min_stock: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM products WHERE id = $1 FOR UPDATE")
+        .bind(product)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    let explicit_edit = repository::update_product(
+        &mut *blocker,
+        product,
+        ProductUpdate {
+            sku: None,
+            name: None,
+            description: None,
+            cost: None,
+            price: Some(dec!(1500)),
+            min_stock: None,
+            is_active: None,
+        },
+    )
+    .await;
+
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let worker_pool = pool.clone();
+    let handle = tokio::spawn(async move {
+        started_tx.send(()).expect("test is waiting for the worker");
+        service::update_product(
+            &worker_pool,
+            product,
+            service::UpdateProductInput {
+                sku: None,
+                name: None,
+                description: None,
+                cost: Some(dec!(1400)),
+                price: None,
+                markup_percent: None,
+                min_stock: None,
+                is_active: None,
+            },
+        )
+        .await
+    });
+
+    // The worker confirms it started without a sleep. Wait until Postgres
+    // reports its product query blocked on a lock, so the stale-read window is
+    // exercised rather than merely scheduling two tasks near each other.
+    started_rx.await.expect("the cost-edit worker must start");
+    let mut waiting_query: Option<String> = None;
+    for _ in 0..1000 {
+        if handle.is_finished() {
+            break;
+        }
+        waiting_query = sqlx::query_scalar(
+            "SELECT query FROM pg_stat_activity\n             WHERE datname = current_database()\n               AND pid <> pg_backend_pid()\n               AND wait_event_type = 'Lock'\n               AND query LIKE '%products%'\n             LIMIT 1",
+        )
+        .fetch_optional(&mut *blocker)
+        .await
+        .unwrap();
+        if waiting_query.is_some() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let finished_while_locked = handle.is_finished();
+
+    blocker.commit().await.unwrap();
+    assert!(
+        explicit_edit.is_ok(),
+        "the explicit price edit must succeed: {explicit_edit:?}"
+    );
+    assert!(
+        !finished_while_locked,
+        "the cost edit completed while the explicit edit was uncommitted"
+    );
+    let cost_edit = handle.await.unwrap();
+    assert!(
+        cost_edit.is_ok(),
+        "the cost edit must succeed: {cost_edit:?}"
+    );
+
+    let view = service::get_product(&pool, product).await.unwrap();
+    assert_eq!(view.product.cost, Some(dec!(1400)));
+    assert_eq!(
+        view.product.price,
+        Some(dec!(3000)),
+        "the cost edit must preserve the explicit edit's 1500/700 ratio"
+    );
+    assert!(
+        waiting_query
+            .as_deref()
+            .is_some_and(|query| query.contains("FOR UPDATE")),
+        "the cost edit must wait on its own row lock, not an unlocked read: \
+         {waiting_query:?}"
+    );
+
+    let rejected = service::update_product(
+        &pool,
+        product,
+        service::UpdateProductInput {
+            sku: None,
+            name: None,
+            description: None,
+            cost: Some(dec!(1800)),
+            price: Some(dec!(3500)),
+            markup_percent: Some(dec!(50)),
+            min_stock: None,
+            is_active: None,
+        },
+    )
+    .await;
+    match rejected {
+        Err(CatalogError::Validation(ValidationError::AmbiguousPriceInput)) => {}
+        other => panic!("unexpected rejection: {other:?}"),
+    }
+    let view = service::get_product(&pool, product).await.unwrap();
+    assert_eq!(view.product.cost, Some(dec!(1400)));
+    assert_eq!(view.product.price, Some(dec!(3000)));
+}
+
 /// The movement waits for the service's own `SELECT ... FOR UPDATE`.
 ///
 /// The blocker deliberately takes `FOR KEY SHARE` instead of `FOR UPDATE`.
