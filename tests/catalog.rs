@@ -1858,3 +1858,172 @@ async fn manual_stock_movement_rejects_non_manual_reasons(pool: PgPool) {
     // 5 + 3 - 2 + 1 - 1 = 6
     assert_eq!(stock_of(&pool, product).await, dec!(6));
 }
+
+// --- Update path: the transaction must not change the answers -------------
+
+#[sqlx::test]
+async fn update_rejects_min_stock_on_a_service(pool: PgPool) {
+    let service_id = seed_product(&pool, ProductKind::Service, "Delivery", None).await;
+
+    let err = service::update_product(
+        &pool,
+        service_id,
+        service::UpdateProductInput {
+            sku: None,
+            name: Some("Delivery far".into()),
+            description: None,
+            cost: None,
+            price: None,
+            markup_percent: None,
+            min_stock: Some(dec!(5)),
+            is_active: None,
+        },
+    )
+    .await
+    .expect_err("a service cannot gain min_stock on update");
+
+    assert!(matches!(
+        err,
+        CatalogError::Validation(organox::catalog::validation::ValidationError::ServiceHasNoStock)
+    ));
+    let view = service::get_product(&pool, service_id).await.unwrap();
+    assert_eq!(view.product.min_stock, None);
+    assert_eq!(view.product.name, "Delivery");
+}
+
+#[sqlx::test]
+async fn update_sku_conflict_is_sku_taken_and_writes_nothing(pool: PgPool) {
+    let first = seed_product(&pool, ProductKind::Product, "Flour", None).await;
+    let second = seed_product(&pool, ProductKind::Product, "Rice", None).await;
+
+    service::update_product(
+        &pool,
+        first,
+        service::UpdateProductInput {
+            sku: Some("HAR-001".into()),
+            name: None,
+            description: None,
+            cost: None,
+            price: None,
+            markup_percent: None,
+            min_stock: None,
+            is_active: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let err = service::update_product(
+        &pool,
+        second,
+        service::UpdateProductInput {
+            sku: Some("HAR-001".into()),
+            name: Some("Rice 2".into()),
+            description: None,
+            cost: None,
+            price: None,
+            markup_percent: None,
+            min_stock: None,
+            is_active: None,
+        },
+    )
+    .await
+    .expect_err("the SKU is taken");
+
+    assert!(matches!(err, CatalogError::SkuTaken));
+    let view = service::get_product(&pool, second).await.unwrap();
+    assert_eq!(view.product.sku, None);
+    assert_eq!(view.product.name, "Rice");
+}
+
+#[sqlx::test]
+async fn update_unknown_product_is_not_found(pool: PgPool) {
+    let err = service::update_product(
+        &pool,
+        Uuid::now_v7(),
+        service::UpdateProductInput {
+            sku: None,
+            name: Some("Nope".into()),
+            description: None,
+            cost: None,
+            price: None,
+            markup_percent: None,
+            min_stock: None,
+            is_active: None,
+        },
+    )
+    .await
+    .expect_err("unknown product");
+
+    assert!(matches!(err, CatalogError::NotFound));
+}
+
+/// The list query carries its own copy of the last-purchase subquery, so the
+/// recency rule has to be pinned there too: the detail view and the list are
+/// two implementations of one rule.
+#[sqlx::test]
+async fn list_exposes_the_last_completed_purchase_cost(pool: PgPool) {
+    let (actor, _) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
+    let supplier = Uuid::now_v7();
+    sqlx::query("INSERT INTO suppliers (id, name) VALUES ($1, 'Molino')")
+        .bind(supplier)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    for (purchase, unit_cost, completed_at) in [
+        (Uuid::from_u128(30_001), dec!(110), "2025-01-01T00:00:00Z"),
+        (Uuid::from_u128(20_001), dec!(140), "2025-02-01T00:00:00Z"),
+    ] {
+        sqlx::query("INSERT INTO purchases (id, supplier_id, supplier_name, created_by)\n             VALUES ($1, $2, 'Molino', $3)")
+            .bind(purchase)
+            .bind(supplier)
+            .bind(actor)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n             VALUES ($1, $2, $3, 10, $4)")
+            .bind(Uuid::now_v7())
+            .bind(purchase)
+            .bind(product)
+            .bind(unit_cost)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE purchases\n                SET status = 'completed', total = $2, completed_at = $4::timestamptz, completed_by = $3\n              WHERE id = $1")
+            .bind(purchase)
+            .bind(unit_cost * dec!(10))
+            .bind(actor)
+            .bind(completed_at)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    // A newer draft is not a price that was paid, even with the greatest id.
+    let draft = Uuid::now_v7();
+    sqlx::query("INSERT INTO purchases (id, status, created_by) VALUES ($1, 'draft', $2)")
+        .bind(draft)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n         VALUES ($1, $2, $3, 5, 999)")
+        .bind(Uuid::now_v7())
+        .bind(draft)
+        .bind(product)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (items, total) = service::list_products(&pool, None, false, Some("Harina"), 50, 0)
+        .await
+        .unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(
+        items[0].last_purchase_unit_cost,
+        Some(dec!(140)),
+        "the list query must expose the same completed-purchase recency rule as the detail view"
+    );
+}
