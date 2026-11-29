@@ -334,9 +334,9 @@
 </script>
 
 <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
-	<SheetContent side="right" class="overflow-y-auto sm:max-w-md">
+	<SheetContent side="right" class="overflow-y-auto sm:max-w-xl lg:max-w-2xl">
 		{#if creating || (product && editing)}
-			<SheetHeader>
+			<SheetHeader class="border-b border-border">
 				<SheetTitle>{creating ? 'New product' : 'Edit product'}</SheetTitle>
 				<SheetDescription>
 					{creating
@@ -346,102 +346,130 @@
 			</SheetHeader>
 
 			<form
-				class="grid gap-4 px-4"
+				class="grid gap-4 px-4 pb-6"
 				onsubmit={(e) => {
 					e.preventDefault();
 					creating ? saveCreate() : saveEdit();
 				}}
 			>
-				{#if creating}
+				<section class="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5">
+					<h3 class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+						Identification
+					</h3>
+
+					{#if creating}
+						<div class="grid gap-2">
+							<Label for="kind">Type</Label>
+							<Select.Root type="single" bind:value={form.kind}>
+								<Select.Trigger id="kind" class="w-full">
+									{kindLabel(form.kind)}
+								</Select.Trigger>
+								<Select.Content>
+									<Select.Item value="product" label="Product" />
+									<Select.Item value="service" label="Service" />
+								</Select.Content>
+							</Select.Root>
+						</div>
+					{/if}
+
 					<div class="grid gap-2">
-						<Label for="kind">Type</Label>
-						<Select.Root type="single" bind:value={form.kind}>
-							<Select.Trigger id="kind" class="w-full">
-								{kindLabel(form.kind)}
-							</Select.Trigger>
-							<Select.Content>
-								<Select.Item value="product" label="Product" />
-								<Select.Item value="service" label="Service" />
-							</Select.Content>
-						</Select.Root>
+						<Label for="name">Name</Label>
+						<Input id="name" bind:value={form.name} required maxlength={120} />
 					</div>
-				{/if}
 
-				<div class="grid gap-2">
-					<Label for="name">Name</Label>
-					<Input id="name" bind:value={form.name} required maxlength={120} />
-				</div>
-
-				<div class="grid gap-2">
-					<Label for="sku">SKU</Label>
-					<!-- Empty keeps the current SKU on edit (the API cannot clear it) and
-					     omits it on create. The server trims and enforces uniqueness. -->
-					<Input id="sku" bind:value={form.sku} maxlength={40} placeholder="Optional" />
-				</div>
-
-				<div class="grid grid-cols-3 gap-3">
 					<div class="grid gap-2">
-						<Label for="cost">Cost</Label>
-						<Input
-							id="cost"
-							bind:value={form.cost}
-							oninput={(e) => editCost(e.currentTarget.value)}
-							inputmode="decimal"
-							placeholder={creating ? 'Optional' : 'Unchanged when empty'}
-						/>
+						<Label for="sku">SKU</Label>
+						<!-- Empty keeps the current SKU on edit (the API cannot clear it) and
+						     omits it on create. The server trims and enforces uniqueness. -->
+						<Input id="sku" bind:value={form.sku} maxlength={40} placeholder="Optional" />
 					</div>
-					<div class="grid gap-2">
-						<Label for="price">Sale price</Label>
-						<Input
-							id="price"
-							bind:value={form.price}
-							oninput={(e) => editPrice(e.currentTarget.value)}
-							inputmode="decimal"
-							placeholder={creating ? 'Optional' : 'Unchanged when empty'}
-						/>
-					</div>
-					<div class="grid gap-2">
-						<Label for="markup">Markup %</Label>
-						<Input
-							id="markup"
-							bind:value={form.markup}
-							oninput={(e) => editMarkup(e.currentTarget.value)}
-							inputmode="decimal"
-							placeholder={creating ? 'Optional' : 'Unchanged when empty'}
-						/>
-					</div>
-				</div>
+				</section>
 
-				{#if pricingWarning}
-					<p class="text-xs text-destructive">{pricingWarning}</p>
-				{/if}
+				<section class="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5">
+					<h3 class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+						Pricing
+					</h3>
 
-				{#if tracksStock}
-					<div class="grid gap-2">
-						<Label for="min_stock">Min stock</Label>
-						<Input
-							id="min_stock"
-							bind:value={form.min_stock}
-							inputmode="decimal"
-							placeholder={creating ? 'Optional low-stock threshold' : 'Unchanged when empty'}
-						/>
+					<div class="grid grid-cols-3 gap-3">
+						<div class="grid gap-2">
+							<Label for="cost">Cost</Label>
+							<Input
+								id="cost"
+								bind:value={form.cost}
+								oninput={(e) => editCost(e.currentTarget.value)}
+								inputmode="decimal"
+								placeholder={creating ? 'Optional' : 'Unchanged when empty'}
+							/>
+						</div>
+						<div class="grid gap-2">
+							<Label for="price">Sale price</Label>
+							<Input
+								id="price"
+								bind:value={form.price}
+								oninput={(e) => editPrice(e.currentTarget.value)}
+								inputmode="decimal"
+								placeholder={creating ? 'Optional' : 'Unchanged when empty'}
+							/>
+						</div>
+						<div class="grid gap-2">
+							<Label for="markup">Markup %</Label>
+							<Input
+								id="markup"
+								bind:value={form.markup}
+								oninput={(e) => editMarkup(e.currentTarget.value)}
+								inputmode="decimal"
+								placeholder={creating ? 'Optional' : 'Unchanged when empty'}
+							/>
+						</div>
 					</div>
-				{/if}
 
-				<div class="grid gap-2">
-					<Label for="description">Description</Label>
+					<p class="text-xs text-muted-foreground">
+						Cost, sale price and markup stay in sync: type in any of them and the other two
+						follow.
+					</p>
+
+					{#if pricingWarning}
+						<p class="text-xs text-destructive" role="alert">{pricingWarning}</p>
+					{/if}
+				</section>
+
+				<section class="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5">
+					<h3 class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+						Stock
+					</h3>
+
+					{#if tracksStock}
+						<div class="grid gap-2">
+							<Label for="min_stock">Min stock</Label>
+							<Input
+								id="min_stock"
+								bind:value={form.min_stock}
+								inputmode="decimal"
+								placeholder={creating ? 'Optional low-stock threshold' : 'Unchanged when empty'}
+							/>
+						</div>
+					{:else}
+						<p class="text-xs text-muted-foreground">Services do not track stock.</p>
+					{/if}
+				</section>
+
+				<section class="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5">
+					<h3 class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+						Description
+					</h3>
 					<textarea
 						id="description"
+						aria-label="Description"
 						bind:value={form.description}
 						rows="3"
 						class="flex min-h-20 w-full rounded-md border border-input bg-transparent px-3 py-2
 							text-sm shadow-xs placeholder:text-muted-foreground focus-visible:outline-none
 							focus-visible:ring-2 focus-visible:ring-ring/50"
 					></textarea>
-				</div>
+				</section>
 
 				{#if formError}
-					<p class="text-sm text-destructive">{formError}</p>
+					<p class="text-xs text-destructive" role="alert">{formError}</p>
 				{/if}
 
 				<div class="flex justify-end gap-2">
@@ -456,83 +484,152 @@
 				</div>
 			</form>
 		{:else if product}
-			<SheetHeader>
-				<SheetTitle>{product.name}</SheetTitle>
-				<SheetDescription>{product.sku ?? 'No SKU'}</SheetDescription>
-			</SheetHeader>
-
-			<div class="flex items-center gap-2 px-4">
-				<Button variant="outline" size="sm" onclick={startEdit}>Edit</Button>
-				{#if confirmDeactivate}
-					<Button variant="destructive" size="sm" disabled={deactivating} onclick={deactivate}>
-						{deactivating ? 'Deactivating…' : 'Confirm deactivation'}
-					</Button>
-					<Button variant="ghost" size="sm" onclick={() => (confirmDeactivate = false)}>
-						Cancel
-					</Button>
-				{:else}
-					<!-- Two steps instead of a dialog: one extra click, no new component,
-					     and the destructive button stays visible as the price of the action. -->
-					<Button
-						variant="destructive"
-						size="sm"
-						onclick={() => (confirmDeactivate = true)}>Deactivate</Button
-					>
-				{/if}
-				{#if formError}
-					<p class="text-sm text-destructive">{formError}</p>
-				{/if}
-			</div>
-
-			<dl class="grid grid-cols-[7rem_1fr] gap-x-4 gap-y-2 px-4 text-sm">
-				<dt class="text-muted-foreground">Type</dt>
-				<dd>{kindLabel(product.kind)}</dd>
-				<dt class="text-muted-foreground">Cost</dt>
-				<dd class="tabular-nums">{decimal(product.cost)}</dd>
-				<dt class="text-muted-foreground">Price</dt>
-				<dd class="tabular-nums">{decimal(product.price)}</dd>
-				<dt class="text-muted-foreground">Markup</dt>
-				<dd class="tabular-nums">{product.markup_percent ? `${product.markup_percent}%` : '—'}</dd>
-				<dt class="text-muted-foreground">Last purchase</dt>
-				<dd class="tabular-nums">
-					{decimal(product.last_purchase_unit_cost)}
-					{#if costDiffersFromPurchase}
-						<Badge variant="outline" class="ml-1.5 text-[10px] uppercase">differs</Badge>
-					{/if}
-				</dd>
-				<dt class="text-muted-foreground">Min stock</dt>
-				<dd class="tabular-nums">{decimal(product.min_stock)}</dd>
-				<dt class="text-muted-foreground">Stock</dt>
-				<dd>
-					<span class="tabular-nums">{stockOf(product)}</span>
-					{#if product.low_stock}
-						<Badge variant="outline" class="ml-1.5 text-[10px] uppercase">low</Badge>
-					{/if}
-				</dd>
-				<dt class="text-muted-foreground">Status</dt>
-				<dd>
+			<SheetHeader class="gap-3 border-b border-border pb-4">
+				<div class="flex items-center gap-2 pr-8">
+					<SheetTitle>{product.name}</SheetTitle>
 					<Badge variant={product.is_active ? 'outline' : 'secondary'}>
 						{product.is_active ? 'Active' : 'Inactive'}
 					</Badge>
-				</dd>
-				<dt class="text-muted-foreground">Description</dt>
-				<dd class="whitespace-pre-wrap">{product.description ?? '—'}</dd>
-				<dt class="text-muted-foreground">Created</dt>
-				<dd class="text-muted-foreground">{when(product.created_at)}</dd>
-				<dt class="text-muted-foreground">Updated</dt>
-				<dd class="text-muted-foreground">{when(product.updated_at)}</dd>
-			</dl>
+				</div>
 
-			<div class="px-4">
-				<h2 class="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+				<div class="rounded-lg border border-border bg-muted/30 p-3">
+					<div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+						<span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+							Product details
+						</span>
+						<div class="flex items-center gap-1.5">
+							<Button variant="outline" size="xs" onclick={startEdit}>Edit</Button>
+							<!-- Deactivate is offered only while the product is active. The call is
+							     idempotent (200 on an already-inactive row), so the button would not
+							     fail — it would just promise an action that changes nothing. Same
+							     guard as the suppliers drawer. -->
+							{#if product.is_active}
+								{#if confirmDeactivate}
+									<Button
+										variant="destructive"
+										size="xs"
+										disabled={deactivating}
+										onclick={deactivate}
+									>
+										{deactivating ? 'Deactivating…' : 'Confirm deactivation'}
+									</Button>
+									<Button variant="ghost" size="xs" onclick={() => (confirmDeactivate = false)}>
+										Cancel
+									</Button>
+								{:else}
+									<!-- Two steps instead of a dialog: one extra click, no new component,
+									     and the destructive button stays visible as the price of the action. -->
+									<Button
+										variant="destructive"
+										size="xs"
+										onclick={() => (confirmDeactivate = true)}>Deactivate</Button
+									>
+								{/if}
+							{/if}
+						</div>
+					</div>
+
+					{#if formError}
+						<p class="mb-2 text-xs text-destructive" role="alert">{formError}</p>
+					{/if}
+
+					<div class="grid gap-2.5">
+						<div>
+							<h3 class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+								Identification
+							</h3>
+							<dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+								<div class="min-w-0">
+									<dt class="text-[11px] text-muted-foreground">Type</dt>
+									<dd class="truncate font-medium">{kindLabel(product.kind)}</dd>
+								</div>
+								<div class="min-w-0">
+									<dt class="text-[11px] text-muted-foreground">SKU</dt>
+									<dd class="truncate">{product.sku ?? '—'}</dd>
+								</div>
+							</dl>
+						</div>
+
+						<div class="border-t border-border pt-2.5">
+							<h3 class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+								Pricing
+							</h3>
+							<dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-4">
+								<div class="min-w-0">
+									<dt class="text-[11px] text-muted-foreground">Cost</dt>
+									<dd class="truncate tabular-nums font-medium">{decimal(product.cost)}</dd>
+								</div>
+								<div class="min-w-0">
+									<dt class="text-[11px] text-muted-foreground">Sale price</dt>
+									<dd class="truncate tabular-nums font-medium">{decimal(product.price)}</dd>
+								</div>
+								<div class="min-w-0">
+									<dt class="text-[11px] text-muted-foreground">Markup</dt>
+									<dd class="truncate tabular-nums">
+										{product.markup_percent ? `${product.markup_percent}%` : '—'}
+									</dd>
+								</div>
+								<div class="min-w-0">
+									<dt class="text-[11px] text-muted-foreground">Last purchase</dt>
+									<dd class="truncate tabular-nums">
+										{decimal(product.last_purchase_unit_cost)}
+										{#if costDiffersFromPurchase}
+											<Badge variant="outline" class="ml-1.5 text-[10px] uppercase">differs</Badge>
+										{/if}
+									</dd>
+								</div>
+							</dl>
+						</div>
+
+						<div class="border-t border-border pt-2.5">
+							<h3 class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+								Stock
+							</h3>
+							<dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-4">
+								<div class="min-w-0">
+									<dt class="text-[11px] text-muted-foreground">On hand</dt>
+									<dd class="truncate">
+										<span class="tabular-nums font-medium">{stockOf(product)}</span>
+										{#if product.low_stock}
+											<Badge variant="outline" class="ml-1.5 text-[10px] uppercase">low</Badge>
+										{/if}
+									</dd>
+								</div>
+								<div class="min-w-0">
+									<dt class="text-[11px] text-muted-foreground">Min stock</dt>
+									<dd class="truncate tabular-nums">{decimal(product.min_stock)}</dd>
+								</div>
+							</dl>
+						</div>
+
+						{#if product.description}
+							<div class="border-t border-border pt-2.5">
+								<h3 class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+									Description
+								</h3>
+								<p class="whitespace-pre-wrap text-xs">{product.description}</p>
+							</div>
+						{/if}
+					</div>
+
+					<p class="mt-2.5 border-t border-border pt-2 text-[11px] text-muted-foreground">
+						Created {when(product.created_at)} · Updated {when(product.updated_at)}
+					</p>
+				</div>
+			</SheetHeader>
+
+			<section class="grid gap-3 px-4 pb-6">
+				<h2 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
 					Stock movements
 				</h2>
 				{#if movements.length === 0}
-					<p class="text-sm text-muted-foreground">No movements recorded yet.</p>
+					<div class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
+						No movements recorded yet.
+					</div>
 				{:else}
-					<ul class="space-y-2">
+					<ul class="divide-y divide-border overflow-hidden rounded-lg border border-border bg-muted/20">
 						{#each movements as movement (movement.id)}
-							<li class="flex items-start justify-between gap-2 border-b pb-2 last:border-b-0">
+							<li class="flex items-start justify-between gap-2 px-3 py-2">
 								<div class="min-w-0">
 									<Badge variant="outline" class="text-[10px] uppercase">
 										{REASONS[movement.reason]}
@@ -541,7 +638,7 @@
 										{movement.note ?? '—'}
 									</p>
 								</div>
-								<div class="text-right">
+								<div class="shrink-0 text-right">
 									<p
 										class="tabular-nums text-sm font-medium"
 										class:text-destructive={isOut(movement)}
@@ -557,12 +654,12 @@
 						<!-- The movements endpoint returns up to 50 by default and reports no
 						     total, so a full page may be hiding older rows. Learned from the
 						     movements screen review: never imply completeness. -->
-						<p class="mt-2 text-xs text-muted-foreground">
+						<p class="text-xs text-muted-foreground">
 							Newest first. The endpoint returns up to 50; older movements may exist.
 						</p>
 					{/if}
 				{/if}
-			</div>
+			</section>
 		{:else}
 			<SheetHeader>
 				<SheetTitle>Product not found</SheetTitle>
