@@ -11,8 +11,9 @@
 //!
 //! Decimals are **strings** in both directions:
 //!
-//! - **Output**: `price`, `stock`, `min_stock`, `quantity`, `unit_cost` are
-//!   `String` in DTOs. An `f64` in JSON loses monetary precision.
+//! - **Output**: `price`, `cost`, `markup_percent`, `last_purchase_unit_cost`,
+//!   `stock`, `min_stock`, `quantity`, `unit_cost` are `String` in DTOs. An
+//!   `f64` in JSON loses monetary precision.
 //! - **Input**: the server *also* accepts numbers (`rust_decimal` deserializes
 //!   them), but the spec documents **only strings** because that is the
 //!   contract the frontend must use. Accepting numbers is parsing tolerance,
@@ -280,7 +281,14 @@ mod tests {
         let doc = json();
         let product = &doc["components"]["schemas"]["ProductResponse"]["properties"];
 
-        for field in ["price", "stock", "min_stock"] {
+        for field in [
+            "price",
+            "cost",
+            "markup_percent",
+            "last_purchase_unit_cost",
+            "stock",
+            "min_stock",
+        ] {
             let schema = serde_json::to_string(&product[field]).unwrap();
             assert!(
                 schema.contains("\"string\""),
@@ -298,7 +306,7 @@ mod tests {
         let doc = json();
         let create = &doc["components"]["schemas"]["CreateProductRequest"]["properties"];
 
-        for field in ["price", "min_stock"] {
+        for field in ["price", "cost", "markup_percent", "min_stock"] {
             let schema = serde_json::to_string(&create[field]).unwrap();
             assert!(
                 schema.contains("\"string\""),
@@ -370,13 +378,29 @@ mod tests {
     #[test]
     fn no_decimal_field_is_documented_as_object_or_number() {
         const DECIMAL_FIELDS: &[(&str, &[&str])] = &[
-            ("ProductResponse", &["price", "stock", "min_stock"]),
+            (
+                "ProductResponse",
+                &[
+                    "price",
+                    "cost",
+                    "markup_percent",
+                    "last_purchase_unit_cost",
+                    "stock",
+                    "min_stock",
+                ],
+            ),
             (
                 "MovementResponse",
                 &["quantity", "signed_quantity", "unit_cost"],
             ),
-            ("CreateProductRequest", &["price", "min_stock"]),
-            ("UpdateProductRequest", &["price", "min_stock"]),
+            (
+                "CreateProductRequest",
+                &["price", "cost", "markup_percent", "min_stock"],
+            ),
+            (
+                "UpdateProductRequest",
+                &["price", "cost", "markup_percent", "min_stock"],
+            ),
             ("RecordMovementRequest", &["quantity", "unit_cost"]),
             (
                 "CustomerResponse",

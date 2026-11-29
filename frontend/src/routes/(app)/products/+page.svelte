@@ -134,6 +134,8 @@
 					<TableHead>Name</TableHead>
 					<TableHead>SKU</TableHead>
 					<TableHead>Type</TableHead>
+					<TableHead class="text-right">Cost</TableHead>
+					<TableHead class="text-right">Markup</TableHead>
 					<TableHead class="text-right">Price</TableHead>
 					<TableHead class="text-right">Stock</TableHead>
 				</TableRow>
@@ -149,6 +151,10 @@
 						<TableCell class="text-muted-foreground">{product.sku ?? '—'}</TableCell>
 						<TableCell>
 							{product.kind === 'service' ? 'Service' : 'Product'}
+						</TableCell>
+						<TableCell class="text-right tabular-nums">{money(product.cost)}</TableCell>
+						<TableCell class="text-right tabular-nums">
+							{product.markup_percent ? `${product.markup_percent}%` : '—'}
 						</TableCell>
 						<TableCell class="text-right tabular-nums">{money(product.price)}</TableCell>
 						<TableCell class="text-right tabular-nums">

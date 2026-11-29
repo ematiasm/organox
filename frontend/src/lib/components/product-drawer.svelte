@@ -12,6 +12,15 @@
 		SheetHeader,
 		SheetTitle
 	} from '$lib/components/ui/sheet';
+	import {
+		formatCents,
+		formatPercent,
+		markupFromPrice,
+		parseCents,
+		parsePercent,
+		priceFromMarkup,
+		scalePrice
+	} from '$lib/money';
 
 	let {
 		open,
@@ -86,7 +95,9 @@
 		name: string;
 		sku: string;
 		description: string;
+		cost: string;
 		price: string;
+		markup: string;
 		min_stock: string;
 	};
 
@@ -97,8 +108,29 @@
 	let formError = $state<string | null>(null);
 	let form = $state<Form>(emptyForm());
 
+	/** Which pricing fields the operator touched, so an untouched save changes
+	 * nothing: renaming a product must never move its price. */
+	let costTouched = $state(false);
+	/** The side of the sale price named last, when one was named at all. */
+	let priceSide = $state<'price' | 'markup' | null>(null);
+
+	/** A new target starts with nothing touched. */
+	function clearPricingTouches() {
+		costTouched = false;
+		priceSide = null;
+	}
+
 	function emptyForm(): Form {
-		return { kind: 'product', name: '', sku: '', description: '', price: '', min_stock: '' };
+		return {
+			kind: 'product',
+			name: '',
+			sku: '',
+			description: '',
+			cost: '',
+			price: '',
+			markup: '',
+			min_stock: ''
+		};
 	}
 
 	/** Seed the form from the product; blank strings for what is `null`. */
@@ -108,7 +140,9 @@
 			name: product.name,
 			sku: product.sku ?? '',
 			description: product.description ?? '',
+			cost: product.cost ?? '',
 			price: product.price ?? '',
+			markup: product.markup_percent ?? '',
 			min_stock: product.min_stock ?? ''
 		};
 	}
@@ -122,12 +156,14 @@
 		confirmDeactivate = false;
 		formError = null;
 		form = product && !creating ? seededForm(product) : emptyForm();
+		clearPricingTouches();
 	});
 
 	function startEdit() {
 		if (!product) return;
 		form = seededForm(product);
 		formError = null;
+		clearPricingTouches();
 		editing = true;
 	}
 
@@ -135,6 +171,7 @@
 		if (!product) return;
 		form = seededForm(product);
 		formError = null;
+		clearPricingTouches();
 		editing = false;
 	}
 
@@ -146,6 +183,75 @@
 		return fallback;
 	}
 
+	/**
+	 * The pricing fields the request names: only the ones the operator touched.
+	 *
+	 * Nothing touched means nothing sent, so renaming a product cannot move its
+	 * price. Cost and one side of the sale price travel together; the pair is 422
+	 * when both sides are sent, and each one determines the other.
+	 */
+	function pricing(): { cost?: string; price?: string; markup_percent?: string } {
+		const payload: { cost?: string; price?: string; markup_percent?: string } = {};
+		if (costTouched && form.cost) payload.cost = form.cost;
+		if (priceSide === 'price' && form.price) payload.price = form.price;
+		else if (priceSide === 'markup' && form.markup) payload.markup_percent = form.markup;
+		return payload;
+	}
+
+	/**
+	 * Every edit keeps the other two fields in view (S8): type a cost or a markup
+	 * and watch the sale price; type a price and watch the markup. Integer cents
+	 * and hundredths of a percent, with the same rounding the server applies, so
+	 * the preview is the same calculation and not a cousin of it.
+	 */
+	function editCost(raw: string) {
+		costTouched = true;
+		form.cost = raw;
+		const cost = parseCents(raw);
+		if (cost === null || cost <= 0n) return;
+		if (priceSide === 'markup') {
+			const markup = parsePercent(form.markup);
+			if (markup !== null) form.price = formatCents(priceFromMarkup(cost, markup));
+			return;
+		}
+		if (priceSide === 'price') {
+			const price = parseCents(form.price);
+			if (price !== null) form.markup = formatPercent(markupFromPrice(cost, price));
+			return;
+		}
+		// The request will name the cost alone, so the server keeps the ratio the
+		// product already had. The preview must use that same ratio, not the
+		// two-decimal percent on screen, or the preview and the saved row disagree.
+		const baseCost = parseCents(product?.cost ?? '');
+		const basePrice = parseCents(product?.price ?? '');
+		if (baseCost !== null && baseCost > 0n && basePrice !== null) {
+			form.price = formatCents(scalePrice(cost, baseCost, basePrice));
+			return;
+		}
+		// A row that predates `cost`: the price must not move, and the markup is
+		// shown the way the server will derive it from that price.
+		const price = parseCents(form.price);
+		if (price !== null) form.markup = formatPercent(markupFromPrice(cost, price));
+	}
+
+	function editPrice(raw: string) {
+		priceSide = 'price';
+		form.price = raw;
+		const cost = parseCents(form.cost);
+		const price = parseCents(raw);
+		if (cost === null || cost <= 0n || price === null) return;
+		form.markup = formatPercent(markupFromPrice(cost, price));
+	}
+
+	function editMarkup(raw: string) {
+		priceSide = 'markup';
+		form.markup = raw;
+		const cost = parseCents(form.cost);
+		const markup = parsePercent(raw);
+		if (cost === null || cost <= 0n || markup === null) return;
+		form.price = formatCents(priceFromMarkup(cost, markup));
+	}
+
 	async function saveEdit() {
 		if (!product) return;
 		saving = true;
@@ -155,9 +261,10 @@
 				name: form.name,
 				sku: form.sku || undefined,
 				description: form.description,
-				// The API cannot clear a price or a min stock (COALESCE on PATCH):
-				// an empty input leaves them unchanged instead of pretending to clear.
-				price: form.price || undefined,
+				// The API cannot clear a price, a cost or a min stock (COALESCE on
+				// PATCH): an empty input leaves them unchanged instead of pretending
+				// to clear.
+				...pricing(),
 				min_stock: product.kind === 'service' ? undefined : form.min_stock || undefined
 			});
 			editing = false;
@@ -178,7 +285,7 @@
 				name: form.name,
 				sku: form.sku || undefined,
 				description: form.description || undefined,
-				price: form.price || undefined,
+				...pricing(),
 				min_stock: form.kind === 'service' ? undefined : form.min_stock || undefined
 			});
 			onCreated(id);
@@ -209,6 +316,21 @@
 
 	/** A service tracks no stock, so the server rejects a min stock for it. */
 	let tracksStock = $derived(creating ? form.kind !== 'service' : product?.kind !== 'service');
+
+	/** S6: warn when the manual cost differs from the last purchase unit cost;
+	 * the cost is never taken from a purchase automatically. */
+	let costDiffersFromPurchase = $derived(
+		product?.cost != null &&
+			product.last_purchase_unit_cost != null &&
+			Number(product.cost) !== Number(product.last_purchase_unit_cost)
+	);
+
+	/** The one thing the fields cannot show: a markup with nothing to price from. */
+	let pricingWarning = $derived(
+		form.markup.trim() !== '' && !(Number(form.cost) > 0)
+			? 'A cost is required: a percentage of nothing is not a price.'
+			: null
+	);
 </script>
 
 <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
@@ -257,15 +379,42 @@
 					<Input id="sku" bind:value={form.sku} maxlength={40} placeholder="Optional" />
 				</div>
 
-				<div class="grid gap-2">
-					<Label for="price">Price</Label>
-					<Input
-						id="price"
-						bind:value={form.price}
-						inputmode="decimal"
-						placeholder={creating ? 'Optional' : 'Unchanged when empty'}
-					/>
+				<div class="grid grid-cols-3 gap-3">
+					<div class="grid gap-2">
+						<Label for="cost">Cost</Label>
+						<Input
+							id="cost"
+							bind:value={form.cost}
+							oninput={(e) => editCost(e.currentTarget.value)}
+							inputmode="decimal"
+							placeholder={creating ? 'Optional' : 'Unchanged when empty'}
+						/>
+					</div>
+					<div class="grid gap-2">
+						<Label for="price">Sale price</Label>
+						<Input
+							id="price"
+							bind:value={form.price}
+							oninput={(e) => editPrice(e.currentTarget.value)}
+							inputmode="decimal"
+							placeholder={creating ? 'Optional' : 'Unchanged when empty'}
+						/>
+					</div>
+					<div class="grid gap-2">
+						<Label for="markup">Markup %</Label>
+						<Input
+							id="markup"
+							bind:value={form.markup}
+							oninput={(e) => editMarkup(e.currentTarget.value)}
+							inputmode="decimal"
+							placeholder={creating ? 'Optional' : 'Unchanged when empty'}
+						/>
+					</div>
 				</div>
+
+				{#if pricingWarning}
+					<p class="text-xs text-destructive">{pricingWarning}</p>
+				{/if}
 
 				{#if tracksStock}
 					<div class="grid gap-2">
@@ -338,8 +487,19 @@
 			<dl class="grid grid-cols-[7rem_1fr] gap-x-4 gap-y-2 px-4 text-sm">
 				<dt class="text-muted-foreground">Type</dt>
 				<dd>{kindLabel(product.kind)}</dd>
+				<dt class="text-muted-foreground">Cost</dt>
+				<dd class="tabular-nums">{decimal(product.cost)}</dd>
 				<dt class="text-muted-foreground">Price</dt>
 				<dd class="tabular-nums">{decimal(product.price)}</dd>
+				<dt class="text-muted-foreground">Markup</dt>
+				<dd class="tabular-nums">{product.markup_percent ? `${product.markup_percent}%` : '—'}</dd>
+				<dt class="text-muted-foreground">Last purchase</dt>
+				<dd class="tabular-nums">
+					{decimal(product.last_purchase_unit_cost)}
+					{#if costDiffersFromPurchase}
+						<Badge variant="outline" class="ml-1.5 text-[10px] uppercase">differs</Badge>
+					{/if}
+				</dd>
 				<dt class="text-muted-foreground">Min stock</dt>
 				<dd class="tabular-nums">{decimal(product.min_stock)}</dd>
 				<dt class="text-muted-foreground">Stock</dt>

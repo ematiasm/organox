@@ -144,6 +144,9 @@ impl FromStr for MovementReason {
 }
 
 /// Catalog item as stored in the DB. No stock field: stock is calculated.
+///
+/// `cost` and `price` are the two numbers an operator edits. There is no stored
+/// markup percent: see [`Product::markup_percent`].
 #[derive(Debug, Clone)]
 pub struct Product {
     pub id: Uuid,
@@ -151,11 +154,34 @@ pub struct Product {
     pub sku: Option<String>,
     pub name: String,
     pub description: Option<String>,
+    pub cost: Option<Decimal>,
     pub price: Option<Decimal>,
     pub min_stock: Option<Decimal>,
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl Product {
+    /// The markup percent implied by [`Product::cost`] and [`Product::price`].
+    ///
+    /// Derived, never stored: a third stored number could disagree with the two
+    /// an operator actually edits. `None` when either is missing, or when the
+    /// cost is zero — a percentage of nothing is not a margin.
+    ///
+    /// `checked_*` rather than arithmetic operators: a value near
+    /// `numeric(12,2)`'s ceiling must be a 422, not a panic.
+    pub fn markup_percent(&self) -> Option<Decimal> {
+        let cost = self.cost?;
+        let price = self.price?;
+        if cost.is_zero() {
+            return None;
+        }
+        price
+            .checked_sub(cost)?
+            .checked_mul(Decimal::ONE_HUNDRED)?
+            .checked_div(cost)
+    }
 }
 
 /// Product + calculated stock. `stock` is `None` for services: it is not zero,
@@ -164,6 +190,10 @@ pub struct Product {
 pub struct ProductWithStock {
     pub product: Product,
     pub stock: Option<Decimal>,
+    /// Unit cost of the last completed purchase of this product, if any. The
+    /// manual [`Product::cost`] is never written from a purchase, so this is
+    /// what the UI compares it against to warn about a drifted cost.
+    pub last_purchase_unit_cost: Option<Decimal>,
 }
 
 /// Whether the product is below the minimum.
@@ -248,6 +278,39 @@ mod tests {
     }
 
     #[test]
+    fn markup_percent_is_the_ratio_of_price_to_cost() {
+        let mut product = Product {
+            id: Uuid::now_v7(),
+            kind: ProductKind::Product,
+            sku: None,
+            name: "Harina".into(),
+            description: None,
+            cost: Some(dec!(100)),
+            price: Some(dec!(135)),
+            min_stock: None,
+            is_active: true,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+
+        assert_eq!(product.markup_percent(), Some(dec!(35)));
+
+        // Selling below cost is a negative markup, not an error: a clearance
+        // price is a real decision and the API accepts it.
+        product.price = Some(dec!(80));
+        assert_eq!(product.markup_percent(), Some(dec!(-20)));
+
+        // No percentage of an unknown or zero basis.
+        product.price = None;
+        assert_eq!(product.markup_percent(), None);
+        product.price = Some(dec!(100));
+        product.cost = None;
+        assert_eq!(product.markup_percent(), None);
+        product.cost = Some(Decimal::ZERO);
+        assert_eq!(product.markup_percent(), None);
+    }
+
+    #[test]
     fn low_stock_requires_threshold_and_applicable_stock() {
         let mut product = Product {
             id: Uuid::now_v7(),
@@ -255,6 +318,7 @@ mod tests {
             sku: None,
             name: "Harina".into(),
             description: None,
+            cost: Some(dec!(80)),
             price: Some(dec!(100)),
             min_stock: None,
             is_active: true,

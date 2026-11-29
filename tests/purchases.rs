@@ -95,7 +95,9 @@ async fn seed_good(pool: &PgPool, name: &str) -> Uuid {
             sku: None,
             name: name.to_string(),
             description: None,
+            cost: None,
             price: Some(dec!(500.00)),
+            markup_percent: None,
             min_stock: None,
         },
     )
@@ -111,7 +113,9 @@ async fn seed_service_product(pool: &PgPool, name: &str) -> Uuid {
             sku: None,
             name: name.to_string(),
             description: None,
+            cost: None,
             price: Some(dec!(500.00)),
+            markup_percent: None,
             min_stock: None,
         },
     )

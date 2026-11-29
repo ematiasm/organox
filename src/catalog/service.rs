@@ -13,6 +13,7 @@ use uuid::Uuid;
 use super::model::{MovementReason, ProductKind, ProductWithStock};
 use super::repository::{self, MovementRow, NewMovement, NewProduct, ProductUpdate, RepoError};
 use super::validation::{self, ValidationError};
+use crate::money::{MAX_UNIT_PRICE, round_money};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
@@ -40,7 +41,10 @@ pub struct CreateProductInput {
     pub sku: Option<String>,
     pub name: String,
     pub description: Option<String>,
+    pub cost: Option<Decimal>,
     pub price: Option<Decimal>,
+    /// States the sale price the other way round. Never stored.
+    pub markup_percent: Option<Decimal>,
     pub min_stock: Option<Decimal>,
 }
 
@@ -51,7 +55,12 @@ pub async fn create_product(
     let name = validation::validate_name(&input.name)?;
     let sku = validation::validate_sku(input.sku.as_deref())?;
     let price = validation::validate_price(input.price)?;
+    let cost = validation::validate_cost(input.cost)?;
+    let markup_percent = validation::validate_markup_percent(input.markup_percent)?;
     let min_stock = validation::validate_min_stock(input.min_stock)?;
+
+    // A new row has nothing stored, so only the request can drive the pair.
+    let (cost, price) = resolve_cost_and_price(None, None, cost, price, markup_percent)?;
 
     // A service cannot have minimum stock: it has no stock. The DB enforces
     // this with a CHECK, so reject it here to give a useful message rather
@@ -67,6 +76,7 @@ pub async fn create_product(
             sku: sku.as_deref(),
             name: &name,
             description: input.description.as_deref(),
+            cost,
             price,
             min_stock,
         },
@@ -131,7 +141,10 @@ pub struct UpdateProductInput {
     pub sku: Option<String>,
     pub name: Option<String>,
     pub description: Option<String>,
+    pub cost: Option<Decimal>,
     pub price: Option<Decimal>,
+    /// States the sale price the other way round. Never stored.
+    pub markup_percent: Option<Decimal>,
     pub min_stock: Option<Decimal>,
     pub is_active: Option<bool>,
 }
@@ -154,11 +167,23 @@ pub async fn update_product(
         None => None,
     };
     let price = validation::validate_price(input.price)?;
+    let cost = validation::validate_cost(input.cost)?;
+    let markup_percent = validation::validate_markup_percent(input.markup_percent)?;
     let min_stock = validation::validate_min_stock(input.min_stock)?;
 
     if existing.product.kind == ProductKind::Service && min_stock.is_some() {
         return Err(ValidationError::ServiceHasNoStock.into());
     }
+
+    // The stored pair decides what a lone cost edit means: it either keeps the
+    // margin this row already had or leaves the price alone.
+    let (cost, price) = resolve_cost_and_price(
+        existing.product.cost,
+        existing.product.price,
+        cost,
+        price,
+        markup_percent,
+    )?;
 
     repository::update_product(
         pool,
@@ -167,6 +192,7 @@ pub async fn update_product(
             sku: sku.as_deref(),
             name: name.as_deref(),
             description: input.description.as_deref(),
+            cost,
             price,
             min_stock,
             is_active: input.is_active,
@@ -304,10 +330,256 @@ fn normalize_quantity(value: Decimal) -> String {
     value.normalize().to_string()
 }
 
+/// Resolve the cost and sale price a product write persists.
+///
+/// The row stores [`model::Product::cost`] and [`model::Product::price`]. The
+/// markup percent is never stored: it is their ratio, computed on read. Because
+/// three numbers describe two stored values, only one side of the price may
+/// drive a write:
+///
+/// | the request names | what happens |
+/// |---|---|
+/// | `cost` only | the sale price keeps the exact ratio it had to the old cost |
+/// | `price` only | the price is written; the percent follows it on read |
+/// | `markup_percent` only | `price = round(cost * (1 + markup/100))` |
+/// | `cost` and `markup_percent` | the same, with the cost being written now |
+/// | `price` and `markup_percent` | rejected: they state the sale price twice |
+///
+/// `None` means "leave as stored", matching the repository's `COALESCE`.
+fn resolve_cost_and_price(
+    stored_cost: Option<Decimal>,
+    stored_price: Option<Decimal>,
+    input_cost: Option<Decimal>,
+    input_price: Option<Decimal>,
+    input_markup_percent: Option<Decimal>,
+) -> Result<(Option<Decimal>, Option<Decimal>), ValidationError> {
+    if input_price.is_some() && input_markup_percent.is_some() {
+        return Err(ValidationError::AmbiguousPriceInput);
+    }
+
+    let price = match input_markup_percent {
+        Some(markup) => {
+            // A cost sent in the same request wins over the stored one: the
+            // operator states both facts at once and they must agree.
+            let basis = input_cost
+                .or(stored_cost)
+                .filter(|cost| !cost.is_zero())
+                .ok_or(ValidationError::MarkupNeedsCost)?;
+            Some(price_from_markup(basis, markup)?)
+        }
+        None => match (input_price, input_cost) {
+            (Some(price), _) => Some(price),
+            // A cost edit keeps the margin the product already had. Dividing
+            // the old pair preserves the ratio exactly; reusing a rounded
+            // percent would move the price by a cent for no reason.
+            (None, Some(new_cost)) => match (stored_cost, stored_price) {
+                (Some(old_cost), Some(old_price)) if !old_cost.is_zero() => {
+                    Some(price_from_ratio(new_cost, old_cost, old_price)?)
+                }
+                // The first cost for a row that already had a price (a catalog
+                // that predates `cost`): the price is an existing decision and
+                // must not move just because the cost is now recorded.
+                _ => None,
+            },
+            (None, None) => None,
+        },
+    };
+
+    Ok((input_cost, price))
+}
+
+/// `cost * (1 + markup/100)`, rounded once to cents.
+fn price_from_markup(cost: Decimal, markup_percent: Decimal) -> Result<Decimal, ValidationError> {
+    let hundred = Decimal::ONE_HUNDRED;
+    let with_markup = hundred
+        .checked_add(markup_percent)
+        .ok_or_else(price_too_large)?;
+    let scaled = cost.checked_mul(with_markup).ok_or_else(price_too_large)?;
+    let exact = scaled.checked_div(hundred).ok_or_else(price_too_large)?;
+    checked_price(exact)
+}
+
+/// `new_cost * old_price / old_cost`, rounded once to cents.
+fn price_from_ratio(
+    new_cost: Decimal,
+    old_cost: Decimal,
+    old_price: Decimal,
+) -> Result<Decimal, ValidationError> {
+    let scaled = new_cost
+        .checked_mul(old_price)
+        .ok_or_else(price_too_large)?;
+    let exact = scaled.checked_div(old_cost).ok_or_else(price_too_large)?;
+    checked_price(exact)
+}
+
+/// Apply the `numeric(12,2)` ceiling to a derived value, so a markup that would
+/// not fit becomes a 422 instead of a Postgres `22003`.
+fn checked_price(exact: Decimal) -> Result<Decimal, ValidationError> {
+    let rounded = round_money(exact);
+    if rounded > MAX_UNIT_PRICE {
+        return Err(price_too_large());
+    }
+    Ok(rounded)
+}
+
+fn price_too_large() -> ValidationError {
+    ValidationError::PriceTooLarge {
+        max: MAX_UNIT_PRICE,
+    }
+}
+
 fn map_repo_error(err: RepoError) -> CatalogError {
     match err {
         RepoError::NotFound => CatalogError::NotFound,
         RepoError::SkuTaken => CatalogError::SkuTaken,
         other => CatalogError::Internal(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+
+    #[test]
+    fn a_cost_edit_keeps_the_margin_the_product_already_had() {
+        // 100 -> 135 is a 35% markup; doubling the cost must double the price.
+        let resolved = resolve_cost_and_price(
+            Some(dec!(100)),
+            Some(dec!(135)),
+            Some(dec!(200)),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(resolved, (Some(dec!(200)), Some(dec!(270))));
+    }
+
+    #[test]
+    fn a_cost_edit_preserves_the_exact_ratio_before_rounding_once() {
+        // 3 -> 10 is 233.33...%; a rounded percent would give 13.32 or 13.34.
+        let resolved =
+            resolve_cost_and_price(Some(dec!(3)), Some(dec!(10)), Some(dec!(4)), None, None)
+                .unwrap();
+        assert_eq!(resolved, (Some(dec!(4)), Some(dec!(13.33))));
+    }
+
+    #[test]
+    fn a_first_cost_on_a_priced_row_does_not_move_the_price() {
+        // The catalog predates `cost`: adding it to an existing price is data
+        // entry, not a repricing.
+        let resolved =
+            resolve_cost_and_price(None, Some(dec!(100)), Some(dec!(40)), None, None).unwrap();
+        assert_eq!(resolved, (Some(dec!(40)), None));
+    }
+
+    #[test]
+    fn a_zero_previous_cost_cannot_state_a_ratio() {
+        let resolved =
+            resolve_cost_and_price(Some(dec!(0)), Some(dec!(100)), Some(dec!(40)), None, None)
+                .unwrap();
+        assert_eq!(resolved, (Some(dec!(40)), None));
+    }
+
+    #[test]
+    fn a_markup_edit_prices_from_the_stored_cost() {
+        let resolved =
+            resolve_cost_and_price(Some(dec!(100)), Some(dec!(100)), None, None, Some(dec!(35)))
+                .unwrap();
+        assert_eq!(resolved, (None, Some(dec!(135))));
+    }
+
+    #[test]
+    fn a_markup_edit_rounds_the_derived_price_once() {
+        // 3 * 1.3333 = 3.9999: the operator sees 4.00, not 3.99.
+        let resolved =
+            resolve_cost_and_price(Some(dec!(3)), Some(dec!(3)), None, None, Some(dec!(33.33)))
+                .unwrap();
+        assert_eq!(resolved, (None, Some(dec!(4.00))));
+    }
+
+    #[test]
+    fn a_zero_markup_sells_at_cost() {
+        let resolved =
+            resolve_cost_and_price(Some(dec!(100)), None, None, None, Some(dec!(0))).unwrap();
+        assert_eq!(resolved, (None, Some(dec!(100))));
+    }
+
+    #[test]
+    fn a_markup_sent_with_a_new_cost_prices_from_the_new_cost() {
+        let resolved = resolve_cost_and_price(
+            Some(dec!(100)),
+            Some(dec!(135)),
+            Some(dec!(200)),
+            None,
+            Some(dec!(50)),
+        )
+        .unwrap();
+        assert_eq!(resolved, (Some(dec!(200)), Some(dec!(300))));
+    }
+
+    #[test]
+    fn a_price_edit_never_touches_the_cost() {
+        let resolved = resolve_cost_and_price(
+            Some(dec!(100)),
+            Some(dec!(135)),
+            None,
+            Some(dec!(149.99)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(resolved, (None, Some(dec!(149.99))));
+    }
+
+    #[test]
+    fn naming_no_price_field_writes_neither() {
+        let resolved =
+            resolve_cost_and_price(Some(dec!(100)), Some(dec!(135)), None, None, None).unwrap();
+        assert_eq!(resolved, (None, None));
+    }
+
+    #[test]
+    fn a_markup_without_a_positive_basis_is_rejected() {
+        assert_eq!(
+            resolve_cost_and_price(None, Some(dec!(100)), None, None, Some(dec!(35))).unwrap_err(),
+            ValidationError::MarkupNeedsCost
+        );
+        assert_eq!(
+            resolve_cost_and_price(Some(dec!(0)), None, None, None, Some(dec!(35))).unwrap_err(),
+            ValidationError::MarkupNeedsCost
+        );
+    }
+
+    #[test]
+    fn stating_the_sale_price_twice_is_rejected() {
+        assert_eq!(
+            resolve_cost_and_price(
+                Some(dec!(100)),
+                Some(dec!(135)),
+                None,
+                Some(dec!(140)),
+                Some(dec!(40))
+            )
+            .unwrap_err(),
+            ValidationError::AmbiguousPriceInput
+        );
+    }
+
+    #[test]
+    fn a_derived_price_past_the_column_ceiling_is_rejected() {
+        let err = resolve_cost_and_price(
+            Some(dec!(9_999_999_999.99)),
+            None,
+            None,
+            None,
+            Some(dec!(100)),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            ValidationError::PriceTooLarge {
+                max: MAX_UNIT_PRICE
+            }
+        );
     }
 }

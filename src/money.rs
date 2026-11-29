@@ -56,6 +56,13 @@ pub fn format_money(value: Decimal) -> String {
     format!("{:.2}", round_money(value))
 }
 
+/// Format a derived ratio (a markup percent) with exactly 2 decimal places,
+/// using the same half-away-from-zero rule as money, so a sale price and the
+/// percent that produced it never disagree about rounding.
+pub fn format_percent(value: Decimal) -> String {
+    format!("{:.2}", round_money(value))
+}
+
 /// Quantity without extra zeros: `"12.5"`, not `"12.500"`.
 ///
 /// The column is `numeric(12,3)` and `SUM` returns the full scale; displaying

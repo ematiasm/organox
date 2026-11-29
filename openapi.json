@@ -5136,6 +5136,13 @@
           "name"
         ],
         "properties": {
+          "cost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "1000.00"
+          },
           "description": {
             "type": [
               "string",
@@ -5144,6 +5151,14 @@
           },
           "kind": {
             "$ref": "#/components/schemas/ProductKind"
+          },
+          "markup_percent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The other way to state the sale price: `price = cost * (1 + markup/100)`.\nSending both `price` and `markup_percent` is 422.",
+            "example": "35.50"
           },
           "min_stock": {
             "type": [
@@ -6116,6 +6131,13 @@
           "updated_at"
         ],
         "properties": {
+          "cost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Manual unit cost. `null` when the catalog item has no cost recorded."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -6136,12 +6158,26 @@
           "kind": {
             "$ref": "#/components/schemas/ProductKind"
           },
+          "last_purchase_unit_cost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Unit cost of the last completed purchase of this item, if any. The manual\n`cost` is never written from a purchase, so this is what a client\ncompares it against to flag a drifted cost."
+          },
           "low_stock": {
             "type": [
               "boolean",
               "null"
             ],
             "description": "`null` when not applicable (service) or no threshold is configured."
+          },
+          "markup_percent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Derived from `cost` and `price` on read, never stored. `null` when either\nis missing or the cost is zero, because there is no basis for a margin."
           },
           "min_stock": {
             "type": [
@@ -7865,6 +7901,14 @@
       "UpdateProductRequest": {
         "type": "object",
         "properties": {
+          "cost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Recomputes `price` so the item keeps the margin it already had.",
+            "example": "1000.00"
+          },
           "description": {
             "type": [
               "string",
@@ -7876,6 +7920,14 @@
               "boolean",
               "null"
             ]
+          },
+          "markup_percent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Recomputes `price` from the stored (or newly sent) `cost`.",
+            "example": "35.50"
           },
           "min_stock": {
             "type": [

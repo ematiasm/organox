@@ -244,17 +244,23 @@ export const api = {
 		name: string;
 		sku?: string;
 		description?: string;
+		cost?: string;
 		price?: string;
+		markup_percent?: string;
 		min_stock?: string;
 	}) => request<IdResponse>('/api/v1/products', { method: 'POST', body }),
 
+	// `price` and `markup_percent` state the sale price twice: sending both is a
+	// 422, so a caller names one and lets the server resolve the other.
 	updateProduct: (
 		id: string,
 		body: {
 			name?: string;
 			sku?: string;
 			description?: string;
+			cost?: string;
 			price?: string;
+			markup_percent?: string;
 			min_stock?: string;
 		}
 	) => request<void>(`/api/v1/products/${id}`, { method: 'PATCH', body }),

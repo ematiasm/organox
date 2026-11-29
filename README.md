@@ -77,8 +77,8 @@ src/
     service.rs    use cases and policy
     extract.rs    AuthUser (the only way to identify the actor)
   catalog/
-    model.rs      Product, ProductKind, MovementReason, movement sign
-    validation.rs name, SKU, price, quantity
+    model.rs      Product (cost, price, derived markup), ProductKind, MovementReason, movement sign
+    validation.rs name, SKU, cost, price, markup, quantity
     repository.rs catalog SQL and stock calculation
     service.rs    rules: negative stock, service without stock, transaction
     handlers.rs   catalog endpoints
@@ -285,7 +285,8 @@ suppliers, supplier accounts and purchases.
 
 - **Auth**: login/logout/`me`, revocable DB sessions, `HttpOnly`+`SameSite=Strict`
   cookie, argon2id. Binary RBAC (`owner`, `manager`).
-- **Catalog**: products and services, unique SKU, search, soft deactivation.
+- **Catalog**: products and services, unique SKU, search, soft deactivation,
+  manual cost with the sale price and the markup percent kept consistent.
 - **Stock**: append-only ledger. Stock **is not a column**; it is the signed sum
   of movements. You cannot sell what is not available.
 - **Login rate limiting**: per-account lockout (survives restarts) and per-IP
