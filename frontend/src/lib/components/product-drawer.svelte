@@ -103,6 +103,7 @@
 
 	let editing = $state(false);
 	let saving = $state(false);
+	let activating = $state(false);
 	let deactivating = $state(false);
 	let confirmDeactivate = $state(false);
 	let formError = $state<string | null>(null);
@@ -293,6 +294,22 @@
 			formError = failure(error, 'Could not reach the server. Try again.');
 		} finally {
 			saving = false;
+		}
+	}
+
+	async function activate() {
+		if (!product) return;
+		activating = true;
+		formError = null;
+		try {
+			await api.updateProduct(product.id, { is_active: true });
+			// Keep the drawer open: even with inactive rows included, this row stays
+			// in the list, so the operator can see Active and Deactivate immediately.
+			await onSaved();
+		} catch (error) {
+			formError = failure(error, 'Could not reach the server. Try again.');
+		} finally {
+			activating = false;
 		}
 	}
 
@@ -525,6 +542,17 @@
 										onclick={() => (confirmDeactivate = true)}>Deactivate</Button
 									>
 								{/if}
+							{:else}
+								<!-- Activation keeps the drawer open because the row remains in the
+								     include-inactive list; its badge and actions update in place. -->
+								<Button
+									variant="outline"
+									size="xs"
+									disabled={activating}
+									onclick={activate}
+								>
+									{activating ? 'Activating…' : 'Activate'}
+								</Button>
 							{/if}
 						</div>
 					</div>
