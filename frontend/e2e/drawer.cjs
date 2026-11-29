@@ -103,6 +103,7 @@ async function login(page) {
 		);
 
 		// --- D3: New product -> create lands on the new id --------------------
+		let editedName = '';
 		await page.goto(`${BASE}/products`, { waitUntil: 'networkidle' });
 		await page.locator('button', { hasText: 'New product' }).first().click();
 		try {
@@ -139,7 +140,10 @@ async function login(page) {
 
 		// --- D4: Edit saves and the drawer reflects it -------------------------
 		try {
-			await page.locator('button', { hasText: 'Edit' }).first().click();
+			// `hasText` is a case-insensitive substring match, so a product named
+			// "Credit note …" matches 'Edit' inside "Credit", wins `.first()` and sits
+			// under the overlay. Scope to the drawer and match the label exactly.
+			await sheet.getByRole('button', { name: 'Edit', exact: true }).click();
 			await page.waitForSelector('#name', { timeout: 5000 });
 			const edited = `${await page.inputValue('#name')} v2`;
 			await page.fill('#name', edited);
@@ -154,7 +158,7 @@ async function login(page) {
 
 		// --- D5: two-step deactivate -------------------------------------------
 		try {
-			const editedName = await page.locator('[data-slot="sheet-title"]').first().textContent();
+			editedName = await page.locator('[data-slot="sheet-title"]').first().textContent();
 			await page.locator('button', { hasText: 'Deactivate' }).first().click();
 			const confirm = page.locator('button', { hasText: 'Confirm deactivation' });
 			await confirm.waitFor({ timeout: 5000 });
