@@ -87,3 +87,11 @@ D5. Native review (lineage `review-d37e2bac92f4f36e`, lenses resilience and
       purchases with an equal `completed_at` in the list test; it is base
       behaviour that predates this batch, and the review states that an
       advisory is never a reason to re-run it on this candidate.
+
+D6. `R3-list-tiebreak-unpinned` closed: `list_exposes_the_last_completed_purchase_cost`
+    now seeds a third completed purchase that shares `completed_at` with the
+    newer one and carries the greater id, so the list's own copy of the subquery
+    is exercised on the same tie the detail view proves. Dropping the status
+    filter or `completed_at DESC` fails it; dropping only `id DESC` stays
+    plan-dependent, which is why the assertion pins the row the list chooses
+    instead of claiming a guaranteed red for every possible rewrite.

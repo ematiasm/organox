@@ -2026,4 +2026,49 @@ async fn list_exposes_the_last_completed_purchase_cost(pool: PgPool) {
         Some(dec!(140)),
         "the list query must expose the same completed-purchase recency rule as the detail view"
     );
+
+    // Equal completion timestamps fall back to the greater purchase id, the same
+    // tie-break the detail view resolves. The seeded row shares `completed_at`
+    // with the newer purchase and carries the greater id, so the list must pick
+    // it over both the older purchase and its tied sibling at 140.
+    //
+    // A second author keeps it legal: the schema allows one open draft per user
+    // and the 999 draft above stays open for the rest of this test.
+    let tie_author = Uuid::now_v7();
+    let tied = Uuid::from_u128(20_002);
+    sqlx::query(
+        "INSERT INTO purchases (id, supplier_id, supplier_name, created_by)\n         VALUES ($1, $2, 'Molino', $3)",
+    )
+    .bind(tied)
+    .bind(supplier)
+    .bind(tie_author)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n         VALUES ($1, $2, $3, 10, 160)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tied)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE purchases\n            SET status = 'completed', total = 1600, completed_at = '2025-02-01T00:00:00Z', completed_by = $2\n          WHERE id = $1",
+    )
+    .bind(tied)
+    .bind(tie_author)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (items, _) = service::list_products(&pool, None, false, Some("Harina"), 50, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        items[0].last_purchase_unit_cost,
+        Some(dec!(160)),
+        "the greater id must win an equal completed_at tie in the list too"
+    );
 }
