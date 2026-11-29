@@ -34,7 +34,8 @@ S2. Close the lost-update window a cost-only PATCH introduced. Review claim,
 |---|---|---|---|
 | T1 | S2 | `gentle-ai-worker`: lock the priced row, derive, write, commit | `d8d619a` |
 | T2 | S1 | `gentle-ai-worker`: order and tie-break assertions | `d8d619a` |
-| T3 | S1, S2 | probes from the independent verifier | `test(catalog): ...` |
+| T3 | S1, S2 | probes from the independent verifier | `0fead11` |
+| T4 | S1, S2 | native review: approved, no correction | reviewed, not committed |
 
 The behaviour and its tests belong to the same work unit: S2 must not change the
 derivation, only when it observes the row.
@@ -67,3 +68,22 @@ D4. Not done, deliberately: moving input-only validation ahead of the row lock
     on a missing product reports and it departs from the minimal shape the
     finding asked for. The lock is per product and an SMB catalog is not a
     contention surface.
+
+D5. Native review (lineage `review-d37e2bac92f4f36e`, lenses resilience and
+    reliability, tier medium): approved on the last admitted event, no refuter
+    and no correction. Three SUGGESTION findings, all non-blocking and left as
+    later work by the review's own statement:
+
+    - `R3-doomed-update-holds-row-lock`: a PATCH that will fail validation now
+      takes the row lock before validating and holds it until the dropped
+      transaction rolls back. Deliberate, documented in the notes: validating
+      before the lock would change which error a PATCH on a missing product
+      reports. Bounded cost on one product's row.
+    - `R4-lock-before-validate`: the same tradeoff seen from the resilience
+      lens.
+    - `R3-list-tiebreak-unpinned`: the list-view probe pins `completed_at`
+      ordering and draft exclusion but not the greater-id tie-break, which only
+      the detail-view test proves. Closing it means seeding two completed
+      purchases with an equal `completed_at` in the list test; it is base
+      behaviour that predates this batch, and the review states that an
+      advisory is never a reason to re-run it on this candidate.
