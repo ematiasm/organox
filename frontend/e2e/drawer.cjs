@@ -103,6 +103,7 @@ async function login(page) {
 		);
 
 		// --- D3: New product -> create lands on the new id --------------------
+		let productId = '';
 		let editedName = '';
 		await page.goto(`${BASE}/products`, { waitUntil: 'networkidle' });
 		await page.locator('button', { hasText: 'New product' }).first().click();
@@ -119,6 +120,7 @@ async function login(page) {
 			await page.locator('button[type=submit]').first().click();
 
 			await page.waitForURL((u) => u.searchParams.has('id'), { timeout: 8000 });
+			productId = new URL(page.url()).searchParams.get('id') ?? '';
 			await page.waitForTimeout(600);
 			const title2 = await page.locator('[data-slot="sheet-title"]').first().textContent();
 			check(
@@ -180,6 +182,67 @@ async function login(page) {
 			check('D5', 'the deactivated row left the list', rows === 0, `rows=${rows}`);
 		} catch (e) {
 			check('D5', 'deactivate flow', false, String(e).split('\n')[0]);
+		}
+
+		// --- D6: an inactive product offers no Deactivate action ---------------
+		try {
+			await page.goto(`${BASE}/products?id=${productId}`, { waitUntil: 'networkidle' });
+			await sheet.waitFor({ state: 'visible', timeout: 5000 });
+			await page.waitForTimeout(400);
+			const deactivateButtons = await sheet
+				.getByRole('button', { name: 'Deactivate', exact: true })
+				.count();
+			const inactiveBadge = await sheet.getByText('Inactive', { exact: true }).count();
+			check(
+				'D6',
+				'inactive drawer offers no Deactivate',
+				deactivateButtons === 0 && inactiveBadge > 0,
+				`deactivate=${deactivateButtons} inactiveBadge=${inactiveBadge}`
+			);
+		} catch (e) {
+			check('D6', 'inactive drawer guard', false, String(e).split('\n')[0]);
+		}
+
+		// --- D7: include-inactive reveals the deactivated row ------------------
+		try {
+			await page.goto(
+				`${BASE}/products?include_inactive=1&search=${encodeURIComponent(editedName)}`,
+				{ waitUntil: 'networkidle' }
+			);
+			const rows = page.locator('tbody tr');
+			const inactiveBadge = rows.first().getByText('Inactive', { exact: true });
+			const includeInactive = page.locator('#include-inactive');
+			const rowCount = await rows.count();
+			const badgeCount = await inactiveBadge.count();
+			const checked = await includeInactive.isChecked();
+			check(
+				'D7',
+				'include-inactive shows the deactivated row',
+				rowCount === 1 && badgeCount === 1 && checked,
+				`rows=${rowCount} inactiveBadge=${badgeCount} includeInactive=${checked}`
+			);
+		} catch (e) {
+			check('D7', 'include-inactive list visibility', false, String(e).split('\n')[0]);
+		}
+
+		// --- D8: activate keeps the drawer open and restores Deactivate ---------
+		try {
+			await page.goto(`${BASE}/products?id=${productId}`, { waitUntil: 'networkidle' });
+			await sheet.waitFor({ state: 'visible', timeout: 5000 });
+			await sheet.getByRole('button', { name: 'Activate', exact: true }).click();
+			await page.waitForTimeout(900);
+			const activeBadge = await sheet.getByText('Active', { exact: true }).count();
+			const deactivateButtons = await sheet
+				.getByRole('button', { name: 'Deactivate', exact: true })
+				.count();
+			check(
+				'D8',
+				'activate updates the open drawer',
+				activeBadge === 1 && deactivateButtons === 1,
+				`activeBadge=${activeBadge} deactivate=${deactivateButtons}`
+			);
+		} catch (e) {
+			check('D8', 'activate flow', false, String(e).split('\n')[0]);
 		}
 
 		if (errors.length > 0) {

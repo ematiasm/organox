@@ -30,12 +30,13 @@
 	 * omission is what lets the drawer open and close without moving the list
 	 * underneath it.
 	 *
-	 * `new` and `id` are mutually exclusive drawer states; search and page
-	 * changes drop both, because a new result set closes the peek.
+	 * `new` and `id` are mutually exclusive drawer states; search, page and
+	 * include-inactive changes drop both, because a new result set closes the peek.
 	 */
 	function productsUrl(params: {
 		search?: string;
 		page?: number;
+		includeInactive?: boolean;
 		id?: string | null;
 		new?: boolean;
 	}): string {
@@ -43,6 +44,7 @@
 		const term = (params.search ?? search).trim();
 		if (term) query.set('search', term);
 		if ((params.page ?? data.page) > 1) query.set('page', String(params.page ?? data.page));
+		if (params.includeInactive ?? data.includeInactive) query.set('include_inactive', '1');
 		if (params.new) query.set('new', '1');
 		else if (params.id) query.set('id', params.id);
 
@@ -114,8 +116,23 @@
 	<Button size="sm" onclick={startCreate}>New product</Button>
 </div>
 
-<div class="mb-4 max-w-sm">
-	<Input type="search" placeholder="Search by name…" value={search} oninput={onInput} />
+<div class="mb-4 flex items-center gap-4">
+	<div class="max-w-sm grow">
+		<Input type="search" placeholder="Search by name…" value={search} oninput={onInput} />
+	</div>
+	<label class="flex items-center gap-2 text-sm text-muted-foreground">
+		<input
+			id="include-inactive"
+			type="checkbox"
+			class="size-4 accent-primary"
+			checked={data.includeInactive}
+			onchange={(e) =>
+				goto(productsUrl({ includeInactive: (e.target as HTMLInputElement).checked }), {
+					reset: false
+				})}
+		/>
+		Include deactivated
+	</label>
 </div>
 
 {#if data.items.length === 0}
@@ -138,6 +155,7 @@
 					<TableHead class="text-right">Markup</TableHead>
 					<TableHead class="text-right">Price</TableHead>
 					<TableHead class="text-right">Stock</TableHead>
+					<TableHead>Status</TableHead>
 				</TableRow>
 			</TableHeader>
 			<TableBody>
@@ -162,6 +180,11 @@
 							{#if product.low_stock}
 								<Badge variant="outline" class="ml-1.5 text-[10px] uppercase">low</Badge>
 							{/if}
+						</TableCell>
+						<TableCell>
+							<Badge variant={product.is_active ? 'outline' : 'secondary'}>
+								{product.is_active ? 'Active' : 'Inactive'}
+							</Badge>
 						</TableCell>
 					</TableRow>
 				{/each}

@@ -262,6 +262,7 @@ export const api = {
 			price?: string;
 			markup_percent?: string;
 			min_stock?: string;
+			is_active?: boolean;
 		}
 	) => request<void>(`/api/v1/products/${id}`, { method: 'PATCH', body }),
 

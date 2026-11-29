@@ -19,8 +19,13 @@ export async function load({ url }: { url: URL }) {
 	// sends `offset=-50`.
 	const page = Math.max(1, Number(url.searchParams.get('page') ?? '1') || 1);
 
+	// Deactivated products are hidden until the operator asks for them. The
+	// shareable URL keeps that choice across search, paging and drawer navigation.
+	const includeInactive = url.searchParams.get('include_inactive') === '1';
+
 	const list = await api.listProducts({
 		search: search || undefined,
+		includeInactive,
 		limit: PAGE_SIZE,
 		offset: (page - 1) * PAGE_SIZE
 	});
@@ -56,6 +61,7 @@ export async function load({ url }: { url: URL }) {
 	return {
 		search,
 		page,
+		includeInactive,
 		id,
 		creating,
 		product,
@@ -72,6 +78,7 @@ export async function load({ url }: { url: URL }) {
 	} satisfies {
 		search: string;
 		page: number;
+		includeInactive: boolean;
 		id: string;
 		creating: boolean;
 		product: Product | null;
