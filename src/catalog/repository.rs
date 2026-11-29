@@ -358,11 +358,14 @@ pub struct ProductUpdate<'a> {
 ///
 /// `price` is written here even when the request did not name it: the service
 /// derives it from a new `cost` so the row keeps its margin.
-pub async fn update_product(
-    pool: &PgPool,
+pub async fn update_product<'e, E>(
+    executor: E,
     id: Uuid,
     update: ProductUpdate<'_>,
-) -> Result<(), RepoError> {
+) -> Result<(), RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     let result = sqlx::query!(
         r#"
         UPDATE products
@@ -384,7 +387,7 @@ pub async fn update_product(
         update.min_stock,
         update.is_active,
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(|err| {
         if is_sku_violation(&err) {

@@ -154,8 +154,20 @@ pub async fn update_product(
     id: Uuid,
     input: UpdateProductInput,
 ) -> Result<(), CatalogError> {
-    // The product must exist before validating against its kind.
-    let existing = get_product(pool, id).await?;
+    let mut tx = pool.begin().await.map_err(RepoError::Database)?;
+
+    // Lock the priced row before deriving from it: a concurrent explicit price
+    // edit must commit first, so this request cannot overwrite it with a price
+    // calculated from a stale pair.
+    let existing = sqlx::query!(
+        r#"SELECT kind AS "kind: ProductKind", cost, price
+           FROM products WHERE id = $1 FOR UPDATE"#,
+        id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(RepoError::Database)?
+    .ok_or(CatalogError::NotFound)?;
 
     let name = input
         .name
@@ -171,22 +183,17 @@ pub async fn update_product(
     let markup_percent = validation::validate_markup_percent(input.markup_percent)?;
     let min_stock = validation::validate_min_stock(input.min_stock)?;
 
-    if existing.product.kind == ProductKind::Service && min_stock.is_some() {
+    if existing.kind == ProductKind::Service && min_stock.is_some() {
         return Err(ValidationError::ServiceHasNoStock.into());
     }
 
     // The stored pair decides what a lone cost edit means: it either keeps the
     // margin this row already had or leaves the price alone.
-    let (cost, price) = resolve_cost_and_price(
-        existing.product.cost,
-        existing.product.price,
-        cost,
-        price,
-        markup_percent,
-    )?;
+    let (cost, price) =
+        resolve_cost_and_price(existing.cost, existing.price, cost, price, markup_percent)?;
 
     repository::update_product(
-        pool,
+        &mut *tx,
         id,
         ProductUpdate {
             sku: sku.as_deref(),
@@ -199,7 +206,10 @@ pub async fn update_product(
         },
     )
     .await
-    .map_err(map_repo_error)
+    .map_err(map_repo_error)?;
+
+    tx.commit().await.map_err(RepoError::Database)?;
+    Ok(())
 }
 
 pub async fn deactivate_product(pool: &PgPool, id: Uuid) -> Result<(), CatalogError> {
