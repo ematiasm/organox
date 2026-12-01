@@ -77,3 +77,5 @@ L13 (native review, UI slice): **approved**, authority burned by `review-8c94cbc
 - `R3-003`: "The new zero-total POS path and the purchases paymentRows reset path have no automated assertion … A regression in these S4 UI paths would pass CI, and the debounce races above are likewise untested."
 
 Applied after the approval (both report pages): the timer is cancelled by any other navigation and on teardown; an out-of-range page keeps its recovery button and is no longer reported as an empty search. `R3-003` stays an open gap (the E2E probe it asks for needs a live stack).
+
+L14 (delivery): pushed `feat/164-accounts-ux-bugs` and opened **PR #174** (`https://github.com/ematiasm/organox/pull/174`, base `main`, label `type:bug`, `Closes #164`, 44 files, +2 804/−366). `make check` ran green on the exact tip (`e8be46a`-series) immediately before the push: fmt, `clippy -D warnings`, full `cargo test`, `svelte-check` 0 errors 0 warnings. `status:approved` left unapplied (protected label, owner's call, as in the previous PRs). T8 closed.
