@@ -19,9 +19,12 @@
 	// Keep the box in step with the URL: a reload or a pager click restores the
 	// term the server actually answered with.
 	$effect(() => {
-		search = data.search ?? '';
+		const committed = data.search ?? '';
+		// A pending keystroke owns the box: the server's answer arrives after it.
+		if (pendingSearch !== undefined) return;
+		search = committed;
 	});
-	let debounce: ReturnType<typeof setTimeout> | undefined;
+	let pendingSearch: ReturnType<typeof setTimeout> | undefined;
 	let refreshing = $state(false);
 
 	const rows = $derived(data.report.items);
@@ -42,8 +45,9 @@
 	/// back to page 1 because the match set changed.
 	function onSearchInput(value: string) {
 		search = value;
-		clearTimeout(debounce);
-		debounce = setTimeout(() => {
+		clearTimeout(pendingSearch);
+		pendingSearch = setTimeout(() => {
+			pendingSearch = undefined;
 			goto(href(1, value), { replace: true, reset: false });
 		}, 250);
 	}

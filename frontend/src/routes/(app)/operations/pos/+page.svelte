@@ -563,7 +563,11 @@
 			<div class="pay-method">
 				<label class="pm-label" for="payment-method">Payment method</label>
 				{#if !needsPaymentMethod}
-					<p class="pm-hint">Covered by customer account — no till payment required.</p>
+					<p class="pm-hint">
+						{totalCents === 0n
+							? 'No amount to charge.'
+							: 'Covered by the customer account — no till payment required.'}
+					</p>
 				{:else if data.methods.length === 0}
 					<p class="pm-empty">
 						No active payment methods. <a href="/settings/payments">Add one in payment settings</a>
