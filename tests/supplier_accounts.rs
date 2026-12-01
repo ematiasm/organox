@@ -286,6 +286,11 @@ async fn unauthenticated_requests_return_401_on_all_supplier_account_routes(pool
         ),
         ("GET", format!("/api/v1/suppliers/{id}/payments"), None),
         (
+            "GET",
+            format!("/api/v1/suppliers/{id}/payments/{}", Uuid::now_v7()),
+            None,
+        ),
+        (
             "POST",
             format!("/api/v1/suppliers/{id}/credit-refunds"),
             Some(json!({
@@ -512,6 +517,167 @@ async fn supplier_statement_windows_entries_and_keeps_the_running_balance(pool: 
     assert_eq!(beyond["balance"], "-60.00");
 }
 
+/// The panel opens on the newest line with one request: `order=newest_first`
+/// pages the same ledger from the end, and every entry keeps the balance the
+/// account really had at that point.
+#[sqlx::test(migrations = "./migrations")]
+async fn supplier_statement_newest_first_pages_from_the_end(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
+    let app = app(pool);
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let supplier_id = create_supplier(&app, &cookie, "Newest Mill", None, None).await;
+
+    for (amount, note) in [("10.00", "one"), ("20.00", "two"), ("30.00", "three")] {
+        let (status, _, body) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/suppliers/{supplier_id}/payments"),
+            Some(&cookie),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": note,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "payment: {body}");
+    }
+
+    let (status, _, latest) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/account?limit=2&order=newest_first"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "newest first: {latest}");
+    let entries = latest["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(latest["entries_total"], 3);
+    assert_eq!(entries[0]["running_balance"], "-60.00");
+    assert_eq!(entries[1]["running_balance"], "-30.00");
+    assert_eq!(latest["balance"], "-60.00");
+
+    let (status, _, older) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/account?limit=2&offset=2&order=newest_first"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "older page: {older}");
+    let entries = older["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["running_balance"], "-10.00");
+    assert_eq!(older["entries_total"], 3);
+
+    let (_, _, defaulted) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/account?limit=2"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(defaulted["entries"][0]["running_balance"], "-10.00");
+
+    let (status, _, rejected) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/account?order=sideways"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown order: {rejected}");
+}
+
+/// The detail dialog must open any supplier payment, not only the newest 200:
+/// one lookup by id returns wallet, method, allocations and positive amount.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_single_supplier_payment_lookup_returns_wallet_method_allocations_and_note(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (wallet_id, method_id) = seed_method(&pool, "Bank").await;
+    let product_id = seed_good(&pool, "Dialog Goods").await;
+    let app = app(pool);
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let supplier_id = create_supplier(&app, &cookie, "Dialog Mill", None, None).await;
+    let (purchase_id, _) = complete_on_account_purchase(
+        &app,
+        &cookie,
+        supplier_id,
+        product_id,
+        "1",
+        "100.00",
+        "100.00",
+    )
+    .await;
+
+    let (status, _, payment) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method_id,
+            "amount": "40.00",
+            "allocations": [{ "purchase_id": purchase_id, "amount": "40.00" }],
+            "note": "partial payment",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "payment: {payment}");
+    let payment_id = payment["payment_id"].as_str().expect("payment id");
+
+    let (status, _, found) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/payments/{payment_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "payment lookup: {found}");
+    assert_eq!(found["payment_id"], payment_id);
+    assert_eq!(found["amount"], "40.00");
+    assert_eq!(found["allocated_total"], "40.00");
+    assert_eq!(found["wallet_id"], wallet_id.to_string());
+    assert_eq!(found["payment_method_id"], method_id.to_string());
+    assert_eq!(found["note"], "partial payment");
+    let allocations = found["allocations"].as_array().unwrap();
+    assert_eq!(allocations.len(), 1);
+    assert_eq!(allocations[0]["purchase_id"], purchase_id.to_string());
+    assert_eq!(allocations[0]["amount"], "40.00");
+
+    let other_id = create_supplier(&app, &cookie, "Other Mill", None, None).await;
+    let (status, _, _) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{other_id}/payments/{payment_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "foreign payment");
+
+    let (status, _, _) = send(
+        &app,
+        "GET",
+        &format!(
+            "/api/v1/suppliers/{supplier_id}/payments/{}",
+            Uuid::now_v7()
+        ),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "unknown payment");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn supplier_statement_service_clamps_limit_and_offset(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
@@ -520,9 +686,15 @@ async fn supplier_statement_service_clamps_limit_and_offset(pool: PgPool) {
     let cookie = login(&app, "owner@pyme.com", &pw).await;
     let supplier_id = create_supplier(&app, &cookie, "Clamp Mill", None, None).await;
 
-    let empty = organox::supplier_accounts::service::account_statement(&pool, supplier_id, 10, 0)
-        .await
-        .expect("empty statement");
+    let empty = organox::supplier_accounts::service::account_statement(
+        &pool,
+        supplier_id,
+        organox::supplier_accounts::model::StatementOrder::OldestFirst,
+        10,
+        0,
+    )
+    .await
+    .expect("empty statement");
     assert!(empty.entries.is_empty());
     assert_eq!(empty.entries_total, 0);
 
@@ -543,9 +715,15 @@ async fn supplier_statement_service_clamps_limit_and_offset(pool: PgPool) {
         assert_eq!(status, StatusCode::CREATED, "payment: {body}");
     }
 
-    let clamped = organox::supplier_accounts::service::account_statement(&pool, supplier_id, 0, -5)
-        .await
-        .expect("service clamps limit and negative offset");
+    let clamped = organox::supplier_accounts::service::account_statement(
+        &pool,
+        supplier_id,
+        organox::supplier_accounts::model::StatementOrder::OldestFirst,
+        0,
+        -5,
+    )
+    .await
+    .expect("service clamps limit and negative offset");
     assert_eq!(clamped.entries.len(), 1);
     assert_eq!(clamped.entries_total, 3);
     assert_eq!(clamped.entries[0].running_balance, dec!(-10.00));

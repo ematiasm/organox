@@ -15,7 +15,7 @@ use crate::money::MAX_AMOUNT;
 use crate::payments::model::WalletMovementKind;
 use crate::payments::repository as wallets;
 use crate::supplier_accounts::model::{
-    PayablesSummary, SupplierAccountStatement, SupplierAccountStatementEntry,
+    PayablesSummary, StatementOrder, SupplierAccountStatement, SupplierAccountStatementEntry,
     SupplierPaymentLogItem,
 };
 use crate::supplier_accounts::repository::{self, RepoError};
@@ -413,6 +413,7 @@ async fn begin_read_snapshot(
 pub async fn account_statement(
     pool: &PgPool,
     supplier_id: Uuid,
+    order: StatementOrder,
     limit: i64,
     offset: i64,
 ) -> Result<SupplierAccountStatement, SupplierAccountError> {
@@ -426,7 +427,7 @@ pub async fn account_statement(
 
     let position = repository::account_position_in(&mut tx, supplier_id).await?;
     let (rows, entries_total) =
-        repository::list_entries_in(&mut tx, supplier_id, limit, offset).await?;
+        repository::list_entries_in(&mut tx, supplier_id, order, limit, offset).await?;
     // A window past the end carries no count; only re-count when offset > 0,
     // since an empty first page already proves the ledger has zero entries.
     let entries_total = if entries_total < 0 && offset > 0 {
@@ -472,6 +473,27 @@ pub async fn list_payments(
     let payments = repository::list_payments_in(&mut tx, supplier_id, limit, before_id).await?;
     tx.commit().await?;
     Ok(payments)
+}
+
+/// One supplier payment by id, however old it is.
+///
+/// The bounded log answers "what happened recently"; this answers "what is this
+/// document", which is what the detail dialog needs once the entry is older
+/// than the newest page.
+pub async fn get_payment(
+    pool: &PgPool,
+    supplier_id: Uuid,
+    payment_id: Uuid,
+) -> Result<Option<SupplierPaymentLogItem>, SupplierAccountError> {
+    let mut tx = begin_read_snapshot(pool).await?;
+
+    if !repository::supplier_exists_in(&mut tx, supplier_id).await? {
+        return Err(SupplierAccountError::SupplierNotFound);
+    }
+
+    let payment = repository::find_payment_in(&mut tx, supplier_id, payment_id).await?;
+    tx.commit().await?;
+    Ok(payment)
 }
 
 /// Portfolio payables report: suppliers with `balance != 0` or

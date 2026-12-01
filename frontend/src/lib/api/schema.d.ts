@@ -283,6 +283,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/customers/{id}/receipts/{receipt_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One collection by id, so a document older than the bounded log still opens
+         *     with its wallet, method, allocations and positive amount.
+         */
+        get: operations["customer_accounts_get_receipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/payment-methods": {
         parameters: {
             query?: never;
@@ -909,6 +929,26 @@ export interface paths {
          *     `200` instead of paying twice.
          */
         post: operations["supplier_accounts_record_payment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/suppliers/{id}/payments/{payment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One supplier payment by id, so a document older than the bounded log still
+         *     opens with its wallet, method, allocations and positive amount.
+         */
+        get: operations["supplier_accounts_get_payment"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2136,6 +2176,15 @@ export interface components {
             customer_id?: string | null;
         };
         /**
+         * @description Which end of a statement a page starts from.
+         *
+         *     The running balance stays chronological either way; this only decides the
+         *     order the page comes back in, so a screen can open on the newest line with
+         *     one request instead of walking to the last page first.
+         * @enum {string}
+         */
+        StatementOrder: "oldest_first" | "newest_first";
+        /**
          * @description Why the supplier's account moved.
          * @enum {string}
          */
@@ -2923,8 +2972,10 @@ export interface operations {
             query?: {
                 /** @description Maximum number of entries to return (default 100, clamped to 1..=500). */
                 limit?: number;
-                /** @description Entries to skip from the oldest (default 0). */
+                /** @description Entries to skip from the start of the chosen order (default 0). */
                 offset?: number;
+                /** @description `oldest_first` (default) or `newest_first`. */
+                order?: components["schemas"]["StatementOrder"];
             };
             header?: never;
             path: {
@@ -3193,6 +3244,49 @@ export interface operations {
             };
             /** @description Unknown or inactive payment method, a non-positive, too precise or too large amount, or allocations beyond what the sales owe */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    customer_accounts_get_receipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Customer ID */
+                id: string;
+                /** @description Ledger entry id of the receipt */
+                receipt_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The collection with wallet, method and allocations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReceiptLogResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown customer or receipt */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5023,8 +5117,10 @@ export interface operations {
             query?: {
                 /** @description Maximum number of entries to return (default 100, clamped to 1..=500). */
                 limit?: number;
-                /** @description Entries to skip from the oldest (default 0). */
+                /** @description Entries to skip from the start of the chosen order (default 0). */
                 offset?: number;
+                /** @description `oldest_first` (default) or `newest_first`. */
+                order?: components["schemas"]["StatementOrder"];
             };
             header?: never;
             path: {
@@ -5293,6 +5389,49 @@ export interface operations {
             };
             /** @description Unknown or inactive payment method, invalid amount, overlong idempotency key, or invalid allocations */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    supplier_accounts_get_payment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Supplier ID */
+                id: string;
+                /** @description Ledger entry id of the payment */
+                payment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The payment with wallet, method and allocations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupplierPaymentLogResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown supplier or payment */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

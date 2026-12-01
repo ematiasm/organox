@@ -197,19 +197,24 @@ prevents a deactivation from racing an on-account purchase.
 
 - **`GET /api/v1/suppliers/{id}/account`**: opens a `REPEATABLE READ, READ
   ONLY` transaction so supplier existence, current position (`balance`,
-  `available_credit`, `outstanding_total`), ledger `entries` (oldest first with
-  `running_balance`), and `outstanding_purchases` (oldest first with `charged`,
+  `available_credit`, `outstanding_total`), ledger `entries` with
+  `running_balance`, and `outstanding_purchases` (oldest first with `charged`,
   `allocated`, `outstanding`) all come from one consistent snapshot with zero
   write locks. Entries are paginated by default (`?limit=` default 100, clamped
-  to `1..=500`, `?offset=` default 0). `running_balance` is a window over the
-  whole ledger, so a later page still reports the balance the account really
-  had at that entry, and `entries_total` always counts every entry. The account
-  panel opens on the latest page so recent activity is visible immediately.
+  to `1..=500`, `?offset=` default 0) and ordered `oldest_first` unless
+  `?order=newest_first` asks for the other end, so the panel opens on recent
+  activity in one request. `running_balance` is a window over the whole ledger
+  in chronological order, so a later page still reports the balance the account
+  really had at that entry, and `entries_total` always counts every entry.
 - **`GET /api/v1/suppliers/{id}/payments`**: write log of supplier payments,
   newest first (`?limit=`, default 50, clamped to `1..=200`, paged by cursor
   with `?before_id=`), joining wallet, payment method, and note from
   `wallet_movements` and batch-loading allocations inside a `REPEATABLE READ,
   READ ONLY` transaction.
+- **`GET /api/v1/suppliers/{id}/payments/{payment_id}`**: one payment by ledger
+  entry id with the same detail, so a document older than the bounded log still
+  opens in full. A payment of another supplier, or an entry of another kind on
+  this account, answers `404`.
 - **`GET /api/v1/accounts/payables`**: opens a `REPEATABLE READ, READ ONLY`
   transaction and lists every supplier with `balance != 0` or
   `available_credit != 0` (ordered by `balance DESC, lower(name) ASC, id ASC`;
@@ -235,8 +240,9 @@ suppliers. Errors use `application/problem+json` (RFC 7807).
 
 | Method | Route | Result |
 |---|---|---|
-| GET | `/api/v1/suppliers/{id}/account` | `200` `SupplierAccountResponse` (position, oldest-first entries with running balance and `entries_total`, open purchases; `?limit=` default 100, 1..=500, `?offset=` default 0); `404` unknown supplier |
+| GET | `/api/v1/suppliers/{id}/account` | `200` `SupplierAccountResponse` (position, entries with running balance and `entries_total`, open purchases; `?limit=` default 100, 1..=500, `?offset=` default 0, `?order=` `oldest_first`/`newest_first`); `404` unknown supplier; `400` unknown order |
 | GET | `/api/v1/suppliers/{id}/payments?limit=&before_id=` | `200` `SupplierPaymentLogResponse[]` (newest first, `limit` 1..=200, default 50); `404` unknown supplier |
+| GET | `/api/v1/suppliers/{id}/payments/{payment_id}` | `200` `SupplierPaymentLogResponse` (wallet, method, allocations, note); `404` unknown supplier, unknown payment, or a payment of another supplier |
 | POST | `/api/v1/suppliers/{id}/payments` | `201` fresh / `200` replay `SupplierPaymentResponse`; `404` unknown supplier or purchase; `409` busy account or cross-kind key collision; `422` invalid method, amount, key or allocation |
 | POST | `/api/v1/suppliers/{id}/credit-refunds` | `201` fresh / `200` replay `SupplierCreditRefundResponse`; `404` unknown supplier; `409` busy account or cross-kind key collision; `422` invalid method, blank note, bad amount or insufficient credit |
 | GET | `/api/v1/accounts/payables?limit=&offset=&search=` | `200` `PayablesResponse` (portfolio totals, aging buckets, open-position suppliers, `items_total`; `?limit=` default 50, 1..=200, `?offset=` default 0, `?search=` matches name or tax id) |

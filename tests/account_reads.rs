@@ -405,6 +405,7 @@ async fn account_read_routes_reject_unknown_customer_and_missing_session(pool: P
     for path in [
         format!("/api/v1/customers/{missing}/account"),
         format!("/api/v1/customers/{missing}/receipts"),
+        format!("/api/v1/customers/{missing}/receipts/{}", Uuid::now_v7()),
     ] {
         let (status, _) = send(&app, "GET", &path, None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "unauth {path}");
@@ -489,6 +490,163 @@ async fn account_statement_windows_entries_and_keeps_the_running_balance(pool: P
     assert_eq!(beyond["balance"], "-60.00");
 }
 
+/// The screen opens on the newest line with one request: `order=newest_first`
+/// pages the same ledger from the end, and every entry keeps the balance the
+/// account really had at that point.
+#[sqlx::test(migrations = "./migrations")]
+async fn account_statement_newest_first_pages_from_the_end(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool).await;
+    let app = app(pool);
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let customer_id = create_customer(&app, &cookie, "Newest Co", None, None).await;
+
+    for (amount, note) in [("10.00", "one"), ("20.00", "two"), ("30.00", "three")] {
+        let (status, body) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/customers/{customer_id}/receipts"),
+            Some(&cookie),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": note,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "receipt: {body}");
+    }
+
+    let (status, latest) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account?limit=2&order=newest_first"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "newest first: {latest}");
+    let entries = latest["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(latest["entries_total"], 3);
+    assert_eq!(entries[0]["running_balance"], "-60.00");
+    assert_eq!(entries[1]["running_balance"], "-30.00");
+    assert_eq!(latest["balance"], "-60.00");
+
+    // The window moves towards the oldest entry, not back to the newest.
+    let (status, older) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account?limit=2&offset=2&order=newest_first"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "older page: {older}");
+    let entries = older["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["running_balance"], "-10.00");
+    assert_eq!(older["entries_total"], 3);
+
+    // Nobody asked, so the default window still starts at the first entry.
+    let (_, defaulted) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account?limit=2"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(defaulted["entries"][0]["running_balance"], "-10.00");
+
+    // An unknown direction is a client mistake, not a silently ignored one.
+    let (status, rejected) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account?order=sideways"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown order: {rejected}");
+}
+
+/// The detail dialog must open any receipt, not only the newest 200: one lookup
+/// by id returns the wallet, method, allocations and positive amount.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_single_receipt_lookup_returns_wallet_method_allocations_and_note(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (wallet_id, method_id) = seed_method(&pool).await;
+    let app = app(pool);
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let customer_id = create_customer(&app, &cookie, "Dialog Co", None, None).await;
+    let product_id = create_product_with_stock(&app, &cookie, "D-1", "100.00", "5").await;
+    let (sale_id, _) =
+        complete_on_account_sale(&app, &cookie, customer_id, product_id, "1", "100.00", None).await;
+
+    let (status, receipt) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/customers/{customer_id}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method_id,
+            "amount": "40.00",
+            "allocations": [{ "sale_id": sale_id, "amount": "40.00" }],
+            "note": "partial collection",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "receipt: {receipt}");
+    let receipt_id = receipt["receipt_id"].as_str().expect("receipt id");
+
+    let (status, found) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/receipts/{receipt_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "receipt lookup: {found}");
+    assert_eq!(found["receipt_id"], receipt_id);
+    assert_eq!(found["amount"], "40.00");
+    assert_eq!(found["allocated_total"], "40.00");
+    assert_eq!(found["wallet_id"], wallet_id.to_string());
+    assert_eq!(found["payment_method_id"], method_id.to_string());
+    assert_eq!(found["note"], "partial collection");
+    let allocations = found["allocations"].as_array().unwrap();
+    assert_eq!(allocations.len(), 1);
+    assert_eq!(allocations[0]["sale_id"], sale_id.to_string());
+    assert_eq!(allocations[0]["amount"], "40.00");
+
+    // A receipt of another customer never resolves through this customer.
+    let other_id = create_customer(&app, &cookie, "Other Co", None, None).await;
+    let (status, _) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{other_id}/receipts/{receipt_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "foreign receipt");
+
+    let (status, _) = send(
+        &app,
+        "GET",
+        &format!(
+            "/api/v1/customers/{customer_id}/receipts/{}",
+            Uuid::now_v7()
+        ),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "unknown receipt");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn account_statement_service_clamps_limit_and_offset(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
@@ -498,9 +656,15 @@ async fn account_statement_service_clamps_limit_and_offset(pool: PgPool) {
     let customer_id = create_customer(&app, &cookie, "Clamp Co", None, None).await;
 
     // Empty account at offset 0 returns 0 entries without failing.
-    let empty = organox::customer_accounts::service::account_statement(&pool, customer_id, 10, 0)
-        .await
-        .expect("empty statement");
+    let empty = organox::customer_accounts::service::account_statement(
+        &pool,
+        customer_id,
+        organox::customer_accounts::model::StatementOrder::OldestFirst,
+        10,
+        0,
+    )
+    .await
+    .expect("empty statement");
     assert!(empty.entries.is_empty());
     assert_eq!(empty.entries_total, 0);
 
@@ -523,9 +687,15 @@ async fn account_statement_service_clamps_limit_and_offset(pool: PgPool) {
 
     // Service must clamp limit to 1..=500 and negative offset to 0 even when
     // called directly without going through the HTTP handler.
-    let clamped = organox::customer_accounts::service::account_statement(&pool, customer_id, 0, -5)
-        .await
-        .expect("service clamps limit and negative offset");
+    let clamped = organox::customer_accounts::service::account_statement(
+        &pool,
+        customer_id,
+        organox::customer_accounts::model::StatementOrder::OldestFirst,
+        0,
+        -5,
+    )
+    .await
+    .expect("service clamps limit and negative offset");
     assert_eq!(clamped.entries.len(), 1);
     assert_eq!(clamped.entries_total, 3);
     assert_eq!(clamped.entries[0].running_balance, dec!(-10.00));

@@ -11,7 +11,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::customer_accounts::model::{
-    AccountStatement, AccountStatementEntry, ReceiptLogItem, ReceivablesSummary,
+    AccountStatement, AccountStatementEntry, ReceiptLogItem, ReceivablesSummary, StatementOrder,
 };
 use crate::customer_accounts::repository::{self, RepoError};
 use crate::money::MAX_AMOUNT;
@@ -463,6 +463,7 @@ async fn begin_read_snapshot(
 pub async fn account_statement(
     pool: &PgPool,
     customer_id: Uuid,
+    order: StatementOrder,
     limit: i64,
     offset: i64,
 ) -> Result<AccountStatement, ReceiptsError> {
@@ -476,7 +477,7 @@ pub async fn account_statement(
 
     let position = repository::account_position_in(&mut tx, customer_id).await?;
     let (rows, entries_total) =
-        repository::list_entries_in(&mut tx, customer_id, limit, offset).await?;
+        repository::list_entries_in(&mut tx, customer_id, order, limit, offset).await?;
     // A window past the end carries no count; only re-count when offset > 0,
     // since an empty first page already proves the ledger has zero entries.
     let entries_total = if entries_total < 0 && offset > 0 {
@@ -521,6 +522,27 @@ pub async fn list_receipts(
     let receipts = repository::list_receipts_in(&mut tx, customer_id, limit, before_id).await?;
     tx.commit().await?;
     Ok(receipts)
+}
+
+/// One collection by id, however old it is.
+///
+/// The bounded log answers "what happened recently"; this answers "what is this
+/// document", which is what the detail dialog needs once the entry is older
+/// than the newest page.
+pub async fn get_receipt(
+    pool: &PgPool,
+    customer_id: Uuid,
+    receipt_id: Uuid,
+) -> Result<Option<ReceiptLogItem>, ReceiptsError> {
+    let mut tx = begin_read_snapshot(pool).await?;
+
+    if !repository::customer_exists_in(&mut tx, customer_id).await? {
+        return Err(ReceiptsError::CustomerNotFound);
+    }
+
+    let receipt = repository::find_receipt_in(&mut tx, customer_id, receipt_id).await?;
+    tx.commit().await?;
+    Ok(receipt)
 }
 
 /// Portfolio receivables report: customers with `balance != 0` or

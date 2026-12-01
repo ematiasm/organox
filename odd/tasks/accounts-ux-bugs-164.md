@@ -36,10 +36,10 @@ S7. Delivery hygiene (repository convention):
 | ID | Task | Specs | Route | Status | Commit |
 |---|---|---|---|---|---|
 | T1 | Track feature, branch, todo and Engram mirror | S7 | inline | done | — |
-| T2 | payments: filter `w.is_active`, expose `wallet_is_active` in `PaymentMethodResponse` | S1 | worker (Rust) | pending | pending |
-| T3 | receivables/payables: server-side `search` filter on both report endpoints | S5 | worker (Rust) | pending | pending |
-| T4 | statements: newest-first ordering for customer and supplier accounts | S3 | worker (Rust) | pending | pending |
-| T5 | receipts/payments: single-item lookup endpoints | S2 | worker (Rust) | pending | pending |
+| T2 | payments: filter `w.is_active`, expose `wallet_is_active` in `PaymentMethodResponse` | S1 | inline (worker unusable) | done | aec2563 |
+| T3 | receivables/payables: server-side `search` filter on both report endpoints | S5 | inline (worker unusable) | done | aec2563 |
+| T4 | statements: newest-first ordering for customer and supplier accounts | S3 | inline (worker unusable) | done | T5 commit |
+| T5 | receipts/payments: single-item lookup endpoints | S2 | inline (worker unusable) | done | T5 commit |
 | T6 | frontend: selectors by `wallet_is_active`, panels newest-first single request, dialog single-item lookup | S1, S2, S3 | worker (Svelte) | pending | pending |
 | T7 | frontend: receivables/payables URL search, POS balance refresh and `0.00` total, purchases `paymentRows` reconcile | S4, S5 | worker (Svelte) | pending | pending |
 | T8 | docs, `make prepare`, `make fe-schema`, full checks, independent verification | S6, S7 | inline | pending | pending |
@@ -51,3 +51,7 @@ L1 (user, verbatim): "sigamos con el issue 164"
 L2 (requirement source): GitHub issue #164 body, `accounts: fix payment method filtering, document dialog pagination, and statement/POS UX bugs` — created from the roadmap recorded for #162–#165; Scope bullets are quoted verbatim in Specs above.
 
 L3 (evidence, exploration): `src/payments/repository.rs:278-322` already joins `wallets` and selects `wallet_is_active`, but `WHERE $1 OR pm.is_active` ignores it; `PaymentMethodResponse` (`src/payments/handlers.rs:62-72`) drops `wallet_is_active` in `to_method_response` (`:463-474`). Statements are flat oldest-first rows (`ORDER BY created_at ASC, id ASC`, window balance) with `entries_total`; panels (`customer-account-panel.svelte:288-320`) fetch page 1, then the last page. No single-item receipt/payment route exists (`ca/handlers.rs:36-40`, `sa/handlers.rs:33-37`). Report endpoints accept only `limit`/`offset` (`ca/handlers.rs:145-152`, `sa/handlers.rs:143-150`); the pages filter the loaded 50-row page client-side.
+
+L4 (decision, T4 defect): the first `make fe-schema` failed on `Can't resolve $ref … /account/get/parameters/3/schema`: utoipa published the new `order` parameter as a `$ref` to `StatementOrder`, but the enum lived per crate (two schemas under one name, neither registered). Fixed by moving the direction to the shared `crate::paging::StatementOrder`, re-exported from both account models, and registering it in the OpenAPI components. Both statements keep the ascending running-balance window and flip only the final `ORDER BY`, so the DESC index from migration `0037` serves the newest-first page.
+
+L5 (evidence, T4-T5): `cargo test --test account_reads --test supplier_accounts --test openapi --test http_errors` green, then the full `cargo test` suite green (all suites, 0 failures), plus `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make prepare`, `make fe-schema`. New tests: newest-first paging with running balances and a rejected direction, single receipt/payment lookup with wallet, method, allocations and note, and `404` for a foreign or unknown document.

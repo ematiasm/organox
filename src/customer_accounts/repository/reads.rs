@@ -13,6 +13,7 @@ use super::{ExistingCreditRefund, ExistingReceipt, RepoError};
 use crate::customer_accounts::model::{
     AccountPosition, AgingBuckets, CustomerAccountEntry, CustomerAccountEntryKind,
     ReceiptLogAllocation, ReceiptLogItem, ReceivableCustomer, ReceivablesTotals, SaleOutstanding,
+    StatementOrder,
 };
 
 /// The customer's account as of now: balance, usable credit, what is owed.
@@ -182,24 +183,33 @@ pub async fn customer_exists_in(
     Ok(found.is_some())
 }
 
-/// A bounded window of ledger entries for a customer, oldest first
-/// (`created_at ASC, id ASC`), each carrying the running balance after it.
+/// A bounded window of ledger entries for a customer, each carrying the running
+/// balance after it.
 ///
-/// The running balance is a window over the whole ledger, not over the page:
-/// `limit`/`offset` only choose which entries come back, so a later page still
-/// reports the balance the account really had at that entry instead of
-/// restarting from zero.
+/// `order` chooses which end of the ledger the window starts from:
+/// `oldest_first` counts up from the first entry, `newest_first` counts down
+/// from the last one, so a screen opens on the latest activity in one request.
+/// The descending order matches `customer_account_entries_customer_created_id_idx`
+/// and the ascending order the account index, so both directions stay an index
+/// range instead of a sort of the whole ledger.
+///
+/// The running balance is a window over the whole ledger, not over the page and
+/// never over the requested order: `limit`/`offset` only choose which entries
+/// come back, so a later page still reports the balance the account really had
+/// at that entry instead of restarting from zero.
 ///
 /// The `id` tie-breaker (UUIDv7) keeps the order deterministic when two entries
 /// share the same database timestamp.
 pub async fn list_entries_in(
     conn: &mut PgConnection,
     customer_id: Uuid,
+    order: StatementOrder,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<(CustomerAccountEntry, Decimal)>, i64), RepoError> {
-    let rows = sqlx::query!(
-        r#"
+    let rows: Vec<EntryPageRow> = match order {
+        StatementOrder::OldestFirst => sqlx::query!(
+            r#"
         SELECT id,
                customer_id,
                kind AS "kind: CustomerAccountEntryKind",
@@ -220,37 +230,93 @@ pub async fn list_entries_in(
         ORDER BY created_at ASC, id ASC
         LIMIT $2 OFFSET $3
         "#,
-        customer_id,
-        limit,
-        offset
-    )
-    .fetch_all(&mut *conn)
-    .await?;
+            customer_id,
+            limit,
+            offset
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|row| EntryPageRow {
+            entry: CustomerAccountEntry {
+                id: row.id,
+                customer_id: row.customer_id,
+                kind: row.kind,
+                amount: row.amount,
+                sale_id: row.sale_id,
+                credit_note_id: row.credit_note_id,
+                wallet_movement_id: row.wallet_movement_id,
+                note: row.note,
+                created_by: row.created_by,
+                created_at: row.created_at,
+            },
+            running_balance: row.running_balance,
+            entries_total: row.entries_total,
+        })
+        .collect(),
+
+        StatementOrder::NewestFirst => sqlx::query!(
+            r#"
+        SELECT id,
+               customer_id,
+               kind AS "kind: CustomerAccountEntryKind",
+               amount,
+               sale_id,
+               credit_note_id,
+               wallet_movement_id,
+               note,
+               created_by,
+               created_at,
+               (SUM(amount) OVER (
+                   ORDER BY created_at ASC, id ASC
+                   ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+               ))::numeric AS "running_balance!: Decimal",
+               COUNT(*) OVER () AS "entries_total!"
+        FROM customer_account_entries
+        WHERE customer_id = $1
+        ORDER BY created_at DESC, id DESC
+        LIMIT $2 OFFSET $3
+        "#,
+            customer_id,
+            limit,
+            offset
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|row| EntryPageRow {
+            entry: CustomerAccountEntry {
+                id: row.id,
+                customer_id: row.customer_id,
+                kind: row.kind,
+                amount: row.amount,
+                sale_id: row.sale_id,
+                credit_note_id: row.credit_note_id,
+                wallet_movement_id: row.wallet_movement_id,
+                note: row.note,
+                created_by: row.created_by,
+                created_at: row.created_at,
+            },
+            running_balance: row.running_balance,
+            entries_total: row.entries_total,
+        })
+        .collect(),
+    };
 
     let entries_total = rows.first().map(|row| row.entries_total).unwrap_or(-1);
-
     let entries = rows
         .into_iter()
-        .map(|row| {
-            (
-                CustomerAccountEntry {
-                    id: row.id,
-                    customer_id: row.customer_id,
-                    kind: row.kind,
-                    amount: row.amount,
-                    sale_id: row.sale_id,
-                    credit_note_id: row.credit_note_id,
-                    wallet_movement_id: row.wallet_movement_id,
-                    note: row.note,
-                    created_by: row.created_by,
-                    created_at: row.created_at,
-                },
-                row.running_balance,
-            )
-        })
+        .map(|row| (row.entry, row.running_balance))
         .collect();
 
     Ok((entries, entries_total))
+}
+
+/// One statement page row, before the window count is split from the entry.
+struct EntryPageRow {
+    entry: CustomerAccountEntry,
+    running_balance: Decimal,
+    entries_total: i64,
 }
 
 /// Total number of ledger entries for a customer.
@@ -457,6 +523,76 @@ pub async fn list_receipts_in(
             }
         })
         .collect())
+}
+
+/// One receipt by ledger entry id, scoped by customer and kind.
+///
+/// The collection log is bounded, so a document older than the newest page is
+/// not there to be found; this answers it directly. A row of another customer,
+/// or of another kind of entry on this account, never resolves.
+pub async fn find_receipt_in(
+    conn: &mut PgConnection,
+    customer_id: Uuid,
+    receipt_id: Uuid,
+) -> Result<Option<ReceiptLogItem>, RepoError> {
+    let row = sqlx::query!(
+        r#"
+        SELECT e.id AS entry_id,
+               e.wallet_movement_id AS "wallet_movement_id!: Uuid",
+               wm.wallet_id,
+               wm.payment_method_id,
+               (-e.amount)::numeric(14, 2) AS "amount!: Decimal",
+               wm.note,
+               e.created_by,
+               e.created_at
+        FROM customer_account_entries e
+        JOIN wallet_movements wm ON wm.id = e.wallet_movement_id
+        WHERE e.customer_id = $1
+          AND e.id = $2
+          AND e.kind = 'receipt'
+        "#,
+        customer_id,
+        receipt_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    let allocations = sqlx::query!(
+        r#"
+        SELECT sale_id, amount, created_at
+        FROM customer_account_allocations
+        WHERE entry_id = $1
+        ORDER BY created_at ASC, id ASC
+        "#,
+        row.entry_id
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|alloc| ReceiptLogAllocation {
+        sale_id: alloc.sale_id,
+        amount: alloc.amount,
+        created_at: alloc.created_at,
+    })
+    .collect::<Vec<_>>();
+    let allocated_total = allocations.iter().map(|alloc| alloc.amount).sum();
+
+    Ok(Some(ReceiptLogItem {
+        entry_id: row.entry_id,
+        wallet_movement_id: row.wallet_movement_id,
+        wallet_id: row.wallet_id,
+        payment_method_id: row.payment_method_id,
+        amount: row.amount,
+        allocated_total,
+        allocations,
+        note: row.note,
+        created_by: row.created_by,
+        created_at: row.created_at,
+    }))
 }
 
 /// Portfolio-wide receivables report: one row per customer with an open

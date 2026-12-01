@@ -24,7 +24,7 @@ use crate::AppState;
 use crate::auth::AuthUser;
 use crate::customer_accounts::model::{
     AccountStatement, AccountStatementEntry, AgingBuckets, CustomerAccountEntryKind,
-    ReceiptLogItem, ReceivableCustomer, ReceivablesSummary, SaleOutstanding,
+    ReceiptLogItem, ReceivableCustomer, ReceivablesSummary, SaleOutstanding, StatementOrder,
 };
 use crate::customer_accounts::service::{self, CollectedReceipt, ReceiptsError, RefundedCredit};
 use crate::error::AppError;
@@ -37,6 +37,7 @@ pub fn router() -> Router<AppState> {
             "/customers/{id}/receipts",
             get(list_receipts).post(collect_receipt),
         )
+        .route("/customers/{id}/receipts/{receipt_id}", get(get_receipt))
         .route("/customers/{id}/credit-refunds", post(refund_credit))
         .route("/accounts/receivables", get(list_receivables))
 }
@@ -156,14 +157,17 @@ pub struct ListReportQuery {
 /// Window over the ledger entries of an account statement.
 ///
 /// Entries are paginated by default (default 100, clamped to 1..=500);
-/// `entries_total` still reports the whole ledger.
+/// `entries_total` still reports the whole ledger. `order` chooses the end the
+/// window starts from, so a screen opens on the newest entry in one request.
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListStatementQuery {
     /// Maximum number of entries to return (default 100, clamped to 1..=500).
     pub limit: Option<i64>,
-    /// Entries to skip from the oldest (default 0).
+    /// Entries to skip from the start of the chosen order (default 0).
     pub offset: Option<i64>,
+    /// `oldest_first` (default) or `newest_first`.
+    pub order: Option<StatementOrder>,
 }
 
 /// One ledger line in a customer's account statement, with the balance right
@@ -467,7 +471,8 @@ async fn get_account_statement(
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let statement = service::account_statement(&state.pool, id, limit, offset).await?;
+    let order = query.order.unwrap_or_default();
+    let statement = service::account_statement(&state.pool, id, order, limit, offset).await?;
     Ok(Json(to_account_response(statement)))
 }
 
@@ -501,6 +506,36 @@ async fn list_receipts(
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let receipts = service::list_receipts(&state.pool, id, limit, query.before_id).await?;
     Ok(Json(receipts.into_iter().map(to_receipt_log).collect()))
+}
+
+/// One collection by id, so a document older than the bounded log still opens
+/// with its wallet, method, allocations and positive amount.
+#[utoipa::path(
+    get,
+    operation_id = "customer_accounts_get_receipt",
+    path = "/api/v1/customers/{id}/receipts/{receipt_id}",
+    tag = "customer_accounts",
+    params(
+        ("id" = Uuid, Path, description = "Customer ID"),
+        ("receipt_id" = Uuid, Path, description = "Ledger entry id of the receipt"),
+    ),
+    responses(
+        (status = 200, description = "The collection with wallet, method and allocations", body = ReceiptLogResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Unknown customer or receipt", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_receipt(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath((id, receipt_id)): AppPath<(Uuid, Uuid)>,
+) -> Result<Json<ReceiptLogResponse>, AppError> {
+    let Some(receipt) = service::get_receipt(&state.pool, id, receipt_id).await? else {
+        return Err(AppError::NotFound);
+    };
+    Ok(Json(to_receipt_log(receipt)))
 }
 
 /// Accounts receivable report across customers with an open position.
