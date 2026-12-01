@@ -160,6 +160,8 @@
 			</Button>
 		{:else if data.search}
 			<p>No open accounts match “{data.search}”.</p>
+		{:else}
+			<p>No customers with an open balance or available credit.</p>
 		{/if}
 	</div>
 {:else}
