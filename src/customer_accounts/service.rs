@@ -557,10 +557,11 @@ pub async fn receivables(
     let limit = limit.clamp(1, 200);
     let offset = offset.max(0);
 
-    let search = search.map(str::trim).filter(|value| !value.is_empty());
-    // Escaped here, once, so the SQL binds a finished pattern and `%` typed in
-    // the report box is text, not a wildcard.
-    let pattern = search.map(crate::search::contains);
+    // Trimmed, bounded and escaped here, once, so the SQL binds a finished
+    // pattern and `%` typed in the report box is text, not a wildcard.
+    let pattern = search
+        .and_then(crate::search::normalize)
+        .map(|term| crate::search::contains(&term));
 
     let mut tx = begin_read_snapshot(pool).await?;
     // The repository reports totals over the matching report, so paging never

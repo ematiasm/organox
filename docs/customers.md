@@ -298,7 +298,10 @@ size instead of claiming it is empty. `search` is trimmed and matches the name
 or the document, case-insensitively, in one box — the operator types either
 and must not have to say which. `%`, `_` and `\` are escaped before the pattern
 reaches SQL, so a document or a name that contains one is searchable as text
-rather than as a wildcard: `src/search.rs` holds that escape and both searches in
+rather than as a wildcard. The shared helper also trims the term, drops control
+characters (a `%00` cannot be bound as text) and cuts it at 100 characters, so an
+over-long box is a shorter pattern rather than an error: `src/search.rs` holds
+that normalization and every list search in
 the tree use it, which is the only way the two cannot drift.
 
 `CustomerResponse` fields: `id`, `name`, `tax_id`, `email`, `phone`,

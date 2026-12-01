@@ -1944,3 +1944,59 @@ async fn statement_and_receivables_cover_credit_refunds_partial_aging_empty_and_
     assert_eq!(items[0]["outstanding_total"], "120.00");
     assert_eq!(items[0]["aging"]["days_61_90"], "120.00");
 }
+
+/// A search term is trimmed, bounded and stripped of control characters before
+/// it reaches SQL, so an over-long box or a percent-decoded NUL is an empty or
+/// short pattern instead of a failing bind.
+#[sqlx::test(migrations = "./migrations")]
+async fn receivables_search_normalizes_long_and_control_character_terms(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool).await;
+    let app = app(pool);
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+
+    for (name, amount) in [("Long Term Co", "10.00"), ("NulCo", "20.00")] {
+        let customer_id = create_customer(&app, &cookie, name, None, None).await;
+        let (status, body) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/customers/{customer_id}/receipts"),
+            Some(&cookie),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": "advance",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "receipt {name}: {body}");
+    }
+
+    // 500 characters is longer than any name; it is cut, not rejected.
+    let long = format!("{}LongTerm", "x".repeat(500));
+    let (status, bounded) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/accounts/receivables?search={long}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "long search: {bounded}");
+    assert_eq!(bounded["items_total"], 0);
+
+    // A percent-decoded NUL cannot be bound as text; dropping it keeps the
+    // request an answer instead of a 500.
+    let (status, nul) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=Nul%00Co",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "nul search: {nul}");
+    assert_eq!(nul["items_total"], 1);
+    assert_eq!(nul["items"][0]["customer_name"], "NulCo");
+}

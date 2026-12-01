@@ -217,7 +217,9 @@ movements: no wallet ever collected money for it. See `docs/credit-notes.md`.
   timestamp in whole elapsed days (`FLOOR(EXTRACT(EPOCH FROM (NOW() -
   completed_at)) / 86400)`). There is no due date in this delivery. `?search=mat`
   matches the customer name or tax id server-side (case-insensitive, `%` and
-  `_` are text), so a customer who is not on the loaded page is still found;
+  `_` are text, and the term is trimmed, stripped of control characters and cut
+  at 100 characters), so a customer who is not on the loaded page is still
+  found;
   `items` is paginated by default (`?limit=` default 50, clamped to `1..=200`,
   `?offset=` default 0). Totals, aging and `items_total` always describe the
   whole matching report, never the page.

@@ -91,8 +91,11 @@ pub async fn list_suppliers(
     let limit = limit.clamp(1, 200);
     let offset = offset.max(0);
 
-    let search = search.map(str::trim).filter(|value| !value.is_empty());
-    let pattern = search.map(crate::search::contains);
+    // Trimmed, bounded and escaped here, once, so the SQL binds a finished
+    // pattern: `%` and `_` typed by an operator are text, not wildcards.
+    let pattern = search
+        .and_then(crate::search::normalize)
+        .map(|term| crate::search::contains(&term));
 
     let (items, total) =
         repository::list_suppliers(pool, include_inactive, pattern.as_deref(), limit, offset)

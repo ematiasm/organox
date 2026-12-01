@@ -221,7 +221,8 @@ prevents a deactivation from racing an on-account purchase.
   `items` paginated by default with `?limit=` default 50, clamped to `1..=200`,
   and `?offset=` default 0, while totals, aging and `items_total` always
   describe the whole matching report; `?search=` matches the supplier name or
-  tax id case-insensitively, server-side),
+  tax id case-insensitively, server-side, after the same trim, control-character
+  strip and 100-character cut every list search applies),
   plus portfolio totals (`total_balance`, `total_available_credit`,
   `total_outstanding`) and 4 aging buckets (`0-30`,
   `31-60`, `61-90`, `90+`) computed from each open purchase's
