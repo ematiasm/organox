@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id                 AS \"entry_id!: Uuid\",\n               wallet_movement_id AS \"wallet_movement_id!: Uuid\"\n        FROM customer_account_entries\n        WHERE customer_id = $1 AND idempotency_key = $2 AND kind = 'credit_refund'\n        ",
+  "query": "\n            SELECT id, idempotency_hash FROM customer_account_entries\n            WHERE customer_id = $1 AND idempotency_key = $2 AND kind = 'receipt'\n            ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "entry_id!: Uuid",
+        "name": "id",
         "type_info": "Uuid",
         "origin": {
           "Table": {
@@ -16,12 +16,12 @@
       },
       {
         "ordinal": 1,
-        "name": "wallet_movement_id!: Uuid",
-        "type_info": "Uuid",
+        "name": "idempotency_hash",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "customer_account_entries",
-            "name": "wallet_movement_id"
+            "name": "idempotency_hash"
           }
         }
       }
@@ -37,5 +37,5 @@
       true
     ]
   },
-  "hash": "33df5258c581c740b795756008903c76cdb82eca509386d3e1661109441e0f21"
+  "hash": "d00902f777da42a7383cfed61e98465d0fb80f2c437a09df818f9dfc097c0a20"
 }

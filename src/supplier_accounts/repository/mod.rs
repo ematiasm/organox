@@ -93,6 +93,9 @@ pub enum RepoError {
     #[error("that document is already recorded in the ledger")]
     AlreadyRecorded,
 
+    #[error("this idempotency key was already used with a different request payload")]
+    IdempotencyConflict,
+
     #[error("the charge of {requested} exceeds the {available} the purchase leaves unpaid")]
     ChargeExceedsPurchaseTotal {
         requested: Decimal,
@@ -138,6 +141,7 @@ pub struct NewSupplierPayment<'a> {
     pub amount: Decimal,
     pub allocations: &'a [(Uuid, Decimal)],
     pub idempotency_key: Option<&'a str>,
+    pub idempotency_hash: Option<&'a str>,
     pub note: Option<&'a str>,
     pub created_by: Uuid,
 }
@@ -153,6 +157,7 @@ pub struct RecordedSupplierPayment {
 pub struct ExistingSupplierPayment {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
+    pub idempotency_hash: Option<String>,
     pub purchase_ids: Vec<Uuid>,
 }
 
@@ -160,6 +165,7 @@ pub struct ExistingSupplierPayment {
 pub struct ExistingSupplierCreditRefund {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
+    pub idempotency_hash: Option<String>,
 }
 
 pub struct NewSupplierCreditRefund<'a> {
@@ -167,6 +173,7 @@ pub struct NewSupplierCreditRefund<'a> {
     pub wallet_movement_id: Uuid,
     pub amount: Decimal,
     pub idempotency_key: Option<&'a str>,
+    pub idempotency_hash: Option<&'a str>,
     pub note: Option<&'a str>,
     pub created_by: Uuid,
 }

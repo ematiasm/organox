@@ -673,7 +673,7 @@ async fn supplier_payments_allocated_unallocated_idempotency_and_wallet_outflow(
     let payment_id = body["payment_id"].as_str().unwrap().to_string();
     let movement_id = body["wallet_movement_id"].as_str().unwrap().to_string();
 
-    // Replay with the same idempotency key -> 200, same IDs, wallet untouched.
+    // Replay with the same idempotency key and matching payload -> 200, same IDs, wallet untouched.
     let (status, _, replay) = send(
         &app,
         "POST",
@@ -683,7 +683,8 @@ async fn supplier_payments_allocated_unallocated_idempotency_and_wallet_outflow(
             "idempotency_key": key_100,
             "payment_method_id": method_id,
             "amount": "180.00",
-            "allocations": [],
+            "allocations": [{ "purchase_id": purchase_id, "amount": "150.00" }],
+            "note": "Partial payment + advance",
         })),
     )
     .await;
@@ -697,6 +698,27 @@ async fn supplier_payments_allocated_unallocated_idempotency_and_wallet_outflow(
         purchase_id.to_string()
     );
     assert_eq!(replay["allocations"][0]["outstanding"], "120.00");
+    assert_eq!(wallet_balance(&pool, wallet_id).await, dec!(-180.00));
+
+    // Reusing the same idempotency key with a different payload -> 409 Conflict, wallet untouched.
+    let (status, _, conflict) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": key_100,
+            "payment_method_id": method_id,
+            "amount": "180.00",
+            "allocations": [],
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "mismatched replay must 409: {conflict}"
+    );
     assert_eq!(wallet_balance(&pool, wallet_id).await, dec!(-180.00));
 
     // Blank idempotency key -> rejected with 422 and writes nothing.
@@ -1450,6 +1472,27 @@ async fn credit_refunds_enforce_cap_increase_wallet_and_support_idempotency(pool
     assert_eq!(st, StatusCode::OK, "replay refund: {replay}");
     assert_eq!(replay["refund_id"], refund["refund_id"]);
     assert_eq!(replay["wallet_movement_id"], refund["wallet_movement_id"]);
+    assert_eq!(wallet_balance(&pool, wallet_id).await, dec!(-80.00));
+
+    // Reusing the refund idempotency key with a different payload -> 409 Conflict.
+    let (st, _, conflict) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/credit-refunds"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "refund-1",
+            "payment_method_id": method_id,
+            "amount": "10.00",
+            "note": "Supplier returned excess advance",
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "mismatched refund replay must 409: {conflict}"
+    );
     assert_eq!(wallet_balance(&pool, wallet_id).await, dec!(-80.00));
 
     // Now balance is 0.00 (even though unapplied_credit is 80.00) -> further refund rejected (422).

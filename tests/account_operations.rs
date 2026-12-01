@@ -407,6 +407,47 @@ async fn replayed_credit_refund_returns_200_and_writes_no_second_movement(pool: 
         wallets::get_wallet(&pool, wallet).await.unwrap().balance,
         dec!(60.00)
     );
+
+    // Reusing the refund idempotency key with a different amount or note must
+    // return 409 Conflict and write nothing.
+    for (label, mismatched) in [
+        (
+            "different amount",
+            json!({
+                "idempotency_key": "refund-1",
+                "payment_method_id": method,
+                "amount": "25.00",
+                "note": "return excess cash",
+            }),
+        ),
+        (
+            "different note",
+            json!({
+                "idempotency_key": "refund-1",
+                "payment_method_id": method,
+                "amount": "40.00",
+                "note": "different reason",
+            }),
+        ),
+    ] {
+        let (conflict_status, conflict_body) = send(
+            &router,
+            "POST",
+            &format!("/api/v1/customers/{customer}/credit-refunds"),
+            Some(&cookie),
+            Some(mismatched),
+        )
+        .await;
+        assert_eq!(
+            conflict_status,
+            StatusCode::CONFLICT,
+            "mismatched refund replay ({label}) must 409: {conflict_body}"
+        );
+    }
+    assert_eq!(
+        wallet_movement_count(&pool, customer, "account_payment_refund").await,
+        1
+    );
 }
 
 #[sqlx::test]

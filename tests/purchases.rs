@@ -984,6 +984,7 @@ async fn prepay_supplier(
             amount,
             allocations: &[],
             idempotency_key: None,
+            idempotency_hash: None,
             note: Some("supplier advance"),
             created_by: actor,
         },

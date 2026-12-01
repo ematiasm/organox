@@ -11,6 +11,8 @@
 //! responses.
 
 use rust_decimal::{Decimal, RoundingStrategy};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 const fn from_u64_scale(n: u64, scale: u32) -> Decimal {
     Decimal::from_parts(n as u32, (n >> 32) as u32, 0, false, scale)
@@ -141,6 +143,58 @@ pub fn allocate_oldest_first<T: Copy + PartialEq>(
         .collect();
     merged.extend(filled);
     merged
+}
+
+fn sha256_hex(payload: &str) -> String {
+    let digest = Sha256::digest(payload.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Canonical SHA-256 fingerprint for a customer receipt or supplier payment
+/// payload, stored alongside `idempotency_key` so retries with a different
+/// payload are rejected with `409 Conflict` instead of silently replayed.
+pub fn payment_idempotency_hash(
+    payment_method_id: Uuid,
+    amount: Decimal,
+    allocations: &[(Uuid, Decimal)],
+    note: Option<&str>,
+) -> String {
+    let mut normalized_allocations: Vec<(String, String)> = allocations
+        .iter()
+        .map(|(doc_id, amt)| (doc_id.to_string(), format_money(*amt)))
+        .collect();
+    normalized_allocations.sort();
+    let normalized_note = note.map(str::trim).filter(|s| !s.is_empty());
+
+    let canonical = serde_json::json!({
+        "allocations": normalized_allocations,
+        "amount": format_money(amount),
+        "note": normalized_note,
+        "payment_method_id": payment_method_id.to_string(),
+    })
+    .to_string();
+    sha256_hex(&canonical)
+}
+
+/// Canonical SHA-256 fingerprint for a customer or supplier credit-refund
+/// payload, stored alongside `idempotency_key`.
+pub fn credit_refund_idempotency_hash(
+    payment_method_id: Uuid,
+    amount: Decimal,
+    note: &str,
+) -> String {
+    let canonical = serde_json::json!({
+        "amount": format_money(amount),
+        "note": note.trim(),
+        "payment_method_id": payment_method_id.to_string(),
+    })
+    .to_string();
+    sha256_hex(&canonical)
 }
 
 #[cfg(test)]
@@ -276,6 +330,98 @@ mod tests {
         assert_eq!(
             checked_document_total([(dec!(0.500), dec!(1.01)), (dec!(0.500), dec!(1.01))]),
             Some(dec!(1.02))
+        );
+    }
+
+    #[test]
+    fn payment_idempotency_hash_normalizes_and_detects_changes() {
+        let method_a = Uuid::nil();
+        let method_b = Uuid::from_u128(1);
+        let doc_1 = Uuid::from_u128(10);
+        let doc_2 = Uuid::from_u128(20);
+
+        let base = payment_idempotency_hash(
+            method_a,
+            dec!(100),
+            &[(doc_1, dec!(40)), (doc_2, dec!(60.00))],
+            Some("  cash register 1 "),
+        );
+        // Same semantic payload with different formatting/order must match.
+        let normalized = payment_idempotency_hash(
+            method_a,
+            dec!(100.00),
+            &[(doc_2, dec!(60)), (doc_1, dec!(40.00))],
+            Some("cash register 1"),
+        );
+        assert_eq!(base, normalized);
+        assert_eq!(base.len(), 64);
+
+        // Blank notes normalize to None.
+        assert_eq!(
+            payment_idempotency_hash(method_a, dec!(50.00), &[], None),
+            payment_idempotency_hash(method_a, dec!(50), &[], Some("   ")),
+        );
+
+        // Changing any field produces a different digest.
+        assert_ne!(
+            base,
+            payment_idempotency_hash(
+                method_b,
+                dec!(100.00),
+                &[(doc_1, dec!(40.00)), (doc_2, dec!(60.00))],
+                Some("cash register 1"),
+            )
+        );
+        assert_ne!(
+            base,
+            payment_idempotency_hash(
+                method_a,
+                dec!(100.01),
+                &[(doc_1, dec!(40.00)), (doc_2, dec!(60.00))],
+                Some("cash register 1"),
+            )
+        );
+        assert_ne!(
+            base,
+            payment_idempotency_hash(
+                method_a,
+                dec!(100.00),
+                &[(doc_1, dec!(50.00)), (doc_2, dec!(50.00))],
+                Some("cash register 1"),
+            )
+        );
+        assert_ne!(
+            base,
+            payment_idempotency_hash(
+                method_a,
+                dec!(100.00),
+                &[(doc_1, dec!(40.00)), (doc_2, dec!(60.00))],
+                Some("other note"),
+            )
+        );
+    }
+
+    #[test]
+    fn credit_refund_idempotency_hash_normalizes_and_detects_changes() {
+        let method_a = Uuid::nil();
+        let method_b = Uuid::from_u128(2);
+
+        let base = credit_refund_idempotency_hash(method_a, dec!(75), "  overpayment ");
+        assert_eq!(
+            base,
+            credit_refund_idempotency_hash(method_a, dec!(75.00), "overpayment")
+        );
+        assert_ne!(
+            base,
+            credit_refund_idempotency_hash(method_b, dec!(75.00), "overpayment")
+        );
+        assert_ne!(
+            base,
+            credit_refund_idempotency_hash(method_a, dec!(75.01), "overpayment")
+        );
+        assert_ne!(
+            base,
+            credit_refund_idempotency_hash(method_a, dec!(75.00), "different reason")
         );
     }
 }
