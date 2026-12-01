@@ -575,6 +575,20 @@ async fn supplier_statement_newest_first_pages_from_the_end(pool: PgPool) {
     assert_eq!(entries[0]["running_balance"], "-10.00");
     assert_eq!(older["entries_total"], 3);
 
+    // A newest-first window past the end still reports the real total.
+    let (status, _, past) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/account?limit=2&offset=10&order=newest_first"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "past the end: {past}");
+    assert_eq!(past["entries"].as_array().unwrap().len(), 0);
+    assert_eq!(past["entries_total"], 3);
+    assert_eq!(past["balance"], "-60.00");
+
     let (_, _, defaulted) = send(
         &app,
         "GET",
@@ -1874,6 +1888,64 @@ async fn payables_search_matches_name_or_tax_id_case_insensitively(pool: PgPool)
         assert_eq!(empty["total_balance"], "0.00");
         assert_eq!(empty["total_outstanding"], "0.00");
     }
+}
+
+/// `%` and `_` typed into the report box are text, not LIKE wildcards: the
+/// escaping happens once, in the shared search helper.
+#[sqlx::test(migrations = "./migrations")]
+async fn payables_search_escapes_like_metacharacters(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
+    let app = app(pool);
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+
+    for (name, amount) in [
+        ("Nortx Depot", "20.00"),
+        ("Half_Off Mill", "10.00"),
+        ("HalfxOff Mill", "40.00"),
+    ] {
+        let supplier_id = create_supplier(&app, &cookie, name, None, None).await;
+        let (status, _, body) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/suppliers/{supplier_id}/payments"),
+            Some(&cookie),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": "advance",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "payment {name}: {body}");
+    }
+
+    // A raw `%` would match "Nortx Depot"; escaped, it matches nothing.
+    let (status, _, wildcard) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/payables?search=Nort%25",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "percent search: {wildcard}");
+    assert_eq!(wildcard["items_total"], 0);
+    assert_eq!(wildcard["total_balance"], "0.00");
+
+    // A raw `_` would match both Mill rows; escaped, it matches the underscore.
+    let (status, _, underscore) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/payables?search=Half_Off",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "underscore search: {underscore}");
+    assert_eq!(underscore["items_total"], 1);
+    assert_eq!(underscore["items"][0]["supplier_name"], "Half_Off Mill");
 }
 
 #[sqlx::test(migrations = "./migrations")]
