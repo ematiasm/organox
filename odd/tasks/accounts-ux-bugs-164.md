@@ -79,3 +79,21 @@ L13 (native review, UI slice): **approved**, authority burned by `review-8c94cbc
 Applied after the approval (both report pages): the timer is cancelled by any other navigation and on teardown; an out-of-range page keeps its recovery button and is no longer reported as an empty search. `R3-003` stays an open gap (the E2E probe it asks for needs a live stack).
 
 L14 (delivery): pushed `feat/164-accounts-ux-bugs` and opened **PR #174** (`https://github.com/ematiasm/organox/pull/174`, base `main`, label `type:bug`, `Closes #164`, 44 files, +2 804/−366). `make check` ran green on the exact tip (`e8be46a`-series) immediately before the push: fmt, `clippy -D warnings`, full `cargo test`, `svelte-check` 0 errors 0 warnings. `status:approved` left unapplied (protected label, owner's call, as in the previous PRs). T8 closed.
+
+L15 (E2E, executed locally): ran all nine probes in `frontend/e2e/` against a dev server on `localhost:3000` with a freshly reset `owner@pyme.com`.
+
+| Probe | Result |
+|---|---|
+| `account-actions` | 10/10 passed |
+| `payments` | 14/14 passed after the P6 fix below |
+| `pos-customer` | 23/23 passed |
+| `purchase-returns` | 7/7 passed |
+| `customers` | 14/14 passed |
+| `drawer` | 13/13 passed |
+| `users` | 16/16 passed |
+| `sales` | 24/30 — 6 failures (S4, S7, S8×3, S9) |
+| `nav-shell` | 15/19 — 4 failures (R1 canonical rail) |
+
+`sales` and `nav-shell` fail identically against `main` from a clean checkout (`24/30` with the same six checks, `15/19` with the same four R1 rail checks), so both are stale probes rather than regressions from this branch: the rail expectations predate the Purchases/Suppliers/Payables destinations, and the credit-note probe still expects two refund rows where the app now consolidates one per method.
+
+`payments.cjs` P6 encoded the old POS rule (an empty cart counted as needing a method) and assumed its own method was the only active one; it now adds a line, then either asserts the empty hint or asserts the deactivated method is absent from the picker, which holds whatever else the dev database contains. The E2E run also showed that `users.cjs` rotates the dev owner password, so the next run needs `make dev-user` first.
