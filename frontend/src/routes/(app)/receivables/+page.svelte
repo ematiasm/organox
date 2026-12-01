@@ -16,6 +16,9 @@
 	let { data } = $props();
 
 	let search = $state('');
+	let pendingSearch: ReturnType<typeof setTimeout> | undefined;
+	let refreshing = $state(false);
+
 	// Keep the box in step with the URL: a reload or a pager click restores the
 	// term the server actually answered with.
 	$effect(() => {
@@ -24,8 +27,9 @@
 		if (pendingSearch !== undefined) return;
 		search = committed;
 	});
-	let pendingSearch: ReturnType<typeof setTimeout> | undefined;
-	let refreshing = $state(false);
+
+	// The timer belongs to the box and dies with it.
+	$effect(() => () => clearTimeout(pendingSearch));
 
 	const rows = $derived(data.report.items);
 
@@ -38,6 +42,10 @@
 	}
 
 	function goTo(page: number) {
+		// Any other navigation cancels a pending keystroke, so a late timer can
+		// never pull the operator back to the report or overwrite a chosen page.
+		clearTimeout(pendingSearch);
+		pendingSearch = undefined;
 		goto(href(page, search));
 	}
 
@@ -141,9 +149,7 @@
 	</div>
 {:else if data.report.items.length === 0}
 	<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
-		{#if data.search}
-			<p>No open accounts match “{data.search}”.</p>
-		{:else}
+		{#if data.total > 0}
 			<p>
 				No customers on page {data.page}. There are {data.total}
 				{data.total === 1 ? 'account' : 'accounts'} across {data.lastPage}
@@ -152,6 +158,8 @@
 			<Button variant="outline" size="sm" class="mt-4" onclick={() => goTo(data.lastPage)}>
 				Go to page {data.lastPage}
 			</Button>
+		{:else if data.search}
+			<p>No open accounts match “{data.search}”.</p>
 		{/if}
 	</div>
 {:else}
