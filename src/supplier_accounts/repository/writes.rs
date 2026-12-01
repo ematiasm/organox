@@ -1,14 +1,13 @@
 //! Every write path of the supplier account ledger: charges, payments and
-//! their allocations, purchase returns and their credits, credit refunds
-//! and adjustments, plus the lock and credit-authorization steps every
-//! writer passes through.
+//! their allocations, purchase returns and their credits, and credit refunds,
+//! plus the lock and credit-authorization steps every writer passes through.
 
 use rust_decimal::Decimal;
 use sqlx::PgConnection;
 use std::collections::HashSet;
 use uuid::Uuid;
 
-use super::reads::{account_position_in, outstanding_for_purchase_in};
+use super::reads::{account_position_in, outstanding_by_purchase_in, outstanding_for_purchase_in};
 use super::{NewSupplierCreditRefund, NewSupplierPayment, RecordedSupplierPayment, RepoError};
 use crate::db::violated_constraint;
 use crate::supplier_accounts::model::{SupplierAccountEntryKind, SupplierAccountPosition};
@@ -381,7 +380,9 @@ async fn insert_payment_allocations(
     Ok(())
 }
 
-/// Record one supplier payment and its explicit allocations.
+/// Record one supplier payment and its allocations: the explicit ones first,
+/// then whatever the amount leaves over pays the oldest open purchases. Only
+/// the surplus after every purchase is settled stays as available credit.
 pub async fn record_payment(
     conn: &mut PgConnection,
     payment: NewSupplierPayment<'_>,
@@ -406,19 +407,59 @@ pub async fn record_payment(
         return Ok(RecordedSupplierPayment {
             entry_id,
             replayed: true,
+            allocated_purchase_ids: allocated_purchases_of(conn, entry_id).await?,
         });
     }
 
     ensure_payment_allocations_fit(conn, &payment).await?;
 
+    let allocations = allocate_to_open_purchases(
+        conn,
+        payment.supplier_id,
+        payment.amount,
+        payment.allocations,
+    )
+    .await?;
+
     let entry_id = Uuid::now_v7();
     insert_payment_entry(conn, entry_id, &payment).await?;
-    insert_payment_allocations(conn, entry_id, payment.allocations).await?;
+    insert_payment_allocations(conn, entry_id, &allocations).await?;
 
     Ok(RecordedSupplierPayment {
         entry_id,
         replayed: false,
+        allocated_purchase_ids: allocations.iter().map(|(id, _)| *id).collect(),
     })
+}
+
+/// Merge explicit allocations with an oldest-first fill of the supplier's
+/// open purchases, read under the caller's supplier lock.
+async fn allocate_to_open_purchases(
+    conn: &mut PgConnection,
+    supplier_id: Uuid,
+    amount: Decimal,
+    explicit: &[(Uuid, Decimal)],
+) -> Result<Vec<(Uuid, Decimal)>, RepoError> {
+    let open = outstanding_by_purchase_in(conn, supplier_id).await?;
+    Ok(crate::money::allocate_oldest_first(
+        amount,
+        explicit,
+        open.iter().map(|p| (p.purchase_id, p.outstanding)),
+    ))
+}
+
+/// The purchases a recorded payment paid, in the order its allocations were
+/// written.
+async fn allocated_purchases_of(
+    conn: &mut PgConnection,
+    entry_id: Uuid,
+) -> Result<Vec<Uuid>, RepoError> {
+    Ok(sqlx::query_scalar!(
+        "SELECT purchase_id FROM supplier_account_allocations WHERE entry_id = $1 ORDER BY id",
+        entry_id
+    )
+    .fetch_all(&mut *conn)
+    .await?)
 }
 
 /// The entry an allocation spends from: a payment or a return credit, the
@@ -481,11 +522,11 @@ async fn ensure_allocation_within_payment(
     Ok(already)
 }
 
-/// Both the account-level `unapplied_credit` ceiling and this payment's
+/// Both the account-level `available_credit` ceiling and this payment's
 /// own unrefunded remainder must cover the allocation: money handed back
 /// via a `credit_refund` is attributed to specific sources, so a refunded
 /// payment cannot be reused to back future purchases even when newer
-/// payments keep account-level `unapplied_credit` positive.
+/// payments keep account-level `available_credit` positive.
 async fn ensure_allocation_within_credit(
     conn: &mut PgConnection,
     entry_id: Uuid,
@@ -511,7 +552,7 @@ async fn ensure_allocation_within_credit(
         .and_then(|rem| rem.checked_sub(refunded))
         .unwrap_or(Decimal::ZERO)
         .max(Decimal::ZERO);
-    let available = position.unapplied_credit.min(entry_available);
+    let available = position.available_credit.min(entry_available);
     if amount > available {
         return Err(RepoError::AllocationExceedsCredit {
             requested: amount,
@@ -592,7 +633,7 @@ pub async fn apply_available_credit(
     up_to: Decimal,
 ) -> Result<Decimal, RepoError> {
     let position = account_position_in(conn, supplier_id).await?;
-    let cap = up_to.min(position.unapplied_credit);
+    let cap = up_to.min(position.available_credit);
     if cap <= Decimal::ZERO {
         return Ok(Decimal::ZERO);
     }
@@ -691,7 +732,7 @@ struct UnappliedSource {
 /// all.
 fn refundable_credit(position: &SupplierAccountPosition) -> Decimal {
     position
-        .unapplied_credit
+        .available_credit
         .min(-position.balance)
         .max(Decimal::ZERO)
 }
@@ -878,76 +919,6 @@ pub async fn record_credit_refund(
     Ok(id)
 }
 
-/// Record a manual payable adjustment (opening balance or correction). Must
-/// carry a non-blank note, never cross zero with `adjustment_out`, and never
-/// bury refundable advance credit (`unapplied_credit`) with `adjustment_in`.
-pub async fn record_adjustment(
-    conn: &mut PgConnection,
-    supplier_id: Uuid,
-    kind: SupplierAccountEntryKind,
-    amount: Decimal,
-    note: &str,
-    created_by: Uuid,
-) -> Result<Uuid, RepoError> {
-    if !kind.is_manual() {
-        return Err(RepoError::NotAnAdjustment);
-    }
-    if note.trim().is_empty() {
-        return Err(RepoError::AdjustmentNoteRequired);
-    }
-
-    ensure_cents(amount)?;
-    lock_supplier(conn, supplier_id).await?;
-
-    let position = account_position_in(conn, supplier_id).await?;
-
-    // When `balance >= 0`, `AdjustmentIn` adds manual payable freely and
-    // `AdjustmentOut` cannot cross zero (`amount <= balance`).
-    // When `balance < 0`, `AdjustmentOut` is always refused, while
-    // `AdjustmentIn` is permitted up to the non-credit negative drift
-    // `(-balance - unapplied_credit).max(0)` so operators can reconcile an
-    // over-adjusted account back to zero without burying refundable advance
-    // credit.
-    let rejected = if position.balance < Decimal::ZERO {
-        match kind {
-            SupplierAccountEntryKind::AdjustmentIn => {
-                let non_credit_drift = (-position.balance)
-                    .checked_sub(position.unapplied_credit)
-                    .unwrap_or(Decimal::ZERO)
-                    .max(Decimal::ZERO);
-                amount > non_credit_drift
-            }
-            _ => true,
-        }
-    } else {
-        kind == SupplierAccountEntryKind::AdjustmentOut && amount > position.balance
-    };
-
-    if rejected {
-        return Err(RepoError::AdjustmentCrossesZero {
-            balance: position.balance,
-        });
-    }
-
-    let id = Uuid::now_v7();
-    sqlx::query!(
-        r#"
-        INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, note, created_by)
-        VALUES ($1, $2, $3, $4, $5, $6)
-        "#,
-        id,
-        supplier_id,
-        kind as SupplierAccountEntryKind,
-        amount * Decimal::from(kind.sign()),
-        note,
-        created_by,
-    )
-    .execute(&mut *conn)
-    .await?;
-
-    Ok(id)
-}
-
 /// Cancel open debt on a completed purchase from a purchase return.
 ///
 /// The caller must already hold the supplier advisory lock. Enforces that
@@ -1029,13 +1000,13 @@ pub async fn record_purchase_return(
     Ok(id)
 }
 
-/// Record the paid surplus of a purchase return as unapplied advance credit
-/// with the supplier.
+/// Record the paid surplus of a purchase return as advance credit with the
+/// supplier.
 ///
 /// The caller must already hold the supplier advisory lock (and verify the
 /// supplier is active). Writes one negative `purchase_return_credit` entry
 /// linked to `purchase_return_id` with `purchase_id = NULL`, increasing
-/// `unapplied_credit` by `amount` and decreasing `balance` by `amount`.
+/// `available_credit` by `amount` and decreasing `balance` by `amount`.
 pub async fn record_purchase_return_credit(
     conn: &mut PgConnection,
     supplier_id: Uuid,
@@ -1095,6 +1066,11 @@ pub async fn record_purchase_return_credit(
             RepoError::Database(err)
         }
     })?;
+
+    // Like a payment, a return credit pays the oldest open purchases first;
+    // only what is left after every purchase is settled stays as credit.
+    let allocations = allocate_to_open_purchases(conn, supplier_id, amount, &[]).await?;
+    insert_payment_allocations(conn, id, &allocations).await?;
 
     Ok(id)
 }

@@ -1501,7 +1501,7 @@ async fn on_account_purchase_auto_applies_prepaid_supplier_credit_oldest_first(p
         .await
         .unwrap();
     assert_eq!(pos_before.balance, dec!(-350.00));
-    assert_eq!(pos_before.unapplied_credit, dec!(350.00));
+    assert_eq!(pos_before.available_credit, dec!(350.00));
 
     let router = app(pool.clone());
     let cookie = login_cookie(&router, "acct-credit@organox.test", &password).await;
@@ -1544,7 +1544,7 @@ async fn on_account_purchase_auto_applies_prepaid_supplier_credit_oldest_first(p
         .await
         .unwrap();
     assert_eq!(pos_mid.balance, dec!(-100.00));
-    assert_eq!(pos_mid.unapplied_credit, dec!(100.00));
+    assert_eq!(pos_mid.available_credit, dec!(100.00));
     assert_eq!(pos_mid.outstanding_total, dec!(0.00));
     assert!(pos_mid.is_consistent());
 
@@ -1582,7 +1582,7 @@ async fn on_account_purchase_auto_applies_prepaid_supplier_credit_oldest_first(p
         .await
         .unwrap();
     assert_eq!(pos_after.balance, dec!(200.00));
-    assert_eq!(pos_after.unapplied_credit, dec!(0.00));
+    assert_eq!(pos_after.available_credit, dec!(0.00));
     assert_eq!(pos_after.outstanding_total, dec!(200.00));
     assert!(pos_after.is_consistent());
 
@@ -1653,7 +1653,7 @@ async fn a_busy_supplier_account_answers_409_without_partial_writes(pool: PgPool
         .await
         .unwrap();
     assert_eq!(pos.balance, Decimal::ZERO);
-    assert_eq!(pos.unapplied_credit, Decimal::ZERO);
+    assert_eq!(pos.available_credit, Decimal::ZERO);
 }
 
 #[sqlx::test]
@@ -1711,7 +1711,7 @@ async fn on_account_purchase_rejects_deactivated_supplier_without_partial_writes
         .await
         .unwrap();
     assert_eq!(pos.balance, Decimal::ZERO);
-    assert_eq!(pos.unapplied_credit, Decimal::ZERO);
+    assert_eq!(pos.available_credit, Decimal::ZERO);
 }
 
 #[sqlx::test]

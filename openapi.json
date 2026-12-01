@@ -15,7 +15,7 @@
           "supplier_accounts"
         ],
         "summary": "Accounts payable report across every supplier with an open position.",
-        "description": "Lists suppliers whose `balance != 0` or `unapplied_credit != 0`, ordered by\nhighest balance first, with open-purchase aging buckets computed from each\npurchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is\nbounded with `limit` (default 50, clamped to 1..=200) and `offset`\n(default 0), while totals, aging, and `items_total` always describe the\nwhole report.",
+        "description": "Lists suppliers whose `balance != 0` or `available_credit != 0`, ordered by\nhighest balance first, with open-purchase aging buckets computed from each\npurchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is\nbounded with `limit` (default 50, clamped to 1..=200) and `offset`\n(default 0), while totals, aging, and `items_total` always describe the\nwhole report.",
         "operationId": "supplier_accounts_list_payables",
         "parameters": [
           {
@@ -69,7 +69,7 @@
           "customer_accounts"
         ],
         "summary": "Accounts receivable report across customers with an open position.",
-        "description": "Lists customers whose `balance != 0` or `unapplied_credit != 0`, ordered by\nhighest balance first, with open-sale aging buckets computed from each\nsale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is\nbounded with `limit` (default 50, clamped to 1..=200) and `offset`\n(default 0), while totals, aging, and `items_total` always describe the\nwhole report.",
+        "description": "Lists customers whose `balance != 0` or `available_credit != 0`, ordered by\nhighest balance first, with open-sale aging buckets computed from each\nsale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is\nbounded with `limit` (default 50, clamped to 1..=200) and `offset`\n(default 0), while totals, aging, and `items_total` always describe the\nwhole report.",
         "operationId": "customer_accounts_list_receivables",
         "parameters": [
           {
@@ -642,172 +642,13 @@
         }
       }
     },
-    "/api/v1/customers/{id}/adjustments": {
-      "get": {
-        "tags": [
-          "customer_accounts"
-        ],
-        "summary": "Manual debt adjustment write log for one customer, newest first.",
-        "description": "Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id\nof the last entry the caller saw, to page through the log by cursor.",
-        "operationId": "customer_accounts_list_adjustments",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Customer ID",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "description": "Maximum number of entries to return (default 50, clamped to 1..=200).",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "before_id",
-            "in": "query",
-            "description": "The last entry the caller saw; omit for the first page.",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Manual adjustments recorded for this customer",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/AdjustmentLogResponse"
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No session",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Unknown customer",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "customer_accounts"
-        ],
-        "summary": "Record a manual debt adjustment on a customer's account.",
-        "description": "Writes `adjustment_in` or `adjustment_out` without touching any wallet.\nBoth directions require the balance to stay `>= 0`: an adjustment may\nload an opening balance or correct a debt, never create or consume\navailable credit.",
-        "operationId": "customer_accounts_record_adjustment",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Customer ID",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RecordAdjustmentRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "description": "Adjustment recorded",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AdjustmentResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No session",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Unknown customer",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The customer account is busy, retry",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Blank note, invalid amount, or adjustment crossing zero",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/customers/{id}/credit-refunds": {
       "post": {
         "tags": [
           "customer_accounts"
         ],
         "summary": "Hand collected credit back to a customer through a wallet movement.",
-        "description": "One request, one transaction: an `account_payment_refund` outflow leaves\nthe method's wallet and a `credit_refund` entry moves the customer's\nbalance toward zero. Refused unless `amount <= unapplied_credit` and\n`balance + amount <= 0`. An optional idempotency key returns the first\nrefund with `200` instead of handing money back twice.",
+        "description": "One request, one transaction: an `account_payment_refund` outflow leaves\nthe method's wallet and a `credit_refund` entry moves the customer's\nbalance toward zero. Refused unless `amount <= available_credit` and\n`balance + amount <= 0`. An optional idempotency key returns the first\nrefund with `200` instead of handing money back twice.",
         "operationId": "customer_accounts_refund_credit",
         "parameters": [
           {
@@ -3607,172 +3448,13 @@
         }
       }
     },
-    "/api/v1/suppliers/{id}/adjustments": {
-      "get": {
-        "tags": [
-          "supplier_accounts"
-        ],
-        "summary": "Manual payable adjustment write log for one supplier, newest first.",
-        "description": "Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id\nof the last entry the caller saw, to page through the log by cursor.",
-        "operationId": "supplier_accounts_list_adjustments",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Supplier ID",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "description": "Maximum number of entries to return (default 50, clamped to 1..=200).",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "before_id",
-            "in": "query",
-            "description": "The last entry the caller saw; omit for the first page.",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Manual adjustments recorded for this supplier",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/SupplierAdjustmentLogResponse"
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No session",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Unknown supplier",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "supplier_accounts"
-        ],
-        "summary": "Record a manual payable adjustment on a supplier's account.",
-        "description": "Writes `adjustment_in` or `adjustment_out` without touching any wallet.\nBoth directions require the balance to stay `>= 0`: an adjustment may load\nan opening payable or correct a balance, never create or consume advance\ncredit.",
-        "operationId": "supplier_accounts_record_adjustment",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Supplier ID",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RecordSupplierAdjustmentRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "description": "Adjustment recorded",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SupplierAdjustmentResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No session",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Unknown supplier",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The supplier account is busy, retry",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Blank note, invalid amount, or adjustment crossing zero",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/suppliers/{id}/credit-refunds": {
       "post": {
         "tags": [
           "supplier_accounts"
         ],
         "summary": "Record refunded advance credit returned by a supplier through a wallet\ninflow.",
-        "description": "One request, one transaction: a `supplier_account_refund` inflow enters the\npayment method's wallet and a `credit_refund` entry moves the supplier's\nbalance toward zero. Refused unless `amount <= min(unapplied_credit, -balance)`.\nAn optional idempotency key returns the first refund with `200` instead of\nbooking the inflow twice.",
+        "description": "One request, one transaction: a `supplier_account_refund` inflow enters the\npayment method's wallet and a `credit_refund` entry moves the supplier's\nbalance toward zero. Refused unless `amount <= min(available_credit, -balance)`.\nAn optional idempotency key returns the first refund with `200` instead of\nbooking the inflow twice.",
         "operationId": "supplier_accounts_refund_credit",
         "parameters": [
           {
@@ -4763,79 +4445,6 @@
           }
         }
       },
-      "AdjustmentDirection": {
-        "type": "string",
-        "description": "Direction of a manual debt adjustment.",
-        "enum": [
-          "in",
-          "out"
-        ]
-      },
-      "AdjustmentLogResponse": {
-        "type": "object",
-        "description": "One manual adjustment returned by `GET /customers/{id}/adjustments`.",
-        "required": [
-          "adjustment_id",
-          "kind",
-          "amount",
-          "note",
-          "created_by",
-          "created_at"
-        ],
-        "properties": {
-          "adjustment_id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "amount": {
-            "type": "string",
-            "description": "Signed effect on the balance: positive for `adjustment_in`, negative\nfor `adjustment_out`.",
-            "example": "250.00"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "created_by": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/CustomerAccountEntryKind"
-          },
-          "note": {
-            "type": "string"
-          }
-        }
-      },
-      "AdjustmentResponse": {
-        "type": "object",
-        "required": [
-          "adjustment_id",
-          "kind",
-          "balance",
-          "unapplied_credit"
-        ],
-        "properties": {
-          "adjustment_id": {
-            "type": "string",
-            "format": "uuid",
-            "description": "The ledger entry that recorded the adjustment."
-          },
-          "balance": {
-            "type": "string",
-            "description": "The customer's balance after the adjustment. Always `>= 0.00`.",
-            "example": "250.00"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/CustomerAccountEntryKind"
-          },
-          "unapplied_credit": {
-            "type": "string",
-            "example": "0.00"
-          }
-        }
-      },
       "AgingBucketsResponse": {
         "type": "object",
         "description": "Open sale debt split into aging buckets from each sale's `completed_at`\ndate (`0-30`, `31-60`, `61-90`, `90+`). No due date in this delivery.",
@@ -4884,8 +4493,7 @@
         "description": "A collection: money that arrived, and the sales it pays.\n\nThe allocations are the operator's decision; the server never invents one\nand never applies the remainder — that remainder becomes the customer's\nusable credit exactly by carrying no row.",
         "required": [
           "payment_method_id",
-          "amount",
-          "allocations"
+          "amount"
         ],
         "properties": {
           "allocations": {
@@ -5426,9 +5034,14 @@
           "refund_id",
           "wallet_movement_id",
           "balance",
-          "unapplied_credit"
+          "available_credit"
         ],
         "properties": {
+          "available_credit": {
+            "type": "string",
+            "description": "Usable credit remaining after the refund.",
+            "example": "20.00"
+          },
           "balance": {
             "type": "string",
             "description": "The customer's balance after the refund. Never positive after a refund.",
@@ -5438,11 +5051,6 @@
             "type": "string",
             "format": "uuid",
             "description": "The ledger entry that recorded the refund."
-          },
-          "unapplied_credit": {
-            "type": "string",
-            "description": "Usable credit remaining after the refund.",
-            "example": "20.00"
           },
           "wallet_movement_id": {
             "type": "string",
@@ -5491,9 +5099,7 @@
           "sale_charge",
           "receipt",
           "credit_note",
-          "credit_refund",
-          "adjustment_in",
-          "adjustment_out"
+          "credit_refund"
         ]
       },
       "CustomerAccountResponse": {
@@ -5502,13 +5108,18 @@
         "required": [
           "customer_id",
           "balance",
-          "unapplied_credit",
+          "available_credit",
           "outstanding_total",
           "entries",
           "entries_total",
           "outstanding_sales"
         ],
         "properties": {
+          "available_credit": {
+            "type": "string",
+            "description": "Collected money not yet allocated to a sale or refunded.",
+            "example": "0.00"
+          },
           "balance": {
             "type": "string",
             "description": "Current signed balance. Positive: the customer owes. Negative: credit.",
@@ -5541,11 +5152,6 @@
             "type": "string",
             "description": "Sum of what every open sale still owes.",
             "example": "100.00"
-          },
-          "unapplied_credit": {
-            "type": "string",
-            "description": "Collected money not yet allocated to a sale or refunded (`U`).",
-            "example": "0.00"
           }
         }
       },
@@ -5883,24 +5489,23 @@
       },
       "PayableSupplierResponse": {
         "type": "object",
-        "description": "One supplier with an open account position (`balance != 0` or\n`unapplied_credit != 0`).",
+        "description": "One supplier with an open account position (`balance != 0` or\n`available_credit != 0`).",
         "required": [
           "supplier_id",
           "supplier_name",
           "is_active",
           "balance",
-          "unapplied_credit",
+          "available_credit",
           "outstanding_total",
-          "adjustments",
           "aging"
         ],
         "properties": {
-          "adjustments": {
-            "type": "string",
-            "example": "0.00"
-          },
           "aging": {
             "$ref": "#/components/schemas/PayablesAgingBucketsResponse"
+          },
+          "available_credit": {
+            "type": "string",
+            "example": "0.00"
           },
           "balance": {
             "type": "string",
@@ -5925,10 +5530,6 @@
               "string",
               "null"
             ]
-          },
-          "unapplied_credit": {
-            "type": "string",
-            "example": "0.00"
           }
         }
       },
@@ -5965,9 +5566,8 @@
         "description": "Portfolio-wide payables report across every supplier with an open account\nposition.",
         "required": [
           "total_balance",
-          "total_unapplied_credit",
+          "total_available_credit",
           "total_outstanding",
-          "total_adjustments",
           "aging",
           "items",
           "items_total"
@@ -5988,7 +5588,7 @@
             "format": "int64",
             "description": "Suppliers in the whole report, not just this page."
           },
-          "total_adjustments": {
+          "total_available_credit": {
             "type": "string",
             "example": "0.00"
           },
@@ -5999,10 +5599,6 @@
           "total_outstanding": {
             "type": "string",
             "example": "175.00"
-          },
-          "total_unapplied_credit": {
-            "type": "string",
-            "example": "0.00"
           }
         }
       },
@@ -6713,7 +6309,7 @@
           "receipt_id",
           "wallet_movement_id",
           "balance",
-          "unapplied_credit",
+          "available_credit",
           "allocations"
         ],
         "properties": {
@@ -6722,6 +6318,11 @@
             "items": {
               "$ref": "#/components/schemas/ReceiptAllocationResponse"
             }
+          },
+          "available_credit": {
+            "type": "string",
+            "description": "Money collected that no allocation consumed yet, and no refund has\nreturned: what the next sale on account may consume.",
+            "example": "90.00"
           },
           "balance": {
             "type": "string",
@@ -6733,11 +6334,6 @@
             "format": "uuid",
             "description": "The ledger entry that recorded the collection."
           },
-          "unapplied_credit": {
-            "type": "string",
-            "description": "Money collected that no allocation consumed yet, and no refund has\nreturned: what the next sale on account may consume.",
-            "example": "90.00"
-          },
           "wallet_movement_id": {
             "type": "string",
             "format": "uuid",
@@ -6747,24 +6343,23 @@
       },
       "ReceivableCustomerResponse": {
         "type": "object",
-        "description": "One customer with an open account position (`balance != 0` or\n`unapplied_credit != 0`).",
+        "description": "One customer with an open account position (`balance != 0` or\n`available_credit != 0`).",
         "required": [
           "customer_id",
           "customer_name",
           "is_active",
           "balance",
-          "unapplied_credit",
+          "available_credit",
           "outstanding_total",
-          "adjustments",
           "aging"
         ],
         "properties": {
-          "adjustments": {
-            "type": "string",
-            "example": "0.00"
-          },
           "aging": {
             "$ref": "#/components/schemas/AgingBucketsResponse"
+          },
+          "available_credit": {
+            "type": "string",
+            "example": "0.00"
           },
           "balance": {
             "type": "string",
@@ -6789,10 +6384,6 @@
               "string",
               "null"
             ]
-          },
-          "unapplied_credit": {
-            "type": "string",
-            "example": "0.00"
           }
         }
       },
@@ -6801,9 +6392,8 @@
         "description": "Portfolio-wide receivables report across every customer with an open\naccount position.",
         "required": [
           "total_balance",
-          "total_unapplied_credit",
+          "total_available_credit",
           "total_outstanding",
-          "total_adjustments",
           "aging",
           "items",
           "items_total"
@@ -6824,7 +6414,7 @@
             "format": "int64",
             "description": "Customers in the whole report, not just this page."
           },
-          "total_adjustments": {
+          "total_available_credit": {
             "type": "string",
             "example": "0.00"
           },
@@ -6835,32 +6425,6 @@
           "total_outstanding": {
             "type": "string",
             "example": "175.00"
-          },
-          "total_unapplied_credit": {
-            "type": "string",
-            "example": "0.00"
-          }
-        }
-      },
-      "RecordAdjustmentRequest": {
-        "type": "object",
-        "description": "A manual adjustment against a customer's debt ledger. Touches no wallet.",
-        "required": [
-          "direction",
-          "amount",
-          "note"
-        ],
-        "properties": {
-          "amount": {
-            "type": "string",
-            "example": "250.00"
-          },
-          "direction": {
-            "$ref": "#/components/schemas/AdjustmentDirection"
-          },
-          "note": {
-            "type": "string",
-            "description": "Why the balance was adjusted. Required and non-blank."
           }
         }
       },
@@ -6893,35 +6457,12 @@
           }
         }
       },
-      "RecordSupplierAdjustmentRequest": {
-        "type": "object",
-        "description": "A manual adjustment against a supplier's payables ledger. Touches no wallet.",
-        "required": [
-          "direction",
-          "amount",
-          "note"
-        ],
-        "properties": {
-          "amount": {
-            "type": "string",
-            "example": "250.00"
-          },
-          "direction": {
-            "$ref": "#/components/schemas/SupplierAdjustmentDirection"
-          },
-          "note": {
-            "type": "string",
-            "description": "Why the balance was adjusted. Required and non-blank."
-          }
-        }
-      },
       "RecordSupplierPaymentRequest": {
         "type": "object",
         "description": "A payment to a supplier: money leaving a wallet, and the completed\npurchases it pays.\n\nAllocations are explicit and never invented by the server; any unallocated\nremainder becomes unapplied advance credit with the supplier.",
         "required": [
           "payment_method_id",
-          "amount",
-          "allocations"
+          "amount"
         ],
         "properties": {
           "allocations": {
@@ -7318,9 +6859,7 @@
           "payment",
           "purchase_return",
           "purchase_return_credit",
-          "credit_refund",
-          "adjustment_in",
-          "adjustment_out"
+          "credit_refund"
         ]
       },
       "SupplierAccountResponse": {
@@ -7329,13 +6868,18 @@
         "required": [
           "supplier_id",
           "balance",
-          "unapplied_credit",
+          "available_credit",
           "outstanding_total",
           "entries",
           "entries_total",
           "outstanding_purchases"
         ],
         "properties": {
+          "available_credit": {
+            "type": "string",
+            "description": "Paid money not yet allocated to a purchase or refunded.",
+            "example": "0.00"
+          },
           "balance": {
             "type": "string",
             "description": "Current signed balance. Positive: we owe the supplier. Negative: we\nhold advance credit with them.",
@@ -7368,11 +6912,6 @@
           "supplier_id": {
             "type": "string",
             "format": "uuid"
-          },
-          "unapplied_credit": {
-            "type": "string",
-            "description": "Paid money not yet allocated to a purchase or refunded.",
-            "example": "0.00"
           }
         }
       },
@@ -7442,88 +6981,20 @@
           }
         }
       },
-      "SupplierAdjustmentDirection": {
-        "type": "string",
-        "description": "Direction of a manual payable adjustment.",
-        "enum": [
-          "in",
-          "out"
-        ]
-      },
-      "SupplierAdjustmentLogResponse": {
-        "type": "object",
-        "description": "One manual adjustment returned by `GET /suppliers/{id}/adjustments`.",
-        "required": [
-          "adjustment_id",
-          "kind",
-          "amount",
-          "note",
-          "created_by",
-          "created_at"
-        ],
-        "properties": {
-          "adjustment_id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "amount": {
-            "type": "string",
-            "description": "Signed effect on the balance: positive for `adjustment_in`, negative\nfor `adjustment_out`.",
-            "example": "250.00"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "created_by": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/SupplierAccountEntryKind"
-          },
-          "note": {
-            "type": "string"
-          }
-        }
-      },
-      "SupplierAdjustmentResponse": {
-        "type": "object",
-        "required": [
-          "adjustment_id",
-          "kind",
-          "balance",
-          "unapplied_credit"
-        ],
-        "properties": {
-          "adjustment_id": {
-            "type": "string",
-            "format": "uuid",
-            "description": "The ledger entry that recorded the adjustment."
-          },
-          "balance": {
-            "type": "string",
-            "description": "The supplier's balance after the adjustment. Always `>= 0.00`.",
-            "example": "250.00"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/SupplierAccountEntryKind"
-          },
-          "unapplied_credit": {
-            "type": "string",
-            "example": "0.00"
-          }
-        }
-      },
       "SupplierCreditRefundResponse": {
         "type": "object",
         "required": [
           "refund_id",
           "wallet_movement_id",
           "balance",
-          "unapplied_credit"
+          "available_credit"
         ],
         "properties": {
+          "available_credit": {
+            "type": "string",
+            "description": "Advance credit remaining after the refund.",
+            "example": "20.00"
+          },
           "balance": {
             "type": "string",
             "description": "The supplier's balance after the refund. Never positive after a refund.",
@@ -7533,11 +7004,6 @@
             "type": "string",
             "format": "uuid",
             "description": "The ledger entry that recorded the refund."
-          },
-          "unapplied_credit": {
-            "type": "string",
-            "description": "Unapplied advance credit remaining after the refund.",
-            "example": "20.00"
           },
           "wallet_movement_id": {
             "type": "string",
@@ -7721,7 +7187,7 @@
           "payment_id",
           "wallet_movement_id",
           "balance",
-          "unapplied_credit",
+          "available_credit",
           "allocations"
         ],
         "properties": {
@@ -7730,6 +7196,11 @@
             "items": {
               "$ref": "#/components/schemas/SupplierPaymentAllocationResponse"
             }
+          },
+          "available_credit": {
+            "type": "string",
+            "description": "Money paid to the supplier not yet allocated to a purchase or refunded.",
+            "example": "90.00"
           },
           "balance": {
             "type": "string",
@@ -7740,11 +7211,6 @@
             "type": "string",
             "format": "uuid",
             "description": "The ledger entry that recorded the payment."
-          },
-          "unapplied_credit": {
-            "type": "string",
-            "description": "Money paid to the supplier not yet allocated to a purchase or refunded.",
-            "example": "90.00"
           },
           "wallet_movement_id": {
             "type": "string",

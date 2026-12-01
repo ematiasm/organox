@@ -1,5 +1,4 @@
-//! Customer account use cases: collections, credit refunds and manual
-//! adjustments.
+//! Customer account use cases: collections and credit refunds.
 //!
 //! One transaction, one order: the customer lock first (S5), the replay
 //! lookup under it and before anything is written, then the method, the
@@ -12,8 +11,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::customer_accounts::model::{
-    AccountStatement, AccountStatementEntry, AdjustmentLogItem, CustomerAccountEntryKind,
-    ReceiptLogItem, ReceivablesSummary,
+    AccountStatement, AccountStatementEntry, ReceiptLogItem, ReceivablesSummary,
 };
 use crate::customer_accounts::repository::{self, RepoError};
 use crate::money::MAX_AMOUNT;
@@ -55,8 +53,8 @@ pub enum ReceiptsError {
 
     /// The ledger's own typed rejections, each with a sentence the operator
     /// can act on: a bad amount, a sale that is not payable, allocations
-    /// beyond what a sale owes or the receipt collected, a refund beyond
-    /// usable credit, or an adjustment that crosses zero.
+    /// beyond what a sale owes or the receipt collected, or a refund beyond
+    /// usable credit.
     #[error("{0}")]
     Validation(RepoError),
 
@@ -83,10 +81,7 @@ impl From<RepoError> for ReceiptsError {
             | RepoError::ReceiptOverAllocated { .. }
             | RepoError::DuplicateAllocation { .. }
             | RepoError::MovementOfAnotherCustomer
-            | RepoError::CreditRefundExceedsCredit { .. }
-            | RepoError::AdjustmentCrossesZero { .. }
-            | RepoError::AdjustmentNoteRequired
-            | RepoError::NotAnAdjustment => ReceiptsError::Validation(err),
+            | RepoError::CreditRefundExceedsCredit { .. } => ReceiptsError::Validation(err),
             other => ReceiptsError::Internal(other),
         }
     }
@@ -151,7 +146,7 @@ pub struct CollectedReceipt {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub balance: Decimal,
-    pub unapplied_credit: Decimal,
+    pub available_credit: Decimal,
     /// Each allocated sale and its outstanding amount after the receipt.
     pub allocations: Vec<(Uuid, Decimal)>,
     pub replayed: bool,
@@ -172,7 +167,7 @@ async fn position_with_outstanding(
         let owed = repository::outstanding_for_sale_in(conn, sale_id).await?;
         outstanding.push((sale_id, owed));
     }
-    Ok((position.balance, position.unapplied_credit, outstanding))
+    Ok((position.balance, position.available_credit, outstanding))
 }
 
 /// Collect money against a customer's account.
@@ -237,7 +232,7 @@ pub async fn collect(
         // and the credit are the account as it stands when the retry arrives —
         // another writer may have moved it since — which is what the response
         // documents.
-        let (balance, unapplied_credit, allocations) =
+        let (balance, available_credit, allocations) =
             position_with_outstanding(&mut tx, customer_id, existing.sale_ids.iter().copied())
                 .await?;
 
@@ -249,7 +244,7 @@ pub async fn collect(
             entry_id: existing.entry_id,
             wallet_movement_id: existing.wallet_movement_id,
             balance,
-            unapplied_credit,
+            available_credit,
             allocations,
             replayed: true,
         });
@@ -301,10 +296,10 @@ pub async fn collect(
     )
     .await?;
 
-    let (balance, unapplied_credit, allocations) = position_with_outstanding(
+    let (balance, available_credit, allocations) = position_with_outstanding(
         &mut tx,
         customer_id,
-        input.allocations.iter().map(|(sale_id, _)| *sale_id),
+        recorded.allocated_sale_ids.iter().copied(),
     )
     .await?;
 
@@ -314,7 +309,7 @@ pub async fn collect(
         entry_id: recorded.entry_id,
         wallet_movement_id: movement_id,
         balance,
-        unapplied_credit,
+        available_credit,
         allocations,
         replayed: recorded.replayed,
     })
@@ -334,7 +329,7 @@ pub struct RefundedCredit {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub balance: Decimal,
-    pub unapplied_credit: Decimal,
+    pub available_credit: Decimal,
     pub replayed: bool,
 }
 
@@ -369,7 +364,7 @@ pub async fn refund_credit(
             entry_id: existing.entry_id,
             wallet_movement_id: existing.wallet_movement_id,
             balance: position.balance,
-            unapplied_credit: position.unapplied_credit,
+            available_credit: position.available_credit,
             replayed: true,
         });
     }
@@ -420,60 +415,8 @@ pub async fn refund_credit(
         entry_id,
         wallet_movement_id: movement_id,
         balance: position.balance,
-        unapplied_credit: position.unapplied_credit,
+        available_credit: position.available_credit,
         replayed: false,
-    })
-}
-
-// --- Manual adjustments (S11) -------------------------------------------
-
-pub struct AdjustInput<'a> {
-    pub kind: CustomerAccountEntryKind,
-    pub amount: Decimal,
-    pub note: &'a str,
-    pub actor: Uuid,
-}
-
-pub struct RecordedAdjustment {
-    pub entry_id: Uuid,
-    pub kind: CustomerAccountEntryKind,
-    pub balance: Decimal,
-    pub unapplied_credit: Decimal,
-}
-
-/// Record a manual `adjustment_in` or `adjustment_out` without touching any
-/// wallet. The ledger prevents `adjustment_out` from crossing zero and limits
-/// `adjustment_in` on a negative balance to non-credit drift so refundable
-/// `unapplied_credit` is never buried.
-pub async fn adjust(
-    pool: &PgPool,
-    customer_id: Uuid,
-    input: AdjustInput<'_>,
-) -> Result<RecordedAdjustment, ReceiptsError> {
-    let note = input.note.trim();
-    if note.is_empty() {
-        return Err(ReceiptsError::Validation(RepoError::AdjustmentNoteRequired));
-    }
-    validate_amount(input.amount)?;
-
-    let mut tx = pool.begin().await?;
-    let entry_id = repository::record_adjustment(
-        &mut tx,
-        customer_id,
-        input.kind,
-        input.amount,
-        note,
-        input.actor,
-    )
-    .await?;
-    let position = repository::account_position_in(&mut tx, customer_id).await?;
-    tx.commit().await?;
-
-    Ok(RecordedAdjustment {
-        entry_id,
-        kind: input.kind,
-        balance: position.balance,
-        unapplied_credit: position.unapplied_credit,
     })
 }
 
@@ -556,29 +499,8 @@ pub async fn list_receipts(
     Ok(receipts)
 }
 
-/// Manual adjustment write log (`POST /customers/{id}/adjustments`), newest
-/// first.
-pub async fn list_adjustments(
-    pool: &PgPool,
-    customer_id: Uuid,
-    limit: i64,
-    before_id: Option<Uuid>,
-) -> Result<Vec<AdjustmentLogItem>, ReceiptsError> {
-    let limit = limit.clamp(1, 200);
-    let mut tx = begin_read_snapshot(pool).await?;
-
-    if !repository::customer_exists_in(&mut tx, customer_id).await? {
-        return Err(ReceiptsError::CustomerNotFound);
-    }
-
-    let adjustments =
-        repository::list_adjustments_in(&mut tx, customer_id, limit, before_id).await?;
-    tx.commit().await?;
-    Ok(adjustments)
-}
-
 /// Portfolio receivables report: customers with `balance != 0` or
-/// `unapplied_credit != 0`, aging buckets from open sales, and totals summed
+/// `available_credit != 0`, aging buckets from open sales, and totals summed
 /// across all listed customers.
 pub async fn receivables(
     pool: &PgPool,
@@ -596,9 +518,8 @@ pub async fn receivables(
 
     Ok(ReceivablesSummary {
         total_balance: totals.total_balance,
-        total_unapplied_credit: totals.total_unapplied_credit,
+        total_available_credit: totals.total_available_credit,
         total_outstanding: totals.total_outstanding,
-        total_adjustments: totals.total_adjustments,
         aging: totals.aging,
         items,
         items_total: totals.items_total,

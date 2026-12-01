@@ -46,10 +46,6 @@ export type Receipt = components['schemas']['ReceiptResponse'];
 export type ReceiptLog = components['schemas']['ReceiptLogResponse'];
 export type RefundCreditRequest = components['schemas']['RefundCreditRequest'];
 export type CreditRefund = components['schemas']['CreditRefundResponse'];
-export type RecordAdjustmentRequest = components['schemas']['RecordAdjustmentRequest'];
-export type AdjustmentDirection = components['schemas']['AdjustmentDirection'];
-export type Adjustment = components['schemas']['AdjustmentResponse'];
-export type AdjustmentLog = components['schemas']['AdjustmentLogResponse'];
 export type Receivables = components['schemas']['ReceivablesResponse'];
 export type ReceivableCustomer = components['schemas']['ReceivableCustomerResponse'];
 export type AgingBuckets = components['schemas']['AgingBucketsResponse'];
@@ -65,11 +61,6 @@ export type SupplierPayment = components['schemas']['SupplierPaymentResponse'];
 export type SupplierPaymentLog = components['schemas']['SupplierPaymentLogResponse'];
 export type RefundSupplierCreditRequest = components['schemas']['RefundSupplierCreditRequest'];
 export type SupplierCreditRefund = components['schemas']['SupplierCreditRefundResponse'];
-export type RecordSupplierAdjustmentRequest =
-	components['schemas']['RecordSupplierAdjustmentRequest'];
-export type SupplierAdjustmentDirection = components['schemas']['SupplierAdjustmentDirection'];
-export type SupplierAdjustment = components['schemas']['SupplierAdjustmentResponse'];
-export type SupplierAdjustmentLog = components['schemas']['SupplierAdjustmentLogResponse'];
 export type Payables = components['schemas']['PayablesResponse'];
 export type PayableSupplier = components['schemas']['PayableSupplierResponse'];
 export type PayablesAgingBuckets = components['schemas']['PayablesAgingBucketsResponse'];
@@ -441,7 +432,7 @@ export const api = {
 
 	// --- Customer accounts ---
 	//
-	// Debt ledger, receipts, credit refunds, manual adjustments and receivables.
+	// Debt ledger, receipts, credit refunds, and receivables.
 	// Amounts travel as decimal strings; the server owns every invariant.
 
 	getCustomerAccount: (customerId: string, params?: { limit?: number; offset?: number }) =>
@@ -466,17 +457,6 @@ export const api = {
 			body
 		}),
 
-	listCustomerAdjustments: (customerId: string, limit?: number) =>
-		request<AdjustmentLog[]>(`/api/v1/customers/${encodeURIComponent(customerId)}/adjustments`, {
-			query: { limit }
-		}),
-
-	recordCustomerAdjustment: (customerId: string, body: RecordAdjustmentRequest) =>
-		request<Adjustment>(`/api/v1/customers/${encodeURIComponent(customerId)}/adjustments`, {
-			method: 'POST',
-			body
-		}),
-
 	getReceivables: (params?: { limit?: number; offset?: number }) =>
 		request<Receivables>('/api/v1/accounts/receivables', {
 			query: { limit: params?.limit, offset: params?.offset }
@@ -484,9 +464,8 @@ export const api = {
 
 	// --- Supplier accounts ---
 	//
-	// Payables ledger, supplier payments, credit refunds, manual adjustments and
-	// aging report. Amounts travel as decimal strings; the server owns every
-	// invariant.
+	// Payables ledger, supplier payments, credit refunds, and aging report.
+	// Amounts travel as decimal strings; the server owns every invariant.
 
 	getSupplierAccount: (supplierId: string, params?: { limit?: number; offset?: number }) =>
 		request<SupplierAccount>(`/api/v1/suppliers/${encodeURIComponent(supplierId)}/account`, {
@@ -507,23 +486,6 @@ export const api = {
 	refundSupplierCredit: (supplierId: string, body: RefundSupplierCreditRequest) =>
 		request<SupplierCreditRefund>(
 			`/api/v1/suppliers/${encodeURIComponent(supplierId)}/credit-refunds`,
-			{
-				method: 'POST',
-				body
-			}
-		),
-
-	listSupplierAdjustments: (supplierId: string, limit?: number) =>
-		request<SupplierAdjustmentLog[]>(
-			`/api/v1/suppliers/${encodeURIComponent(supplierId)}/adjustments`,
-			{
-				query: { limit }
-			}
-		),
-
-	recordSupplierAdjustment: (supplierId: string, body: RecordSupplierAdjustmentRequest) =>
-		request<SupplierAdjustment>(
-			`/api/v1/suppliers/${encodeURIComponent(supplierId)}/adjustments`,
 			{
 				method: 'POST',
 				body

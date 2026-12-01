@@ -405,7 +405,7 @@ async fn supplier_credit_surplus_applies_to_next_purchase_and_blocks_wallet_refu
         .await
         .unwrap();
     assert_eq!(pos.balance, dec!(-80.00));
-    assert_eq!(pos.unapplied_credit, dec!(80.00));
+    assert_eq!(pos.available_credit, dec!(80.00));
     assert_eq!(pos.outstanding_total, dec!(0.00));
     assert!(pos.is_consistent());
 
@@ -424,7 +424,7 @@ async fn supplier_credit_surplus_applies_to_next_purchase_and_blocks_wallet_refu
         .await
         .unwrap();
     assert_eq!(pos2.balance, dec!(0.00));
-    assert_eq!(pos2.unapplied_credit, dec!(0.00));
+    assert_eq!(pos2.available_credit, dec!(0.00));
     assert_eq!(pos2.outstanding_total, dec!(0.00));
     assert!(pos2.is_consistent());
 
@@ -485,7 +485,7 @@ async fn supplier_credit_surplus_applies_to_next_purchase_and_blocks_wallet_refu
     .await;
     assert_eq!(status_cf, StatusCode::CREATED);
     assert_eq!(cf["balance"], "0.00");
-    assert_eq!(cf["unapplied_credit"], "0.00");
+    assert_eq!(cf["available_credit"], "0.00");
     assert_eq!(
         payments::get_wallet(&pool, wallet).await.unwrap().balance,
         dec!(-160.00)
@@ -584,7 +584,7 @@ async fn mixed_on_account_purchase_cancels_debt_first_then_settles_surplus_by_mo
         .await
         .unwrap();
     assert_eq!(pos.balance, dec!(-20.00));
-    assert_eq!(pos.unapplied_credit, dec!(20.00));
+    assert_eq!(pos.available_credit, dec!(20.00));
     assert_eq!(pos.outstanding_total, dec!(0.00));
     assert!(pos.is_consistent());
 }
@@ -989,7 +989,7 @@ async fn concurrent_purchase_return_and_supplier_payment_allocation_do_not_deadl
         .await
         .unwrap();
     assert_eq!(pos.balance, dec!(10.00));
-    assert_eq!(pos.unapplied_credit, dec!(0.00));
+    assert_eq!(pos.available_credit, dec!(0.00));
     assert_eq!(pos.outstanding_total, dec!(10.00));
     assert!(pos.is_consistent());
 }
@@ -1341,4 +1341,100 @@ async fn purchase_returns_match_per_line_half_away_from_zero_rounding_across_two
     assert_eq!(s2, StatusCode::CREATED, "return 2: {b2}");
     assert_eq!(b2["items"][0]["subtotal"], "0.51");
     assert_eq!(b2["total"], "0.51");
+}
+
+#[sqlx::test]
+async fn supplier_credit_return_auto_allocates_fifo_against_other_open_purchases(pool: PgPool) {
+    let (actor, pw) = seed_user(&pool, "ret-fifo@example.com", Role::Manager).await;
+    let app = app(pool.clone());
+    let cookie = login_cookie(&app, "ret-fifo@example.com", &pw).await;
+
+    let supplier = seed_supplier(&pool, "FIFO Credit Supplier").await;
+    let product = seed_product(&pool, "Tea Box").await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Main Cash", "Cash").await;
+
+    // Older open on-account purchase p_open: 2 @ 30.00 = 60.00 on account.
+    let p_open = complete_purchase(
+        &pool,
+        actor,
+        supplier,
+        &[(product, dec!(2), dec!(30.00))],
+        &[],
+        dec!(60.00),
+    )
+    .await;
+    let mut tx = pool.begin().await.expect("begin backdate tx");
+    sqlx::query("ALTER TABLE purchases DISABLE TRIGGER purchases_prevent_closed_mutation")
+        .execute(&mut *tx)
+        .await
+        .expect("disable immutability trigger");
+    sqlx::query("UPDATE purchases SET completed_at = now() - interval '2 hours' WHERE id = $1")
+        .bind(p_open)
+        .execute(&mut *tx)
+        .await
+        .expect("backdate p_open");
+    sqlx::query("ALTER TABLE purchases ENABLE TRIGGER purchases_prevent_closed_mutation")
+        .execute(&mut *tx)
+        .await
+        .expect("enable immutability trigger");
+    tx.commit().await.expect("commit backdate tx");
+
+    // Paid purchase p_paid: 5 @ 20.00 = 100.00 paid cash (plus remaining open p_open = 60.00).
+    let p_paid = complete_purchase(
+        &pool,
+        actor,
+        supplier,
+        &[(product, dec!(5), dec!(20.00))],
+        &[(method, dec!(100.00))],
+        dec!(0.00),
+    )
+    .await;
+
+    // Return 2 units (40.00) on p_paid as supplier_credit -> FIFO applies 40.00 to p_open (60 -> 20).
+    let (st1, ret1) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/purchases/{p_paid}/returns"),
+        Some(json!({
+            "reason": "Partial return applies to open debt",
+            "surplus_mode": "supplier_credit",
+            "items": [{ "product_id": product, "quantity": "2" }]
+        })),
+    )
+    .await;
+    assert_eq!(st1, StatusCode::CREATED, "ret1: {ret1}");
+    assert_eq!(ret1["credit_granted"], "40.00");
+
+    let pos1 = supplier_accounts::account_position(&pool, supplier)
+        .await
+        .unwrap();
+    assert_eq!(pos1.balance, dec!(20.00));
+    assert_eq!(pos1.outstanding_total, dec!(20.00));
+    assert_eq!(pos1.available_credit, Decimal::ZERO);
+    assert!(pos1.is_consistent());
+
+    // Return 2 more units (40.00) on p_paid -> 20.00 closes p_open, remaining 20.00 becomes available_credit.
+    let (st2, ret2) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/purchases/{p_paid}/returns"),
+        Some(json!({
+            "reason": "Second return closes debt and leaves surplus",
+            "surplus_mode": "supplier_credit",
+            "items": [{ "product_id": product, "quantity": "2" }]
+        })),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::CREATED, "ret2: {ret2}");
+    assert_eq!(ret2["credit_granted"], "40.00");
+
+    let pos2 = supplier_accounts::account_position(&pool, supplier)
+        .await
+        .unwrap();
+    assert_eq!(pos2.balance, dec!(-20.00));
+    assert_eq!(pos2.outstanding_total, Decimal::ZERO);
+    assert_eq!(pos2.available_credit, dec!(20.00));
+    assert!(pos2.is_consistent());
 }

@@ -12,8 +12,8 @@ use uuid::Uuid;
 use super::{ExistingSupplierCreditRefund, ExistingSupplierPayment, RepoError};
 use crate::supplier_accounts::model::{
     AgingBuckets, PayableSupplier, PayablesTotals, PurchaseOutstanding, SupplierAccountEntry,
-    SupplierAccountEntryKind, SupplierAccountPosition, SupplierAdjustmentLogItem,
-    SupplierPaymentLogAllocation, SupplierPaymentLogItem,
+    SupplierAccountEntryKind, SupplierAccountPosition, SupplierPaymentLogAllocation,
+    SupplierPaymentLogItem,
 };
 
 /// The supplier's account position as of now.
@@ -38,10 +38,7 @@ pub async fn account_position_in(
                                      THEN -amount ELSE 0 END), 0)
                        AS paid,
                    COALESCE(SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END), 0)
-                       AS refunded,
-                   COALESCE(SUM(CASE WHEN kind IN ('adjustment_in', 'adjustment_out')
-                                     THEN amount ELSE 0 END), 0)
-                       AS adjustments
+                       AS refunded
             FROM supplier_account_entries
             WHERE supplier_id = $1
         ),
@@ -78,8 +75,7 @@ pub async fn account_position_in(
         )
         SELECT balance::numeric(14, 2)                       AS "balance!: Decimal",
                (paid - refunded - allocated.total)::numeric(14, 2)
-                                                             AS "unapplied_credit!: Decimal",
-               adjustments::numeric(14, 2)                   AS "adjustments!: Decimal",
+                                                             AS "available_credit!: Decimal",
                COALESCE((SELECT SUM(outstanding) FROM payables WHERE outstanding > 0), 0)
                    ::numeric(14, 2)                          AS "outstanding_total!: Decimal"
         FROM entries, allocated
@@ -91,9 +87,8 @@ pub async fn account_position_in(
 
     Ok(SupplierAccountPosition {
         balance: row.balance,
-        unapplied_credit: row.unapplied_credit,
+        available_credit: row.available_credit,
         outstanding_total: row.outstanding_total,
-        adjustments: row.adjustments,
     })
 }
 
@@ -456,116 +451,8 @@ pub async fn list_payments_in(
         .collect())
 }
 
-/// Manual adjustment write log (`adjustment_in` / `adjustment_out`), newest
-/// first, paged by the same resolved-cursor shape as [`list_payments_in`]:
-/// the primary-key probe carries the supplier predicate and this log's own
-/// kind filter, so a payment's or a charge's id — an entry of another log
-/// of this supplier — resolves to nothing and the answer is an empty page.
-///
-/// The page statements compare the row constructor `(created_at, id)` against
-/// the resolved pair as two scalar parameters, which
-/// `supplier_account_entries_supplier_created_id_idx` serves as one bounded
-/// index range in a custom or a generic plan alike.
-pub async fn list_adjustments_in(
-    conn: &mut PgConnection,
-    supplier_id: Uuid,
-    limit: i64,
-    before_id: Option<Uuid>,
-) -> Result<Vec<SupplierAdjustmentLogItem>, RepoError> {
-    let adjustments = match before_id {
-        // First page: no cursor in the WHERE at all.
-        None => sqlx::query!(
-            r#"
-            SELECT id AS entry_id,
-                   kind AS "kind: SupplierAccountEntryKind",
-                   amount,
-                   note AS "note!: String",
-                   created_by,
-                   created_at
-            FROM supplier_account_entries
-            WHERE supplier_id = $1
-              AND kind IN ('adjustment_in', 'adjustment_out')
-            ORDER BY created_at DESC, id DESC
-            LIMIT $2
-            "#,
-            supplier_id,
-            limit
-        )
-        .fetch_all(&mut *conn)
-        .await?
-        .into_iter()
-        .map(|row| SupplierAdjustmentLogItem {
-            entry_id: row.entry_id,
-            kind: row.kind,
-            amount: row.amount,
-            note: row.note,
-            created_by: row.created_by,
-            created_at: row.created_at,
-        })
-        .collect(),
-
-        // Cursor page: `before_id` is resolved first by one primary-key
-        // probe carrying the supplier predicate and this log's own kind
-        // filter, so an entry of another log of this supplier — or no row
-        // at all — resolves to nothing, and the answer is an empty page.
-        Some(before_id) => {
-            let Some(cursor) = sqlx::query!(
-                r#"
-                SELECT created_at, id
-                FROM supplier_account_entries
-                WHERE id = $1
-                  AND supplier_id = $2
-                  AND kind IN ('adjustment_in', 'adjustment_out')
-                "#,
-                before_id,
-                supplier_id,
-            )
-            .fetch_optional(&mut *conn)
-            .await?
-            else {
-                return Ok(Vec::new());
-            };
-
-            sqlx::query!(
-                r#"
-                SELECT id AS entry_id,
-                       kind AS "kind: SupplierAccountEntryKind",
-                       amount,
-                       note AS "note!: String",
-                       created_by,
-                       created_at
-                FROM supplier_account_entries
-                WHERE supplier_id = $1
-                  AND kind IN ('adjustment_in', 'adjustment_out')
-                  AND (created_at, id) < ($2, $3)
-                ORDER BY created_at DESC, id DESC
-                LIMIT $4
-                "#,
-                supplier_id,
-                cursor.created_at,
-                cursor.id,
-                limit
-            )
-            .fetch_all(&mut *conn)
-            .await?
-            .into_iter()
-            .map(|row| SupplierAdjustmentLogItem {
-                entry_id: row.entry_id,
-                kind: row.kind,
-                amount: row.amount,
-                note: row.note,
-                created_by: row.created_by,
-                created_at: row.created_at,
-            })
-            .collect()
-        }
-    };
-
-    Ok(adjustments)
-}
-
 /// Portfolio-wide payables report: one row per supplier with an open position
-/// (`balance != 0` or `unapplied_credit != 0`), plus totals over the whole
+/// (`balance != 0` or `available_credit != 0`), plus totals over the whole
 /// report.
 ///
 /// `limit`/`offset` choose which suppliers come back; the totals are window
@@ -619,9 +506,7 @@ async fn payables_page(
                 COALESCE(SUM(CASE WHEN kind IN ('payment', 'purchase_return_credit')
                                   THEN -amount ELSE 0 END), 0) AS paid,
                 COALESCE(SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END), 0)
-                    AS refunded,
-                COALESCE(SUM(CASE WHEN kind IN ('adjustment_in', 'adjustment_out')
-                                  THEN amount ELSE 0 END), 0) AS adjustments
+                    AS refunded
             FROM supplier_account_entries
             GROUP BY supplier_id
         ),
@@ -684,9 +569,8 @@ async fn payables_page(
             s.is_active AS "is_active!",
             et.balance::numeric(14, 2) AS "balance!: Decimal",
             (et.paid - et.refunded - COALESCE(sa.total, 0))::numeric(14, 2)
-                AS "unapplied_credit!: Decimal",
+                AS "available_credit!: Decimal",
             COALESCE(ag.outstanding_total, 0)::numeric(14, 2) AS "outstanding_total!: Decimal",
-            et.adjustments::numeric(14, 2) AS "adjustments!: Decimal",
             COALESCE(ag.days_0_30, 0)::numeric(14, 2) AS "days_0_30!: Decimal",
             COALESCE(ag.days_31_60, 0)::numeric(14, 2) AS "days_31_60!: Decimal",
             COALESCE(ag.days_61_90, 0)::numeric(14, 2) AS "days_61_90!: Decimal",
@@ -694,10 +578,9 @@ async fn payables_page(
             COUNT(*) OVER () AS "items_total!",
             (SUM(et.balance) OVER ())::numeric AS "total_balance!: Decimal",
             (SUM(et.paid - et.refunded - COALESCE(sa.total, 0)) OVER ())
-                ::numeric AS "total_unapplied_credit!: Decimal",
+                ::numeric AS "total_available_credit!: Decimal",
             (SUM(COALESCE(ag.outstanding_total, 0)) OVER ())::numeric
                 AS "total_outstanding!: Decimal",
-            (SUM(et.adjustments) OVER ())::numeric AS "total_adjustments!: Decimal",
             (SUM(COALESCE(ag.days_0_30, 0)) OVER ())::numeric
                 AS "aging_days_0_30!: Decimal",
             (SUM(COALESCE(ag.days_31_60, 0)) OVER ())::numeric
@@ -728,9 +611,8 @@ async fn payables_page(
     let totals = PayablesTotals {
         items_total: first.items_total,
         total_balance: first.total_balance,
-        total_unapplied_credit: first.total_unapplied_credit,
+        total_available_credit: first.total_available_credit,
         total_outstanding: first.total_outstanding,
-        total_adjustments: first.total_adjustments,
         aging: AgingBuckets {
             days_0_30: first.aging_days_0_30,
             days_31_60: first.aging_days_31_60,
@@ -747,9 +629,8 @@ async fn payables_page(
             tax_id: row.tax_id,
             is_active: row.is_active,
             balance: row.balance,
-            unapplied_credit: row.unapplied_credit,
+            available_credit: row.available_credit,
             outstanding_total: row.outstanding_total,
-            adjustments: row.adjustments,
             aging: AgingBuckets {
                 days_0_30: row.days_0_30,
                 days_31_60: row.days_31_60,
@@ -808,7 +689,7 @@ pub async fn payment_by_key_in(
         SELECT e.id                                AS "entry_id!: Uuid",
                e.wallet_movement_id                AS "wallet_movement_id!: Uuid",
                COALESCE(
-                   ARRAY_REMOVE(ARRAY_AGG(a.purchase_id ORDER BY a.created_at, a.purchase_id), NULL),
+                   ARRAY_REMOVE(ARRAY_AGG(a.purchase_id ORDER BY a.id), NULL),
                    '{}'
                )                                   AS "purchase_ids!: Vec<Uuid>"
         FROM supplier_account_entries e

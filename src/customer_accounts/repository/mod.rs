@@ -5,9 +5,8 @@
 //! part of it minus the receipts allocated to it. Neither is stored, so neither
 //! can drift.
 //!
-//! `unapplied_credit` is the third: money collected, not allocated to a sale and
-//! not handed back. It is what an operator can still apply, and the reason a
-//! customer can owe on one sale while holding money for the next.
+//! `available_credit` is the third: money collected, not allocated to a sale and
+//! not handed back. It is what an operator can still apply or refund.
 //!
 //! The reads live in `reads`, the writers in `writes`; both halves are
 //! re-exported below, so every caller keeps the `repository::` path it
@@ -93,15 +92,6 @@ pub enum RepoError {
         available: Decimal,
     },
 
-    #[error("an adjustment cannot cross zero: the balance is {balance}")]
-    AdjustmentCrossesZero { balance: Decimal },
-
-    #[error("that kind is not an adjustment")]
-    NotAnAdjustment,
-
-    #[error("an adjustment needs a reason")]
-    AdjustmentNoteRequired,
-
     #[error("that document is already recorded in the ledger")]
     AlreadyRecorded,
 
@@ -173,6 +163,8 @@ pub struct NewReceipt<'a> {
 pub struct RecordedReceipt {
     pub entry_id: Uuid,
     pub replayed: bool,
+    /// Every sale the receipt paid, explicit and oldest-first alike.
+    pub allocated_sale_ids: Vec<Uuid>,
 }
 
 /// The receipt a replay must answer with: the entry as it already was, the

@@ -57,6 +57,15 @@ async fn seed_customer(pool: &PgPool, name: &str) -> Uuid {
 /// checkout path already has its own suite; what the collection needs is a
 /// sale that owes money, as directly as possible.
 async fn seed_completed_sale(pool: &PgPool, customer_id: Uuid, total: Decimal) -> Uuid {
+    seed_completed_sale_hours_ago(pool, customer_id, total, 0).await
+}
+
+async fn seed_completed_sale_hours_ago(
+    pool: &PgPool,
+    customer_id: Uuid,
+    total: Decimal,
+    hours_ago: i32,
+) -> Uuid {
     let id = Uuid::now_v7();
     let actor = Uuid::now_v7();
     let name: String = sqlx::query_scalar("SELECT name FROM customers WHERE id = $1")
@@ -69,12 +78,13 @@ async fn seed_completed_sale(pool: &PgPool, customer_id: Uuid, total: Decimal) -
         r#"
         INSERT INTO sales (id, status, total, created_by, completed_by, completed_at,
                            customer_id, customer_name)
-        VALUES ($1, 'completed', $2, $3, $3, now(), $4, $5)
+        VALUES ($1, 'completed', $2, $3, $3, now() - ($4::int * interval '1 hour'), $5, $6)
         "#,
     )
     .bind(id)
     .bind(total)
     .bind(actor)
+    .bind(hours_ago)
     .bind(customer_id)
     .bind(name)
     .execute(pool)
@@ -179,7 +189,7 @@ async fn collecting_money_credits_the_wallet_and_lowers_the_debt(pool: PgPool) {
     // The debt went down by what was collected, and the sale keeps owing the
     // rest. Money with two decimals, as a string, like every other amount.
     assert_eq!(body["balance"], "40.00");
-    assert_eq!(body["unapplied_credit"], "0.00");
+    assert_eq!(body["available_credit"], "0.00");
     assert_eq!(body["allocations"][0]["sale_id"], sale.to_string());
     assert_eq!(body["allocations"][0]["outstanding"], "40.00");
 
@@ -188,7 +198,7 @@ async fn collecting_money_credits_the_wallet_and_lowers_the_debt(pool: PgPool) {
         .await
         .expect("position");
     assert_eq!(position.balance, dec!(40.00));
-    assert_eq!(position.unapplied_credit, Decimal::ZERO);
+    assert_eq!(position.available_credit, Decimal::ZERO);
     assert_eq!(position.outstanding_total, dec!(40.00));
     assert!(position.is_consistent());
 
@@ -265,17 +275,18 @@ async fn a_collection_can_leave_money_unapplied(pool: PgPool) {
     )
     .await;
 
-    // The operator decides the allocations; the server never invents one. The
-    // remainder is not a second entry anywhere — it is the usable credit.
+    // Explicit 60.00 plus FIFO fallback of 40.00 settles the sale completely;
+    // only the remaining 50.00 surplus becomes available credit.
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(body["balance"], "-50.00");
-    assert_eq!(body["unapplied_credit"], "90.00");
-    assert_eq!(body["allocations"][0]["outstanding"], "40.00");
+    assert_eq!(body["available_credit"], "50.00");
+    assert_eq!(body["allocations"][0]["outstanding"], "0.00");
 
     let position = ledger::account_position(&pool, customer)
         .await
         .expect("position");
-    assert_eq!(position.unapplied_credit, dec!(90.00));
+    assert_eq!(position.available_credit, dec!(50.00));
+    assert_eq!(position.outstanding_total, Decimal::ZERO);
     assert!(position.is_consistent());
 }
 
@@ -998,4 +1009,194 @@ async fn receipt_allocation_rejects_decimal_max_without_panicking(pool: PgPool) 
         err,
         organox::customer_accounts::repository::RepoError::AmountTooLarge { .. }
     ));
+}
+
+#[sqlx::test]
+async fn a_collection_with_omitted_or_empty_allocations_auto_allocates_oldest_first(pool: PgPool) {
+    let customer = seed_customer(&pool, "Ana FIFO").await;
+    let s1 = seed_completed_sale_hours_ago(&pool, customer, dec!(100.00), 2).await;
+    let s2 = seed_completed_sale_hours_ago(&pool, customer, dec!(80.00), 1).await;
+    charge_sale(&pool, customer, s1, dec!(100.00)).await;
+    charge_sale(&pool, customer, s2, dec!(80.00)).await;
+    let (method, _wallet) = seed_method(&pool, "Cash").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+
+    // 1. Omitted `allocations` key settles oldest sale s1 (100) + 20 of s2.
+    let (status, first) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "120.00",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "omitted allocations: {first}");
+    assert_eq!(first["balance"], "60.00");
+    assert_eq!(first["available_credit"], "0.00");
+    let allocs = first["allocations"].as_array().expect("allocations");
+    assert_eq!(allocs.len(), 2);
+    assert_eq!(allocs[0]["sale_id"], s1.to_string());
+    assert_eq!(allocs[0]["outstanding"], "0.00");
+    assert_eq!(allocs[1]["sale_id"], s2.to_string());
+    assert_eq!(allocs[1]["outstanding"], "60.00");
+
+    // 2. Explicit `allocations: []` finishes settling s2 (remaining 60).
+    let (status, second) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "60.00",
+            "allocations": [],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "empty allocations: {second}");
+    assert_eq!(second["balance"], "0.00");
+    assert_eq!(second["available_credit"], "0.00");
+    let allocs2 = second["allocations"].as_array().expect("allocations2");
+    assert_eq!(allocs2.len(), 1);
+    assert_eq!(allocs2[0]["sale_id"], s2.to_string());
+    assert_eq!(allocs2[0]["outstanding"], "0.00");
+
+    let position = ledger::account_position(&pool, customer)
+        .await
+        .expect("position");
+    assert!(position.is_consistent());
+}
+
+#[sqlx::test]
+async fn partial_explicit_allocation_merges_with_fifo_remainder_across_sales(pool: PgPool) {
+    let customer = seed_customer(&pool, "Ana Merge").await;
+    let s1 = seed_completed_sale_hours_ago(&pool, customer, dec!(100.00), 2).await;
+    let s2 = seed_completed_sale_hours_ago(&pool, customer, dec!(100.00), 1).await;
+    charge_sale(&pool, customer, s1, dec!(100.00)).await;
+    charge_sale(&pool, customer, s2, dec!(100.00)).await;
+    let (method, _wallet) = seed_method(&pool, "Cash").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+
+    // Pay 120 with explicit 30 on s1 -> remaining 90 allocates 70 to s1 (merged!) + 20 to s2.
+    let (status, body) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "120.00",
+            "allocations": [{ "sale_id": s1, "amount": "30.00" }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "merged fifo: {body}");
+    assert_eq!(body["balance"], "80.00");
+    assert_eq!(body["available_credit"], "0.00");
+    let allocs = body["allocations"].as_array().expect("allocations");
+    assert_eq!(allocs.len(), 2, "must merge same sale without duplicates");
+    assert_eq!(allocs[0]["sale_id"], s1.to_string());
+    assert_eq!(allocs[0]["outstanding"], "0.00");
+    assert_eq!(allocs[1]["sale_id"], s2.to_string());
+    assert_eq!(allocs[1]["outstanding"], "80.00");
+
+    let position = ledger::account_position(&pool, customer)
+        .await
+        .expect("position");
+    assert_eq!(position.available_credit, Decimal::ZERO);
+    assert_eq!(position.outstanding_total, dec!(80.00));
+    assert!(position.is_consistent());
+}
+
+#[sqlx::test]
+async fn overpayment_settles_all_open_sales_fifo_and_leaves_exact_surplus_credit(pool: PgPool) {
+    let customer = seed_customer(&pool, "Ana Surplus").await;
+    let s1 = seed_completed_sale_hours_ago(&pool, customer, dec!(70.00), 2).await;
+    let s2 = seed_completed_sale_hours_ago(&pool, customer, dec!(50.00), 1).await;
+    charge_sale(&pool, customer, s1, dec!(70.00)).await;
+    charge_sale(&pool, customer, s2, dec!(50.00)).await;
+    let (method, _wallet) = seed_method(&pool, "Cash").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+
+    let (status, body) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "155.00",
+            "allocations": [],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "overpayment: {body}");
+    assert_eq!(body["balance"], "-35.00");
+    assert_eq!(body["available_credit"], "35.00");
+    let allocs = body["allocations"].as_array().expect("allocations");
+    assert_eq!(allocs.len(), 2);
+    assert_eq!(allocs[0]["outstanding"], "0.00");
+    assert_eq!(allocs[1]["outstanding"], "0.00");
+
+    let position = ledger::account_position(&pool, customer)
+        .await
+        .expect("position");
+    assert_eq!(position.outstanding_total, Decimal::ZERO);
+    assert_eq!(position.available_credit, dec!(35.00));
+    assert!(position.is_consistent());
+}
+
+#[sqlx::test]
+async fn replayed_fifo_collection_returns_same_allocations(pool: PgPool) {
+    let customer = seed_customer(&pool, "Ana Replay").await;
+    let s1 = seed_completed_sale(&pool, customer, dec!(80.00)).await;
+    charge_sale(&pool, customer, s1, dec!(80.00)).await;
+    let (method, _wallet) = seed_method(&pool, "Cash").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+
+    let payload = json!({
+        "idempotency_key": "fifo-replay-1",
+        "payment_method_id": method,
+        "amount": "50.00",
+    });
+
+    let (s_first, first) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(payload.clone()),
+    )
+    .await;
+    assert_eq!(s_first, StatusCode::CREATED, "first: {first}");
+    assert_eq!(first["allocations"].as_array().unwrap().len(), 1);
+    assert_eq!(first["allocations"][0]["sale_id"], s1.to_string());
+    assert_eq!(first["allocations"][0]["outstanding"], "30.00");
+
+    let (s_replay, replay) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(payload),
+    )
+    .await;
+    assert_eq!(s_replay, StatusCode::OK, "replay: {replay}");
+    assert_eq!(replay["receipt_id"], first["receipt_id"]);
+    assert_eq!(replay["allocations"], first["allocations"]);
 }

@@ -10,9 +10,8 @@
 //!
 //! - the **balance** is what the customer owes (positive) or holds in their
 //!   favour (negative);
-//! - the **unapplied credit** is money actually collected that no sale has been
-//!   charged against yet. A customer can owe on one sale and hold money for the
-//!   next one, and only this number says how much of the credit is usable.
+//! - the **available credit** is money actually collected that no sale has been
+//!   charged against yet.
 //!
 //! The invariant that ties both books together lives in
 //! [`AccountPosition::is_consistent`].
@@ -42,10 +41,6 @@ pub enum CustomerAccountEntryKind {
     CreditNote,
     /// Money handed back against a credit balance.
     CreditRefund,
-    /// Manual increase: an opening balance, or a correction.
-    AdjustmentIn,
-    /// Manual decrease: a correction.
-    AdjustmentOut,
 }
 
 impl CustomerAccountEntryKind {
@@ -55,8 +50,6 @@ impl CustomerAccountEntryKind {
             CustomerAccountEntryKind::Receipt => "receipt",
             CustomerAccountEntryKind::CreditNote => "credit_note",
             CustomerAccountEntryKind::CreditRefund => "credit_refund",
-            CustomerAccountEntryKind::AdjustmentIn => "adjustment_in",
-            CustomerAccountEntryKind::AdjustmentOut => "adjustment_out",
         }
     }
 
@@ -66,23 +59,9 @@ impl CustomerAccountEntryKind {
     /// this exists to build the amount, never to interpret it.
     pub fn sign(self) -> i8 {
         match self {
-            CustomerAccountEntryKind::SaleCharge
-            | CustomerAccountEntryKind::CreditRefund
-            | CustomerAccountEntryKind::AdjustmentIn => 1,
-            CustomerAccountEntryKind::Receipt
-            | CustomerAccountEntryKind::CreditNote
-            | CustomerAccountEntryKind::AdjustmentOut => -1,
+            CustomerAccountEntryKind::SaleCharge | CustomerAccountEntryKind::CreditRefund => 1,
+            CustomerAccountEntryKind::Receipt | CustomerAccountEntryKind::CreditNote => -1,
         }
-    }
-
-    /// Kinds an operator records by hand. A charge belongs to the completion of
-    /// a sale, a receipt to a collection, and a note to the credit note that
-    /// produced it: none of them is ever typed into a form.
-    pub fn is_manual(self) -> bool {
-        matches!(
-            self,
-            CustomerAccountEntryKind::AdjustmentIn | CustomerAccountEntryKind::AdjustmentOut
-        )
     }
 }
 
@@ -101,10 +80,8 @@ impl FromStr for CustomerAccountEntryKind {
             "receipt" => Ok(CustomerAccountEntryKind::Receipt),
             "credit_note" => Ok(CustomerAccountEntryKind::CreditNote),
             "credit_refund" => Ok(CustomerAccountEntryKind::CreditRefund),
-            "adjustment_in" => Ok(CustomerAccountEntryKind::AdjustmentIn),
-            "adjustment_out" => Ok(CustomerAccountEntryKind::AdjustmentOut),
             other => Err(format!(
-                "unknown kind: {other:?} (valid: sale_charge, receipt, credit_note, credit_refund, adjustment_in, adjustment_out)"
+                "unknown kind: {other:?} (valid: sale_charge, receipt, credit_note, credit_refund)"
             )),
         }
     }
@@ -158,30 +135,21 @@ pub struct AccountPosition {
     /// Positive: the customer owes. Negative: the customer holds credit.
     pub balance: Decimal,
     /// Money collected that no sale has been charged against yet. Never
-    /// negative, and never more than `-balance`.
-    pub unapplied_credit: Decimal,
+    /// negative, and equal to `max(-balance, 0)`.
+    pub available_credit: Decimal,
     /// Sum of what every sale still owes.
     pub outstanding_total: Decimal,
-    /// Signed sum of the manual adjustments. They move the balance without
-    /// belonging to any sale, so the invariant has to name them separately.
-    pub adjustments: Decimal,
 }
 
 impl AccountPosition {
-    /// The one identity the two books must always satisfy, plus the floor that
-    /// identity cannot express.
-    ///
-    /// `balance = outstanding - unapplied credit + adjustments`, rearranged to
-    /// avoid a subtraction: a customer who owes 100 and holds 40 in credit has a
-    /// balance of 60 and an outstanding total of 100.
-    ///
-    /// The identity alone is not enough: an account that disposed of 30 of money
-    /// it had already refunded ends with `balance + unapplied_credit ==
-    /// outstanding + adjustments` and a **negative** unapplied credit, which
-    /// means money that does not exist. So the floor is part of the invariant.
+    /// The one identity the two books must always satisfy, plus the floor and
+    /// mutual-exclusivity invariant:
+    /// `balance == outstanding_total - available_credit`, `available_credit >= 0`,
+    /// and `(outstanding_total == 0 || available_credit == 0)`.
     pub fn is_consistent(&self) -> bool {
-        self.balance + self.unapplied_credit == self.outstanding_total + self.adjustments
-            && self.unapplied_credit >= Decimal::ZERO
+        self.balance == self.outstanding_total - self.available_credit
+            && self.available_credit >= Decimal::ZERO
+            && (self.outstanding_total == Decimal::ZERO || self.available_credit == Decimal::ZERO)
     }
 }
 
@@ -232,19 +200,6 @@ pub struct ReceiptLogItem {
     pub created_at: DateTime<Utc>,
 }
 
-/// One manual debt adjustment recorded via `POST /customers/{id}/adjustments`.
-#[derive(Debug, Clone)]
-pub struct AdjustmentLogItem {
-    pub entry_id: Uuid,
-    pub kind: CustomerAccountEntryKind,
-    /// Signed effect on the balance (`+` for `adjustment_in`, `-` for
-    /// `adjustment_out`).
-    pub amount: Decimal,
-    pub note: String,
-    pub created_by: Uuid,
-    pub created_at: DateTime<Utc>,
-}
-
 /// Open sale debt split into four age buckets computed from each sale's
 /// `completed_at` timestamp (no due date in this delivery).
 #[derive(Debug, Clone, Default)]
@@ -265,7 +220,7 @@ impl AgingBuckets {
 }
 
 /// One customer with an open account position (`balance != 0` or
-/// `unapplied_credit != 0`) and their open-sale aging buckets.
+/// `available_credit != 0`) and their open-sale aging buckets.
 #[derive(Debug, Clone)]
 pub struct ReceivableCustomer {
     pub customer_id: Uuid,
@@ -273,9 +228,8 @@ pub struct ReceivableCustomer {
     pub tax_id: Option<String>,
     pub is_active: bool,
     pub balance: Decimal,
-    pub unapplied_credit: Decimal,
+    pub available_credit: Decimal,
     pub outstanding_total: Decimal,
-    pub adjustments: Decimal,
     pub aging: AgingBuckets,
 }
 
@@ -288,9 +242,8 @@ pub struct ReceivableCustomer {
 pub struct ReceivablesTotals {
     pub items_total: i64,
     pub total_balance: Decimal,
-    pub total_unapplied_credit: Decimal,
+    pub total_available_credit: Decimal,
     pub total_outstanding: Decimal,
-    pub total_adjustments: Decimal,
     pub aging: AgingBuckets,
 }
 
@@ -299,11 +252,54 @@ pub struct ReceivablesTotals {
 #[derive(Debug, Clone)]
 pub struct ReceivablesSummary {
     pub total_balance: Decimal,
-    pub total_unapplied_credit: Decimal,
+    pub total_available_credit: Decimal,
     pub total_outstanding: Decimal,
-    pub total_adjustments: Decimal,
     pub aging: AgingBuckets,
     pub items: Vec<ReceivableCustomer>,
     /// Customers in the whole report, not just the ones on this page.
     pub items_total: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+
+    #[test]
+    fn position_invariant_enforces_identity_floor_and_mutual_exclusivity() {
+        let debt_only = AccountPosition {
+            balance: dec!(100.00),
+            available_credit: Decimal::ZERO,
+            outstanding_total: dec!(100.00),
+        };
+        assert!(debt_only.is_consistent());
+
+        let credit_only = AccountPosition {
+            balance: dec!(-40.00),
+            available_credit: dec!(40.00),
+            outstanding_total: Decimal::ZERO,
+        };
+        assert!(credit_only.is_consistent());
+
+        let settled = AccountPosition {
+            balance: Decimal::ZERO,
+            available_credit: Decimal::ZERO,
+            outstanding_total: Decimal::ZERO,
+        };
+        assert!(settled.is_consistent());
+
+        let negative_credit = AccountPosition {
+            balance: dec!(130.00),
+            available_credit: dec!(-30.00),
+            outstanding_total: dec!(100.00),
+        };
+        assert!(!negative_credit.is_consistent());
+
+        let both_debt_and_credit = AccountPosition {
+            balance: dec!(60.00),
+            available_credit: dec!(40.00),
+            outstanding_total: dec!(100.00),
+        };
+        assert!(!both_debt_and_credit.is_consistent());
+    }
 }

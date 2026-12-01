@@ -29,11 +29,9 @@ sign), `amount` here is **signed**, and the sign is its effect on the balance:
 | kind | sign | meaning | required link | forbidden links |
 |---|---|---|---|---|
 | `sale_charge` | `+` | a sale left part of its total on account | `sale_id` (unique per sale) | `note`, `wallet_movement_id` |
-| `adjustment_in` | `+` | manual increase of debt (e.g. opening balance) | non-blank `note` | `sale_id`, `credit_note_id`, `wallet_movement_id` |
 | `credit_refund` | `+` | collected credit handed back to the customer | `wallet_movement_id` (unique per movement) | `sale_id`, `credit_note_id`, `note` |
 | `receipt` | `−` | money collected against the account | `wallet_movement_id` (unique per movement) | `sale_id`, `credit_note_id`, `note` |
 | `credit_note` | `−` | a credit note cancelled part of a sale's debt | `sale_id` + `credit_note_id` (unique per note) | `wallet_movement_id` |
-| `adjustment_out` | `−` | manual decrease of debt | non-blank `note` | `sale_id`, `credit_note_id`, `wallet_movement_id` |
 
 Note that `receipt` and `credit_refund` store their operator `note` on the
 linked `wallet_movements` row (`customer_account_entries` forbids a duplicate
@@ -46,32 +44,38 @@ from the ledger.
 
 ## Two derived quantities and one invariant
 
-Let `C` = sum of `sale_charge`, `N` = sum of `|credit_note|`, `Adj` = signed
-sum of `adjustment_in` + `adjustment_out`, `R` = sum of `|receipt|`,
-`F` = sum of `credit_refund`, and `A` = sum of allocations in
+Let `C` = sum of `sale_charge`, `N` = sum of `|credit_note|`, `R` = sum of
+`|receipt|`, `F` = sum of `credit_refund`, and `A` = sum of allocations in
 `customer_account_allocations`.
 
 - **Balance**: `COALESCE(SUM(amount), 0)::numeric(14,2)`. Positive means the
   customer owes money; negative means the customer holds credit in their
   favour.
-- **Unapplied credit (`U`)**: `R − A − F`, never negative. Money actually
-  collected that has neither been allocated to a sale nor refunded back.
+- **Available credit**: `R − A − F`, never negative. Money actually collected
+  that has neither been allocated to a sale nor refunded back.
 - **Outstanding of a sale**: `charge(sale) − allocations(sale) − cancel(sale)`,
   never negative.
 
-Because debt and credit share one signed balance, a customer can owe on one
-sale and hold unallocated cash at the same time; `U` is what makes the two
-readable separately. Every write preserves:
+Because receipts automatically settle open sales oldest-first before leaving
+any surplus, and new on-account sales automatically consume available credit
+oldest-first inside the same transaction, debt and credit never coexist. Every
+write preserves:
 
 ```text
-balance + U == Σ outstanding(sale) + Adj    and    U >= 0
+balance == outstanding_total - available_credit
+available_credit >= 0
+(outstanding_total == 0) || (available_credit == 0)
 ```
 
-## Allocations are per sale and never invented by the server
+## Allocations are per sale with oldest-first fallback
 
 `customer_account_allocations(id, entry_id, sale_id, amount, created_at)` links
 a `receipt` entry to the completed sales of the same customer that it pays
-(`UNIQUE (entry_id, sale_id)`, `amount > 0`).
+(`UNIQUE (entry_id, sale_id)`, `amount > 0`). Explicit allocations are validated
+and applied first; any remaining receipt amount is automatically allocated
+oldest-first (`completed_at ASC, id ASC`) across open sales in the same locked
+transaction. Only the surplus left after settling every open sale becomes
+`available_credit`.
 
 Enforced inside the write transaction and backed by deferred constraint
 triggers (`customer_account_allocations_fit_receipt` in `0015`,
@@ -150,46 +154,43 @@ sale with `outstanding = O`:
 A fully unpaid credit sale therefore writes zero `sale_refund` wallet
 movements: no wallet ever collected money for it. See `docs/credit-notes.md`.
 
-## Collections, credit refunds, adjustments and deactivation
+## Collections, credit refunds and deactivation
 
 - **Collections (`POST /api/v1/customers/{id}/receipts`)**: writes one
   `account_payment` wallet movement (`+1`, carrying `customer_id`,
   `payment_method_id`, and the method's default `wallet_id` at write time) plus
   one `receipt` ledger entry (`-amount`) and its allocations in one
-  transaction. Optional `idempotency_key` (trimmed; blank keys or keys over 100
-  trimmed characters return `422`, backed by a database `CHECK` constraint)
-  makes retries safe: fresh writes answer `201`, replays match by key alone and
-  answer `200` with the original receipt paired with the account's **current**
-  balance, unapplied credit, and allocated sale outstandings at replay time
-  (regardless of request payload differences), and reusing a key from another
-  entry kind answers `409`.
+  transaction. `allocations` is optional (default `[]`): explicit allocations
+  are validated and applied first, and any remaining amount is automatically
+  allocated oldest-first (`completed_at ASC, id ASC`) across open sales before
+  leaving any surplus as `available_credit`. Optional `idempotency_key`
+  (trimmed; blank keys or keys over 100 trimmed characters return `422`, backed
+  by a database `CHECK` constraint) makes retries safe: fresh writes answer
+  `201`, replays match by key alone and answer `200` with the original receipt
+  paired with the account's **current** balance, available credit, and
+  allocated sale outstandings at replay time (regardless of request payload
+  differences), and reusing a key from another entry kind answers `409`.
 - **Credit refunds (`POST /api/v1/customers/{id}/credit-refunds`)**: hands
   collected credit back to the customer by writing one `account_payment_refund`
   wallet movement (`-1`, copying the method's default `wallet_id` at write time
   and imposing no wallet-balance floor, matching the rest of `docs/payments.md`)
   plus one `credit_refund` ledger entry (`+amount`) in one transaction.
-  Requires a non-blank `note` and is refused with `422` unless `amount <= U`
-  and `balance + amount <= 0` — money is only handed back against money
-  actually held in the customer's favour. Accepts an optional `idempotency_key`
-  with the same `201`/`200`/cross-kind `409` contract and current-position
-  replay response.
-- **Manual adjustments (`POST /api/v1/customers/{id}/adjustments`)**: records
-  `adjustment_in` (`direction: "in"`) or `adjustment_out` (`direction: "out"`)
-  with a required non-blank `note`, touching no wallet. Both directions enforce
-  `balance >= 0`: an adjustment can load an opening balance or correct a debt,
-  never create or destroy available credit. Adjustments intentionally carry no
-  `idempotency_key`.
+  Requires a non-blank `note` and is refused with `422` unless
+  `amount <= available_credit` and `balance + amount <= 0` — money is only
+  handed back against money actually held in the customer's favour. Accepts an
+  optional `idempotency_key` with the same `201`/`200`/cross-kind `409`
+  contract and current-position replay response.
 - **Deactivation guard (`POST /api/v1/customers/{id}/deactivate`,
   `PATCH /api/v1/customers/{id}` with `is_active: false`)**: acquires the
   customer advisory lock before the row update and refuses with `409` naming
-  the open position while `balance != 0` or `U != 0` (including on an
-  already-inactive customer that still carries an open position).
+  the open position while `balance != 0` or `available_credit != 0` (including
+  on an already-inactive customer that still carries an open position).
 
 ## Read surfaces and receivables aging
 
 - **`GET /api/v1/customers/{id}/account`**: opens a `REPEATABLE READ READ ONLY`
   transaction so customer existence, current position (`balance`,
-  `unapplied_credit`, `outstanding_total`), ledger `entries` (oldest first with
+  `available_credit`, `outstanding_total`), ledger `entries` (oldest first with
   `running_balance`), and `outstanding_sales` (oldest first with `charged`,
   `cancelled`, `allocated`, `outstanding`) all come from one consistent
   snapshot with zero write locks. Entries are paginated by default (`?limit=`
@@ -202,11 +203,9 @@ movements: no wallet ever collected money for it. See `docs/credit-notes.md`.
   first (`?limit=`, default 50, clamped to `1..=200`, paged by cursor with
   `?before_id=`), joining wallet, payment method, and note from
   `wallet_movements` and batch-loading allocations.
-- **`GET /api/v1/customers/{id}/adjustments`**: write log of manual
-  adjustments, newest first (`?limit=`, default 50, clamped to `1..=200`,
-  paged by cursor with `?before_id=`), with signed `amount`.
 - **`GET /api/v1/accounts/receivables`**: every customer with `balance != 0` or
-  `unapplied_credit != 0`, plus portfolio totals and aging buckets (`0-30`,
+  `available_credit != 0`, plus portfolio totals (`total_balance`,
+  `total_available_credit`, `total_outstanding`) and aging buckets (`0-30`,
   `31-60`, `61-90`, `90+`) computed from each open sale's `completed_at`
   timestamp in whole elapsed days (`FLOOR(EXTRACT(EPOCH FROM (NOW() -
   completed_at)) / 86400)`). There is no due date in this delivery. `items` is
@@ -219,10 +218,9 @@ movements: no wallet ever collected money for it. See `docs/credit-notes.md`.
 ## API
 
 All routes require a session (`401` without a cookie) and no additional role
-gate: collecting debts, issuing credit refunds, recording adjustments, and
-reading statements or receivables are operational work, matching the policy of
-catalog, sales, payments, and customers. Errors are `application/problem+json`
-(RFC 7807).
+gate: collecting debts, issuing credit refunds, and reading statements or
+receivables are operational work, matching the policy of catalog, sales,
+payments, and customers. Errors are `application/problem+json` (RFC 7807).
 
 | Method | Route | Result |
 |---|---|---|
@@ -230,8 +228,6 @@ catalog, sales, payments, and customers. Errors are `application/problem+json`
 | GET | `/api/v1/customers/{id}/receipts?limit=&before_id=` | `200` `ReceiptLogResponse[]` (newest first, `limit` 1..=200, default 50); `404` unknown customer |
 | POST | `/api/v1/customers/{id}/receipts` | `201` fresh / `200` replay `ReceiptResponse`; `404` unknown customer or sale; `409` busy account or cross-kind key collision; `422` invalid method, amount, key or allocation |
 | POST | `/api/v1/customers/{id}/credit-refunds` | `201` fresh / `200` replay `CreditRefundResponse`; `404` unknown customer; `409` busy account or cross-kind key collision; `422` invalid method, blank note, bad amount or insufficient credit |
-| GET | `/api/v1/customers/{id}/adjustments?limit=&before_id=` | `200` `AdjustmentLogResponse[]` (newest first, `limit` 1..=200, default 50); `404` unknown customer |
-| POST | `/api/v1/customers/{id}/adjustments` | `201` `AdjustmentResponse`; `404` unknown customer; `409` busy account; `422` blank note, bad amount or balance crossing below zero |
 | GET | `/api/v1/accounts/receivables` | `200` `ReceivablesResponse` (portfolio totals, aging buckets, open-position customers, `items_total`; `?limit=` default 50, 1..=200, `?offset=` default 0) |
 
 Checkout (`POST /api/v1/sales/{id}/complete`), credit notes
@@ -239,9 +235,9 @@ Checkout (`POST /api/v1/sales/{id}/complete`), credit notes
 (`GET/PATCH /api/v1/customers`, `POST /api/v1/customers/{id}/deactivate`)
 participate in the same ledger and are summarized in their own docs.
 
-`GET /customers/{id}/receipts` and `GET /customers/{id}/adjustments` page by
-cursor: the first page sends no `before_id`, and every later page sends the
-`id` of the last entry the previous page returned. A full page means there
+`GET /customers/{id}/receipts` pages by cursor: the first page sends no
+`before_id`, and every later page sends the `id` of the last entry the previous
+page returned. A full page means there
 may be more; a short page is the end of the walk. An unknown `before_id` —
 one that names no entry of this customer — answers an empty page rather than
 an error, so a caller holding a cursor that no longer resolves stops instead

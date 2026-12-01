@@ -72,7 +72,7 @@
 	</Button>
 </div>
 
-<div class="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+<div class="mb-4 grid gap-3 sm:grid-cols-3">
 	<div class="rounded-lg border border-border p-3.5">
 		<div class="text-xs text-muted-foreground">Total balance</div>
 		<div class="mt-1 text-xl font-semibold tabular-nums">{data.report.total_balance}</div>
@@ -82,14 +82,10 @@
 		<div class="mt-1 text-xl font-semibold tabular-nums">{data.report.total_outstanding}</div>
 	</div>
 	<div class="rounded-lg border border-border p-3.5">
-		<div class="text-xs text-muted-foreground">Unapplied credit</div>
+		<div class="text-xs text-muted-foreground">Available credit</div>
 		<div class="mt-1 text-xl font-semibold tabular-nums">
-			{data.report.total_unapplied_credit}
+			{data.report.total_available_credit}
 		</div>
-	</div>
-	<div class="rounded-lg border border-border p-3.5">
-		<div class="text-xs text-muted-foreground">Manual adjustments</div>
-		<div class="mt-1 text-xl font-semibold tabular-nums">{data.report.total_adjustments}</div>
 	</div>
 </div>
 
@@ -114,7 +110,7 @@
 
 {#if data.total === 0}
 	<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
-		No customers with an open balance or unapplied credit.
+		No customers with an open balance or available credit.
 	</div>
 {:else if data.report.items.length === 0}
 	<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
@@ -181,8 +177,8 @@
 							>
 								{row.balance}
 							</TableCell>
-							<TableCell class={bucketClass(row.unapplied_credit)}>
-								{row.unapplied_credit}
+							<TableCell class={bucketClass(row.available_credit)}>
+								{row.available_credit}
 							</TableCell>
 							<TableCell class={bucketClass(row.outstanding_total)}>
 								{row.outstanding_total}
