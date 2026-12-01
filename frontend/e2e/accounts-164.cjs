@@ -46,6 +46,17 @@ function check(rule, name, ok, detail) {
 	console.log(`${ok ? 'PASS' : 'FAIL'} [${rule}] ${name}${ok ? '' : ` — ${detail}`}`);
 }
 
+/**
+ * A fixture create that the rest of the probe depends on: it is checked here,
+ * and a failure stops the run at its cause instead of surfacing later as an
+ * unrelated selector timeout.
+ */
+function mustCreate(label, response) {
+	check('F', `${label} created`, response.status === 201, `status=${response.status}`);
+	if (response.status !== 201) throw new Error(`fixture failed: ${label} (${response.status})`);
+	return response.body;
+}
+
 async function login(page) {
 	await page.goto(`${BASE}/login`, { waitUntil: 'networkidle' });
 	const inputs = page.locator('input');
@@ -85,49 +96,74 @@ async function send(page, method, path, body) {
 		await login(page);
 
 		// --- fixtures -------------------------------------------------------
-		const free = await send(page, 'POST', '/api/v1/products', {
-			sku: FREE_SKU,
-			name: FREE,
-			kind: 'product',
-			price: '0.00',
-			min_stock: '0.00'
-		});
-		check('F', 'the free product exists', free.status === 201, `status=${free.status}`);
-		await send(page, 'POST', `/api/v1/products/${free.body.id}/movements`, {
-			reason: 'purchase',
-			quantity: '5',
-			unit_cost: '1.00'
-		});
+		const free = mustCreate(
+			'the free product',
+			await send(page, 'POST', '/api/v1/products', {
+				sku: FREE_SKU,
+				name: FREE,
+				kind: 'product',
+				price: '0.00',
+				min_stock: '0.00'
+			})
+		);
+		mustCreate(
+			'the free product stock',
+			await send(page, 'POST', `/api/v1/products/${free.id}/movements`, {
+				reason: 'purchase',
+				quantity: '5',
+				unit_cost: '1.00'
+			})
+		);
 
-		const goods = await send(page, 'POST', '/api/v1/products', {
-			sku: GOODS_SKU,
-			name: GOODS,
-			kind: 'product',
-			price: '100.00',
-			min_stock: '0.00'
-		});
-		await send(page, 'POST', `/api/v1/products/${goods.body.id}/movements`, {
-			reason: 'purchase',
-			quantity: '5',
-			unit_cost: '60.00'
-		});
+		const goods = mustCreate(
+			'the goods product',
+			await send(page, 'POST', '/api/v1/products', {
+				sku: GOODS_SKU,
+				name: GOODS,
+				kind: 'product',
+				price: '100.00',
+				min_stock: '0.00'
+			})
+		);
+		mustCreate(
+			'the goods stock',
+			await send(page, 'POST', `/api/v1/products/${goods.id}/movements`, {
+				reason: 'purchase',
+				quantity: '5',
+				unit_cost: '60.00'
+			})
+		);
 
-		const wallet = await send(page, 'POST', '/api/v1/wallets', { name: WALLET });
-		const method = await send(page, 'POST', '/api/v1/payment-methods', {
-			name: METHOD,
-			wallet_id: wallet.body.id
-		});
-		const supplier = await send(page, 'POST', '/api/v1/suppliers', { name: SUPPLIER });
-		const other = await send(page, 'POST', '/api/v1/suppliers', { name: OTHER });
+		const wallet = mustCreate(
+			'the wallet',
+			await send(page, 'POST', '/api/v1/wallets', { name: WALLET })
+		);
+		const method = mustCreate(
+			'the payment method',
+			await send(page, 'POST', '/api/v1/payment-methods', {
+				name: METHOD,
+				wallet_id: wallet.id
+			})
+		);
+		const supplier = mustCreate(
+			'the supplier',
+			await send(page, 'POST', '/api/v1/suppliers', { name: SUPPLIER })
+		);
+		const other = mustCreate(
+			'the second supplier',
+			await send(page, 'POST', '/api/v1/suppliers', { name: OTHER })
+		);
 		// Advance credit so *Use credit* is offered, but less than the purchase
 		// total so a cash leg survives the reset and stays observable.
-		const advance = await send(page, 'POST', `/api/v1/suppliers/${supplier.body.id}/payments`, {
-			payment_method_id: method.body.id,
-			amount: '40.00',
-			allocations: [],
-			note: 'advance'
-		});
-		check('F', 'the supplier holds advance credit', advance.status === 201, `status=${advance.status}`);
+		mustCreate(
+			'the advance credit',
+			await send(page, 'POST', `/api/v1/suppliers/${supplier.id}/payments`, {
+				payment_method_id: method.id,
+				amount: '40.00',
+				allocations: [],
+				note: 'advance'
+			})
+		);
 
 		// --- Z: a 0.00 sale needs no method --------------------------------
 		// The POS reuses the shop's open draft, which may carry lines from a
@@ -161,8 +197,8 @@ async function send(page, method, path, body) {
 
 		// --- P: stale cash legs are cleared --------------------------------
 		await page.goto(`${BASE}/operations/purchases`, { waitUntil: 'networkidle' });
-		await page.selectOption('#draft-supplier', supplier.body.id);
-		await page.selectOption('#add-product', goods.body.id);
+		await page.selectOption('#draft-supplier', supplier.id);
+		await page.selectOption('#add-product', goods.id);
 		await page.fill('#add-qty', '1');
 		await page.fill('#add-cost', '60.00');
 		await page.getByRole('button', { name: 'Add item' }).click();
@@ -180,7 +216,7 @@ async function send(page, method, path, body) {
 		check('P1', 'Use credit clears the cash legs typed before it', afterCredit === '', afterCredit);
 
 		await amountField().fill('10.00');
-		await page.selectOption('#draft-supplier', other.body.id);
+		await page.selectOption('#draft-supplier', other.id);
 		// The reset happens after the draft round-trip; the empty field is the
 		// observable proof, so wait for it and then read it.
 		await page
