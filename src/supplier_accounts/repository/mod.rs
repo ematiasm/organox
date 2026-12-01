@@ -126,12 +126,6 @@ pub enum RepoError {
     #[error("the supplier is deactivated")]
     SupplierInactive,
 
-    #[error("the account would reach {requested} and only {available} is available")]
-    CreditLimitExceeded {
-        requested: Decimal,
-        available: Decimal,
-    },
-
     #[error("the credit application disagreed with the ledger's own guards")]
     CreditApplicationBroken,
 }

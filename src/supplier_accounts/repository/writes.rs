@@ -67,51 +67,29 @@ pub async fn lock_supplier(conn: &mut PgConnection, supplier_id: Uuid) -> Result
 }
 
 /// Authorize one on-account purchase charge under the supplier lock order:
-/// advisory lock first, then `suppliers FOR UPDATE`.
+/// Lock the supplier account and verify the supplier is active before charging
+/// an on-account purchase. `suppliers.credit_limit` is kept as an informational
+/// reference cap rather than a hard block so recording received inventory and
+/// real payables is never prevented.
+///
+/// Lock order: advisory lock first, then `suppliers FOR UPDATE`.
 pub async fn authorize_credit(
     conn: &mut PgConnection,
     supplier_id: Uuid,
-    amount: Decimal,
+    _amount: Decimal,
 ) -> Result<(), RepoError> {
     lock_supplier(conn, supplier_id).await?;
 
-    let supplier = sqlx::query!(
-        r#"
-        SELECT is_active,
-               credit_limit::numeric(14, 2) AS "credit_limit?: Decimal"
-        FROM suppliers
-        WHERE id = $1
-        FOR UPDATE
-        "#,
+    let is_active = sqlx::query_scalar!(
+        "SELECT is_active FROM suppliers WHERE id = $1 FOR UPDATE",
         supplier_id
     )
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(RepoError::SupplierNotFound)?;
 
-    if !supplier.is_active {
+    if !is_active {
         return Err(RepoError::SupplierInactive);
-    }
-
-    let Some(limit) = supplier.credit_limit else {
-        return Ok(());
-    };
-
-    if amount.is_zero() {
-        return Ok(());
-    }
-
-    let position = account_position_in(conn, supplier_id).await?;
-
-    let exposure = position.balance.checked_add(amount).unwrap_or(Decimal::MAX);
-    if exposure > limit {
-        return Err(RepoError::CreditLimitExceeded {
-            requested: exposure,
-            available: limit
-                .checked_sub(position.balance)
-                .unwrap_or(Decimal::ZERO)
-                .max(Decimal::ZERO),
-        });
     }
 
     Ok(())

@@ -183,48 +183,38 @@ async fn charge_payment_allocation_and_invariant_hold(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn credit_limit_authorization_enforces_null_zero_and_cap(pool: PgPool) {
+async fn credit_limit_authorization_allows_over_cap_and_blocks_inactive_suppliers(pool: PgPool) {
     let actor = setup_actor();
-    let cash_only = setup_supplier(&pool, "CashOnly", Some(dec!(0.00))).await;
+    let zero_cap = setup_supplier(&pool, "ZeroCap", Some(dec!(0.00))).await;
     let capped = setup_supplier(&pool, "Capped", Some(dec!(100.00))).await;
     let unlimited = setup_supplier(&pool, "Unlimited", None).await;
 
-    // Cash-only rejects any positive charge, allows zero.
+    // Informational credit_limit (including 0.00 and positive caps) never blocks
+    // recording received purchases and real payables.
     let mut tx = pool.begin().await.unwrap();
     assert!(
-        ledger::authorize_credit(&mut tx, cash_only, dec!(0.00))
+        ledger::authorize_credit(&mut tx, zero_cap, dec!(0.00))
             .await
             .is_ok()
     );
-    let err = ledger::authorize_credit(&mut tx, cash_only, dec!(1.00))
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        RepoError::CreditLimitExceeded {
-            requested,
-            available
-        } if requested == dec!(1.00) && available == dec!(0.00)
-    ));
+    assert!(
+        ledger::authorize_credit(&mut tx, zero_cap, dec!(1.00))
+            .await
+            .is_ok()
+    );
     tx.rollback().await.unwrap();
 
-    // Capped allows up to 100, rejects 100.01.
     let mut tx = pool.begin().await.unwrap();
     assert!(
         ledger::authorize_credit(&mut tx, capped, dec!(100.00))
             .await
             .is_ok()
     );
-    let err = ledger::authorize_credit(&mut tx, capped, dec!(100.01))
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        RepoError::CreditLimitExceeded {
-            requested,
-            available
-        } if requested == dec!(100.01) && available == dec!(100.00)
-    ));
+    assert!(
+        ledger::authorize_credit(&mut tx, capped, dec!(100.01))
+            .await
+            .is_ok()
+    );
     tx.rollback().await.unwrap();
 
     // Unlimited allows large amount.
@@ -236,7 +226,7 @@ async fn credit_limit_authorization_enforces_null_zero_and_cap(pool: PgPool) {
     );
     tx.rollback().await.unwrap();
 
-    // Inactive supplier is rejected even when unlimited.
+    // Inactive supplier is still rejected.
     sqlx::query("UPDATE suppliers SET is_active = false WHERE id = $1")
         .bind(unlimited)
         .execute(&pool)
