@@ -137,12 +137,15 @@ pub struct SupplierAccountPosition {
 }
 
 impl SupplierAccountPosition {
-    /// Core payables identity plus the non-negative available-credit floor:
-    /// `balance == outstanding_total - available_credit` and
-    /// `available_credit >= 0`.
+    /// Core payables identity plus the non-negative floor and
+    /// mutual-exclusivity invariant:
+    /// `balance == outstanding_total - available_credit`,
+    /// `available_credit >= 0`, and
+    /// `(outstanding_total == 0 || available_credit == 0)`.
     pub fn is_consistent(&self) -> bool {
         self.balance == self.outstanding_total - self.available_credit
             && self.available_credit >= Decimal::ZERO
+            && (self.outstanding_total == Decimal::ZERO || self.available_credit == Decimal::ZERO)
     }
 }
 
@@ -281,12 +284,19 @@ mod tests {
 
     #[test]
     fn position_invariant_checks_identity_and_floor() {
-        let valid = SupplierAccountPosition {
-            balance: dec!(60.00),
-            available_credit: dec!(40.00),
+        let debt_only = SupplierAccountPosition {
+            balance: dec!(100.00),
+            available_credit: Decimal::ZERO,
             outstanding_total: dec!(100.00),
         };
-        assert!(valid.is_consistent());
+        assert!(debt_only.is_consistent());
+
+        let credit_only = SupplierAccountPosition {
+            balance: dec!(-40.00),
+            available_credit: dec!(40.00),
+            outstanding_total: Decimal::ZERO,
+        };
+        assert!(credit_only.is_consistent());
 
         let negative_credit = SupplierAccountPosition {
             balance: dec!(130.00),
@@ -294,5 +304,12 @@ mod tests {
             outstanding_total: dec!(100.00),
         };
         assert!(!negative_credit.is_consistent());
+
+        let both_debt_and_credit = SupplierAccountPosition {
+            balance: dec!(60.00),
+            available_credit: dec!(40.00),
+            outstanding_total: dec!(100.00),
+        };
+        assert!(!both_debt_and_credit.is_consistent());
     }
 }

@@ -98,10 +98,89 @@ pub fn checked_document_total(
     Some(sum)
 }
 
+/// Merge a payment's explicit allocations with an oldest-first fill of the
+/// amount they leave over.
+///
+/// `open` lists every open document with what it still owes, oldest first.
+/// Explicit amounts are kept as given (the caller has already validated
+/// them); the remainder then tops up each open document to its outstanding,
+/// in order, so a document named explicitly is topped up in the same row
+/// instead of being allocated twice. Whatever is left after every document
+/// is settled stays unallocated: that surplus, and only that, is credit.
+///
+/// The result follows `open`'s order and never allocates more than `amount`.
+pub fn allocate_oldest_first<T: Copy + PartialEq>(
+    amount: Decimal,
+    explicit: &[(T, Decimal)],
+    open: impl IntoIterator<Item = (T, Decimal)>,
+) -> Vec<(T, Decimal)> {
+    let explicit_total: Decimal = explicit.iter().map(|(_, value)| *value).sum();
+    let mut remaining = (amount - explicit_total).max(Decimal::ZERO);
+    let mut open_ids = Vec::new();
+    let mut filled = Vec::new();
+
+    for (id, outstanding) in open {
+        open_ids.push(id);
+        let named = explicit
+            .iter()
+            .find(|(other, _)| *other == id)
+            .map_or(Decimal::ZERO, |(_, value)| *value);
+        let top_up = remaining.min((outstanding - named).max(Decimal::ZERO));
+        remaining -= top_up;
+        if named + top_up > Decimal::ZERO {
+            filled.push((id, named + top_up));
+        }
+    }
+
+    // Explicit entries outside `open` are kept so the caller's validation,
+    // not this merge, decides what happens to them.
+    let mut merged: Vec<(T, Decimal)> = explicit
+        .iter()
+        .copied()
+        .filter(|(id, _)| !open_ids.contains(id))
+        .collect();
+    merged.extend(filled);
+    merged
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rust_decimal_macros::dec;
+
+    #[test]
+    fn allocate_oldest_first_fills_open_documents_in_order() {
+        let open = [(1, dec!(100.00)), (2, dec!(80.00))];
+        assert_eq!(
+            allocate_oldest_first(dec!(120.00), &[], open),
+            vec![(1, dec!(100.00)), (2, dec!(20.00))]
+        );
+    }
+
+    #[test]
+    fn allocate_oldest_first_tops_up_an_explicit_document_without_duplicating_it() {
+        let open = [(1, dec!(100.00)), (2, dec!(100.00))];
+        assert_eq!(
+            allocate_oldest_first(dec!(120.00), &[(1, dec!(30.00))], open),
+            vec![(1, dec!(100.00)), (2, dec!(20.00))]
+        );
+        // An explicit newer document is honoured before the older one fills.
+        assert_eq!(
+            allocate_oldest_first(dec!(120.00), &[(2, dec!(50.00))], open),
+            vec![(1, dec!(70.00)), (2, dec!(50.00))]
+        );
+    }
+
+    #[test]
+    fn allocate_oldest_first_leaves_only_the_surplus_unallocated() {
+        let open = [(1, dec!(70.00)), (2, dec!(50.00))];
+        let merged = allocate_oldest_first(dec!(155.00), &[], open);
+        assert_eq!(merged, vec![(1, dec!(70.00)), (2, dec!(50.00))]);
+        let allocated: Decimal = merged.iter().map(|(_, v)| *v).sum();
+        assert_eq!(dec!(155.00) - allocated, dec!(35.00));
+
+        assert!(allocate_oldest_first::<i32>(dec!(10.00), &[], []).is_empty());
+    }
 
     #[test]
     fn column_ceilings_match_postgres_numeric_precisions() {

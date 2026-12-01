@@ -323,7 +323,7 @@ async fn account_statement_lists_entries_oldest_first_with_running_balance_and_o
     .await;
     assert_eq!(status, StatusCode::CREATED);
 
-    // 3. Sale 2 on account +100.00 -> auto-applies 60.00 credit, owes 40.00 -> balance = 120.00
+    // 3. Sale 2 on account +100.00 -> receipt already settled 180.00 on sale 1 (0 credit left).
     let (sale2_id, completed2) = complete_on_account_sale(
         &app,
         &cookie,
@@ -334,10 +334,10 @@ async fn account_statement_lists_entries_oldest_first_with_running_balance_and_o
         None,
     )
     .await;
-    assert_eq!(completed2["credit_applied"], "60.00");
+    assert_eq!(completed2["credit_applied"], "0.00");
 
-    // 4. Credit note on sale 1 for 1 unit (100.00): cancels 80.00 remaining debt on sale 1,
-    //    refunds 20.00 cash -> balance = 40.00, sale 1 fully settled (outstanding 0).
+    // 4. Credit note on sale 1 for 1 unit (100.00): cancels 20.00 remaining debt on sale 1,
+    //    refunds 80.00 cash -> balance = 100.00, sale 1 fully settled (outstanding 0).
     let (status, _) = send(
         &app,
         "POST",
@@ -361,9 +361,9 @@ async fn account_statement_lists_entries_oldest_first_with_running_balance_and_o
     )
     .await;
     assert_eq!(status, StatusCode::OK, "statement: {stmt}");
-    assert_eq!(stmt["balance"], "40.00");
+    assert_eq!(stmt["balance"], "100.00");
     assert_eq!(stmt["available_credit"], "0.00");
-    assert_eq!(stmt["outstanding_total"], "40.00");
+    assert_eq!(stmt["outstanding_total"], "100.00");
 
     let entries = stmt["entries"].as_array().expect("entries array");
     assert_eq!(entries.len(), 4);
@@ -372,7 +372,7 @@ async fn account_statement_lists_entries_oldest_first_with_running_balance_and_o
         ("sale_charge", "200.00", "200.00"),
         ("receipt", "-180.00", "20.00"),
         ("sale_charge", "100.00", "120.00"),
-        ("credit_note", "-80.00", "40.00"),
+        ("credit_note", "-20.00", "100.00"),
     ];
     for (idx, (kind, amount, running)) in expected.iter().enumerate() {
         assert_eq!(entries[idx]["kind"], *kind, "entry {idx} kind");
@@ -383,7 +383,7 @@ async fn account_statement_lists_entries_oldest_first_with_running_balance_and_o
         );
     }
 
-    // Only sale 2 still has debt (sale 1 was paid 120 + cancelled 80 = 200 -> 0).
+    // Only sale 2 still has debt (sale 1 was paid 180 + cancelled 20 = 200 -> 0).
     let open = stmt["outstanding_sales"]
         .as_array()
         .expect("outstanding_sales");
@@ -391,8 +391,8 @@ async fn account_statement_lists_entries_oldest_first_with_running_balance_and_o
     assert_eq!(open[0]["sale_id"], sale2_id.to_string());
     assert_eq!(open[0]["charged"], "100.00");
     assert_eq!(open[0]["cancelled"], "0.00");
-    assert_eq!(open[0]["allocated"], "60.00");
-    assert_eq!(open[0]["outstanding"], "40.00");
+    assert_eq!(open[0]["allocated"], "0.00");
+    assert_eq!(open[0]["outstanding"], "100.00");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -671,19 +671,22 @@ async fn receipts_log_returns_newest_first_with_allocations_wallet_and_note(pool
     assert_eq!(items[0]["wallet_id"], wallet_id.to_string());
     assert_eq!(items[0]["payment_method_id"], method_id.to_string());
     assert_eq!(items[0]["amount"], "40.00");
-    assert_eq!(items[0]["allocated_total"], "0.00");
-    assert_eq!(items[0]["allocations"].as_array().unwrap().len(), 0);
+    assert_eq!(items[0]["allocated_total"], "40.00");
+    let allocs0 = items[0]["allocations"].as_array().unwrap();
+    assert_eq!(allocs0.len(), 1);
+    assert_eq!(allocs0[0]["sale_id"], sale_id.to_string());
+    assert_eq!(allocs0[0]["amount"], "40.00");
     assert!(items[0]["note"].is_null());
     assert_eq!(items[0]["created_by"], owner_id.to_string());
 
     assert_eq!(items[1]["receipt_id"], r1["receipt_id"]);
     assert_eq!(items[1]["amount"], "80.00");
-    assert_eq!(items[1]["allocated_total"], "50.00");
+    assert_eq!(items[1]["allocated_total"], "80.00");
     assert_eq!(items[1]["note"], "First payment");
     let allocs = items[1]["allocations"].as_array().unwrap();
     assert_eq!(allocs.len(), 1);
     assert_eq!(allocs[0]["sale_id"], sale_id.to_string());
-    assert_eq!(allocs[0]["amount"], "50.00");
+    assert_eq!(allocs[0]["amount"], "80.00");
 
     // The cursor is the id of the last row the caller received, sent as
     // `before_id`.
@@ -968,7 +971,7 @@ async fn receivables_filters_open_positions_and_buckets_aging_from_sale_date(poo
         Some(&cookie),
         Some(json!({
             "payment_method_id": method_id,
-            "amount": "100.00",
+            "amount": "40.00",
             "allocations": [],
         })),
     )
@@ -1005,7 +1008,7 @@ async fn receivables_filters_open_positions_and_buckets_aging_from_sale_date(poo
     let items = body["items"].as_array().expect("items array");
     assert_eq!(items.len(), 3, "settled customer must be excluded: {body}");
 
-    // Ordered by balance DESC: Aging Debtor (330.00), Offsetting Position (0.00), Advance Credit (-45.00)
+    // Ordered by balance DESC: Aging Debtor (330.00), Partial Position (60.00), Advance Credit (-45.00)
     assert_eq!(items[0]["customer_id"], aging_id.to_string());
     assert_eq!(items[0]["customer_name"], "Aging Debtor");
     assert_eq!(items[0]["tax_id"], "30-11111111-9");
@@ -1019,11 +1022,11 @@ async fn receivables_filters_open_positions_and_buckets_aging_from_sale_date(poo
     assert_eq!(items[0]["aging"]["days_90_plus"], "80.00");
 
     assert_eq!(items[1]["customer_id"], zero_bal_u_id.to_string());
-    assert_eq!(items[1]["balance"], "0.00");
-    assert_eq!(items[1]["available_credit"], "100.00");
-    assert_eq!(items[1]["outstanding_total"], "100.00");
+    assert_eq!(items[1]["balance"], "60.00");
+    assert_eq!(items[1]["available_credit"], "0.00");
+    assert_eq!(items[1]["outstanding_total"], "60.00");
     assert_eq!(items[1]["aging"]["days_0_30"], "0.00");
-    assert_eq!(items[1]["aging"]["days_31_60"], "100.00");
+    assert_eq!(items[1]["aging"]["days_31_60"], "60.00");
     assert_eq!(items[1]["aging"]["days_61_90"], "0.00");
     assert_eq!(items[1]["aging"]["days_90_plus"], "0.00");
 
@@ -1037,11 +1040,11 @@ async fn receivables_filters_open_positions_and_buckets_aging_from_sale_date(poo
     assert_eq!(items[2]["aging"]["days_90_plus"], "0.00");
 
     // Portfolio totals match sum across items.
-    assert_eq!(body["total_balance"], "285.00");
-    assert_eq!(body["total_available_credit"], "145.00");
-    assert_eq!(body["total_outstanding"], "430.00");
+    assert_eq!(body["total_balance"], "345.00");
+    assert_eq!(body["total_available_credit"], "45.00");
+    assert_eq!(body["total_outstanding"], "390.00");
     assert_eq!(body["aging"]["days_0_30"], "30.00");
-    assert_eq!(body["aging"]["days_31_60"], "190.00");
+    assert_eq!(body["aging"]["days_31_60"], "150.00");
     assert_eq!(body["aging"]["days_61_90"], "130.00");
     assert_eq!(body["aging"]["days_90_plus"], "80.00");
 
@@ -1353,10 +1356,9 @@ async fn customers_read_endpoints_expose_balance_available_credit_and_credit_lim
     assert_eq!(fresh["available_credit"], "0.00");
     assert!(fresh["credit_limit"].is_null());
 
-    // Alice: 100 on account, plus 140 receipt (40 allocated to sale, 100 left unapplied):
-    // balance = 100 - 140 = -40.00, available_credit = 100.00.
-    // Wait: let's also refund 25.00 credit -> balance = -15.00, available_credit = 75.00!
-    // Wait: refund requires balance + amount <= 0 -> -40 + 25 = -15 <= 0 (valid!).
+    // Alice: 100 on account, plus 140 receipt (explicit 40 + FIFO 60 closes sale, 40 surplus):
+    // balance = 100 - 140 = -40.00, available_credit = 40.00.
+    // Refund 25.00 credit -> balance = -15.00, available_credit = 15.00!
     let (sale_id, _) =
         complete_on_account_sale(&app, &cookie, alice_id, product_id, "1.00", "100.00", None).await;
     let (st, _) = send(
@@ -1397,7 +1399,7 @@ async fn customers_read_endpoints_expose_balance_available_credit_and_credit_lim
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(alice["balance"], "-15.00");
-    assert_eq!(alice["available_credit"], "75.00");
+    assert_eq!(alice["available_credit"], "15.00");
     assert_eq!(alice["credit_limit"], "500.00");
 
     // Check GET /customers list (pagination + search + derived columns)
@@ -1415,7 +1417,7 @@ async fn customers_read_endpoints_expose_balance_available_credit_and_credit_lim
     assert_eq!(items.len(), 2);
     assert_eq!(items[0]["name"], "Alice");
     assert_eq!(items[0]["balance"], "-15.00");
-    assert_eq!(items[0]["available_credit"], "75.00");
+    assert_eq!(items[0]["available_credit"], "15.00");
     assert_eq!(items[0]["credit_limit"], "500.00");
     assert_eq!(items[1]["name"], "Bob");
     assert_eq!(items[1]["balance"], "0.00");
@@ -1434,7 +1436,7 @@ async fn customers_read_endpoints_expose_balance_available_credit_and_credit_lim
     assert_eq!(status, StatusCode::OK);
     assert_eq!(empty_page["items"].as_array().unwrap().len(), 0);
     assert_eq!(empty_page["total"], 2);
-    assert_eq!(parse_dec(&alice["available_credit"]), dec!(75.00));
+    assert_eq!(parse_dec(&alice["available_credit"]), dec!(15.00));
 }
 
 #[sqlx::test(migrations = "./migrations")]

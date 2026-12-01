@@ -378,8 +378,9 @@ async fn account_statement_lists_entries_chronologically_with_running_balance_an
     )
     .await;
 
-    // 3. Payment -230.00: allocate 200.00 to p1 (closes p1) and 20.00 to p2; 10.00 unapplied
-    //    balance = 90.00, available_credit = 10.00, outstanding_total = 100.00 (p2 only)
+    // 3. Payment -230.00: allocate 200.00 to p1 (closes p1) and 20.00 to p2;
+    //    FIFO fallback allocates the remaining 10.00 to p2 ->
+    //    balance = 90.00, available_credit = 0.00, outstanding_total = 90.00 (p2 only).
     let (st, _, _) = send(
         &app,
         "POST",
@@ -409,8 +410,8 @@ async fn account_statement_lists_entries_chronologically_with_running_balance_an
     assert_eq!(status, StatusCode::OK, "statement: {stmt}");
     assert_eq!(stmt["supplier_id"], supplier_id.to_string());
     assert_eq!(stmt["balance"], "90.00");
-    assert_eq!(stmt["available_credit"], "10.00");
-    assert_eq!(stmt["outstanding_total"], "100.00");
+    assert_eq!(stmt["available_credit"], "0.00");
+    assert_eq!(stmt["outstanding_total"], "90.00");
 
     let entries = stmt["entries"].as_array().expect("entries");
     assert_eq!(entries.len(), 3);
@@ -435,8 +436,8 @@ async fn account_statement_lists_entries_chronologically_with_running_balance_an
     assert_eq!(open[0]["purchase_id"], p2_id.to_string());
     assert!(open[0]["completed_at"].is_string());
     assert_eq!(open[0]["charged"], "120.00");
-    assert_eq!(open[0]["allocated"], "20.00");
-    assert_eq!(open[0]["outstanding"], "100.00");
+    assert_eq!(open[0]["allocated"], "30.00");
+    assert_eq!(open[0]["outstanding"], "90.00");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -660,13 +661,13 @@ async fn supplier_payments_allocated_unallocated_idempotency_and_wallet_outflow(
     .await;
     assert_eq!(status, StatusCode::CREATED, "fresh payment: {body}");
     assert_eq!(body["balance"], "120.00");
-    assert_eq!(body["available_credit"], "30.00");
+    assert_eq!(body["available_credit"], "0.00");
     assert_eq!(body["allocations"].as_array().unwrap().len(), 1);
     assert_eq!(
         body["allocations"][0]["purchase_id"],
         purchase_id.to_string()
     );
-    assert_eq!(body["allocations"][0]["outstanding"], "150.00");
+    assert_eq!(body["allocations"][0]["outstanding"], "120.00");
     assert_eq!(wallet_balance(&pool, wallet_id).await, dec!(-180.00));
 
     let payment_id = body["payment_id"].as_str().unwrap().to_string();
@@ -690,12 +691,12 @@ async fn supplier_payments_allocated_unallocated_idempotency_and_wallet_outflow(
     assert_eq!(replay["payment_id"], payment_id);
     assert_eq!(replay["wallet_movement_id"], movement_id);
     assert_eq!(replay["balance"], "120.00");
-    assert_eq!(replay["available_credit"], "30.00");
+    assert_eq!(replay["available_credit"], "0.00");
     assert_eq!(
         replay["allocations"][0]["purchase_id"],
         purchase_id.to_string()
     );
-    assert_eq!(replay["allocations"][0]["outstanding"], "150.00");
+    assert_eq!(replay["allocations"][0]["outstanding"], "120.00");
     assert_eq!(wallet_balance(&pool, wallet_id).await, dec!(-180.00));
 
     // Blank idempotency key -> rejected with 422 and writes nothing.
@@ -735,7 +736,7 @@ async fn supplier_payments_allocated_unallocated_idempotency_and_wallet_outflow(
         )
         .await;
         assert_eq!(status, StatusCode::CREATED, "advance without key: {adv}");
-        assert_eq!(adv["allocations"].as_array().unwrap().len(), 0);
+        assert_eq!(adv["allocations"].as_array().unwrap().len(), 1);
         assert_eq!(wallet_balance(&pool, wallet_id).await, expected_wallet);
     }
 
@@ -1107,11 +1108,11 @@ async fn payment_log_returns_newest_first_with_allocations_and_clamps_limit(pool
     assert_eq!(items[0]["note"], "Payment #3");
 
     assert_eq!(items[1]["payment_id"], ids[1]);
-    assert_eq!(items[1]["allocated_total"], "0.00");
-    assert_eq!(items[1]["allocations"].as_array().unwrap().len(), 0);
+    assert_eq!(items[1]["allocated_total"], "40.00");
+    assert_eq!(items[1]["allocations"].as_array().unwrap().len(), 1);
 
     assert_eq!(items[2]["payment_id"], ids[0]);
-    assert_eq!(items[2]["allocated_total"], "30.00");
+    assert_eq!(items[2]["allocated_total"], "40.00");
 
     // limit=0 clamps to 1.
     let (st, _, clamped_min) = send(
@@ -1429,7 +1430,7 @@ async fn credit_refunds_enforce_cap_increase_wallet_and_support_idempotency(pool
     .await;
     assert_eq!(st, StatusCode::CREATED, "refund: {refund}");
     assert_eq!(refund["balance"], "0.00");
-    assert_eq!(refund["available_credit"], "80.00");
+    assert_eq!(refund["available_credit"], "0.00");
     assert_eq!(wallet_balance(&pool, wallet_id).await, dec!(-80.00));
 
     // Replay -> 200 with same IDs, wallet unchanged.
@@ -1732,21 +1733,21 @@ async fn payables_report_computes_totals_aging_buckets_and_sorts_open_positions(
         }
     }
 
-    // Supplier 3: balance == 0 BUT available_credit == 100.00 != 0 -> MUST be included.
-    let offset_id = create_supplier(&app, &cookie, "Offsetting Vendor", None, None).await;
-    let (offset_purchase, _) = complete_on_account_purchase(
-        &app, &cookie, offset_id, product_id, "1", "100.00", "100.00",
+    // Supplier 3: partially paid purchase aged 45d (100 - 40 = 60.00 outstanding).
+    let partial_id = create_supplier(&app, &cookie, "Partial Vendor", None, None).await;
+    let (partial_purchase, _) = complete_on_account_purchase(
+        &app, &cookie, partial_id, product_id, "1", "100.00", "100.00",
     )
     .await;
-    backdate_completed_purchase(&pool, offset_purchase, 45).await;
+    backdate_completed_purchase(&pool, partial_purchase, 45).await;
     let (st, _, _) = send(
         &app,
         "POST",
-        &format!("/api/v1/suppliers/{offset_id}/payments"),
+        &format!("/api/v1/suppliers/{partial_id}/payments"),
         Some(&cookie),
         Some(json!({
             "payment_method_id": method_id,
-            "amount": "100.00",
+            "amount": "40.00",
             "allocations": [],
         })),
     )
@@ -1782,7 +1783,7 @@ async fn payables_report_computes_totals_aging_buckets_and_sorts_open_positions(
     let items = body["items"].as_array().expect("items");
     assert_eq!(items.len(), 3, "settled supplier must be excluded: {body}");
 
-    // Sorted by balance DESC: 330.00, 0.00, -45.00.
+    // Sorted by balance DESC: 330.00, 60.00, -45.00.
     assert_eq!(items[0]["supplier_id"], aging_id.to_string());
     assert_eq!(items[0]["supplier_name"], "Aging Vendor");
     assert_eq!(items[0]["tax_id"], "30-99999999-9");
@@ -1795,11 +1796,11 @@ async fn payables_report_computes_totals_aging_buckets_and_sorts_open_positions(
     assert_eq!(items[0]["aging"]["days_61_90"], "130.00");
     assert_eq!(items[0]["aging"]["days_90_plus"], "80.00");
 
-    assert_eq!(items[1]["supplier_id"], offset_id.to_string());
-    assert_eq!(items[1]["balance"], "0.00");
-    assert_eq!(items[1]["available_credit"], "100.00");
-    assert_eq!(items[1]["outstanding_total"], "100.00");
-    assert_eq!(items[1]["aging"]["days_31_60"], "100.00");
+    assert_eq!(items[1]["supplier_id"], partial_id.to_string());
+    assert_eq!(items[1]["balance"], "60.00");
+    assert_eq!(items[1]["available_credit"], "0.00");
+    assert_eq!(items[1]["outstanding_total"], "60.00");
+    assert_eq!(items[1]["aging"]["days_31_60"], "60.00");
 
     assert_eq!(items[2]["supplier_id"], advance_id.to_string());
     assert_eq!(items[2]["balance"], "-45.00");
@@ -1807,11 +1808,11 @@ async fn payables_report_computes_totals_aging_buckets_and_sorts_open_positions(
     assert_eq!(items[2]["outstanding_total"], "0.00");
 
     // Totals match sum across items.
-    assert_eq!(body["total_balance"], "285.00");
-    assert_eq!(body["total_available_credit"], "145.00");
-    assert_eq!(body["total_outstanding"], "430.00");
+    assert_eq!(body["total_balance"], "345.00");
+    assert_eq!(body["total_available_credit"], "45.00");
+    assert_eq!(body["total_outstanding"], "390.00");
     assert_eq!(body["aging"]["days_0_30"], "30.00");
-    assert_eq!(body["aging"]["days_31_60"], "190.00");
+    assert_eq!(body["aging"]["days_31_60"], "150.00");
     assert_eq!(body["aging"]["days_61_90"], "130.00");
     assert_eq!(body["aging"]["days_90_plus"], "80.00");
 }
@@ -1890,22 +1891,13 @@ async fn supplier_payment_allocation_rejects_decimal_max_without_panicking(pool:
 async fn allocating_the_same_purchase_twice_is_a_typed_conflict(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
-    let product_id = seed_good(&pool, "Grain").await;
+    let _product_id = seed_good(&pool, "Grain").await;
     let app = app(pool.clone());
     let cookie = login(&app, "owner@pyme.com", &pw).await;
 
     let supplier_id = create_supplier(&app, &cookie, "Grain Co", None, None).await;
-    let (purchase_id, _) = complete_on_account_purchase(
-        &app,
-        &cookie,
-        supplier_id,
-        product_id,
-        "2",
-        "50.00",
-        "100.00",
-    )
-    .await;
 
+    // Prepay 50.00 first so the payment has free credit when we allocate manually.
     let (st, _, created) = send(
         &app,
         "POST",
@@ -1914,12 +1906,41 @@ async fn allocating_the_same_purchase_twice_is_a_typed_conflict(pool: PgPool) {
         Some(json!({
             "payment_method_id": method_id,
             "amount": "50.00",
-            "allocations": [{ "purchase_id": purchase_id, "amount": "10.00" }],
+            "allocations": [],
         })),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED);
     let entry_id: Uuid = created["payment_id"].as_str().unwrap().parse().unwrap();
+
+    // Seed a completed purchase and charge it directly (without auto-applying credit)
+    // so we can allocate 10.00 once and verify a second allocate hits DuplicateAllocation.
+    let purchase_id = Uuid::now_v7();
+    let actor = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO purchases (id, status, supplier_id, supplier_name, total, created_by, completed_by, completed_at)
+         VALUES ($1, 'completed', $2, 'Grain Co', 100.00, $3, $3, now())",
+    )
+    .bind(purchase_id)
+    .bind(supplier_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    organox::supplier_accounts::repository::record_charge(
+        &mut tx,
+        supplier_id,
+        purchase_id,
+        dec!(100.00),
+        actor,
+    )
+    .await
+    .unwrap();
+    organox::supplier_accounts::repository::allocate(&mut tx, entry_id, purchase_id, dec!(10.00))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
 
     // 40 of the payment is still free and the purchase still owes 90, so the
     // caps pass and only the once-per-purchase constraint can reject this.
@@ -1990,4 +2011,257 @@ async fn supplier_payments_log_ignores_non_payment_cursor_from_same_supplier(poo
         payments_page.as_array().unwrap().is_empty(),
         "an entry of another kind of this supplier must not become the payments cursor"
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn supplier_payment_with_omitted_or_empty_allocations_auto_allocates_oldest_first(
+    pool: PgPool,
+) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
+    let product_id = seed_good(&pool, "Flour").await;
+    let app = app(pool.clone());
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+
+    let supplier_id = create_supplier(&app, &cookie, "FIFO Supplier", None, None).await;
+    let (p1, _) = complete_on_account_purchase(
+        &app,
+        &cookie,
+        supplier_id,
+        product_id,
+        "1",
+        "100.00",
+        "100.00",
+    )
+    .await;
+    let (p2, _) = complete_on_account_purchase(
+        &app,
+        &cookie,
+        supplier_id,
+        product_id,
+        "1",
+        "80.00",
+        "80.00",
+    )
+    .await;
+    backdate_completed_purchase(&pool, p1, 2).await;
+    backdate_completed_purchase(&pool, p2, 1).await;
+
+    // 1. Omitted `allocations` key settles oldest p1 (100) + 20 of p2.
+    let (st, _, first) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method_id,
+            "amount": "120.00",
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "omitted allocations: {first}");
+    assert_eq!(first["balance"], "60.00");
+    assert_eq!(first["available_credit"], "0.00");
+    let allocs = first["allocations"].as_array().expect("allocations");
+    assert_eq!(allocs.len(), 2);
+    assert_eq!(allocs[0]["purchase_id"], p1.to_string());
+    assert_eq!(allocs[0]["outstanding"], "0.00");
+    assert_eq!(allocs[1]["purchase_id"], p2.to_string());
+    assert_eq!(allocs[1]["outstanding"], "60.00");
+
+    // 2. Explicit `allocations: []` settles remainder of p2 (60).
+    let (st, _, second) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method_id,
+            "amount": "60.00",
+            "allocations": [],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "empty allocations: {second}");
+    assert_eq!(second["balance"], "0.00");
+    assert_eq!(second["available_credit"], "0.00");
+    let allocs2 = second["allocations"].as_array().expect("allocations2");
+    assert_eq!(allocs2.len(), 1);
+    assert_eq!(allocs2[0]["purchase_id"], p2.to_string());
+    assert_eq!(allocs2[0]["outstanding"], "0.00");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn supplier_payment_partial_explicit_merges_with_fifo_remainder_across_purchases(
+    pool: PgPool,
+) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
+    let product_id = seed_good(&pool, "Flour").await;
+    let app = app(pool.clone());
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+
+    let supplier_id = create_supplier(&app, &cookie, "Merge Supplier", None, None).await;
+    let (p1, _) = complete_on_account_purchase(
+        &app,
+        &cookie,
+        supplier_id,
+        product_id,
+        "1",
+        "100.00",
+        "100.00",
+    )
+    .await;
+    let (p2, _) = complete_on_account_purchase(
+        &app,
+        &cookie,
+        supplier_id,
+        product_id,
+        "1",
+        "100.00",
+        "100.00",
+    )
+    .await;
+    backdate_completed_purchase(&pool, p1, 2).await;
+    backdate_completed_purchase(&pool, p2, 1).await;
+
+    let (st, _, body) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method_id,
+            "amount": "120.00",
+            "allocations": [{ "purchase_id": p1, "amount": "30.00" }],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "merged fifo: {body}");
+    assert_eq!(body["balance"], "80.00");
+    assert_eq!(body["available_credit"], "0.00");
+    let allocs = body["allocations"].as_array().expect("allocations");
+    assert_eq!(
+        allocs.len(),
+        2,
+        "must merge same purchase without duplicates"
+    );
+    assert_eq!(allocs[0]["purchase_id"], p1.to_string());
+    assert_eq!(allocs[0]["outstanding"], "0.00");
+    assert_eq!(allocs[1]["purchase_id"], p2.to_string());
+    assert_eq!(allocs[1]["outstanding"], "80.00");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn supplier_payment_overpayment_settles_open_purchases_and_leaves_surplus_credit(
+    pool: PgPool,
+) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
+    let product_id = seed_good(&pool, "Flour").await;
+    let app = app(pool.clone());
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+
+    let supplier_id = create_supplier(&app, &cookie, "Surplus Supplier", None, None).await;
+    let (p1, _) = complete_on_account_purchase(
+        &app,
+        &cookie,
+        supplier_id,
+        product_id,
+        "1",
+        "70.00",
+        "70.00",
+    )
+    .await;
+    let (p2, _) = complete_on_account_purchase(
+        &app,
+        &cookie,
+        supplier_id,
+        product_id,
+        "1",
+        "50.00",
+        "50.00",
+    )
+    .await;
+    backdate_completed_purchase(&pool, p1, 2).await;
+    backdate_completed_purchase(&pool, p2, 1).await;
+
+    let (st, _, body) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method_id,
+            "amount": "155.00",
+            "allocations": [],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "overpayment: {body}");
+    assert_eq!(body["balance"], "-35.00");
+    assert_eq!(body["available_credit"], "35.00");
+    let allocs = body["allocations"].as_array().expect("allocations");
+    assert_eq!(allocs.len(), 2);
+    assert_eq!(allocs[0]["outstanding"], "0.00");
+    assert_eq!(allocs[1]["outstanding"], "0.00");
+
+    let pos = organox::supplier_accounts::repository::account_position(&pool, supplier_id)
+        .await
+        .expect("position");
+    assert_eq!(pos.outstanding_total, Decimal::ZERO);
+    assert_eq!(pos.available_credit, dec!(35.00));
+    assert!(pos.is_consistent());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn replayed_fifo_supplier_payment_returns_same_allocations(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
+    let product_id = seed_good(&pool, "Flour").await;
+    let app = app(pool.clone());
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+
+    let supplier_id = create_supplier(&app, &cookie, "Replay Supplier", None, None).await;
+    let (p1, _) = complete_on_account_purchase(
+        &app,
+        &cookie,
+        supplier_id,
+        product_id,
+        "1",
+        "80.00",
+        "80.00",
+    )
+    .await;
+
+    let payload = json!({
+        "idempotency_key": "supplier-fifo-replay-1",
+        "payment_method_id": method_id,
+        "amount": "50.00",
+    });
+
+    let (s_first, _, first) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(payload.clone()),
+    )
+    .await;
+    assert_eq!(s_first, StatusCode::CREATED, "first: {first}");
+    assert_eq!(first["allocations"].as_array().unwrap().len(), 1);
+    assert_eq!(first["allocations"][0]["purchase_id"], p1.to_string());
+    assert_eq!(first["allocations"][0]["outstanding"], "30.00");
+
+    let (s_replay, _, replay) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(payload),
+    )
+    .await;
+    assert_eq!(s_replay, StatusCode::OK, "replay: {replay}");
+    assert_eq!(replay["payment_id"], first["payment_id"]);
+    assert_eq!(replay["allocations"], first["allocations"]);
 }

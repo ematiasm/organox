@@ -163,6 +163,8 @@ pub struct NewReceipt<'a> {
 pub struct RecordedReceipt {
     pub entry_id: Uuid,
     pub replayed: bool,
+    /// Every sale the receipt paid, explicit and oldest-first alike.
+    pub allocated_sale_ids: Vec<Uuid>,
 }
 
 /// The receipt a replay must answer with: the entry as it already was, the

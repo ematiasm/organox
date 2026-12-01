@@ -179,7 +179,8 @@ pub fn normalize_idempotency_key(raw: Option<&str>) -> Result<Option<&str>, Supp
 }
 
 /// Pay money against a supplier's account (`supplier_account_payment` wallet
-/// outflow + `payment` ledger entry + explicit allocations) in one transaction.
+/// outflow + `payment` ledger entry + allocations: explicit first, then the
+/// oldest open purchases) in one transaction.
 pub async fn record_payment(
     pool: &PgPool,
     supplier_id: Uuid,
@@ -252,10 +253,7 @@ pub async fn record_payment(
     let (balance, available_credit, allocations) = position_with_outstanding(
         &mut tx,
         supplier_id,
-        input
-            .allocations
-            .iter()
-            .map(|(purchase_id, _)| *purchase_id),
+        recorded.allocated_purchase_ids.iter().copied(),
     )
     .await?;
 

@@ -151,6 +151,8 @@ pub struct NewSupplierPayment<'a> {
 pub struct RecordedSupplierPayment {
     pub entry_id: Uuid,
     pub replayed: bool,
+    /// Every purchase the payment paid, explicit and oldest-first alike.
+    pub allocated_purchase_ids: Vec<Uuid>,
 }
 
 /// An already-recorded supplier payment for idempotent replay.

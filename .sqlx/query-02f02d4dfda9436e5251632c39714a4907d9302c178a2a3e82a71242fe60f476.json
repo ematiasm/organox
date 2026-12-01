@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT e.id                                AS \"entry_id!: Uuid\",\n               e.wallet_movement_id               AS \"wallet_movement_id!: Uuid\",\n               COALESCE(\n                   ARRAY_REMOVE(ARRAY_AGG(a.sale_id ORDER BY a.created_at, a.sale_id), NULL),\n                   '{}'\n               )                                  AS \"sale_ids!: Vec<Uuid>\"\n        FROM customer_account_entries e\n        LEFT JOIN customer_account_allocations a ON a.entry_id = e.id\n        WHERE e.customer_id = $1 AND e.idempotency_key = $2 AND e.kind = 'receipt'\n        GROUP BY e.id, e.wallet_movement_id\n        ",
+  "query": "\n        SELECT e.id                                AS \"entry_id!: Uuid\",\n               e.wallet_movement_id               AS \"wallet_movement_id!: Uuid\",\n               COALESCE(\n                   ARRAY_REMOVE(ARRAY_AGG(a.sale_id ORDER BY a.id), NULL),\n                   '{}'\n               )                                  AS \"sale_ids!: Vec<Uuid>\"\n        FROM customer_account_entries e\n        LEFT JOIN customer_account_allocations a ON a.entry_id = e.id\n        WHERE e.customer_id = $1 AND e.idempotency_key = $2 AND e.kind = 'receipt'\n        GROUP BY e.id, e.wallet_movement_id\n        ",
   "describe": {
     "columns": [
       {
@@ -44,5 +44,5 @@
       null
     ]
   },
-  "hash": "972712ac0c90881ffeac7e8d69b0085274cb4eff37b3ce699707a39c90c0fd17"
+  "hash": "02f02d4dfda9436e5251632c39714a4907d9302c178a2a3e82a71242fe60f476"
 }

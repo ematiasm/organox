@@ -704,7 +704,7 @@ pub async fn receipt_by_key_in(
         SELECT e.id                                AS "entry_id!: Uuid",
                e.wallet_movement_id               AS "wallet_movement_id!: Uuid",
                COALESCE(
-                   ARRAY_REMOVE(ARRAY_AGG(a.sale_id ORDER BY a.created_at, a.sale_id), NULL),
+                   ARRAY_REMOVE(ARRAY_AGG(a.sale_id ORDER BY a.id), NULL),
                    '{}'
                )                                  AS "sale_ids!: Vec<Uuid>"
         FROM customer_account_entries e

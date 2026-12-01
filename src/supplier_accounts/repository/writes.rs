@@ -7,7 +7,7 @@ use sqlx::PgConnection;
 use std::collections::HashSet;
 use uuid::Uuid;
 
-use super::reads::{account_position_in, outstanding_for_purchase_in};
+use super::reads::{account_position_in, outstanding_by_purchase_in, outstanding_for_purchase_in};
 use super::{NewSupplierCreditRefund, NewSupplierPayment, RecordedSupplierPayment, RepoError};
 use crate::db::violated_constraint;
 use crate::supplier_accounts::model::{SupplierAccountEntryKind, SupplierAccountPosition};
@@ -380,7 +380,9 @@ async fn insert_payment_allocations(
     Ok(())
 }
 
-/// Record one supplier payment and its explicit allocations.
+/// Record one supplier payment and its allocations: the explicit ones first,
+/// then whatever the amount leaves over pays the oldest open purchases. Only
+/// the surplus after every purchase is settled stays as available credit.
 pub async fn record_payment(
     conn: &mut PgConnection,
     payment: NewSupplierPayment<'_>,
@@ -405,19 +407,59 @@ pub async fn record_payment(
         return Ok(RecordedSupplierPayment {
             entry_id,
             replayed: true,
+            allocated_purchase_ids: allocated_purchases_of(conn, entry_id).await?,
         });
     }
 
     ensure_payment_allocations_fit(conn, &payment).await?;
 
+    let allocations = allocate_to_open_purchases(
+        conn,
+        payment.supplier_id,
+        payment.amount,
+        payment.allocations,
+    )
+    .await?;
+
     let entry_id = Uuid::now_v7();
     insert_payment_entry(conn, entry_id, &payment).await?;
-    insert_payment_allocations(conn, entry_id, payment.allocations).await?;
+    insert_payment_allocations(conn, entry_id, &allocations).await?;
 
     Ok(RecordedSupplierPayment {
         entry_id,
         replayed: false,
+        allocated_purchase_ids: allocations.iter().map(|(id, _)| *id).collect(),
     })
+}
+
+/// Merge explicit allocations with an oldest-first fill of the supplier's
+/// open purchases, read under the caller's supplier lock.
+async fn allocate_to_open_purchases(
+    conn: &mut PgConnection,
+    supplier_id: Uuid,
+    amount: Decimal,
+    explicit: &[(Uuid, Decimal)],
+) -> Result<Vec<(Uuid, Decimal)>, RepoError> {
+    let open = outstanding_by_purchase_in(conn, supplier_id).await?;
+    Ok(crate::money::allocate_oldest_first(
+        amount,
+        explicit,
+        open.iter().map(|p| (p.purchase_id, p.outstanding)),
+    ))
+}
+
+/// The purchases a recorded payment paid, in the order its allocations were
+/// written.
+async fn allocated_purchases_of(
+    conn: &mut PgConnection,
+    entry_id: Uuid,
+) -> Result<Vec<Uuid>, RepoError> {
+    Ok(sqlx::query_scalar!(
+        "SELECT purchase_id FROM supplier_account_allocations WHERE entry_id = $1 ORDER BY id",
+        entry_id
+    )
+    .fetch_all(&mut *conn)
+    .await?)
 }
 
 /// The entry an allocation spends from: a payment or a return credit, the
@@ -1024,6 +1066,11 @@ pub async fn record_purchase_return_credit(
             RepoError::Database(err)
         }
     })?;
+
+    // Like a payment, a return credit pays the oldest open purchases first;
+    // only what is left after every purchase is settled stays as credit.
+    let allocations = allocate_to_open_purchases(conn, supplier_id, amount, &[]).await?;
+    insert_payment_allocations(conn, id, &allocations).await?;
 
     Ok(id)
 }

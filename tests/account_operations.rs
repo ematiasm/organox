@@ -705,8 +705,8 @@ async fn cannot_deactivate_customer_with_debt_or_credit_until_settled(pool: PgPo
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
-    // 2. Balance = 0.00 with U = 100.00 (unallocated receipt equal to debt) -> still 409!
-    collect_unallocated(&router, &cookie, customer, method, "100.00", None).await;
+    // 2. Partial payment (60.00) still leaves 40.00 debt -> still 409 naming 40.00!
+    collect_unallocated(&router, &cookie, customer, method, "60.00", None).await;
     let (status, problem) = send(
         &router,
         "POST",
@@ -718,24 +718,13 @@ async fn cannot_deactivate_customer_with_debt_or_credit_until_settled(pool: PgPo
     assert_eq!(status, StatusCode::CONFLICT);
     let detail = problem["detail"].as_str().unwrap_or("");
     assert!(
-        detail.contains("0.00") && detail.contains("100.00"),
-        "zero balance with unapplied credit must name both: {problem}"
+        detail.contains("40.00"),
+        "partial balance must still block deactivation: {problem}"
     );
     assert!(customer_is_active(&pool, customer).await);
 
-    // 3. Allocate the receipt to the sale: balance = 0, U = 0 -> deactivate succeeds!
-    let receipt_id: Uuid = sqlx::query_scalar(
-        "SELECT id FROM customer_account_entries WHERE customer_id = $1 AND kind = 'receipt'",
-    )
-    .bind(customer)
-    .fetch_one(&pool)
-    .await
-    .expect("receipt id");
-    let mut tx = pool.begin().await.expect("tx");
-    ledger::allocate(&mut tx, receipt_id, sale, dec!(100.00))
-        .await
-        .expect("allocate");
-    tx.commit().await.expect("commit");
+    // 3. Collect the remaining 40.00: FIFO settles the sale (balance = 0, available_credit = 0) -> deactivate succeeds!
+    collect_unallocated(&router, &cookie, customer, method, "40.00", None).await;
 
     let (status, _) = send(
         &router,

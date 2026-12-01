@@ -7,7 +7,7 @@ use sqlx::PgConnection;
 use std::collections::HashSet;
 use uuid::Uuid;
 
-use super::reads::{account_position_in, outstanding_for_sale_in};
+use super::reads::{account_position_in, outstanding_by_sale_in, outstanding_for_sale_in};
 use super::{NewCreditRefund, NewReceipt, RecordedReceipt, RepoError};
 use crate::customer_accounts::model::{AccountPosition, CustomerAccountEntryKind};
 use crate::db::violated_constraint;
@@ -469,19 +469,45 @@ pub async fn record_receipt(
         return Ok(RecordedReceipt {
             entry_id,
             replayed: true,
+            allocated_sale_ids: allocated_sales_of(conn, entry_id).await?,
         });
     }
 
     ensure_receipt_allocations_fit(conn, &receipt).await?;
 
+    // Credit only exists once every debt is settled: whatever the explicit
+    // allocations leave over pays the oldest open sales first, in the same
+    // locked transaction, and only the surplus stays as available credit.
+    let open = outstanding_by_sale_in(conn, receipt.customer_id).await?;
+    let allocations = crate::money::allocate_oldest_first(
+        receipt.amount,
+        receipt.allocations,
+        open.iter().map(|sale| (sale.sale_id, sale.outstanding)),
+    );
+
     let entry_id = Uuid::now_v7();
     insert_receipt_entry(conn, entry_id, &receipt).await?;
-    insert_receipt_allocations(conn, entry_id, receipt.allocations).await?;
+    insert_receipt_allocations(conn, entry_id, &allocations).await?;
 
     Ok(RecordedReceipt {
         entry_id,
         replayed: false,
+        allocated_sale_ids: allocations.iter().map(|(sale_id, _)| *sale_id).collect(),
     })
+}
+
+/// The sales a recorded receipt paid, in the order its allocations were
+/// written.
+async fn allocated_sales_of(
+    conn: &mut PgConnection,
+    entry_id: Uuid,
+) -> Result<Vec<Uuid>, RepoError> {
+    Ok(sqlx::query_scalar!(
+        "SELECT sale_id FROM customer_account_allocations WHERE entry_id = $1 ORDER BY id",
+        entry_id
+    )
+    .fetch_all(&mut *conn)
+    .await?)
 }
 
 /// The receipt entry an allocation spends from: the customer who collected it

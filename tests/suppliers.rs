@@ -915,12 +915,12 @@ async fn get_and_list_suppliers_return_derived_balance_and_available_credit(pool
     .await
     .unwrap();
 
-    // Alpha: 300.00 on-account purchase + 100.00 unallocated advance -> balance 200.00, available_credit 100.00.
+    // Alpha: 300.00 on-account purchase + 100.00 payment (FIFO settles 100.00 of the purchase) -> balance 200.00, available_credit 0.00.
     complete_on_account_purchase(&pool, actor, alpha_id, flour, dec!(300.00)).await;
     record_unallocated_supplier_payment(&pool, wallet_id, method_id, alpha_id, dec!(100.00), actor)
         .await;
 
-    // Beta: 150.00 unallocated advance, no purchases -> balance -150.00, available_credit 150.00.
+    // Beta: 150.00 advance payment, no purchases -> balance -150.00, available_credit 150.00.
     record_unallocated_supplier_payment(&pool, wallet_id, method_id, beta_id, dec!(150.00), actor)
         .await;
 
@@ -943,7 +943,7 @@ async fn get_and_list_suppliers_return_derived_balance_and_available_credit(pool
     let alpha = json_body(res).await;
     assert_eq!(alpha["credit_limit"], "500.00");
     assert_eq!(alpha["balance"], "200.00");
-    assert_eq!(alpha["available_credit"], "100.00");
+    assert_eq!(alpha["available_credit"], "0.00");
 
     let res = router
         .clone()
@@ -979,7 +979,7 @@ async fn get_and_list_suppliers_return_derived_balance_and_available_credit(pool
     assert_eq!(list["items"][0]["id"], alpha_id.to_string());
     assert_eq!(list["items"][0]["credit_limit"], "500.00");
     assert_eq!(list["items"][0]["balance"], "200.00");
-    assert_eq!(list["items"][0]["available_credit"], "100.00");
+    assert_eq!(list["items"][0]["available_credit"], "0.00");
     assert_eq!(list["items"][1]["id"], beta_id.to_string());
     assert_eq!(list["items"][1]["credit_limit"], Value::Null);
     assert_eq!(list["items"][1]["balance"], "-150.00");
@@ -1049,22 +1049,22 @@ async fn deactivation_guard_blocks_open_balance_or_unapplied_credit_and_allows_o
             .is_active
     );
 
-    // 2. Zero balance BUT non-zero unapplied credit (unallocated payment matching charge)
-    // still blocks both deactivation paths with 409.
-    let payment_entry_id = record_unallocated_supplier_payment(
+    // 2. Partial payment (120.00) still leaves 80.00 open -> blocks both deactivation paths with 409.
+    let _ = purchase_id;
+    record_unallocated_supplier_payment(
         &pool,
         wallet_id,
         method_id,
         debtor_id,
-        dec!(200.00),
+        dec!(120.00),
         actor,
     )
     .await;
     let pos = supplier_accounts::account_position(&pool, debtor_id)
         .await
         .unwrap();
-    assert_eq!(pos.balance, dec!(0.00));
-    assert_eq!(pos.available_credit, dec!(200.00));
+    assert_eq!(pos.balance, dec!(80.00));
+    assert_eq!(pos.available_credit, dec!(0.00));
 
     let res = router
         .clone()
@@ -1101,12 +1101,9 @@ async fn deactivation_guard_blocks_open_balance_or_unapplied_credit_and_allows_o
             .is_active
     );
 
-    // 3. Allocate payment -> balance == 0 and unapplied_credit == 0 -> POST /deactivate succeeds (204).
-    let mut tx = pool.begin().await.unwrap();
-    supplier_accounts::allocate(&mut tx, payment_entry_id, purchase_id, dec!(200.00))
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    // 3. Pay remaining 80.00 -> FIFO settles balance == 0 and available_credit == 0 -> POST /deactivate succeeds (204).
+    record_unallocated_supplier_payment(&pool, wallet_id, method_id, debtor_id, dec!(80.00), actor)
+        .await;
 
     let res = router
         .clone()

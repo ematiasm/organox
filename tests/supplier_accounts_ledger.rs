@@ -108,12 +108,9 @@ async fn charge_payment_allocation_and_invariant_hold(pool: PgPool) {
     ledger::record_charge(&mut tx, supplier, p1, dec!(200.00), actor)
         .await
         .unwrap();
-    ledger::record_charge(&mut tx, supplier, p2, dec!(100.00), actor)
-        .await
-        .unwrap();
     tx.commit().await.unwrap();
 
-    // Pay 250: allocate 200 to p1, leave 50 as unapplied credit.
+    // Pay 250 against p1 (200): 200 closes p1, surplus 50 becomes available credit.
     let mv = insert_supplier_movement(
         &pool,
         wallet,
@@ -162,14 +159,16 @@ async fn charge_payment_allocation_and_invariant_hold(pool: PgPool) {
     tx.commit().await.unwrap();
 
     let pos = ledger::account_position(&pool, supplier).await.unwrap();
-    assert_eq!(pos.balance, dec!(50.00));
+    assert_eq!(pos.balance, dec!(-50.00));
     assert_eq!(pos.available_credit, dec!(50.00));
-    assert_eq!(pos.outstanding_total, dec!(100.00));
+    assert_eq!(pos.outstanding_total, dec!(0.00));
     assert!(pos.is_consistent());
 
-    // Apply available credit (50) automatically to p2.
+    // Now charge p2 (100) and apply available credit (50) automatically to p2.
     let mut tx = pool.begin().await.unwrap();
-    ledger::lock_supplier(&mut tx, supplier).await.unwrap();
+    ledger::record_charge(&mut tx, supplier, p2, dec!(100.00), actor)
+        .await
+        .unwrap();
     let applied = ledger::apply_available_credit(&mut tx, supplier, p2, dec!(100.00))
         .await
         .unwrap();
@@ -692,7 +691,8 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
     assert!(matches!(err, RepoError::NotAPayment));
     tx.rollback().await.unwrap();
 
-    // pay_entry_id has 60 allocated out of 100 -> allocating 40.01 exceeds the payment itself.
+    // pay_entry_id has all 100 allocated (60 explicit on p_partial + 40 FIFO on p_second)
+    // -> allocating 40.01 exceeds the payment itself.
     let mut tx = pool.begin().await.unwrap();
     let err = ledger::allocate(&mut tx, pay_entry_id, p_second, dec!(40.01))
         .await
@@ -700,7 +700,7 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
     assert!(matches!(
         err,
         RepoError::AllocationExceedsPayment { paid, allocated }
-            if paid == dec!(100.00) && allocated == dec!(60.00)
+            if paid == dec!(100.00) && allocated == dec!(100.00)
     ));
     tx.rollback().await.unwrap();
 
@@ -886,12 +886,13 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
     .unwrap();
     tx.commit().await.unwrap();
 
-    // Position: balance = 200 - 80 - 40 = 80, U = 40, outstanding(p1) = 120.
-    // Identity: 80 + 40 == 120 + 0.
+    // Position: p1 had 200 charged - 80 cancelled = 120 open; the 40 return credit
+    // auto-allocates FIFO onto p1, leaving balance = 80, available_credit = 0,
+    // outstanding(p1) = 80.
     let pos = ledger::account_position(&pool, supplier).await.unwrap();
     assert_eq!(pos.balance, dec!(80.00));
-    assert_eq!(pos.available_credit, dec!(40.00));
-    assert_eq!(pos.outstanding_total, dec!(120.00));
+    assert_eq!(pos.available_credit, dec!(0.00));
+    assert_eq!(pos.outstanding_total, dec!(80.00));
     assert!(pos.is_consistent());
 
     let open = ledger::outstanding_by_purchase(&pool, supplier)
@@ -901,10 +902,10 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
     assert_eq!(open[0].purchase_id, p1);
     assert_eq!(open[0].charged, dec!(200.00));
     assert_eq!(open[0].cancelled, dec!(80.00));
-    assert_eq!(open[0].allocated, dec!(0.00));
-    assert_eq!(open[0].outstanding, dec!(120.00));
+    assert_eq!(open[0].allocated, dec!(40.00));
+    assert_eq!(open[0].outstanding, dec!(80.00));
 
-    // Trying to allocate 120.01 to p1 fails both in Rust and at the DB ceiling.
+    // Trying to allocate 80.01 to p1 fails both in Rust and at the DB ceiling.
     let pay_mv = insert_supplier_movement(
         &pool,
         wallet,
@@ -922,7 +923,7 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
             supplier_id: supplier,
             wallet_movement_id: pay_mv,
             amount: dec!(150.00),
-            allocations: &[(p1, dec!(120.01))],
+            allocations: &[(p1, dec!(80.01))],
             idempotency_key: None,
             note: None,
             created_by: actor,
@@ -934,11 +935,11 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
     assert!(matches!(
         err,
         RepoError::OutstandingExceeded { requested, outstanding }
-            if requested == dec!(120.01) && outstanding == dec!(120.00)
+            if requested == dec!(80.01) && outstanding == dec!(80.00)
     ));
     tx.rollback().await.unwrap();
 
-    // Charge p2 (100) on account and apply available credit -> consumes the 40 return credit!
+    // Charge p2 (100) on account: return credit was already consumed on p1, so 0 left to apply.
     let mut tx = pool.begin().await.unwrap();
     ledger::record_charge(&mut tx, supplier, p2, dec!(100.00), actor)
         .await
@@ -946,7 +947,7 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
     let applied = ledger::apply_available_credit(&mut tx, supplier, p2, dec!(100.00))
         .await
         .unwrap();
-    assert_eq!(applied, dec!(40.00));
+    assert_eq!(applied, dec!(0.00));
     tx.commit().await.unwrap();
 
     let pos = ledger::account_position(&pool, supplier).await.unwrap();
@@ -955,11 +956,11 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
     assert_eq!(pos.outstanding_total, dec!(180.00));
     assert!(pos.is_consistent());
 
-    // Raw DB deferred trigger refuses a purchase_return entry exceeding charged - allocated.
+    // Raw DB deferred trigger refuses a purchase_return entry exceeding charged - allocated (100.00).
     let ret2 = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO purchase_returns (id, purchase_id, total, surplus_mode, reason, created_by)
-         VALUES ($1, $2, 70.00, 'supplier_credit', 'Over-cancel trigger test', $3)",
+         VALUES ($1, $2, 110.00, 'supplier_credit', 'Over-cancel trigger test', $3)",
     )
     .bind(ret2)
     .bind(p2)
@@ -971,7 +972,7 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
     sqlx::query(
         "INSERT INTO supplier_account_entries
             (id, supplier_id, kind, amount, purchase_id, purchase_return_id, created_by)
-         VALUES ($1, $2, 'purchase_return', -60.01, $3, $4, $5)",
+         VALUES ($1, $2, 'purchase_return', -100.01, $3, $4, $5)",
     )
     .bind(Uuid::now_v7())
     .bind(supplier)
@@ -1321,12 +1322,6 @@ async fn applying_credit_consumes_more_than_100_payments_oldest_first(pool: PgPo
     let purchase =
         setup_completed_purchase(&pool, supplier, "BatchCreditCo", dec!(120.50), actor).await;
 
-    let mut tx = pool.begin().await.unwrap();
-    ledger::record_charge(&mut tx, supplier, purchase, dec!(120.50), actor)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-
     for _ in 0..125 {
         let mv = insert_supplier_movement(
             &pool,
@@ -1355,6 +1350,12 @@ async fn applying_credit_consumes_more_than_100_payments_oldest_first(pool: PgPo
         .unwrap();
         tx.commit().await.unwrap();
     }
+
+    let mut tx = pool.begin().await.unwrap();
+    ledger::record_charge(&mut tx, supplier, purchase, dec!(120.50), actor)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
 
     let ordered_payments: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM supplier_account_entries

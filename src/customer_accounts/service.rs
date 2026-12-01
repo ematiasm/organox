@@ -299,7 +299,7 @@ pub async fn collect(
     let (balance, available_credit, allocations) = position_with_outstanding(
         &mut tx,
         customer_id,
-        input.allocations.iter().map(|(sale_id, _)| *sale_id),
+        recorded.allocated_sale_ids.iter().copied(),
     )
     .await?;
 

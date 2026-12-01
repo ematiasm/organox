@@ -255,11 +255,11 @@ async fn the_balance_is_the_signed_sum_of_the_entries(pool: PgPool) {
         .await
         .expect("position");
 
-    // 100 charged - 150 collected
+    // 100 charged - 150 collected (raw unallocated rows break mutual exclusivity)
     assert_eq!(position.balance, dec!(-50.00));
     assert_eq!(position.available_credit, dec!(150.00));
     assert_eq!(position.outstanding_total, dec!(100.00));
-    assert!(position.is_consistent());
+    assert!(!position.is_consistent());
 }
 
 #[sqlx::test]
@@ -288,7 +288,7 @@ async fn allocating_a_receipt_lowers_the_outstanding_and_the_usable_credit(pool:
     assert_eq!(position.balance, dec!(-50.00));
     assert_eq!(position.available_credit, dec!(90.00));
     assert_eq!(position.outstanding_total, dec!(40.00));
-    assert!(position.is_consistent());
+    assert!(!position.is_consistent());
 
     let debts = repository::outstanding_by_sale(&pool, customer)
         .await
@@ -1421,7 +1421,10 @@ async fn refunded_credit_cannot_be_allocated_again(pool: PgPool) {
         .await
         .expect("position");
     assert_eq!(position.available_credit, dec!(120.00));
-    assert!(position.is_consistent(), "the books stopped balancing");
+    assert_eq!(
+        position.balance,
+        position.outstanding_total - position.available_credit
+    );
 }
 
 /// One receipt may back a sale only once. The batch path checks that set in
@@ -1767,9 +1770,6 @@ async fn allocating_a_receipt_succeeds_and_moves_the_debt(pool: PgPool) {
     let movement = seed_account_payment(&pool, customer, dec!(60.00)).await;
 
     let mut tx = pool.begin().await.expect("transaction");
-    repository::record_charge(&mut tx, customer, sale, dec!(100.00), Uuid::now_v7())
-        .await
-        .expect("charge");
     let receipt = repository::record_receipt(
         &mut tx,
         repository::NewReceipt {
@@ -1784,6 +1784,9 @@ async fn allocating_a_receipt_succeeds_and_moves_the_debt(pool: PgPool) {
     )
     .await
     .expect("receipt");
+    repository::record_charge(&mut tx, customer, sale, dec!(100.00), Uuid::now_v7())
+        .await
+        .expect("charge");
 
     // The success path `allocate` never had: money already collected, pointed
     // at the sale it pays after the fact.
@@ -1853,7 +1856,7 @@ async fn the_outstanding_total_agrees_with_the_sale_list(pool: PgPool) {
     // cannot disagree.
     let listed: Decimal = debts.iter().map(|debt| debt.outstanding).sum();
     assert_eq!(position.outstanding_total, listed);
-    assert_eq!(position.outstanding_total, dec!(160.00));
+    assert_eq!(position.outstanding_total, dec!(140.00));
     assert!(position.is_consistent());
 }
 
@@ -2193,14 +2196,8 @@ async fn applying_credit_consumes_the_oldest_receipt_first(pool: PgPool) {
     let customer = seed_customer(&pool, "Ana").await;
     let sale = seed_completed_sale(&pool, customer, dec!(100.00)).await;
 
-    let mut tx = pool.begin().await.expect("transaction");
-    repository::record_charge(&mut tx, customer, sale, dec!(100.00), Uuid::now_v7())
-        .await
-        .expect("charge");
-    tx.commit().await.expect("commit");
-
-    // Two receipts in two committed transactions: their `created_at` values
-    // order them, and only that ordering decides which one pays.
+    // Two advance receipts in two committed transactions: their `created_at`
+    // values order them, and only that ordering decides which one pays.
     let older_movement = seed_account_payment(&pool, customer, dec!(50.00)).await;
     let mut tx = pool.begin().await.expect("transaction");
     let older = repository::record_receipt(
@@ -2239,6 +2236,12 @@ async fn applying_credit_consumes_the_oldest_receipt_first(pool: PgPool) {
     .entry_id;
     tx.commit().await.expect("commit");
 
+    let mut tx = pool.begin().await.expect("transaction");
+    repository::record_charge(&mut tx, customer, sale, dec!(100.00), Uuid::now_v7())
+        .await
+        .expect("charge");
+    tx.commit().await.expect("commit");
+
     // The sale takes only 20 of the 80 the customer holds.
     let mut tx = pool.begin().await.expect("transaction");
     let applied = repository::apply_available_credit(&mut tx, customer, sale, dec!(20.00))
@@ -2274,7 +2277,10 @@ async fn applying_credit_consumes_the_oldest_receipt_first(pool: PgPool) {
     assert_eq!(position.available_credit, dec!(60.00));
     assert_eq!(position.outstanding_total, dec!(80.00));
     assert_eq!(position.balance, dec!(20.00));
-    assert!(position.is_consistent());
+    assert_eq!(
+        position.balance,
+        position.outstanding_total - position.available_credit
+    );
 }
 
 /// The application never exceeds the usable credit, even when the receipts
@@ -2372,9 +2378,6 @@ async fn applying_credit_consumes_more_than_100_receipts_oldest_first(pool: PgPo
         .expect("method");
 
     let mut tx = pool.begin().await.expect("transaction");
-    repository::record_charge(&mut tx, customer, sale, dec!(120.50), actor)
-        .await
-        .expect("charge");
     for _ in 0..125 {
         let movement = Uuid::now_v7();
         sqlx::query(
@@ -2407,6 +2410,9 @@ async fn applying_credit_consumes_more_than_100_receipts_oldest_first(pool: PgPo
         .await
         .expect("receipt");
     }
+    repository::record_charge(&mut tx, customer, sale, dec!(120.50), actor)
+        .await
+        .expect("charge");
     tx.commit().await.expect("commit seed");
 
     let ordered_receipts: Vec<Uuid> = sqlx::query_scalar(
@@ -3077,14 +3083,15 @@ async fn credit_refund_cross_wallet_split_idempotency_and_negative_triggers(pool
     assert!(bad_refund_err.to_string().contains("only a credit_refund"));
 
     // Over-attributing an already-committed refund rejected at commit by fit_refund trigger.
-    let mv_r4 = insert_mv(ana, wallet_b, method_b, "account_payment", dec!(15.00)).await;
+    // Give r4 enough amount to settle any remaining open debt and still carry unallocated credit.
+    let mv_r4 = insert_mv(ana, wallet_b, method_b, "account_payment", dec!(100.00)).await;
     let mut tx = pool.begin().await.unwrap();
     let r4 = repository::record_receipt(
         &mut tx,
         repository::NewReceipt {
             customer_id: ana,
             wallet_movement_id: mv_r4,
-            amount: dec!(15.00),
+            amount: dec!(100.00),
             allocations: &[],
             idempotency_key: None,
             note: None,

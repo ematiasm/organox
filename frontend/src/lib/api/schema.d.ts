@@ -13,7 +13,7 @@ export interface paths {
         };
         /**
          * Accounts payable report across every supplier with an open position.
-         * @description Lists suppliers whose `balance != 0` or `unapplied_credit != 0`, ordered by
+         * @description Lists suppliers whose `balance != 0` or `available_credit != 0`, ordered by
          *     highest balance first, with open-purchase aging buckets computed from each
          *     purchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is
          *     bounded with `limit` (default 50, clamped to 1..=200) and `offset`
@@ -38,7 +38,7 @@ export interface paths {
         };
         /**
          * Accounts receivable report across customers with an open position.
-         * @description Lists customers whose `balance != 0` or `unapplied_credit != 0`, ordered by
+         * @description Lists customers whose `balance != 0` or `available_credit != 0`, ordered by
          *     highest balance first, with open-sale aging buckets computed from each
          *     sale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is
          *     bounded with `limit` (default 50, clamped to 1..=200) and `offset`
@@ -207,34 +207,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/customers/{id}/adjustments": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Manual debt adjustment write log for one customer, newest first.
-         * @description Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
-         *     of the last entry the caller saw, to page through the log by cursor.
-         */
-        get: operations["customer_accounts_list_adjustments"];
-        put?: never;
-        /**
-         * Record a manual debt adjustment on a customer's account.
-         * @description Writes `adjustment_in` or `adjustment_out` without touching any wallet.
-         *     Both directions require the balance to stay `>= 0`: an adjustment may
-         *     load an opening balance or correct a debt, never create or consume
-         *     available credit.
-         */
-        post: operations["customer_accounts_record_adjustment"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/customers/{id}/credit-refunds": {
         parameters: {
             query?: never;
@@ -248,7 +220,7 @@ export interface paths {
          * Hand collected credit back to a customer through a wallet movement.
          * @description One request, one transaction: an `account_payment_refund` outflow leaves
          *     the method's wallet and a `credit_refund` entry moves the customer's
-         *     balance toward zero. Refused unless `amount <= unapplied_credit` and
+         *     balance toward zero. Refused unless `amount <= available_credit` and
          *     `balance + amount <= 0`. An optional idempotency key returns the first
          *     refund with `200` instead of handing money back twice.
          */
@@ -869,34 +841,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/suppliers/{id}/adjustments": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Manual payable adjustment write log for one supplier, newest first.
-         * @description Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
-         *     of the last entry the caller saw, to page through the log by cursor.
-         */
-        get: operations["supplier_accounts_list_adjustments"];
-        put?: never;
-        /**
-         * Record a manual payable adjustment on a supplier's account.
-         * @description Writes `adjustment_in` or `adjustment_out` without touching any wallet.
-         *     Both directions require the balance to stay `>= 0`: an adjustment may load
-         *     an opening payable or correct a balance, never create or consume advance
-         *     credit.
-         */
-        post: operations["supplier_accounts_record_adjustment"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/suppliers/{id}/credit-refunds": {
         parameters: {
             query?: never;
@@ -911,7 +855,7 @@ export interface paths {
          *     inflow.
          * @description One request, one transaction: a `supplier_account_refund` inflow enters the
          *     payment method's wallet and a `credit_refund` entry moves the supplier's
-         *     balance toward zero. Refused unless `amount <= min(unapplied_credit, -balance)`.
+         *     balance toward zero. Refused unless `amount <= min(available_credit, -balance)`.
          *     An optional idempotency key returns the first refund with `200` instead of
          *     booking the inflow twice.
          */
@@ -1124,43 +1068,6 @@ export interface components {
             unit_cost: string;
         };
         /**
-         * @description Direction of a manual debt adjustment.
-         * @enum {string}
-         */
-        AdjustmentDirection: "in" | "out";
-        /** @description One manual adjustment returned by `GET /customers/{id}/adjustments`. */
-        AdjustmentLogResponse: {
-            /** Format: uuid */
-            adjustment_id: string;
-            /**
-             * @description Signed effect on the balance: positive for `adjustment_in`, negative
-             *     for `adjustment_out`.
-             * @example 250.00
-             */
-            amount: string;
-            /** Format: date-time */
-            created_at: string;
-            /** Format: uuid */
-            created_by: string;
-            kind: components["schemas"]["CustomerAccountEntryKind"];
-            note: string;
-        };
-        AdjustmentResponse: {
-            /**
-             * Format: uuid
-             * @description The ledger entry that recorded the adjustment.
-             */
-            adjustment_id: string;
-            /**
-             * @description The customer's balance after the adjustment. Always `>= 0.00`.
-             * @example 250.00
-             */
-            balance: string;
-            kind: components["schemas"]["CustomerAccountEntryKind"];
-            /** @example 0.00 */
-            unapplied_credit: string;
-        };
-        /**
          * @description Open sale debt split into aging buckets from each sale's `completed_at`
          *     date (`0-30`, `31-60`, `61-90`, `90+`). No due date in this delivery.
          */
@@ -1186,7 +1093,7 @@ export interface components {
          *     usable credit exactly by carrying no row.
          */
         CollectReceiptRequest: {
-            allocations: components["schemas"]["ReceiptAllocationRequest"][];
+            allocations?: components["schemas"]["ReceiptAllocationRequest"][];
             /** @example 150.00 */
             amount: string;
             /**
@@ -1398,6 +1305,11 @@ export interface components {
         };
         CreditRefundResponse: {
             /**
+             * @description Usable credit remaining after the refund.
+             * @example 20.00
+             */
+            available_credit: string;
+            /**
              * @description The customer's balance after the refund. Never positive after a refund.
              * @example -20.00
              */
@@ -1407,11 +1319,6 @@ export interface components {
              * @description The ledger entry that recorded the refund.
              */
             refund_id: string;
-            /**
-             * @description Usable credit remaining after the refund.
-             * @example 20.00
-             */
-            unapplied_credit: string;
             /**
              * Format: uuid
              * @description The `account_payment_refund` movement that carried the money out of the
@@ -1439,12 +1346,17 @@ export interface components {
          *     arrives with a writer, a validation and a screen — that is, with code.
          * @enum {string}
          */
-        CustomerAccountEntryKind: "sale_charge" | "receipt" | "credit_note" | "credit_refund" | "adjustment_in" | "adjustment_out";
+        CustomerAccountEntryKind: "sale_charge" | "receipt" | "credit_note" | "credit_refund";
         /**
          * @description Complete account statement for one customer: entries oldest first with a
          *     running balance, current position, and every sale with debt.
          */
         CustomerAccountResponse: {
+            /**
+             * @description Collected money not yet allocated to a sale or refunded.
+             * @example 0.00
+             */
+            available_credit: string;
             /**
              * @description Current signed balance. Positive: the customer owes. Negative: credit.
              * @example 100.00
@@ -1470,11 +1382,6 @@ export interface components {
              * @example 100.00
              */
             outstanding_total: string;
-            /**
-             * @description Collected money not yet allocated to a sale or refunded (`U`).
-             * @example 0.00
-             */
-            unapplied_credit: string;
         };
         CustomerIdResponse: {
             /** Format: uuid */
@@ -1622,12 +1529,12 @@ export interface components {
         };
         /**
          * @description One supplier with an open account position (`balance != 0` or
-         *     `unapplied_credit != 0`).
+         *     `available_credit != 0`).
          */
         PayableSupplierResponse: {
-            /** @example 0.00 */
-            adjustments: string;
             aging: components["schemas"]["PayablesAgingBucketsResponse"];
+            /** @example 0.00 */
+            available_credit: string;
             /** @example 175.00 */
             balance: string;
             is_active: boolean;
@@ -1637,8 +1544,6 @@ export interface components {
             supplier_id: string;
             supplier_name: string;
             tax_id?: string | null;
-            /** @example 0.00 */
-            unapplied_credit: string;
         };
         /**
          * @description Open purchase payables split into aging buckets from each purchase's
@@ -1668,13 +1573,11 @@ export interface components {
              */
             items_total: number;
             /** @example 0.00 */
-            total_adjustments: string;
+            total_available_credit: string;
             /** @example 175.00 */
             total_balance: string;
             /** @example 175.00 */
             total_outstanding: string;
-            /** @example 0.00 */
-            total_unapplied_credit: string;
         };
         PaymentMethodResponse: {
             /** Format: date-time */
@@ -1949,6 +1852,12 @@ export interface components {
         ReceiptResponse: {
             allocations: components["schemas"]["ReceiptAllocationResponse"][];
             /**
+             * @description Money collected that no allocation consumed yet, and no refund has
+             *     returned: what the next sale on account may consume.
+             * @example 90.00
+             */
+            available_credit: string;
+            /**
              * @description The customer's balance after the collection. Positive: they still
              *     owe. Negative: they hold money in their favour.
              * @example 40.00
@@ -1960,12 +1869,6 @@ export interface components {
              */
             receipt_id: string;
             /**
-             * @description Money collected that no allocation consumed yet, and no refund has
-             *     returned: what the next sale on account may consume.
-             * @example 90.00
-             */
-            unapplied_credit: string;
-            /**
              * Format: uuid
              * @description The `account_payment` movement that carried the money into the wallet.
              */
@@ -1973,12 +1876,12 @@ export interface components {
         };
         /**
          * @description One customer with an open account position (`balance != 0` or
-         *     `unapplied_credit != 0`).
+         *     `available_credit != 0`).
          */
         ReceivableCustomerResponse: {
-            /** @example 0.00 */
-            adjustments: string;
             aging: components["schemas"]["AgingBucketsResponse"];
+            /** @example 0.00 */
+            available_credit: string;
             /** @example 175.00 */
             balance: string;
             /** Format: uuid */
@@ -1988,8 +1891,6 @@ export interface components {
             /** @example 175.00 */
             outstanding_total: string;
             tax_id?: string | null;
-            /** @example 0.00 */
-            unapplied_credit: string;
         };
         /**
          * @description Portfolio-wide receivables report across every customer with an open
@@ -2005,21 +1906,11 @@ export interface components {
              */
             items_total: number;
             /** @example 0.00 */
-            total_adjustments: string;
+            total_available_credit: string;
             /** @example 175.00 */
             total_balance: string;
             /** @example 175.00 */
             total_outstanding: string;
-            /** @example 0.00 */
-            total_unapplied_credit: string;
-        };
-        /** @description A manual adjustment against a customer's debt ledger. Touches no wallet. */
-        RecordAdjustmentRequest: {
-            /** @example 250.00 */
-            amount: string;
-            direction: components["schemas"]["AdjustmentDirection"];
-            /** @description Why the balance was adjusted. Required and non-blank. */
-            note: string;
         };
         RecordMovementRequest: {
             note?: string | null;
@@ -2029,14 +1920,6 @@ export interface components {
             /** @example 1200.00 */
             unit_cost?: string | null;
         };
-        /** @description A manual adjustment against a supplier's payables ledger. Touches no wallet. */
-        RecordSupplierAdjustmentRequest: {
-            /** @example 250.00 */
-            amount: string;
-            direction: components["schemas"]["SupplierAdjustmentDirection"];
-            /** @description Why the balance was adjusted. Required and non-blank. */
-            note: string;
-        };
         /**
          * @description A payment to a supplier: money leaving a wallet, and the completed
          *     purchases it pays.
@@ -2045,7 +1928,7 @@ export interface components {
          *     remainder becomes unapplied advance credit with the supplier.
          */
         RecordSupplierPaymentRequest: {
-            allocations: components["schemas"]["SupplierPaymentAllocationRequest"][];
+            allocations?: components["schemas"]["SupplierPaymentAllocationRequest"][];
             /** @example 150.00 */
             amount: string;
             /**
@@ -2223,12 +2106,17 @@ export interface components {
          * @description Why the supplier's account moved.
          * @enum {string}
          */
-        SupplierAccountEntryKind: "purchase_charge" | "payment" | "purchase_return" | "purchase_return_credit" | "credit_refund" | "adjustment_in" | "adjustment_out";
+        SupplierAccountEntryKind: "purchase_charge" | "payment" | "purchase_return" | "purchase_return_credit" | "credit_refund";
         /**
          * @description Complete account statement for one supplier: entries oldest first with a
          *     running balance, current position, and every purchase with open payable.
          */
         SupplierAccountResponse: {
+            /**
+             * @description Paid money not yet allocated to a purchase or refunded.
+             * @example 0.00
+             */
+            available_credit: string;
             /**
              * @description Current signed balance. Positive: we owe the supplier. Negative: we
              *     hold advance credit with them.
@@ -2255,11 +2143,6 @@ export interface components {
             outstanding_total: string;
             /** Format: uuid */
             supplier_id: string;
-            /**
-             * @description Paid money not yet allocated to a purchase or refunded.
-             * @example 0.00
-             */
-            unapplied_credit: string;
         };
         /**
          * @description One ledger line in a supplier's account statement, with the running balance
@@ -2292,44 +2175,12 @@ export interface components {
             /** Format: uuid */
             wallet_movement_id?: string | null;
         };
-        /**
-         * @description Direction of a manual payable adjustment.
-         * @enum {string}
-         */
-        SupplierAdjustmentDirection: "in" | "out";
-        /** @description One manual adjustment returned by `GET /suppliers/{id}/adjustments`. */
-        SupplierAdjustmentLogResponse: {
-            /** Format: uuid */
-            adjustment_id: string;
-            /**
-             * @description Signed effect on the balance: positive for `adjustment_in`, negative
-             *     for `adjustment_out`.
-             * @example 250.00
-             */
-            amount: string;
-            /** Format: date-time */
-            created_at: string;
-            /** Format: uuid */
-            created_by: string;
-            kind: components["schemas"]["SupplierAccountEntryKind"];
-            note: string;
-        };
-        SupplierAdjustmentResponse: {
-            /**
-             * Format: uuid
-             * @description The ledger entry that recorded the adjustment.
-             */
-            adjustment_id: string;
-            /**
-             * @description The supplier's balance after the adjustment. Always `>= 0.00`.
-             * @example 250.00
-             */
-            balance: string;
-            kind: components["schemas"]["SupplierAccountEntryKind"];
-            /** @example 0.00 */
-            unapplied_credit: string;
-        };
         SupplierCreditRefundResponse: {
+            /**
+             * @description Advance credit remaining after the refund.
+             * @example 20.00
+             */
+            available_credit: string;
             /**
              * @description The supplier's balance after the refund. Never positive after a refund.
              * @example -20.00
@@ -2340,11 +2191,6 @@ export interface components {
              * @description The ledger entry that recorded the refund.
              */
             refund_id: string;
-            /**
-             * @description Unapplied advance credit remaining after the refund.
-             * @example 20.00
-             */
-            unapplied_credit: string;
             /**
              * Format: uuid
              * @description The `supplier_account_refund` movement that carried the money into the
@@ -2430,6 +2276,11 @@ export interface components {
         SupplierPaymentResponse: {
             allocations: components["schemas"]["SupplierPaymentAllocationResponse"][];
             /**
+             * @description Money paid to the supplier not yet allocated to a purchase or refunded.
+             * @example 90.00
+             */
+            available_credit: string;
+            /**
              * @description The supplier's balance after the payment. Positive: we still owe the
              *     supplier. Negative: we hold advance credit with them.
              * @example 40.00
@@ -2440,11 +2291,6 @@ export interface components {
              * @description The ledger entry that recorded the payment.
              */
             payment_id: string;
-            /**
-             * @description Money paid to the supplier not yet allocated to a purchase or refunded.
-             * @example 90.00
-             */
-            unapplied_credit: string;
             /**
              * Format: uuid
              * @description The `supplier_account_payment` movement that carried the money out of
@@ -3072,115 +2918,6 @@ export interface operations {
             };
             /** @description Unknown customer */
             404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    customer_accounts_list_adjustments: {
-        parameters: {
-            query?: {
-                /** @description Maximum number of entries to return (default 50, clamped to 1..=200). */
-                limit?: number;
-                /** @description The last entry the caller saw; omit for the first page. */
-                before_id?: string;
-            };
-            header?: never;
-            path: {
-                /** @description Customer ID */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Manual adjustments recorded for this customer */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AdjustmentLogResponse"][];
-                };
-            };
-            /** @description No session */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Unknown customer */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    customer_accounts_record_adjustment: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Customer ID */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RecordAdjustmentRequest"];
-            };
-        };
-        responses: {
-            /** @description Adjustment recorded */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AdjustmentResponse"];
-                };
-            };
-            /** @description No session */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Unknown customer */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The customer account is busy, retry */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Blank note, invalid amount, or adjustment crossing zero */
-            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5281,115 +5018,6 @@ export interface operations {
             };
             /** @description Unknown supplier */
             404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    supplier_accounts_list_adjustments: {
-        parameters: {
-            query?: {
-                /** @description Maximum number of entries to return (default 50, clamped to 1..=200). */
-                limit?: number;
-                /** @description The last entry the caller saw; omit for the first page. */
-                before_id?: string;
-            };
-            header?: never;
-            path: {
-                /** @description Supplier ID */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Manual adjustments recorded for this supplier */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SupplierAdjustmentLogResponse"][];
-                };
-            };
-            /** @description No session */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Unknown supplier */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    supplier_accounts_record_adjustment: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Supplier ID */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RecordSupplierAdjustmentRequest"];
-            };
-        };
-        responses: {
-            /** @description Adjustment recorded */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SupplierAdjustmentResponse"];
-                };
-            };
-            /** @description No session */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Unknown supplier */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The supplier account is busy, retry */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Blank note, invalid amount, or adjustment crossing zero */
-            422: {
                 headers: {
                     [name: string]: unknown;
                 };
