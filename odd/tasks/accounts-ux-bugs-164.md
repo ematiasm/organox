@@ -38,10 +38,10 @@ S7. Delivery hygiene (repository convention):
 | T1 | Track feature, branch, todo and Engram mirror | S7 | inline | done | — |
 | T2 | payments: filter `w.is_active`, expose `wallet_is_active` in `PaymentMethodResponse` | S1 | inline (worker unusable) | done | aec2563 |
 | T3 | receivables/payables: server-side `search` filter on both report endpoints | S5 | inline (worker unusable) | done | aec2563 |
-| T4 | statements: newest-first ordering for customer and supplier accounts | S3 | inline (worker unusable) | done | T5 commit |
-| T5 | receipts/payments: single-item lookup endpoints | S2 | inline (worker unusable) | done | T5 commit |
-| T6 | frontend: selectors by `wallet_is_active`, panels newest-first single request, dialog single-item lookup | S1, S2, S3 | inline (worker unusable) | done | T6 commit |
-| T7 | frontend: receivables/payables URL search, POS balance refresh and `0.00` total, purchases `paymentRows` reconcile | S4, S5 | inline (worker unusable) | done | T6 commit |
+| T4 | statements: newest-first ordering for customer and supplier accounts | S3 | inline (worker unusable) | done | 9d4c578 |
+| T5 | receipts/payments: single-item lookup endpoints | S2 | inline (worker unusable) | done | 9d4c578 |
+| T6 | frontend: selectors by `wallet_is_active`, panels newest-first single request, dialog single-item lookup | S1, S2, S3 | inline (worker unusable) | done | 0a09a23 |
+| T7 | frontend: receivables/payables URL search, POS balance refresh and `0.00` total, purchases `paymentRows` reconcile | S4, S5 | inline (worker unusable) | done | 0a09a23 |
 | T8 | docs, `make prepare`, `make fe-schema`, full checks, independent verification | S6, S7 | inline | pending | pending |
 
 ## Log
@@ -55,3 +55,7 @@ L3 (evidence, exploration): `src/payments/repository.rs:278-322` already joins `
 L4 (decision, T4 defect): the first `make fe-schema` failed on `Can't resolve $ref … /account/get/parameters/3/schema`: utoipa published the new `order` parameter as a `$ref` to `StatementOrder`, but the enum lived per crate (two schemas under one name, neither registered). Fixed by moving the direction to the shared `crate::paging::StatementOrder`, re-exported from both account models, and registering it in the OpenAPI components. Both statements keep the ascending running-balance window and flip only the final `ORDER BY`, so the DESC index from migration `0037` serves the newest-first page.
 
 L5 (evidence, T4-T5): `cargo test --test account_reads --test supplier_accounts --test openapi --test http_errors` green, then the full `cargo test` suite green (all suites, 0 failures), plus `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make prepare`, `make fe-schema`. New tests: newest-first paging with running balances and a rejected direction, single receipt/payment lookup with wallet, method, allocations and note, and `404` for a foreign or unknown document.
+
+L6 (gap, E2E): the probes under `frontend/e2e/` need a running app plus `E2E_EMAIL`/`E2E_PASSWORD` from the deployment secrets, which this session may not read, so no browser probe was executed. The UI changes are verified by `make fe-check` (0 errors, 0 warnings) and `make fe-build`; the POS zero-total and purchases `paymentRows` cases have no automated probe yet.
+
+L7 (delivery shape): the branch carries three work-unit commits. The line counts Git reports (2 974 authored lines) are inflated by `openapi.json` and `frontend/src/lib/api/schema.d.ts`, which are generated; the hand-written delta is roughly 900 lines across backend contracts and the five screens. Publish as chained PRs by concern (backend read contracts, frontend wiring) or one PR after the owner decides.
