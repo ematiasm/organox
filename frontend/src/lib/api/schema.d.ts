@@ -785,7 +785,8 @@ export interface paths {
         /**
          * Register a supplier.
          * @description `tax_id` is optional and unique when present; a duplicate returns 409.
-         *     `credit_limit` is optional: absent or `null` means unlimited, `0` means cash only.
+         *     `credit_limit` is optional and informational: a reference cap displayed in
+         *     the UI rather than a hard block on recording received purchases.
          */
         post: operations["suppliers_create_supplier"];
         delete?: never;
@@ -1177,6 +1178,11 @@ export interface components {
             items: components["schemas"]["CreditNoteLineRequest"][];
             /** @description Why the goods came back. Required, and kept on the document. */
             reason: string;
+            /**
+             * @description How to handle any paid surplus above the sale's open debt
+             *     (`wallet_refund` by default, or `customer_credit`).
+             */
+            surplus_mode?: components["schemas"]["CreditNoteSurplusMode"];
         };
         CreateCustomerRequest: {
             /**
@@ -1290,6 +1296,10 @@ export interface components {
         CreditNoteResponse: {
             /** Format: date-time */
             created_at: string;
+            /** @description Paid surplus credited to the customer's account (`credit_note_credit`). */
+            credit_granted: string;
+            /** @description Open customer-account debt cancelled by this note. */
+            debt_cancelled: string;
             /** Format: uuid */
             id: string;
             items: components["schemas"]["CreditNoteItemResponse"][];
@@ -1300,9 +1310,17 @@ export interface components {
              * @description The sale being corrected. The sale itself never changes.
              */
             sale_id: string;
+            /** @description Operator-chosen surplus handling for this credit note. */
+            surplus_mode: components["schemas"]["CreditNoteSurplusMode"];
             /** @description Calculated by the server from the returned quantities. */
             total: string;
         };
+        /**
+         * @description Operator choice for how any already-paid surplus above the sale's open
+         *     debt is handled on a credit note.
+         * @enum {string}
+         */
+        CreditNoteSurplusMode: "wallet_refund" | "customer_credit";
         CreditRefundResponse: {
             /**
              * @description Usable credit remaining after the refund.
@@ -1346,7 +1364,7 @@ export interface components {
          *     arrives with a writer, a validation and a screen — that is, with code.
          * @enum {string}
          */
-        CustomerAccountEntryKind: "sale_charge" | "receipt" | "credit_note" | "credit_refund";
+        CustomerAccountEntryKind: "sale_charge" | "receipt" | "credit_note" | "credit_note_credit" | "credit_refund";
         /**
          * @description Complete account statement for one customer: entries oldest first with a
          *     running balance, current position, and every sale with debt.
@@ -1992,17 +2010,25 @@ export interface components {
          */
         SaleCreditNotesResponse: {
             credit_notes: components["schemas"]["CreditNoteResponse"][];
+            /** Format: uuid */
+            customer_id?: string | null;
+            customer_name?: string | null;
             items: components["schemas"]["CreditableLineResponse"][];
             /**
              * @description The money allowance create still enforces: `sale_total` minus
-             *     `refunded_total`. Once it reaches zero, further notes are refused
-             *     even if units remain.
+             *     `refunded_total`, floored at zero. Once it reaches zero, further notes
+             *     are refused even if units remain.
              */
             refundable_total: string;
             refunded_total: string;
             /** Format: uuid */
             sale_id: string;
+            /** @description Remaining unpaid customer-account debt on this sale. */
+            sale_outstanding: string;
+            sale_status: components["schemas"]["SaleStatus"];
             sale_total: string;
+            /** @description Maximum surplus still refundable to wallets on this sale. */
+            wallet_refundable_capacity: string;
         };
         SaleItemResponse: {
             /** Format: uuid */

@@ -39,6 +39,8 @@ pub enum CustomerAccountEntryKind {
     Receipt,
     /// A credit note cancelled part of a sale's debt.
     CreditNote,
+    /// A credit note's paid surplus was kept as advance credit for the customer.
+    CreditNoteCredit,
     /// Money handed back against a credit balance.
     CreditRefund,
 }
@@ -49,6 +51,7 @@ impl CustomerAccountEntryKind {
             CustomerAccountEntryKind::SaleCharge => "sale_charge",
             CustomerAccountEntryKind::Receipt => "receipt",
             CustomerAccountEntryKind::CreditNote => "credit_note",
+            CustomerAccountEntryKind::CreditNoteCredit => "credit_note_credit",
             CustomerAccountEntryKind::CreditRefund => "credit_refund",
         }
     }
@@ -60,7 +63,9 @@ impl CustomerAccountEntryKind {
     pub fn sign(self) -> i8 {
         match self {
             CustomerAccountEntryKind::SaleCharge | CustomerAccountEntryKind::CreditRefund => 1,
-            CustomerAccountEntryKind::Receipt | CustomerAccountEntryKind::CreditNote => -1,
+            CustomerAccountEntryKind::Receipt
+            | CustomerAccountEntryKind::CreditNote
+            | CustomerAccountEntryKind::CreditNoteCredit => -1,
         }
     }
 }
@@ -79,9 +84,10 @@ impl FromStr for CustomerAccountEntryKind {
             "sale_charge" => Ok(CustomerAccountEntryKind::SaleCharge),
             "receipt" => Ok(CustomerAccountEntryKind::Receipt),
             "credit_note" => Ok(CustomerAccountEntryKind::CreditNote),
+            "credit_note_credit" => Ok(CustomerAccountEntryKind::CreditNoteCredit),
             "credit_refund" => Ok(CustomerAccountEntryKind::CreditRefund),
             other => Err(format!(
-                "unknown kind: {other:?} (valid: sale_charge, receipt, credit_note, credit_refund)"
+                "unknown kind: {other:?} (valid: sale_charge, receipt, credit_note, credit_note_credit, credit_refund)"
             )),
         }
     }

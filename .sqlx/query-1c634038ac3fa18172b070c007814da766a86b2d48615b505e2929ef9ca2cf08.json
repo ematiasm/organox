@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT cn.id,\n                   cn.sale_id,\n                   cn.reason,\n                   cn.total,\n                   cn.created_by,\n                   cn.created_at AS \"created_at!\"\n            FROM credit_notes cn\n            WHERE cn.sale_id = $1 AND cn.idempotency_key = $2\n            ORDER BY cn.created_at, cn.id\n            ",
+  "query": "\n            SELECT cn.id,\n                   cn.sale_id,\n                   cn.surplus_mode AS \"surplus_mode: CreditNoteSurplusMode\",\n                   cn.reason,\n                   cn.total,\n                   cn.created_by,\n                   cn.created_at AS \"created_at!\"\n            FROM credit_notes cn\n            WHERE cn.sale_id = $1\n            ORDER BY cn.created_at, cn.id\n            ",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,27 @@
       },
       {
         "ordinal": 2,
+        "name": "surplus_mode: CreditNoteSurplusMode",
+        "type_info": {
+          "Custom": {
+            "name": "credit_note_surplus_mode",
+            "kind": {
+              "Enum": [
+                "wallet_refund",
+                "customer_credit"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "credit_notes",
+            "name": "surplus_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "reason",
         "type_info": "Text",
         "origin": {
@@ -37,7 +58,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "total",
         "type_info": "Numeric",
         "origin": {
@@ -48,7 +69,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "created_by",
         "type_info": "Uuid",
         "origin": {
@@ -59,7 +80,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "created_at!",
         "type_info": "Timestamptz",
         "origin": {
@@ -72,8 +93,7 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -82,8 +102,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "a6f572cd87252adcfbfe80bb9ffb8acedaef4c0f838eb2f4549b01e1f0da7808"
+  "hash": "1c634038ac3fa18172b070c007814da766a86b2d48615b505e2929ef9ca2cf08"
 }

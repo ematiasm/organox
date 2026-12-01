@@ -187,6 +187,7 @@ pub struct Problem {
         crate::payments::handlers::UpdatePaymentMethodRequest,
         crate::payments::handlers::ManualMovementRequest,
         crate::payments::model::WalletMovementKind,
+        crate::credit_notes::model::CreditNoteSurplusMode,
         crate::credit_notes::handlers::CreateCreditNoteRequest,
         crate::credit_notes::handlers::CreditNoteLineRequest,
         crate::credit_notes::handlers::CreditNoteResponse,

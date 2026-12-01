@@ -40,7 +40,7 @@ pub async fn account_position_in(
         r#"
         WITH entries AS (
             SELECT COALESCE(SUM(amount), 0) AS balance,
-                   COALESCE(SUM(CASE WHEN kind = 'receipt' THEN -amount ELSE 0 END), 0)
+                   COALESCE(SUM(CASE WHEN kind IN ('receipt', 'credit_note_credit') THEN -amount ELSE 0 END), 0)
                        AS received,
                    COALESCE(SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END), 0)
                        AS refunded
@@ -511,7 +511,7 @@ async fn receivables_page(
             SELECT
                 customer_id,
                 COALESCE(SUM(amount), 0) AS balance,
-                COALESCE(SUM(CASE WHEN kind = 'receipt' THEN -amount ELSE 0 END), 0) AS received,
+                COALESCE(SUM(CASE WHEN kind IN ('receipt', 'credit_note_credit') THEN -amount ELSE 0 END), 0) AS received,
                 COALESCE(SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END), 0)
                     AS refunded
             FROM customer_account_entries

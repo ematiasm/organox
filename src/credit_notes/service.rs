@@ -12,7 +12,9 @@ use sqlx::PgPool;
 use std::collections::HashSet;
 use uuid::Uuid;
 
-use super::model::{CreatedCreditNote, MAX_IDEMPOTENCY_KEY_LEN, MAX_REASON_LEN, ReturnLine};
+use super::model::{
+    CreatedCreditNote, CreditNoteSurplusMode, MAX_IDEMPOTENCY_KEY_LEN, MAX_REASON_LEN, ReturnLine,
+};
 use super::repository::{self, NewCreditNote, RepoError, SaleCreditSummary};
 
 #[derive(Debug, thiserror::Error)]
@@ -75,6 +77,17 @@ pub enum CreditNotesError {
         requested: Decimal,
     },
 
+    #[error("customer credit surplus requires a sale with a customer")]
+    CustomerRequiredForCredit,
+
+    #[error(
+        "the wallet refund of {requested:.2} exceeds the {available:.2} refundable through this sale's wallets; use customer_credit instead"
+    )]
+    InsufficientWalletRefundCapacity {
+        requested: Decimal,
+        available: Decimal,
+    },
+
     #[error("internal credit-note error")]
     Internal(#[from] RepoError),
 
@@ -105,6 +118,14 @@ fn map_repo_error(err: RepoError) -> CreditNotesError {
             sale_total,
             already_refunded,
             requested,
+        },
+        RepoError::CustomerRequiredForCredit => CreditNotesError::CustomerRequiredForCredit,
+        RepoError::InsufficientWalletRefundCapacity {
+            requested,
+            available,
+        } => CreditNotesError::InsufficientWalletRefundCapacity {
+            requested,
+            available,
         },
         RepoError::TotalTooLarge => CreditNotesError::TotalTooLarge,
         other => CreditNotesError::Internal(other),
@@ -145,6 +166,29 @@ pub async fn create_with_idempotency(
     actor: Uuid,
     reason: &str,
     lines: &[ReturnLine],
+    idempotency_key: Option<&str>,
+) -> Result<CreatedCreditNote, CreditNotesError> {
+    create_with_options(
+        pool,
+        sale_id,
+        actor,
+        reason,
+        lines,
+        CreditNoteSurplusMode::WalletRefund,
+        idempotency_key,
+    )
+    .await
+}
+
+/// Issue a credit note with an explicit `surplus_mode` and optional
+/// `idempotency_key`.
+pub async fn create_with_options(
+    pool: &PgPool,
+    sale_id: Uuid,
+    actor: Uuid,
+    reason: &str,
+    lines: &[ReturnLine],
+    surplus_mode: CreditNoteSurplusMode,
     idempotency_key: Option<&str>,
 ) -> Result<CreatedCreditNote, CreditNotesError> {
     let reason = reason.trim();
@@ -190,6 +234,7 @@ pub async fn create_with_idempotency(
         pool,
         NewCreditNote {
             sale_id,
+            surplus_mode,
             reason,
             lines,
             created_by: actor,
