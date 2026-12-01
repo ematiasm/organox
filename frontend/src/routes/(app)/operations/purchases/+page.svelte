@@ -727,6 +727,7 @@
 						<Input
 							type="text"
 							inputmode="decimal"
+							aria-label="Payment amount"
 							placeholder="0.00"
 							bind:value={row.amount}
 							class="tabular-nums"

@@ -99,3 +99,14 @@ L15 (E2E, executed locally): ran all nine probes in `frontend/e2e/` against a de
 `payments.cjs` P6 encoded the old POS rule (an empty cart counted as needing a method) and assumed its own method was the only active one; it now adds a line, then either asserts the empty hint or asserts the deactivated method is absent from the picker, which holds whatever else the dev database contains. The E2E run also showed that `users.cjs` rotates the dev owner password, so the next run needs `make dev-user` first.
 
 L16 (advisory closed, search bound): the reviewers' `R1-search-input-hardening` is now answered in the shared helper instead of one endpoint. `src/search::normalize` trims, drops control characters (a percent-decoded `\0` cannot be bound as PostgreSQL text) and cuts the term at `MAX_QUERY_CHARS = 100`; every list search uses it — customers, suppliers, receivables, payables — so the four endpoints behave the same and `docs/` says so. Unit tests cover the trim, the blank box, the control strip and the cut; `receivables_search_normalizes_long_and_control_character_terms` proves over HTTP that a 500-character term answers `200` with no match and `Nul%00Co` still matches `NulCo`.
+
+L17 (probes added): `frontend/e2e/accounts-164.cjs` covers the two rules that had no assertion. It clears the shop's shared open draft first, then:
+
+- `Z1` a 0.00 sale says there is nothing to charge;
+- `Z2` Charge is enabled with no method chosen;
+- `Z3` the receipt reports `Total 0.00` and routes no money;
+- `P1` *Use credit* clears cash legs typed against the previous target;
+- `P2` changing the supplier clears them too;
+- `X` no page errors.
+
+Run against the local server: **11/11 passed**. Teeth proved by removing the `resetPaymentRows()` call from `applyAvailableCredit`, rebuilding and re-running: `P1` failed with `5.00` still in the field while `P2` stayed green, then the code was restored and the probe returned to 11/11. The probe needed the shared draft cleared because the POS reuses one open draft across sessions, and the purchases cash-leg amount field gained `aria-label="Payment amount"` (it had only a placeholder).
