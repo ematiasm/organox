@@ -55,16 +55,16 @@ refunds), `docs/payments.md` (wallets and `purchase_refund` inflows),
        purchase was settled with prior supplier credit rather than wallet
        money), the return is refused whole with `409` naming the remaining
        wallet capacity so the operator can choose `supplier_credit` instead.
-     - **`supplier_credit`**: requires an active supplier (`409` if inactive)
-       and writes one negative `purchase_return_credit` entry on
-       `supplier_account_entries` (`purchase_id = NULL`,
+     - **`supplier_credit`**: writes one negative `purchase_return_credit` entry
+       on `supplier_account_entries` (`purchase_id = NULL`,
        `purchase_return_id = return.id`), automatically allocating oldest-first
        against any open purchases of the same supplier inside the same locked
        transaction and leaving only the remaining surplus as `available_credit`.
-       Future on-account purchases automatically consume `purchase_return_credit`
-       entries oldest-first via `apply_available_credit`, and
-       `POST /suppliers/{id}/credit-refunds` can later refund any remaining
-       credit back into a wallet.
+       Inactive suppliers are not blocked so purchases settled via prior return
+       credit remain returnable and refundable via
+       `POST /suppliers/{id}/credit-refunds`. Future on-account purchases
+       automatically consume `purchase_return_credit` entries oldest-first via
+       `apply_available_credit`.
 5. **One lock order, idempotent retries, atomic rollback.** Every return locks
    in a deadlock-free hierarchy —
    `purchases FOR NO KEY UPDATE` → `products FOR UPDATE (product_id ASC)` →

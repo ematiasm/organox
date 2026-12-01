@@ -36,6 +36,7 @@ export type PurchaseReturnItem = components['schemas']['PurchaseReturnItemRespon
 export type PurchaseReturnRefund = components['schemas']['PurchaseReturnRefundResponse'];
 export type CreatePurchaseReturnRequest = components['schemas']['CreatePurchaseReturnRequest'];
 export type SurplusMode = components['schemas']['SurplusMode'];
+export type CreditNoteSurplusMode = components['schemas']['CreditNoteSurplusMode'];
 export type CustomerAccount = components['schemas']['CustomerAccountResponse'];
 export type AccountStatementEntry = components['schemas']['AccountStatementEntryResponse'];
 export type AccountEntryKind = components['schemas']['CustomerAccountEntryKind'];

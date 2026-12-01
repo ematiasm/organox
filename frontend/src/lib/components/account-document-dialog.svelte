@@ -120,6 +120,11 @@
 						title: `Credit note #${(e.credit_note_id ?? e.id).slice(0, 8)}`,
 						subtitle: `Customer return · ${when(e.created_at)}`
 					};
+				case 'credit_note_credit':
+					return {
+						title: `Credit note credit #${(e.credit_note_id ?? e.id).slice(0, 8)}`,
+						subtitle: `Customer return credit · ${when(e.created_at)}`
+					};
 				case 'receipt':
 					return {
 						title: `Receipt #${e.id.slice(0, 8)}`,

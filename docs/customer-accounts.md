@@ -31,7 +31,8 @@ sign), `amount` here is **signed**, and the sign is its effect on the balance:
 | `sale_charge` | `+` | a sale left part of its total on account | `sale_id` (unique per sale) | `note`, `wallet_movement_id` |
 | `credit_refund` | `+` | collected credit handed back to the customer | `wallet_movement_id` (unique per movement) | `sale_id`, `credit_note_id`, `note` |
 | `receipt` | `−` | money collected against the account | `wallet_movement_id` (unique per movement) | `sale_id`, `credit_note_id`, `note` |
-| `credit_note` | `−` | a credit note cancelled part of a sale's debt | `sale_id` + `credit_note_id` (unique per note) | `wallet_movement_id` |
+| `credit_note` | `−` | a credit note cancelled part of a sale's debt | `sale_id` + `credit_note_id` (unique per note for `credit_note`) | `wallet_movement_id` |
+| `credit_note_credit` | `−` | paid surplus of a credit note kept as advance customer credit | `credit_note_id` (unique per note for `credit_note_credit`) | `sale_id`, `wallet_movement_id` |
 
 Note that `receipt` and `credit_refund` store their operator `note` on the
 linked `wallet_movements` row (`customer_account_entries` forbids a duplicate
@@ -45,8 +46,8 @@ from the ledger.
 ## Two derived quantities and one invariant
 
 Let `C` = sum of `sale_charge`, `N` = sum of `|credit_note|`, `R` = sum of
-`|receipt|`, `F` = sum of `credit_refund`, and `A` = sum of allocations in
-`customer_account_allocations`.
+`|receipt| + |credit_note_credit|`, `F` = sum of `credit_refund`, and `A` = sum
+of allocations in `customer_account_allocations`.
 
 - **Balance**: `COALESCE(SUM(amount), 0)::numeric(14,2)`. Positive means the
   customer owes money; negative means the customer holds credit in their
@@ -166,10 +167,11 @@ movements: no wallet ever collected money for it. See `docs/credit-notes.md`.
   leaving any surplus as `available_credit`. Optional `idempotency_key`
   (trimmed; blank keys or keys over 100 trimmed characters return `422`, backed
   by a database `CHECK` constraint) makes retries safe: fresh writes answer
-  `201`, replays match by key alone and answer `200` with the original receipt
-  paired with the account's **current** balance, available credit, and
-  allocated sale outstandings at replay time (regardless of request payload
-  differences), and reusing a key from another entry kind answers `409`.
+  `201`, matching-payload replays (verified via stored canonical SHA-256
+  `idempotency_hash`) answer `200` with the original receipt paired with the
+  account's **current** balance, available credit, and allocated sale
+  outstandings at replay time, and reusing a key with a different payload or
+  from another entry kind answers `409 Conflict`.
 - **Credit refunds (`POST /api/v1/customers/{id}/credit-refunds`)**: hands
   collected credit back to the customer by writing one `account_payment_refund`
   wallet movement (`-1`, copying the method's default `wallet_id` at write time

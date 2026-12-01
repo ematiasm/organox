@@ -144,13 +144,9 @@ prevents a deactivation from racing an on-account purchase.
   purchase still requires `on_account == 0`).
 - `on_account > 0` requires an active supplier on the draft. Under the supplier
   advisory lock (seed `1`) and `suppliers FOR UPDATE`, `authorize_credit` checks
-  activity and exposure (`balance + on_account` against
-  `suppliers.credit_limit` from `0026_supplier_credit_limit.sql`). `NULL` means
-  unlimited, `0` means cash only, and the upper bound is `999999999999.99`.
-  Exceeding the limit (or buying on account from a cash-only supplier) rejects
-  the entire completion with `409` naming the remaining available credit; when
-  the business holds advance credit (`balance < 0`), it spends that advance
-  before the limit applies.
+  that the supplier is active (`409` if deactivated). `suppliers.credit_limit`
+  (`0026_supplier_credit_limit.sql`) is stored and validated as an informational
+  reference cap and does not hard-block on-account purchases.
 - Inside the same transaction as `stock_movements`, `purchase_payment` wallet
   outflows, and freezing `purchases` (`status = 'completed'`, `total`,
   `supplier_name`), completion writes one `purchase_charge` of `+on_account`
@@ -174,11 +170,12 @@ prevents a deactivation from racing an on-account purchase.
   (`completed_at ASC, id ASC`) across open purchases before leaving any surplus
   as `available_credit`. Optional `idempotency_key` (trimmed; blank keys or
   keys over 100 trimmed characters return `422`, backed by a database `CHECK`
-  constraint) makes retries safe: fresh writes answer `201`, replays match by
-  key alone and answer `200` with the original payment paired with the
-  account's **current** balance, available credit, and allocated purchase
-  outstandings at replay time (regardless of request payload differences), and
-  reusing a key from another entry kind answers `409`.
+  constraint) makes retries safe: fresh writes answer `201`, matching-payload
+  replays (verified via stored canonical SHA-256 `idempotency_hash`) answer
+  `200` with the original payment paired with the account's **current** balance,
+  available credit, and allocated purchase outstandings at replay time, and
+  reusing a key with a different payload or from another entry kind answers
+  `409 Conflict`.
 - **Credit refunds (`POST /api/v1/suppliers/{id}/credit-refunds`)**: receives
   available advance credit back from a supplier by writing one
   `supplier_account_refund` wallet movement (`+1` inflow, copying the method's
