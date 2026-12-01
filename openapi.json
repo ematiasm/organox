@@ -3190,7 +3190,7 @@
           "suppliers"
         ],
         "summary": "Register a supplier.",
-        "description": "`tax_id` is optional and unique when present; a duplicate returns 409.\n`credit_limit` is optional: absent or `null` means unlimited, `0` means cash only.",
+        "description": "`tax_id` is optional and unique when present; a duplicate returns 409.\n`credit_limit` is optional and informational: a reference cap displayed in\nthe UI rather than a hard block on recording received purchases.",
         "operationId": "suppliers_create_supplier",
         "requestBody": {
           "content": {
@@ -4680,6 +4680,10 @@
           "reason": {
             "type": "string",
             "description": "Why the goods came back. Required, and kept on the document."
+          },
+          "surplus_mode": {
+            "$ref": "#/components/schemas/CreditNoteSurplusMode",
+            "description": "How to handle any paid surplus above the sale's open debt\n(`wallet_refund` by default, or `customer_credit`)."
           }
         }
       },
@@ -4987,8 +4991,11 @@
         "required": [
           "id",
           "sale_id",
+          "surplus_mode",
           "reason",
           "total",
+          "debt_cancelled",
+          "credit_granted",
           "items",
           "refunds",
           "created_at"
@@ -4997,6 +5004,14 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "credit_granted": {
+            "type": "string",
+            "description": "Paid surplus credited to the customer's account (`credit_note_credit`)."
+          },
+          "debt_cancelled": {
+            "type": "string",
+            "description": "Open customer-account debt cancelled by this note."
           },
           "id": {
             "type": "string",
@@ -5022,11 +5037,23 @@
             "format": "uuid",
             "description": "The sale being corrected. The sale itself never changes."
           },
+          "surplus_mode": {
+            "$ref": "#/components/schemas/CreditNoteSurplusMode",
+            "description": "Operator-chosen surplus handling for this credit note."
+          },
           "total": {
             "type": "string",
             "description": "Calculated by the server from the returned quantities."
           }
         }
+      },
+      "CreditNoteSurplusMode": {
+        "type": "string",
+        "description": "Operator choice for how any already-paid surplus above the sale's open\ndebt is handled on a credit note.",
+        "enum": [
+          "wallet_refund",
+          "customer_credit"
+        ]
       },
       "CreditRefundResponse": {
         "type": "object",
@@ -5099,6 +5126,7 @@
           "sale_charge",
           "receipt",
           "credit_note",
+          "credit_note_credit",
           "credit_refund"
         ]
       },
@@ -6613,9 +6641,12 @@
         "description": "The sale's credits: its charged lines, the money still refundable, and\nthe notes already issued.",
         "required": [
           "sale_id",
+          "sale_status",
           "sale_total",
           "refunded_total",
           "refundable_total",
+          "sale_outstanding",
+          "wallet_refundable_capacity",
           "items",
           "credit_notes"
         ],
@@ -6626,6 +6657,19 @@
               "$ref": "#/components/schemas/CreditNoteResponse"
             }
           },
+          "customer_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "customer_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "items": {
             "type": "array",
             "items": {
@@ -6634,7 +6678,7 @@
           },
           "refundable_total": {
             "type": "string",
-            "description": "The money allowance create still enforces: `sale_total` minus\n`refunded_total`. Once it reaches zero, further notes are refused\neven if units remain."
+            "description": "The money allowance create still enforces: `sale_total` minus\n`refunded_total`, floored at zero. Once it reaches zero, further notes\nare refused even if units remain."
           },
           "refunded_total": {
             "type": "string"
@@ -6643,8 +6687,19 @@
             "type": "string",
             "format": "uuid"
           },
+          "sale_outstanding": {
+            "type": "string",
+            "description": "Remaining unpaid customer-account debt on this sale."
+          },
+          "sale_status": {
+            "$ref": "#/components/schemas/SaleStatus"
+          },
           "sale_total": {
             "type": "string"
+          },
+          "wallet_refundable_capacity": {
+            "type": "string",
+            "description": "Maximum surplus still refundable to wallets on this sale."
           }
         }
       },

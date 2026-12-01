@@ -95,9 +95,6 @@ pub enum PurchaseError {
     #[error("the on-account amount exceeds the allowed maximum")]
     OnAccountTooLarge,
 
-    #[error("the on-account amount exceeds the supplier's available credit ({available:.2})")]
-    OnAccountExceedsCreditLimit { available: Decimal },
-
     #[error("the supplier account is busy, retry")]
     SupplierAccountBusy,
 
@@ -270,9 +267,6 @@ fn map_repo_error(err: RepoError) -> PurchaseError {
         RepoError::OnAccountNegative => PurchaseError::OnAccountNegative,
         RepoError::OnAccountPrecision => PurchaseError::OnAccountPrecision,
         RepoError::OnAccountTooLarge => PurchaseError::OnAccountTooLarge,
-        RepoError::OnAccountExceedsCreditLimit { available } => {
-            PurchaseError::OnAccountExceedsCreditLimit { available }
-        }
         RepoError::SupplierAccountBusy => PurchaseError::SupplierAccountBusy,
         other => PurchaseError::Internal(other),
     }

@@ -338,10 +338,10 @@ async fn receipt_replay_entry(
     conn: &mut PgConnection,
     customer_id: Uuid,
     idempotency_key: &str,
-) -> Result<Option<Uuid>, RepoError> {
-    let first = sqlx::query_scalar!(
+) -> Result<Option<(Uuid, Option<String>)>, RepoError> {
+    let first = sqlx::query!(
         r#"
-            SELECT id FROM customer_account_entries
+            SELECT id, idempotency_hash FROM customer_account_entries
             WHERE customer_id = $1 AND idempotency_key = $2 AND kind = 'receipt'
             "#,
         customer_id,
@@ -350,7 +350,7 @@ async fn receipt_replay_entry(
     .fetch_optional(&mut *conn)
     .await?;
 
-    Ok(first)
+    Ok(first.map(|row| (row.id, row.idempotency_hash)))
 }
 
 /// Each allocation is checked against what its sale still owes before
@@ -390,14 +390,15 @@ async fn insert_receipt_entry(
     sqlx::query!(
         r#"
         INSERT INTO customer_account_entries
-            (id, customer_id, kind, amount, wallet_movement_id, idempotency_key, note, created_by)
-        VALUES ($1, $2, 'receipt', $3, $4, $5, $6, $7)
+            (id, customer_id, kind, amount, wallet_movement_id, idempotency_key, idempotency_hash, note, created_by)
+        VALUES ($1, $2, 'receipt', $3, $4, $5, $6, $7, $8)
         "#,
         entry_id,
         receipt.customer_id,
         -receipt.amount,
         receipt.wallet_movement_id,
         receipt.idempotency_key,
+        receipt.idempotency_hash,
         receipt.note,
         receipt.created_by,
     )
@@ -464,8 +465,12 @@ pub async fn record_receipt(
     ensure_distinct_sales(receipt.allocations)?;
 
     if let Some(key) = receipt.idempotency_key
-        && let Some(entry_id) = receipt_replay_entry(conn, receipt.customer_id, key).await?
+        && let Some((entry_id, stored_hash)) =
+            receipt_replay_entry(conn, receipt.customer_id, key).await?
     {
+        if stored_hash.as_deref() != receipt.idempotency_hash {
+            return Err(RepoError::IdempotencyConflict);
+        }
         return Ok(RecordedReceipt {
             entry_id,
             replayed: true,
@@ -530,7 +535,10 @@ async fn receipt_entry_for_allocation(
     .await?
     .ok_or(RepoError::EntryNotFound)?;
 
-    if entry.kind != CustomerAccountEntryKind::Receipt {
+    if !matches!(
+        entry.kind,
+        CustomerAccountEntryKind::Receipt | CustomerAccountEntryKind::CreditNoteCredit
+    ) {
         return Err(RepoError::NotAReceipt);
     }
 
@@ -722,7 +730,7 @@ async fn unapplied_receipts(
             WHERE ra.receipt_entry_id = e.id
         ) ref_alloc ON true
         WHERE e.customer_id = $1
-          AND e.kind = 'receipt'
+          AND e.kind IN ('receipt', 'credit_note_credit')
           AND -e.amount - COALESCE(alloc.total, 0) - COALESCE(ref_alloc.total, 0) > 0
         ORDER BY e.created_at, e.id
         "#,
@@ -943,6 +951,86 @@ pub async fn record_credit_note(
     Ok(id)
 }
 
+/// Record the paid surplus of a credit note as advance credit for the customer.
+///
+/// The caller must already hold the customer advisory lock. Writes one negative
+/// `credit_note_credit` entry linked to `credit_note_id` with `sale_id = NULL`,
+/// then immediately allocates it oldest-first against any other open sales of
+/// the customer so only the surplus after every sale is settled stays as
+/// `available_credit`.
+pub async fn record_credit_note_credit(
+    conn: &mut PgConnection,
+    customer_id: Uuid,
+    credit_note_id: Uuid,
+    amount: Decimal,
+    note: Option<&str>,
+    created_by: Uuid,
+) -> Result<Uuid, RepoError> {
+    ensure_cents(amount)?;
+    lock_customer(conn, customer_id).await?;
+
+    let cn = sqlx::query!(
+        r#"
+        SELECT s.customer_id, cn.total::numeric(14, 2) AS "total!: Decimal"
+        FROM credit_notes cn
+        JOIN sales s ON s.id = cn.sale_id
+        WHERE cn.id = $1
+        "#,
+        credit_note_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(RepoError::CreditNoteNotFound)?;
+
+    if cn.customer_id != Some(customer_id) {
+        return Err(RepoError::SaleOfAnotherCustomer);
+    }
+    if amount > cn.total {
+        return Err(RepoError::CreditNoteExceeded {
+            requested: amount,
+            available: cn.total,
+        });
+    }
+
+    let id = Uuid::now_v7();
+    sqlx::query!(
+        r#"
+        INSERT INTO customer_account_entries
+            (id, customer_id, kind, amount, credit_note_id, note, created_by)
+        VALUES ($1, $2, 'credit_note_credit', $3, $4, $5, $6)
+        "#,
+        id,
+        customer_id,
+        -amount,
+        credit_note_id,
+        note,
+        created_by,
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(|err| {
+        if violated_constraint(&err)
+            == Some("customer_account_entries_one_credit_note_credit_per_note")
+        {
+            RepoError::AlreadyRecorded
+        } else {
+            RepoError::Database(err)
+        }
+    })?;
+
+    // Like a receipt, a credit-note surplus pays the oldest open sales first;
+    // only what is left after every sale is settled stays as available credit.
+    let open = outstanding_by_sale_in(conn, customer_id).await?;
+    let allocations = crate::money::allocate_oldest_first(
+        amount,
+        &[],
+        open.iter().map(|sale| (sale.sale_id, sale.outstanding)),
+    );
+    insert_receipt_allocations(conn, id, &allocations).await?;
+
+    Ok(id)
+}
+
 /// Hand collected money back to a customer who holds credit. The wallet
 /// movement is the money actually leaving; the entry is the ledger's copy,
 /// stored positive because a refund moves the balance toward zero.
@@ -961,6 +1049,7 @@ pub async fn record_credit_refund(
             wallet_movement_id,
             amount,
             idempotency_key: None,
+            idempotency_hash: None,
             note,
             created_by,
         },
@@ -1013,14 +1102,15 @@ async fn insert_credit_refund_entry(
     sqlx::query!(
         r#"
         INSERT INTO customer_account_entries
-            (id, customer_id, kind, amount, wallet_movement_id, idempotency_key, note, created_by)
-        VALUES ($1, $2, 'credit_refund', $3, $4, $5, $6, $7)
+            (id, customer_id, kind, amount, wallet_movement_id, idempotency_key, idempotency_hash, note, created_by)
+        VALUES ($1, $2, 'credit_refund', $3, $4, $5, $6, $7, $8)
         "#,
         id,
         refund.customer_id,
         refund.amount,
         refund.wallet_movement_id,
         refund.idempotency_key,
+        refund.idempotency_hash,
         refund.note,
         refund.created_by,
     )
@@ -1066,7 +1156,7 @@ async fn unapplied_receipts_wallet_first(
             WHERE ra.receipt_entry_id = e.id
         ) ref_alloc ON true
         WHERE e.customer_id = $1
-          AND e.kind = 'receipt'
+          AND e.kind IN ('receipt', 'credit_note_credit')
           AND -e.amount - COALESCE(alloc.total, 0) - COALESCE(ref_alloc.total, 0) > 0
         ORDER BY CASE WHEN wm.wallet_id = $2 THEN 0 ELSE 1 END, e.created_at, e.id
         "#,

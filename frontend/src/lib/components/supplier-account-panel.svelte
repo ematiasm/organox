@@ -89,12 +89,22 @@
 	let refundError = $state<string | null>(null);
 
 	// One idempotency key per intended payment or credit refund, kept across
-	// failures and cleared only after the POST succeeds so a retry replays
-	// instead of writing a duplicate wallet movement.
+	// failures for identical retries and cleared whenever form inputs change
+	// or after a successful POST.
 	let idempotencyKey: string | null = null;
 	let refundIdempotencyKey: string | null = null;
 	let loadedSupplierId: string | null = null;
 	let loadSeq = 0;
+
+	$effect(() => {
+		void [paymentMethodId, amount, note, manualAllocations, ...Object.entries(allocations)];
+		idempotencyKey = null;
+	});
+
+	$effect(() => {
+		void [refundPaymentMethodId, refundAmount, refundNote];
+		refundIdempotencyKey = null;
+	});
 
 	const displayBalance = $derived(account?.balance ?? balance);
 	const displayCredit = $derived(account?.available_credit ?? availableCredit);

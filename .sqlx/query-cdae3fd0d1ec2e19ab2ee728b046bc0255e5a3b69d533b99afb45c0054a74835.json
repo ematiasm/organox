@@ -36,7 +36,8 @@
                 "sale_charge",
                 "receipt",
                 "credit_note",
-                "credit_refund"
+                "credit_refund",
+                "credit_note_credit"
               ]
             }
           }

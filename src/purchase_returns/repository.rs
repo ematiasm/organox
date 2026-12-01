@@ -847,17 +847,13 @@ async fn plan_settlement(
                         plan_wallet_refunds(&mut *conn, new.purchase_id, surplus).await?;
                 }
                 SurplusMode::SupplierCredit => {
-                    // Lock 4: the supplier row itself, only when the surplus
-                    // stays with the supplier as credit.
-                    let is_active = sqlx::query_scalar!(
-                        "SELECT is_active FROM suppliers WHERE id = $1 FOR UPDATE",
-                        supplier_id
-                    )
-                    .fetch_one(&mut *conn)
-                    .await?;
-                    if !is_active {
-                        return Err(RepoError::SupplierInactive);
-                    }
+                    // Allow granting supplier_credit even if the supplier has
+                    // since been deactivated: a purchase settled via prior
+                    // return credit has zero wallet refund capacity, so
+                    // blocking supplier_credit on inactive suppliers would
+                    // leave the purchase unreturnable. Any resulting credit
+                    // remains visible in payables and can be refunded out via
+                    // `POST /suppliers/{id}/credit-refunds`.
                     plan.credit_granted = surplus;
                 }
             }

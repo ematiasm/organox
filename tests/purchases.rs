@@ -984,6 +984,7 @@ async fn prepay_supplier(
             amount,
             allocations: &[],
             idempotency_key: None,
+            idempotency_hash: None,
             note: Some("supplier advance"),
             created_by: actor,
         },
@@ -1146,10 +1147,10 @@ async fn mixed_cash_and_on_account_purchase_writes_wallet_outflow_and_payable(po
 }
 
 #[sqlx::test]
-async fn on_account_purchase_enforces_credit_limit_atomically(pool: PgPool) {
+async fn on_account_purchase_allows_exceeding_informational_credit_limit(pool: PgPool) {
     let (actor, password) = seed_user(&pool, "acct-cap@organox.test", Role::Manager).await;
-    let cash_only_supplier =
-        seed_supplier_with_limit(&pool, "Cash Only Mill", Some(dec!(0.00))).await;
+    let zero_cap_supplier =
+        seed_supplier_with_limit(&pool, "Zero Cap Mill", Some(dec!(0.00))).await;
     let capped_supplier = seed_supplier_with_limit(&pool, "Capped Mill", Some(dec!(500.00))).await;
     let oats = seed_good(&pool, "Oats").await;
     let wheat = seed_good(&pool, "Wheat").await;
@@ -1158,83 +1159,19 @@ async fn on_account_purchase_enforces_credit_limit_atomically(pool: PgPool) {
     let router = app(pool.clone());
     let cookie = login_cookie(&router, "acct-cap@organox.test", &password).await;
 
-    // 1. Cash-only supplier (credit_limit == 0): on_account > 0 rejected with 409 and zero writes.
-    let cash_draft = prepare_http_draft(
-        &pool,
-        actor,
-        cash_only_supplier,
-        oats,
-        dec!(1),
-        dec!(100.00),
-    )
-    .await;
+    // 1. Supplier with credit_limit == 0.00: on_account > 0 succeeds (informational cap).
+    let draft_zero =
+        prepare_http_draft(&pool, actor, zero_cap_supplier, oats, dec!(1), dec!(100.00)).await;
     let res = router
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/api/v1/purchases/{cash_draft}/complete"))
+                .uri(format!("/api/v1/purchases/{draft_zero}/complete"))
                 .header("cookie", &cookie)
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({ "payments": [], "on_account": "100.00" }).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::CONFLICT);
-    assert_eq!(
-        res.headers().get("content-type").unwrap(),
-        "application/problem+json"
-    );
-    let problem = json_body(res).await;
-    assert!(problem["detail"].as_str().unwrap().contains("0.00"));
-
-    assert_eq!(
-        catalog::get_product(&pool, oats).await.unwrap().stock,
-        Some(dec!(0))
-    );
-    assert_eq!(
-        payments::get_wallet(&pool, wallet_id)
-            .await
-            .unwrap()
-            .balance,
-        dec!(0.00)
-    );
-    assert_eq!(
-        purchases::get_purchase(&pool, cash_draft)
-            .await
-            .unwrap()
-            .status,
-        PurchaseStatus::Draft
-    );
-    {
-        let mut conn = pool.acquire().await.unwrap();
-        assert!(
-            supplier_accounts::list_entries_in(&mut conn, cash_only_supplier, 100, 0)
-                .await
-                .unwrap()
-                .0
-                .is_empty()
-        );
-    }
-
-    // Same cash-only supplier still completes normally when paid in full upfront.
-    let res = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!("/api/v1/purchases/{cash_draft}/complete"))
-                .header("cookie", &cookie)
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "payments": [{ "payment_method_id": method_id, "amount": "100.00" }],
-                        "on_account": "0.00"
-                    })
-                    .to_string(),
                 ))
                 .unwrap(),
         )
@@ -1246,15 +1183,14 @@ async fn on_account_purchase_enforces_credit_limit_atomically(pool: PgPool) {
         Some(dec!(1))
     );
     assert_eq!(
-        payments::get_wallet(&pool, wallet_id)
+        suppliers::get_supplier(&pool, zero_cap_supplier)
             .await
             .unwrap()
             .balance,
-        dec!(-100.00)
+        dec!(100.00)
     );
 
-    // 2. Capped supplier (credit_limit == 500.00): 300.00 succeeds, then 200.01 fails (409),
-    // leaving stock/wallet/ledger untouched, and exact boundary 200.00 succeeds.
+    // 2. Capped supplier (credit_limit == 500.00): 300.00 + 200.01 (500.01 > 500.00) succeeds.
     let p1 = prepare_http_draft(&pool, actor, capped_supplier, wheat, dec!(3), dec!(100.00)).await;
     let res = router
         .clone()
@@ -1272,13 +1208,6 @@ async fn on_account_purchase_enforces_credit_limit_atomically(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(
-        suppliers::get_supplier(&pool, capped_supplier)
-            .await
-            .unwrap()
-            .balance,
-        dec!(300.00)
-    );
 
     let p2 = prepare_http_draft(
         &pool,
@@ -1308,75 +1237,28 @@ async fn on_account_purchase_enforces_credit_limit_atomically(pool: PgPool) {
         )
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::CONFLICT);
-    assert_eq!(
-        res.headers().get("content-type").unwrap(),
-        "application/problem+json"
-    );
-    let problem = json_body(res).await;
-    assert!(problem["detail"].as_str().unwrap().contains("200.00"));
-
-    // Stock, wallet, ledger, and draft status untouched by rejected completion.
-    assert_eq!(
-        catalog::get_product(&pool, wheat).await.unwrap().stock,
-        Some(dec!(3))
-    );
-    assert_eq!(
-        payments::get_wallet(&pool, wallet_id)
-            .await
-            .unwrap()
-            .balance,
-        dec!(-100.00)
-    );
-    assert_eq!(
-        suppliers::get_supplier(&pool, capped_supplier)
-            .await
-            .unwrap()
-            .balance,
-        dec!(300.00)
-    );
-    assert_eq!(
-        purchases::get_purchase(&pool, p2).await.unwrap().status,
-        PurchaseStatus::Draft
-    );
-
-    // Exact boundary (300.00 + 200.00 == 500.00) succeeds.
-    let res = router
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!("/api/v1/purchases/{p2}/complete"))
-                .header("cookie", &cookie)
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "payments": [{ "payment_method_id": method_id, "amount": "50.00" }],
-                        "on_account": "200.00"
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(
         suppliers::get_supplier(&pool, capped_supplier)
             .await
             .unwrap()
             .balance,
-        dec!(500.00)
+        dec!(500.01)
     );
     assert_eq!(
         payments::get_wallet(&pool, wallet_id)
             .await
             .unwrap()
             .balance,
-        dec!(-150.00)
+        dec!(-49.99)
     );
     assert_eq!(
         catalog::get_product(&pool, wheat).await.unwrap().stock,
         Some(dec!(5.5))
+    );
+    assert_eq!(
+        purchases::get_purchase(&pool, p2).await.unwrap().status,
+        PurchaseStatus::Completed
     );
 }
 

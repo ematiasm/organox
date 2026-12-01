@@ -1,7 +1,13 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { invalidateAll } from '$app/navigation';
-	import { api, ApiError, type CreditNote } from '$lib/api/client';
+	import {
+		api,
+		ApiError,
+		type CreditNote,
+		type CreditNoteSurplusMode
+	} from '$lib/api/client';
+	import { formatCents, maxCents, minCents, parseCents } from '$lib/money';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -26,6 +32,7 @@
 			Object.fromEntries((data.credits?.items ?? []).map((line) => [line.product_id, 0]))
 		)
 	);
+	let surplusMode = $state<CreditNoteSurplusMode>('wallet_refund');
 	let reason = $state('');
 	let error = $state<string | null>(null);
 	// Non-blocking: the note is created; only the screen refresh failed.
@@ -33,11 +40,22 @@
 	let busy = $state(false);
 	let created = $state<CreditNote | null>(null);
 
-	// One idempotency key per intended note, not per submit: created lazily on
-	// the first submit, kept across failures and cleared only after the POST
-	// succeeds, so a retry (a lost response, a failed refresh) replays this
-	// note instead of issuing a second one.
+	// One idempotency key per intended note, kept across failures for identical
+	// retries and cleared whenever form inputs change or after a successful POST.
 	let idempotencyKey: string | null = null;
+
+	$effect(() => {
+		void [reason, surplusMode, ...Object.entries(quantities)];
+		idempotencyKey = null;
+	});
+
+	const hasCustomer = $derived(Boolean(credits?.customer_id));
+
+	$effect(() => {
+		if (!hasCustomer && surplusMode === 'customer_credit') {
+			surplusMode = 'wallet_refund';
+		}
+	});
 
 	/** Only units are counted here; every money amount is the server's string. */
 	const selectedUnits = $derived(
@@ -46,11 +64,39 @@
 			0
 		)
 	);
+
+	// Preview of estimated credit-note total, debt cancellation, and paid surplus.
+	// The server always remains the authoritative calculator.
+	const preview = $derived.by(() => {
+		if (!credits) {
+			return { totalCents: 0n, debtCents: 0n, surplusCents: 0n, walletCapCents: 0n };
+		}
+		let totalFloat = 0;
+		for (const line of credits.items) {
+			const qty = quantities[line.product_id] ?? 0;
+			if (!Number.isFinite(qty) || qty <= 0) continue;
+			const priceCents = parseCents(line.unit_price) ?? 0n;
+			totalFloat += qty * Number(priceCents);
+		}
+		const totalCents = BigInt(Math.round(totalFloat));
+		const outstandingCents = maxCents(parseCents(credits.sale_outstanding) ?? 0n, 0n);
+		const debtCents = minCents(totalCents, outstandingCents);
+		const surplusCents = maxCents(totalCents - debtCents, 0n);
+		const walletCapCents = maxCents(parseCents(credits.wallet_refundable_capacity) ?? 0n, 0n);
+		return { totalCents, debtCents, surplusCents, walletCapCents };
+	});
+
+	const walletRefundExceedsCapacity = $derived(
+		surplusMode === 'wallet_refund' &&
+			preview.surplusCents > 0n &&
+			preview.surplusCents > preview.walletCapCents
+	);
+
 	const canSubmit = $derived(!busy && reason.trim().length > 0 && selectedUnits > 0);
 
-	function failure(error: unknown, fallback: string): string {
-		if (error instanceof ApiError) {
-			return error.problem?.detail ?? `The server rejected the return (HTTP ${error.status}).`;
+	function failure(err: unknown, fallback: string): string {
+		if (err instanceof ApiError) {
+			return err.problem?.detail ?? `The server rejected the return (HTTP ${err.status}).`;
 		}
 		return fallback;
 	}
@@ -112,10 +158,12 @@
 			note = await api.createCreditNote(data.saleId, {
 				reason: reason.trim(),
 				items,
+				surplus_mode: surplusMode,
 				idempotency_key: idempotencyKey
 			});
 		} catch (e) {
-			// The key is kept on purpose: a resubmit replays this same intended note.
+			// The key is kept for identical retries and cleared automatically if the
+			// operator edits any field.
 			error = failure(e, 'Could not issue the credit note.');
 			busy = false;
 			return;
@@ -152,12 +200,18 @@
 		<Button variant="outline" href="/operations/sales">Back to sales</Button>
 	</div>
 {:else}
-	<div class="mb-4">
-		<h1 class="text-xl font-semibold tracking-tight">Credit note</h1>
-		<p class="mt-1 text-sm text-muted-foreground">
-			Sale <span class="font-mono text-xs" title={data.saleId}>{data.saleId.slice(0, 8)}</span> —
-			return charged goods and the server calculates the amount and the refunds.
-		</p>
+	<div class="mb-4 flex flex-wrap items-start justify-between gap-4">
+		<div>
+			<h1 class="text-xl font-semibold tracking-tight">Credit note</h1>
+			<p class="mt-1 text-sm text-muted-foreground">
+				Sale <span class="font-mono text-xs" title={data.saleId}>{data.saleId.slice(0, 8)}</span>
+				{#if credits.customer_name}
+					· {credits.customer_name}
+				{/if}
+				— return charged goods and the server calculates the amount and settlement.
+			</p>
+		</div>
+		<Button variant="outline" href="/operations/sales">Back to sales</Button>
 	</div>
 
 	{#if error}
@@ -172,15 +226,23 @@
 		<div class="issued mb-6 rounded-lg border border-border p-4 text-sm" role="status">
 			<strong>Credit note issued.</strong> Total {created.total}.
 			<ul class="mt-2 space-y-0.5 text-muted-foreground">
+				{#if Number(created.debt_cancelled) > 0}
+					<li>Debt cancelled: {created.debt_cancelled}</li>
+				{/if}
+				{#if Number(created.credit_granted) > 0}
+					<li>Customer credit granted: {created.credit_granted}</li>
+				{/if}
 				<!-- The index is part of the key: a sale paid twice with one method produces two refunds with the same wallet and method. -->
 				{#each created.refunds as refund, i (refund.wallet_id + ':' + refund.payment_method_id + ':' + i)}
-					<li>{refund.wallet_name} ({refund.payment_method_name}): {refund.amount}</li>
+					<li>
+						Wallet refund — {refund.wallet_name} ({refund.payment_method_name}): {refund.amount}
+					</li>
 				{/each}
 			</ul>
 		</div>
 	{/if}
 
-	<section class="mb-6 grid gap-3 sm:grid-cols-2">
+	<section class="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
 		<div class="rounded-lg border border-border p-4">
 			<div class="text-xs text-muted-foreground">Sale total</div>
 			<div class="mt-1 text-lg font-semibold tabular-nums">{credits.sale_total}</div>
@@ -188,6 +250,16 @@
 		<div class="rounded-lg border border-border p-4">
 			<div class="text-xs text-muted-foreground">Already refunded</div>
 			<div class="mt-1 text-lg font-semibold tabular-nums">{credits.refunded_total}</div>
+		</div>
+		<div class="rounded-lg border border-border p-4">
+			<div class="text-xs text-muted-foreground">Open balance</div>
+			<div class="mt-1 text-lg font-semibold tabular-nums">{credits.sale_outstanding}</div>
+		</div>
+		<div class="rounded-lg border border-border p-4">
+			<div class="text-xs text-muted-foreground">Wallet refund capacity</div>
+			<div class="mt-1 text-lg font-semibold tabular-nums">
+				{credits.wallet_refundable_capacity}
+			</div>
 		</div>
 	</section>
 
@@ -205,8 +277,8 @@
 				</TableHeader>
 				<TableBody>
 					{#each credits.items as line (line.product_id)}
-					<!-- Zero at any decimal scale: the contract is a decimal string, not the literal "0". -->
-					{@const fullyReturned = Number(line.returnable_quantity) === 0}
+						<!-- Zero at any decimal scale: the contract is a decimal string, not the literal "0". -->
+						{@const fullyReturned = Number(line.returnable_quantity) === 0}
 						<TableRow
 							id={`return-line-${line.product_id}`}
 							class={fullyReturned ? 'opacity-60' : ''}
@@ -244,6 +316,73 @@
 			</Table>
 		</div>
 
+		<fieldset class="mb-4 max-w-xl rounded-lg border border-border p-4">
+			<legend class="px-1 text-sm font-medium">Paid surplus handling</legend>
+			<p class="mb-3 text-xs text-muted-foreground">
+				Open balance ({credits.sale_outstanding}) is always cancelled first. Choose what to do with
+				any already-paid remainder:
+			</p>
+			<div class="grid gap-2">
+				<label
+					class="flex cursor-pointer items-start gap-2.5 rounded-md border border-border p-2.5 text-sm"
+				>
+					<input
+						id="surplus-mode-wallet"
+						type="radio"
+						name="surplus_mode"
+						value="wallet_refund"
+						bind:group={surplusMode}
+						disabled={busy}
+						class="mt-0.5"
+					/>
+					<span>
+						<span class="font-medium">Refund to original wallets</span>
+						<span class="block text-xs text-muted-foreground">
+							Returns cash/bank outflows proportionally across the payment methods that collected
+							this sale (up to {credits.wallet_refundable_capacity}).
+						</span>
+					</span>
+				</label>
+				<label
+					class="flex items-start gap-2.5 rounded-md border border-border p-2.5 text-sm {hasCustomer
+						? 'cursor-pointer'
+						: 'cursor-not-allowed opacity-60'}"
+				>
+					<input
+						id="surplus-mode-credit"
+						type="radio"
+						name="surplus_mode"
+						value="customer_credit"
+						bind:group={surplusMode}
+						disabled={busy || !hasCustomer}
+						class="mt-0.5"
+					/>
+					<span>
+						<span class="font-medium">Keep as customer credit</span>
+						<span class="block text-xs text-muted-foreground">
+							{#if hasCustomer}
+								Applies the paid remainder oldest-first to other open sales and leaves any excess as
+								available credit on the customer account.
+							{:else}
+								Requires a customer linked to this sale (unavailable for walk-in sales).
+							{/if}
+						</span>
+					</span>
+				</label>
+			</div>
+			{#if walletRefundExceedsCapacity}
+				<p class="mt-2 text-xs text-destructive" role="alert">
+					Estimated paid surplus ({formatCents(preview.surplusCents)}) exceeds wallet refund
+					capacity ({credits.wallet_refundable_capacity}).
+					{#if hasCustomer}
+						Choose "Keep as customer credit" or reduce the returned quantity.
+					{:else}
+						Reduce the returned quantity.
+					{/if}
+				</p>
+			{/if}
+		</fieldset>
+
 		<div class="mb-4 grid max-w-xl gap-1">
 			<Label for="return-reason">Reason</Label>
 			<textarea
@@ -260,7 +399,13 @@
 		</div>
 
 		<p id="return-summary" class="mb-4 rounded-md border border-border bg-muted/30 p-3 text-sm">
-			You are returning {unitLabel(selectedUnits)} — the server will calculate the amount.
+			You are returning {unitLabel(selectedUnits)} — estimated total
+			<span class="font-semibold tabular-nums">{formatCents(preview.totalCents)}</span>
+			{#if preview.totalCents > 0n}
+				(cancels <span class="tabular-nums">{formatCents(preview.debtCents)}</span> debt,
+				<span class="tabular-nums">{formatCents(preview.surplusCents)}</span>
+				{surplusMode === 'customer_credit' ? 'as customer credit' : 'to wallets'}).
+			{/if}
 		</p>
 
 		<Button type="submit" disabled={!canSubmit}>
@@ -290,7 +435,7 @@
 							<TableHead>Reason</TableHead>
 							<TableHead class="text-right">Total</TableHead>
 							<TableHead>Lines</TableHead>
-							<TableHead>Refunds</TableHead>
+							<TableHead>Settlement</TableHead>
 						</TableRow>
 					</TableHeader>
 					<TableBody>
@@ -302,16 +447,28 @@
 								<TableCell class="whitespace-normal">
 									<ul class="space-y-0.5 text-xs">
 										{#each note.items as item (item.product_id)}
-											<li>{item.product_name}: {item.quantity} × {item.unit_price} = {item.subtotal}</li>
+											<li>
+												{item.product_name}: {item.quantity} × {item.unit_price} = {item.subtotal}
+											</li>
 										{/each}
 									</ul>
 								</TableCell>
 								<TableCell class="whitespace-normal">
 									<ul class="space-y-0.5 text-xs">
-										<!-- The index is part of the key: a sale paid twice with one method produces two refunds with the same wallet and method. -->
+										{#if Number(note.debt_cancelled) > 0}
+											<li>Debt cancelled: {note.debt_cancelled}</li>
+										{/if}
+										{#if Number(note.credit_granted) > 0}
+											<li>Customer credit: {note.credit_granted}</li>
+										{/if}
 										{#each note.refunds as refund, i (refund.wallet_id + ':' + refund.payment_method_id + ':' + i)}
-											<li>{refund.wallet_name}: {refund.amount}</li>
+											<li>
+												{refund.wallet_name} ({refund.payment_method_name}): {refund.amount}
+											</li>
 										{/each}
+										{#if Number(note.debt_cancelled) === 0 && Number(note.credit_granted) === 0 && note.refunds.length === 0}
+											<li class="text-muted-foreground">Zero-amount note</li>
+										{/if}
 									</ul>
 								</TableCell>
 							</TableRow>

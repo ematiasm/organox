@@ -40,7 +40,7 @@ pub async fn account_position_in(
         r#"
         WITH entries AS (
             SELECT COALESCE(SUM(amount), 0) AS balance,
-                   COALESCE(SUM(CASE WHEN kind = 'receipt' THEN -amount ELSE 0 END), 0)
+                   COALESCE(SUM(CASE WHEN kind IN ('receipt', 'credit_note_credit') THEN -amount ELSE 0 END), 0)
                        AS received,
                    COALESCE(SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END), 0)
                        AS refunded
@@ -511,7 +511,7 @@ async fn receivables_page(
             SELECT
                 customer_id,
                 COALESCE(SUM(amount), 0) AS balance,
-                COALESCE(SUM(CASE WHEN kind = 'receipt' THEN -amount ELSE 0 END), 0) AS received,
+                COALESCE(SUM(CASE WHEN kind IN ('receipt', 'credit_note_credit') THEN -amount ELSE 0 END), 0) AS received,
                 COALESCE(SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END), 0)
                     AS refunded
             FROM customer_account_entries
@@ -703,6 +703,7 @@ pub async fn receipt_by_key_in(
         r#"
         SELECT e.id                                AS "entry_id!: Uuid",
                e.wallet_movement_id               AS "wallet_movement_id!: Uuid",
+               e.idempotency_hash,
                COALESCE(
                    ARRAY_REMOVE(ARRAY_AGG(a.sale_id ORDER BY a.id), NULL),
                    '{}'
@@ -710,7 +711,7 @@ pub async fn receipt_by_key_in(
         FROM customer_account_entries e
         LEFT JOIN customer_account_allocations a ON a.entry_id = e.id
         WHERE e.customer_id = $1 AND e.idempotency_key = $2 AND e.kind = 'receipt'
-        GROUP BY e.id, e.wallet_movement_id
+        GROUP BY e.id, e.wallet_movement_id, e.idempotency_hash
         "#,
         customer_id,
         idempotency_key,
@@ -721,6 +722,7 @@ pub async fn receipt_by_key_in(
     Ok(row.map(|row| ExistingReceipt {
         entry_id: row.entry_id,
         wallet_movement_id: row.wallet_movement_id,
+        idempotency_hash: row.idempotency_hash,
         sale_ids: row.sale_ids,
     }))
 }
@@ -737,7 +739,8 @@ pub async fn credit_refund_by_key_in(
     let row = sqlx::query!(
         r#"
         SELECT id                 AS "entry_id!: Uuid",
-               wallet_movement_id AS "wallet_movement_id!: Uuid"
+               wallet_movement_id AS "wallet_movement_id!: Uuid",
+               idempotency_hash
         FROM customer_account_entries
         WHERE customer_id = $1 AND idempotency_key = $2 AND kind = 'credit_refund'
         "#,
@@ -750,5 +753,6 @@ pub async fn credit_refund_by_key_in(
     Ok(row.map(|row| ExistingCreditRefund {
         entry_id: row.entry_id,
         wallet_movement_id: row.wallet_movement_id,
+        idempotency_hash: row.idempotency_hash,
     }))
 }

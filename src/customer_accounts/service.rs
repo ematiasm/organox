@@ -39,6 +39,9 @@ pub enum ReceiptsError {
     #[error("that document is already recorded in the ledger")]
     AlreadyRecorded,
 
+    #[error("this idempotency key was already used with a different request payload")]
+    IdempotencyConflict,
+
     #[error("the amount must be at most {max}")]
     AmountTooLarge { max: Decimal },
 
@@ -72,6 +75,7 @@ impl From<RepoError> for ReceiptsError {
             RepoError::SaleNotFound => ReceiptsError::SaleNotFound,
             RepoError::CustomerBusy => ReceiptsError::CustomerBusy,
             RepoError::AlreadyRecorded => ReceiptsError::AlreadyRecorded,
+            RepoError::IdempotencyConflict => ReceiptsError::IdempotencyConflict,
             RepoError::AmountTooLarge { max } => ReceiptsError::AmountTooLarge { max },
             RepoError::NonPositiveAmount
             | RepoError::TooManyDecimals { .. }
@@ -212,6 +216,15 @@ pub async fn collect(
     // better off never opening.
     validate_amount(input.amount)?;
 
+    let idempotency_hash = idempotency_key.map(|_| {
+        crate::money::payment_idempotency_hash(
+            input.payment_method_id,
+            input.amount,
+            input.allocations,
+            input.note,
+        )
+    });
+
     let mut tx = pool.begin().await?;
 
     // One lock, taken first: every balance-changing writer starts here, so a
@@ -226,6 +239,9 @@ pub async fn collect(
     if let Some(key) = idempotency_key
         && let Some(existing) = repository::receipt_by_key_in(&mut tx, customer_id, key).await?
     {
+        if existing.idempotency_hash.as_deref() != idempotency_hash.as_deref() {
+            return Err(ReceiptsError::IdempotencyConflict);
+        }
         // The sales the first receipt paid are read back from its own
         // allocations, not re-derived from the request: a replay answers with
         // what happened, not with what was asked the second time. The balance
@@ -290,6 +306,7 @@ pub async fn collect(
             amount: input.amount,
             allocations: input.allocations,
             idempotency_key,
+            idempotency_hash: idempotency_hash.as_deref(),
             note: input.note,
             created_by: input.actor,
         },
@@ -350,6 +367,9 @@ pub async fn refund_credit(
     if note.is_empty() {
         return Err(ReceiptsError::RefundNoteRequired);
     }
+    let idempotency_hash = idempotency_key.map(|_| {
+        crate::money::credit_refund_idempotency_hash(input.payment_method_id, input.amount, note)
+    });
 
     let mut tx = pool.begin().await?;
     repository::lock_customer(&mut tx, customer_id).await?;
@@ -358,6 +378,9 @@ pub async fn refund_credit(
         && let Some(existing) =
             repository::credit_refund_by_key_in(&mut tx, customer_id, key).await?
     {
+        if existing.idempotency_hash.as_deref() != idempotency_hash.as_deref() {
+            return Err(ReceiptsError::IdempotencyConflict);
+        }
         let position = repository::account_position_in(&mut tx, customer_id).await?;
         tx.commit().await?;
         return Ok(RefundedCredit {
@@ -402,6 +425,7 @@ pub async fn refund_credit(
             wallet_movement_id: movement_id,
             amount: input.amount,
             idempotency_key,
+            idempotency_hash: idempotency_hash.as_deref(),
             note: Some(note),
             created_by: input.actor,
         },

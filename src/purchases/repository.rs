@@ -79,9 +79,6 @@ pub enum RepoError {
     #[error("the on-account amount exceeds the allowed maximum")]
     OnAccountTooLarge,
 
-    #[error("the on-account amount exceeds the supplier's available credit")]
-    OnAccountExceedsCreditLimit { available: Decimal },
-
     #[error("the supplier account is busy, retry")]
     SupplierAccountBusy,
 
@@ -734,9 +731,6 @@ fn map_authorize_error(err: crate::supplier_accounts::repository::RepoError) -> 
     match err {
         AccountErr::SupplierNotFound => RepoError::SupplierNotFound,
         AccountErr::SupplierInactive => RepoError::SupplierInactive,
-        AccountErr::CreditLimitExceeded { available, .. } => {
-            RepoError::OnAccountExceedsCreditLimit { available }
-        }
         AccountErr::SupplierBusy => RepoError::SupplierAccountBusy,
         AccountErr::Database(sql) => RepoError::Database(sql),
         other => RepoError::Database(sqlx::Error::Protocol(format!(

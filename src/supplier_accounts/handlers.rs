@@ -674,9 +674,9 @@ impl From<SupplierAccountError> for AppError {
             SupplierAccountError::SupplierNotFound | SupplierAccountError::PurchaseNotFound => {
                 AppError::NotFound
             }
-            SupplierAccountError::SupplierBusy | SupplierAccountError::AlreadyRecorded => {
-                AppError::Conflict(err.to_string())
-            }
+            SupplierAccountError::SupplierBusy
+            | SupplierAccountError::AlreadyRecorded
+            | SupplierAccountError::IdempotencyConflict => AppError::Conflict(err.to_string()),
             SupplierAccountError::MethodUnavailable
             | SupplierAccountError::AmountTooLarge { .. }
             | SupplierAccountError::RefundNoteRequired

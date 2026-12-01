@@ -343,6 +343,55 @@ async fn a_replayed_collection_answers_200_and_writes_nothing(pool: PgPool) {
         .expect("wallet")
         .balance;
     assert_eq!(wallet_balance, dec!(60.00), "the replay collected twice");
+
+    // Reusing the same idempotency key with a different amount, allocations,
+    // or note must return 409 Conflict instead of silently replaying.
+    for (label, mismatched) in [
+        (
+            "different amount",
+            json!({
+                "idempotency_key": "till-close-1",
+                "payment_method_id": method,
+                "amount": "70.00",
+                "allocations": [ { "sale_id": sale, "amount": "60.00" } ],
+            }),
+        ),
+        (
+            "different allocations",
+            json!({
+                "idempotency_key": "till-close-1",
+                "payment_method_id": method,
+                "amount": "60.00",
+                "allocations": [],
+            }),
+        ),
+        (
+            "different note",
+            json!({
+                "idempotency_key": "till-close-1",
+                "payment_method_id": method,
+                "amount": "60.00",
+                "allocations": [ { "sale_id": sale, "amount": "60.00" } ],
+                "note": "changed note",
+            }),
+        ),
+    ] {
+        let (conflict_status, conflict_body) = send(
+            &router,
+            "POST",
+            &format!("/api/v1/customers/{customer}/receipts"),
+            Some(&cookie),
+            Some(mismatched),
+        )
+        .await;
+        assert_eq!(
+            conflict_status,
+            StatusCode::CONFLICT,
+            "mismatched replay ({label}) must 409: {conflict_body}"
+        );
+    }
+    assert_eq!(account_payment_count(&pool, customer).await, 1);
+    assert_eq!(entry_count(&pool, customer).await, 2);
 }
 
 #[sqlx::test]

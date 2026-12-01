@@ -67,51 +67,29 @@ pub async fn lock_supplier(conn: &mut PgConnection, supplier_id: Uuid) -> Result
 }
 
 /// Authorize one on-account purchase charge under the supplier lock order:
-/// advisory lock first, then `suppliers FOR UPDATE`.
+/// Lock the supplier account and verify the supplier is active before charging
+/// an on-account purchase. `suppliers.credit_limit` is kept as an informational
+/// reference cap rather than a hard block so recording received inventory and
+/// real payables is never prevented.
+///
+/// Lock order: advisory lock first, then `suppliers FOR UPDATE`.
 pub async fn authorize_credit(
     conn: &mut PgConnection,
     supplier_id: Uuid,
-    amount: Decimal,
+    _amount: Decimal,
 ) -> Result<(), RepoError> {
     lock_supplier(conn, supplier_id).await?;
 
-    let supplier = sqlx::query!(
-        r#"
-        SELECT is_active,
-               credit_limit::numeric(14, 2) AS "credit_limit?: Decimal"
-        FROM suppliers
-        WHERE id = $1
-        FOR UPDATE
-        "#,
+    let is_active = sqlx::query_scalar!(
+        "SELECT is_active FROM suppliers WHERE id = $1 FOR UPDATE",
         supplier_id
     )
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(RepoError::SupplierNotFound)?;
 
-    if !supplier.is_active {
+    if !is_active {
         return Err(RepoError::SupplierInactive);
-    }
-
-    let Some(limit) = supplier.credit_limit else {
-        return Ok(());
-    };
-
-    if amount.is_zero() {
-        return Ok(());
-    }
-
-    let position = account_position_in(conn, supplier_id).await?;
-
-    let exposure = position.balance.checked_add(amount).unwrap_or(Decimal::MAX);
-    if exposure > limit {
-        return Err(RepoError::CreditLimitExceeded {
-            requested: exposure,
-            available: limit
-                .checked_sub(position.balance)
-                .unwrap_or(Decimal::ZERO)
-                .max(Decimal::ZERO),
-        });
     }
 
     Ok(())
@@ -283,10 +261,10 @@ async fn payment_replay_entry(
     conn: &mut PgConnection,
     supplier_id: Uuid,
     idempotency_key: &str,
-) -> Result<Option<Uuid>, RepoError> {
-    let first = sqlx::query_scalar!(
+) -> Result<Option<(Uuid, Option<String>)>, RepoError> {
+    let first = sqlx::query!(
         r#"
-            SELECT id FROM supplier_account_entries
+            SELECT id, idempotency_hash FROM supplier_account_entries
             WHERE supplier_id = $1 AND idempotency_key = $2 AND kind = 'payment'
             "#,
         supplier_id,
@@ -295,7 +273,7 @@ async fn payment_replay_entry(
     .fetch_optional(&mut *conn)
     .await?;
 
-    Ok(first)
+    Ok(first.map(|row| (row.id, row.idempotency_hash)))
 }
 
 /// Each allocation is checked against what its purchase still owes before
@@ -335,14 +313,15 @@ async fn insert_payment_entry(
     sqlx::query!(
         r#"
         INSERT INTO supplier_account_entries
-            (id, supplier_id, kind, amount, wallet_movement_id, idempotency_key, note, created_by)
-        VALUES ($1, $2, 'payment', $3, $4, $5, $6, $7)
+            (id, supplier_id, kind, amount, wallet_movement_id, idempotency_key, idempotency_hash, note, created_by)
+        VALUES ($1, $2, 'payment', $3, $4, $5, $6, $7, $8)
         "#,
         entry_id,
         payment.supplier_id,
         -payment.amount,
         payment.wallet_movement_id,
         payment.idempotency_key,
+        payment.idempotency_hash,
         payment.note,
         payment.created_by,
     )
@@ -402,8 +381,12 @@ pub async fn record_payment(
     ensure_distinct_purchases(payment.allocations)?;
 
     if let Some(key) = payment.idempotency_key
-        && let Some(entry_id) = payment_replay_entry(conn, payment.supplier_id, key).await?
+        && let Some((entry_id, stored_hash)) =
+            payment_replay_entry(conn, payment.supplier_id, key).await?
     {
+        if stored_hash.as_deref() != payment.idempotency_hash {
+            return Err(RepoError::IdempotencyConflict);
+        }
         return Ok(RecordedSupplierPayment {
             entry_id,
             replayed: true,
@@ -771,14 +754,15 @@ async fn insert_credit_refund_entry(
     sqlx::query!(
         r#"
         INSERT INTO supplier_account_entries
-            (id, supplier_id, kind, amount, wallet_movement_id, idempotency_key, note, created_by)
-        VALUES ($1, $2, 'credit_refund', $3, $4, $5, $6, $7)
+            (id, supplier_id, kind, amount, wallet_movement_id, idempotency_key, idempotency_hash, note, created_by)
+        VALUES ($1, $2, 'credit_refund', $3, $4, $5, $6, $7, $8)
         "#,
         id,
         refund.supplier_id,
         refund.amount,
         refund.wallet_movement_id,
         refund.idempotency_key,
+        refund.idempotency_hash,
         refund.note,
         refund.created_by,
     )

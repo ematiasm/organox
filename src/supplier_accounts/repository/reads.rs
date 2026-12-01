@@ -688,6 +688,7 @@ pub async fn payment_by_key_in(
         r#"
         SELECT e.id                                AS "entry_id!: Uuid",
                e.wallet_movement_id                AS "wallet_movement_id!: Uuid",
+               e.idempotency_hash,
                COALESCE(
                    ARRAY_REMOVE(ARRAY_AGG(a.purchase_id ORDER BY a.id), NULL),
                    '{}'
@@ -695,7 +696,7 @@ pub async fn payment_by_key_in(
         FROM supplier_account_entries e
         LEFT JOIN supplier_account_allocations a ON a.entry_id = e.id
         WHERE e.supplier_id = $1 AND e.idempotency_key = $2 AND e.kind = 'payment'
-        GROUP BY e.id, e.wallet_movement_id
+        GROUP BY e.id, e.wallet_movement_id, e.idempotency_hash
         "#,
         supplier_id,
         idempotency_key,
@@ -706,6 +707,7 @@ pub async fn payment_by_key_in(
     Ok(row.map(|row| ExistingSupplierPayment {
         entry_id: row.entry_id,
         wallet_movement_id: row.wallet_movement_id,
+        idempotency_hash: row.idempotency_hash,
         purchase_ids: row.purchase_ids,
     }))
 }
@@ -720,7 +722,8 @@ pub async fn credit_refund_by_key_in(
     let row = sqlx::query!(
         r#"
         SELECT id                 AS "entry_id!: Uuid",
-               wallet_movement_id AS "wallet_movement_id!: Uuid"
+               wallet_movement_id AS "wallet_movement_id!: Uuid",
+               idempotency_hash
         FROM supplier_account_entries
         WHERE supplier_id = $1 AND idempotency_key = $2 AND kind = 'credit_refund'
         "#,
@@ -733,5 +736,6 @@ pub async fn credit_refund_by_key_in(
     Ok(row.map(|row| ExistingSupplierCreditRefund {
         entry_id: row.entry_id,
         wallet_movement_id: row.wallet_movement_id,
+        idempotency_hash: row.idempotency_hash,
     }))
 }

@@ -39,9 +39,14 @@
 	let busy = $state(false);
 	let created = $state<PurchaseReturn | null>(null);
 
-	// One idempotency key per intended return, kept across failures and cleared
-	// only after the POST succeeds so a retry replays instead of double-writing.
+	// One idempotency key per intended return, kept across failures for
+	// identical retries and cleared whenever form inputs change or after POST.
 	let idempotencyKey: string | null = null;
+
+	$effect(() => {
+		void [reason, surplusMode, ...Object.entries(quantities)];
+		idempotencyKey = null;
+	});
 
 	const isCompleted = $derived(summary?.purchase_status === 'completed');
 

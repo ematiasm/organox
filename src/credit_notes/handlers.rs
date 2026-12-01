@@ -18,10 +18,11 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::AuthUser;
-use crate::credit_notes::model::{CreditNoteDetail, ReturnLine};
+use crate::credit_notes::model::{CreditNoteDetail, CreditNoteSurplusMode, ReturnLine};
 use crate::credit_notes::service::{self, CreditNotesError};
 use crate::error::AppError;
 use crate::extract::{AppJson, AppPath};
+use crate::sales::model::SaleStatus;
 
 pub fn router() -> Router<AppState> {
     Router::new().route(
@@ -46,6 +47,10 @@ pub struct CreateCreditNoteRequest {
     /// Why the goods came back. Required, and kept on the document.
     pub reason: String,
     pub items: Vec<CreditNoteLineRequest>,
+    /// How to handle any paid surplus above the sale's open debt
+    /// (`wallet_refund` by default, or `customer_credit`).
+    #[serde(default)]
+    pub surplus_mode: CreditNoteSurplusMode,
     /// Optional retry key. A repeated create with the same key and sale
     /// returns the first note instead of issuing another one.
     #[schema(max_length = 100)]
@@ -76,9 +81,15 @@ pub struct CreditNoteResponse {
     pub id: Uuid,
     /// The sale being corrected. The sale itself never changes.
     pub sale_id: Uuid,
+    /// Operator-chosen surplus handling for this credit note.
+    pub surplus_mode: CreditNoteSurplusMode,
     pub reason: String,
     /// Calculated by the server from the returned quantities.
     pub total: String,
+    /// Open customer-account debt cancelled by this note.
+    pub debt_cancelled: String,
+    /// Paid surplus credited to the customer's account (`credit_note_credit`).
+    pub credit_granted: String,
     pub items: Vec<CreditNoteItemResponse>,
     pub refunds: Vec<CreditNoteRefundResponse>,
     pub created_at: DateTime<Utc>,
@@ -101,12 +112,19 @@ pub struct CreditableLineResponse {
 #[derive(Serialize, ToSchema)]
 pub struct SaleCreditNotesResponse {
     pub sale_id: Uuid,
+    pub sale_status: SaleStatus,
+    pub customer_id: Option<Uuid>,
+    pub customer_name: Option<String>,
     pub sale_total: String,
     pub refunded_total: String,
     /// The money allowance create still enforces: `sale_total` minus
-    /// `refunded_total`. Once it reaches zero, further notes are refused
-    /// even if units remain.
+    /// `refunded_total`, floored at zero. Once it reaches zero, further notes
+    /// are refused even if units remain.
     pub refundable_total: String,
+    /// Remaining unpaid customer-account debt on this sale.
+    pub sale_outstanding: String,
+    /// Maximum surplus still refundable to wallets on this sale.
+    pub wallet_refundable_capacity: String,
     pub items: Vec<CreditableLineResponse>,
     pub credit_notes: Vec<CreditNoteResponse>,
 }
@@ -157,12 +175,13 @@ async fn create_credit_note(
         })
         .collect();
 
-    let note = service::create_with_idempotency(
+    let note = service::create_with_options(
         &state.pool,
         sale_id,
         user.id(),
         &body.reason,
         &lines,
+        body.surplus_mode,
         body.idempotency_key.as_deref(),
     )
     .await?;
@@ -207,9 +226,14 @@ async fn sale_credit_notes(
 
     Ok(Json(SaleCreditNotesResponse {
         sale_id: summary.sale_id,
+        sale_status: summary.sale_status,
+        customer_id: summary.customer_id,
+        customer_name: summary.customer_name,
         sale_total: format_money(summary.sale_total),
         refunded_total: format_money(summary.refunded_total),
         refundable_total: format_money(summary.refundable_total),
+        sale_outstanding: format_money(summary.sale_outstanding),
+        wallet_refundable_capacity: format_money(summary.wallet_refundable_capacity),
         items: summary
             .lines
             .into_iter()
@@ -237,8 +261,11 @@ fn to_response(detail: CreditNoteDetail) -> CreditNoteResponse {
     CreditNoteResponse {
         id: detail.note.id,
         sale_id: detail.note.sale_id,
+        surplus_mode: detail.note.surplus_mode,
         reason: detail.note.reason,
         total: format_money(detail.note.total),
+        debt_cancelled: format_money(detail.debt_cancelled),
+        credit_granted: format_money(detail.credit_granted),
         items: detail
             .items
             .into_iter()
@@ -292,9 +319,11 @@ impl From<CreditNotesError> for AppError {
             | CreditNotesError::ReasonTooLong
             | CreditNotesError::IdempotencyKeyMissing
             | CreditNotesError::IdempotencyKeyTooLong
-            | CreditNotesError::ProductNotInSale => AppError::Validation(err.to_string()),
-            CreditNotesError::RefundExceedsSale { .. } => AppError::Conflict(err.to_string()),
-            CreditNotesError::CustomerBusy => AppError::Conflict(err.to_string()),
+            | CreditNotesError::ProductNotInSale
+            | CreditNotesError::CustomerRequiredForCredit => AppError::Validation(err.to_string()),
+            CreditNotesError::RefundExceedsSale { .. }
+            | CreditNotesError::InsufficientWalletRefundCapacity { .. }
+            | CreditNotesError::CustomerBusy => AppError::Conflict(err.to_string()),
             CreditNotesError::Internal(repo) => AppError::Internal(repo.to_string()),
         }
     }

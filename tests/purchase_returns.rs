@@ -725,14 +725,14 @@ async fn stock_check_zero_cost_lines_inactive_supplier_and_validation_guards_hol
         Some(dec!(3))
     );
 
-    // Deactivate supplier (balance == 0 && U == 0 -> allowed).
-    // Leaving supplier_credit on inactive supplier is rejected with 409,
-    // while wallet_refund on the historical cash purchase still succeeds.
+    // Deactivate supplier (balance == 0 && available_credit == 0 -> allowed).
+    // Both supplier_credit and wallet_refund succeed on historical purchases
+    // even after supplier deactivation (avoiding the credit-paid return dead-end).
     suppliers::deactivate_supplier(&pool, supplier)
         .await
         .unwrap();
 
-    let (st_inact, _) = call_json(
+    let (st_inact, ret_inact) = call_json(
         &app,
         Some(&cookie),
         "POST",
@@ -744,7 +744,12 @@ async fn stock_check_zero_cost_lines_inactive_supplier_and_validation_guards_hol
         })),
     )
     .await;
-    assert_eq!(st_inact, StatusCode::CONFLICT);
+    assert_eq!(
+        st_inact,
+        StatusCode::CREATED,
+        "inactive credit return: {ret_inact}"
+    );
+    assert_eq!(ret_inact["credit_granted"], "10.00");
 
     let (st_wal, _) = call_json(
         &app,
@@ -1437,4 +1442,95 @@ async fn supplier_credit_return_auto_allocates_fifo_against_other_open_purchases
     assert_eq!(pos2.outstanding_total, Decimal::ZERO);
     assert_eq!(pos2.available_credit, dec!(20.00));
     assert!(pos2.is_consistent());
+}
+
+#[sqlx::test]
+async fn credit_paid_purchase_can_be_returned_after_supplier_deactivation_and_refunded(
+    pool: PgPool,
+) {
+    let (actor, pw) = seed_user(&pool, "ret-deadend@example.com", Role::Manager).await;
+    let app = app(pool.clone());
+    let cookie = login_cookie(&app, "ret-deadend@example.com", &pw).await;
+
+    let supplier = seed_supplier(&pool, "Deactivated Credit Supplier").await;
+    let product = seed_product(&pool, "Cocoa").await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Cash Box", "Cash").await;
+
+    // 1. Purchase 1 paid cash ($100), return 2 units ($40) as supplier_credit.
+    let p1 = complete_purchase(
+        &pool,
+        actor,
+        supplier,
+        &[(product, dec!(5), dec!(20.00))],
+        &[(method, dec!(100.00))],
+        dec!(0.00),
+    )
+    .await;
+    let (st, _) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/purchases/{p1}/returns"),
+        Some(json!({
+            "reason": "Keep as credit",
+            "surplus_mode": "supplier_credit",
+            "items": [{ "product_id": product, "quantity": "2" }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    // 2. Purchase 2 ($40 on account) is 100% settled by that purchase_return_credit -> balance 0, credit 0.
+    let p2 = complete_purchase(
+        &pool,
+        actor,
+        supplier,
+        &[(product, dec!(2), dec!(20.00))],
+        &[],
+        dec!(40.00),
+    )
+    .await;
+    let pos_zero = supplier_accounts::account_position(&pool, supplier)
+        .await
+        .unwrap();
+    assert_eq!(pos_zero.balance, Decimal::ZERO);
+    assert_eq!(pos_zero.available_credit, Decimal::ZERO);
+
+    // 3. Deactivate supplier (settled account -> allowed).
+    suppliers::deactivate_supplier(&pool, supplier)
+        .await
+        .unwrap();
+
+    // 4. Returning p2 under supplier_credit MUST succeed (avoiding the inactive dead-end).
+    let (st_ret, ret_body) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/purchases/{p2}/returns"),
+        Some(json!({
+            "reason": "Defective credit-paid batch after deactivation",
+            "surplus_mode": "supplier_credit",
+            "items": [{ "product_id": product, "quantity": "1" }]
+        })),
+    )
+    .await;
+    assert_eq!(st_ret, StatusCode::CREATED, "return p2: {ret_body}");
+    assert_eq!(ret_body["credit_granted"], "20.00");
+
+    // 5. The resulting available_credit can be refunded back to wallet even while inactive.
+    let (st_ref, ref_body) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/suppliers/{supplier}/credit-refunds"),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "20.00",
+            "note": "Supplier refunded credit after deactivation"
+        })),
+    )
+    .await;
+    assert_eq!(st_ref, StatusCode::CREATED, "refund: {ref_body}");
+    assert_eq!(ref_body["balance"], "0.00");
+    assert_eq!(ref_body["available_credit"], "0.00");
 }

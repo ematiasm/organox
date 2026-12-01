@@ -22,25 +22,29 @@ Why:
    `stock_movements` row with reason `return`, in the same transaction as the
    note. `stock_movements` stays append-only: stock is still the signed sum of
    its ledger, not a column to adjust.
-3. **Debt is cancelled before cash is refunded.** The note first cancels
-   what the sale still owes on the customer's account — `min(note,
+3. **Debt is cancelled before any paid surplus is settled.** The note first
+   cancels what the sale still owes on the customer's account — `min(note,
    outstanding)` written as one `credit_note` entry, nothing when the sale
-   owes nothing — and only the remainder is refunded as cash, through the
-   tenders that actually collected money for that sale: its original
-   `sale_payment` movements and the receipts whose allocations paid it,
-   grouped by `(wallet, payment_method)` and each capped at its remaining
-   refundable capacity (`collected - prior_refunded`). The split is computed in
-   integer cents in proportion to each tender's remaining capacity, with the
-   rounding leftovers going to the largest fractional remainders, and the
-   shares add up to the cash part exactly — so sequential partial notes across
-   any number of tenders are always non-negative, and three notes of 33.33 on a
-   100 sale refund 99.99, never a cent more. A
-   fully unpaid credit sale therefore produces no wallet movement at all:
-   no wallet ever took any money for it. Zero shares are never written, and
-   a note whose cash part no tender collected is refused whole. Every
-   `sale_refund` row names the sale it reverses, the payment method that
-   collected the money and the credit note that caused it, so a reader can
-   follow the refund without re-deriving the split.
+   owes nothing — and handles the remaining paid surplus according to
+   `surplus_mode`:
+   - **`wallet_refund`** (default): refunds the surplus through the tenders that
+     actually collected money for that sale (`sale_payment` movements plus
+     allocated `receipt` entries, never `credit_note_credit`), grouped by
+     `(wallet, payment_method)` and each capped at its remaining refundable
+     capacity (`collected - prior_refunded`). The split is computed in integer
+     cents in proportion to each tender's remaining capacity, with the rounding
+     leftovers going to the largest fractional remainders. Zero shares are never
+     written; if remaining wallet capacity is smaller than the surplus (for
+     instance, because the sale was settled via prior customer credit), the
+     note is refused whole with `409 Conflict` naming the available wallet
+     capacity so the operator can choose `customer_credit` instead.
+   - **`customer_credit`**: requires a customer on the sale (`422` for walk-in
+     sales) and writes one negative `credit_note_credit` entry on
+     `customer_account_entries` (`sale_id = NULL`, `credit_note_id = note.id`),
+     immediately auto-allocating oldest-first against other open sales of that
+     customer and leaving only the remainder as `available_credit`. Inactive
+     customers are not blocked so credit-paid sales remain returnable and
+     refundable via `POST /api/v1/customers/{id}/credit-refunds`.
 4. **The total is the server's number.** The note copies the `unit_price`
    frozen on each `sale_items` line, computes the subtotals and the total, and
    stores it. The client sends only a reason and `{product_id, quantity}`
@@ -65,8 +69,8 @@ the evidence of what came back and where the money went.
 
 | Method | Route | What it does |
 |---|---|---|
-| POST | `/api/v1/sales/{id}/credit-notes` | Creates the note from `{reason, items: [{product_id, quantity}], idempotency_key?}`; `201` → `CreditNoteResponse`, or `200` with the same document when the key was already used |
-| GET | `/api/v1/sales/{id}/credit-notes` | `200` → `SaleCreditNotesResponse`: the charged lines, what is still returnable and every note already issued |
+| POST | `/api/v1/sales/{id}/credit-notes` | Creates the note from `{reason, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}`; `201` → `CreditNoteResponse`, or `200` with the same document when the key was already used |
+| GET | `/api/v1/sales/{id}/credit-notes` | `200` → `SaleCreditNotesResponse`: sale status/customer, totals, `sale_outstanding`, `wallet_refundable_capacity`, returnable lines, and every note already issued in a `REPEATABLE READ, READ ONLY` snapshot |
 
 Both routes require a session. Decimals are strings in both directions; money
 has exactly two decimals and quantities drop trailing zeros.
@@ -80,17 +84,19 @@ the first response was lost or the two requests arrive at the same time.
 
 `CreditNoteResponse` fields:
 
-- `id`, `sale_id`, `reason`, `total`, `created_at`.
+- `id`, `sale_id`, `surplus_mode`, `reason`, `total`, `debt_cancelled`,
+  `credit_granted`, `created_at`.
 - `items[]`: `product_id`, `product_name`, `quantity`, `unit_price`, `subtotal`.
 - `refunds[]`: `wallet_id`, `wallet_name`, `payment_method_id`,
   `payment_method_name`, `amount`.
 
 `SaleCreditNotesResponse` fields:
 
-- `sale_id`, `sale_total`, `refunded_total` (the notes' refunds, never more
-  than `sale_total`), `refundable_total` (`sale_total − refunded_total`:
-  the money allowance create still enforces, so a client sees the same limit
-  the 409 raises).
+- `sale_id`, `sale_status`, `customer_id`, `customer_name`, `sale_total`,
+  `refunded_total` (the notes' totals, never more than `sale_total`),
+  `refundable_total` (`max(sale_total − refunded_total, 0)`: the money
+  allowance create still enforces, so a client sees the same limit the 409
+  raises), `sale_outstanding`, `wallet_refundable_capacity`.
 - `items[]`: `product_id`, `product_name`, `quantity`, `unit_price`,
   `credited_quantity`, `returnable_quantity`.
 - `credit_notes[]`: `CreditNoteResponse`.
@@ -112,12 +118,9 @@ explicitly future work.
 - **Fiscal numbering**: a note has an internal id, not a numbered fiscal
   document.
 - **Customer on the note**: the sale may name a customer (`docs/customers.md`),
-  and any debt cancelled by a note appears as a `credit_note` entry on that
-  customer's account statement (`docs/customer-accounts.md`), but the note
-  document itself carries no customer reference and there is no per-customer
-  list of cash-only returns.
-- **Store credit from cash returns**: a note cancels open account debt first
-  (`docs/customer-accounts.md`), and customer accounts hold credit balances
-  from overpayments; however, any cash surplus above debt always refunds the
-  original tenders and cannot be left as store credit.
+  and any debt cancelled or credit granted by a note appears as a `credit_note`
+  or `credit_note_credit` entry on that customer's account statement
+  (`docs/customer-accounts.md`), but the note document itself carries no
+  separate customer column and there is no per-customer list of cash-only
+  returns.
 - **VAT breakdown**: totals are stored without a tax breakdown.

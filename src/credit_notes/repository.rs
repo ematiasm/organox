@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::model::{
     CreatedCreditNote, CreditNote, CreditNoteDetail, CreditNoteItem, CreditNoteRefund,
-    CreditableLine, ReturnLine, split_cash_refund,
+    CreditNoteSurplusMode, CreditableLine, ReturnLine, split_cash_refund,
 };
 use crate::catalog::model::MovementReason;
 use crate::customer_accounts::repository as customer_accounts;
@@ -65,6 +65,20 @@ pub enum RepoError {
         requested: Decimal,
     },
 
+    /// Walk-in sales have no customer account to hold credit on.
+    #[error("customer credit surplus requires a sale with a customer")]
+    CustomerRequiredForCredit,
+
+    /// Requested wallet refund exceeds what this sale's wallets can still
+    /// return (e.g. paid with customer credit or already refunded).
+    #[error(
+        "the wallet refund of {requested:.2} exceeds the {available:.2} refundable through this sale's wallets; use customer_credit instead"
+    )]
+    InsufficientWalletRefundCapacity {
+        requested: Decimal,
+        available: Decimal,
+    },
+
     /// The concurrent insert won, but its note is gone. No delete path exists;
     /// reaching this is a broken invariant, not a client error.
     #[error("the note from a concurrent create is no longer available")]
@@ -85,6 +99,7 @@ pub enum RepoError {
 
 pub struct NewCreditNote<'a> {
     pub sale_id: Uuid,
+    pub surplus_mode: CreditNoteSurplusMode,
     pub reason: &'a str,
     pub lines: &'a [ReturnLine],
     pub created_by: Uuid,
@@ -256,12 +271,20 @@ where
 #[derive(Debug)]
 pub struct SaleCreditSummary {
     pub sale_id: Uuid,
+    pub sale_status: SaleStatus,
+    pub customer_id: Option<Uuid>,
+    pub customer_name: Option<String>,
     pub sale_total: Decimal,
     pub refunded_total: Decimal,
     /// The money allowance create still enforces: what the sale charged minus
-    /// what its notes already refunded. Once this reaches zero, further notes
-    /// are refused even if units remain.
+    /// what its notes already refunded, floored at zero. Once this reaches
+    /// zero, further notes are refused even if units remain.
     pub refundable_total: Decimal,
+    /// Remaining unpaid customer-account debt on this sale.
+    pub sale_outstanding: Decimal,
+    /// Maximum surplus still refundable to wallets on this sale, capped by
+    /// `refundable_total`.
+    pub wallet_refundable_capacity: Decimal,
     pub lines: Vec<CreditableLine>,
     pub notes: Vec<CreditNoteDetail>,
 }
@@ -275,18 +298,24 @@ pub async fn for_sale(
     pool: &PgPool,
     sale_id: Uuid,
 ) -> Result<Option<SaleCreditSummary>, RepoError> {
-    // One snapshot for the whole answer. The sale, its lines, the notes and the
-    // refunds are separate queries; at the default isolation a note committed
-    // between them would appear in the totals but not in the returnable
-    // quantities, and a caller would read a document that never existed.
+    // One read-only snapshot for the whole answer. The sale, its lines, the
+    // notes, account effects, and refunds are separate queries; at the default
+    // isolation a note committed between them would appear in the totals but
+    // not in the returnable quantities.
     let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
 
     let sale = sqlx::query!(
         r#"
-        SELECT total FROM sales WHERE id = $1
+        SELECT s.status AS "status: SaleStatus",
+               s.total,
+               s.customer_id,
+               COALESCE(s.customer_name, c.name) AS "customer_name?"
+        FROM sales s
+        LEFT JOIN customers c ON c.id = s.customer_id
+        WHERE s.id = $1
         "#,
         sale_id
     )
@@ -310,15 +339,32 @@ pub async fn for_sale(
 
     let notes = load_notes_in(&mut tx, sale_id, None).await?;
     let refunded_total = notes.iter().map(|note| note.note.total).sum::<Decimal>();
-    let refundable_total = sale_total - refunded_total;
+    let refundable_total = (sale_total - refunded_total).max(Decimal::ZERO);
+
+    let sale_outstanding = customer_accounts::outstanding_for_sale_in(&mut tx, sale_id)
+        .await
+        .map_err(map_account_error)?
+        .max(Decimal::ZERO);
+
+    let wallet_refundable_capacity = remaining_tenders(&mut *tx, sale_id)
+        .await?
+        .into_iter()
+        .map(|t| t.remaining)
+        .sum::<Decimal>()
+        .min(refundable_total);
 
     tx.commit().await?;
 
     Ok(Some(SaleCreditSummary {
         sale_id,
+        sale_status: sale.status,
+        customer_id: sale.customer_id,
+        customer_name: sale.customer_name,
         sale_total,
         refunded_total,
         refundable_total,
+        sale_outstanding,
+        wallet_refundable_capacity,
         lines,
         notes,
     }))
@@ -328,6 +374,7 @@ pub async fn for_sale(
 struct StoredNote {
     id: Uuid,
     sale_id: Uuid,
+    surplus_mode: CreditNoteSurplusMode,
     reason: String,
     total: Decimal,
     created_by: Uuid,
@@ -352,6 +399,7 @@ where
             r#"
             SELECT cn.id,
                    cn.sale_id,
+                   cn.surplus_mode AS "surplus_mode: CreditNoteSurplusMode",
                    cn.reason,
                    cn.total,
                    cn.created_by,
@@ -369,6 +417,7 @@ where
         .map(|row| StoredNote {
             id: row.id,
             sale_id: row.sale_id,
+            surplus_mode: row.surplus_mode,
             reason: row.reason,
             total: row.total,
             created_by: row.created_by,
@@ -380,6 +429,7 @@ where
             r#"
             SELECT cn.id,
                    cn.sale_id,
+                   cn.surplus_mode AS "surplus_mode: CreditNoteSurplusMode",
                    cn.reason,
                    cn.total,
                    cn.created_by,
@@ -396,6 +446,7 @@ where
         .map(|row| StoredNote {
             id: row.id,
             sale_id: row.sale_id,
+            surplus_mode: row.surplus_mode,
             reason: row.reason,
             total: row.total,
             created_by: row.created_by,
@@ -503,21 +554,65 @@ where
     Ok(refunds)
 }
 
-/// Attach the stored lines and refunds to one note row.
+/// Debt cancelled (`credit_note`) and customer credit granted
+/// (`credit_note_credit`) per credit note id.
+async fn account_effects<'e, E>(
+    executor: E,
+    note_ids: &[Uuid],
+) -> Result<HashMap<Uuid, (Decimal, Decimal)>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let mut effects: HashMap<Uuid, (Decimal, Decimal)> = HashMap::new();
+    if note_ids.is_empty() {
+        return Ok(effects);
+    }
+
+    let rows = sqlx::query!(
+        r#"
+        SELECT credit_note_id AS "credit_note_id!",
+               COALESCE(SUM(CASE WHEN kind = 'credit_note' THEN -amount ELSE 0 END), 0)
+                   ::numeric(14, 2) AS "debt_cancelled!: Decimal",
+               COALESCE(SUM(CASE WHEN kind = 'credit_note_credit' THEN -amount ELSE 0 END), 0)
+                   ::numeric(14, 2) AS "credit_granted!: Decimal"
+        FROM customer_account_entries
+        WHERE credit_note_id = ANY($1)
+        GROUP BY credit_note_id
+        "#,
+        note_ids
+    )
+    .fetch_all(executor)
+    .await?;
+
+    for row in rows {
+        effects.insert(row.credit_note_id, (row.debt_cancelled, row.credit_granted));
+    }
+
+    Ok(effects)
+}
+
+/// Attach the stored lines, refunds, and account effects to one note row.
 fn attach_children(
     note: StoredNote,
     items: &mut HashMap<Uuid, Vec<CreditNoteItem>>,
     refunds: &mut HashMap<Uuid, Vec<CreditNoteRefund>>,
+    effects: &mut HashMap<Uuid, (Decimal, Decimal)>,
 ) -> CreditNoteDetail {
+    let (debt_cancelled, credit_granted) = effects
+        .remove(&note.id)
+        .unwrap_or((Decimal::ZERO, Decimal::ZERO));
     CreditNoteDetail {
         note: CreditNote {
             id: note.id,
             sale_id: note.sale_id,
+            surplus_mode: note.surplus_mode,
             reason: note.reason,
             total: note.total,
             created_by: note.created_by,
             created_at: note.created_at,
         },
+        debt_cancelled,
+        credit_granted,
         items: items.remove(&note.id).unwrap_or_default(),
         refunds: refunds.remove(&note.id).unwrap_or_default(),
     }
@@ -544,10 +639,11 @@ async fn load_notes_in(
     let note_ids: Vec<Uuid> = notes.iter().map(|note| note.id).collect();
     let mut items = item_rows(&mut *conn, &note_ids).await?;
     let mut refunds = refund_rows(&mut *conn, &note_ids).await?;
+    let mut effects = account_effects(&mut *conn, &note_ids).await?;
 
     Ok(notes
         .into_iter()
-        .map(|note| attach_children(note, &mut items, &mut refunds))
+        .map(|note| attach_children(note, &mut items, &mut refunds, &mut effects))
         .collect())
 }
 
@@ -560,10 +656,11 @@ async fn load_notes(
     let note_ids: Vec<Uuid> = notes.iter().map(|note| note.id).collect();
     let mut items = item_rows(pool, &note_ids).await?;
     let mut refunds = refund_rows(pool, &note_ids).await?;
+    let mut effects = account_effects(pool, &note_ids).await?;
 
     Ok(notes
         .into_iter()
-        .map(|note| attach_children(note, &mut items, &mut refunds))
+        .map(|note| attach_children(note, &mut items, &mut refunds, &mut effects))
         .collect())
 }
 
@@ -705,13 +802,14 @@ async fn insert_note_header(
 ) -> Result<DateTime<Utc>, sqlx::Error> {
     sqlx::query_scalar!(
         r#"
-        INSERT INTO credit_notes (id, sale_id, total, reason, created_by, idempotency_key)
-        VALUES ($1, $2, $3, $4, $5, $6)
+        INSERT INTO credit_notes (id, sale_id, total, surplus_mode, reason, created_by, idempotency_key)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         RETURNING created_at AS "created_at!"
         "#,
         note_id,
         new.sale_id,
         total,
+        new.surplus_mode as CreditNoteSurplusMode,
         new.reason,
         new.created_by,
         new.idempotency_key,
@@ -777,146 +875,194 @@ async fn insert_note_items_and_stock(
     Ok(items)
 }
 
-/// Pass 3: the account. Debt first: the note cancels what the sale still
-/// owes, and only the remainder is refunded as cash, through the tenders
-/// that actually collected money for this sale. A note on a fully unpaid
-/// credit sale cancels debt and moves no money at all.
+/// What the credit note's total does to the customer account and wallets,
+/// decided under the customer advisory lock (when applicable) BEFORE any
+/// note, line, or stock row is inserted.
+struct SettlementPlan {
+    debt_cancelled: Decimal,
+    credit_granted: Decimal,
+    planned_refunds: Vec<(RemainingTender, Decimal)>,
+}
+
+/// Plan financial settlement completely before inserting anything.
 ///
-/// Returns the debt this note cancelled, so the caller refunds only the
-/// remainder in cash.
-async fn cancel_customer_debt(
+/// Acquires the customer advisory lock only when `total > 0 && customer_id.is_some()`,
+/// matching `purchase_returns::repository::plan_settlement`. Debt is cancelled
+/// first; only the surplus is disposed of, either through the wallets that
+/// collected payment (`WalletRefund`) or as customer credit (`CustomerCredit`).
+/// Inactive customers are NOT blocked under `CustomerCredit` so credit-paid
+/// sales remain returnable and refundable via `POST /customers/{id}/credit-refunds`.
+async fn plan_settlement(
+    conn: &mut sqlx::PgConnection,
+    customer_id: Option<Uuid>,
+    total: Decimal,
+    new: &NewCreditNote<'_>,
+) -> Result<SettlementPlan, RepoError> {
+    let mut plan = SettlementPlan {
+        debt_cancelled: Decimal::ZERO,
+        credit_granted: Decimal::ZERO,
+        planned_refunds: Vec::new(),
+    };
+
+    if total > Decimal::ZERO {
+        let outstanding = match customer_id {
+            None => Decimal::ZERO,
+            Some(customer) => {
+                // One lock for the whole account phase, before any note, stock,
+                // or account write. The transaction already holds `FOR NO KEY UPDATE`
+                // on the sale row; taking the customer's advisory lock now fixes
+                // the order sale -> customer, compatible with `FOR KEY SHARE` FK
+                // checks from concurrent receipt allocations.
+                customer_accounts::lock_customer(&mut *conn, customer)
+                    .await
+                    .map_err(map_account_error)?;
+
+                customer_accounts::outstanding_for_sale_in(&mut *conn, new.sale_id)
+                    .await
+                    .map_err(map_account_error)?
+                    .max(Decimal::ZERO)
+            }
+        };
+
+        plan.debt_cancelled = total.min(outstanding);
+        let surplus = total - plan.debt_cancelled;
+
+        if surplus > Decimal::ZERO {
+            match new.surplus_mode {
+                CreditNoteSurplusMode::WalletRefund => {
+                    plan.planned_refunds =
+                        plan_wallet_refunds(&mut *conn, new.sale_id, surplus).await?;
+                }
+                CreditNoteSurplusMode::CustomerCredit => {
+                    plan.credit_granted = surplus;
+                }
+            }
+        }
+    }
+
+    Ok(plan)
+}
+
+/// The `WalletRefund` arm of the settlement plan: split `surplus` across the
+/// tenders that collected money for the sale, each capped at what it can still
+/// hand back. Rejects with `InsufficientWalletRefundCapacity` (409) when the
+/// sale's wallets cannot cover `surplus`.
+async fn plan_wallet_refunds(
+    conn: &mut sqlx::PgConnection,
+    sale_id: Uuid,
+    surplus: Decimal,
+) -> Result<Vec<(RemainingTender, Decimal)>, RepoError> {
+    let tenders = remaining_tenders(&mut *conn, sale_id).await?;
+    let capacity = tenders
+        .iter()
+        .try_fold(Decimal::ZERO, |acc, t| acc.checked_add(t.remaining))
+        .ok_or(RepoError::TotalTooLarge)?;
+    if surplus > capacity {
+        return Err(RepoError::InsufficientWalletRefundCapacity {
+            requested: surplus,
+            available: capacity,
+        });
+    }
+
+    let caps: Vec<Decimal> = tenders.iter().map(|t| t.remaining).collect();
+    let shares = split_cash_refund(surplus, &caps);
+    let refunded = shares
+        .iter()
+        .copied()
+        .try_fold(Decimal::ZERO, Decimal::checked_add)
+        .ok_or(RepoError::TotalTooLarge)?;
+    if refunded != surplus || shares.iter().any(|share| *share < Decimal::ZERO) {
+        return Err(RepoError::RefundDoesNotAddUp {
+            cash: surplus,
+            refunded,
+        });
+    }
+
+    let mut planned = Vec::new();
+    for (tender, share) in tenders.into_iter().zip(shares) {
+        if share > Decimal::ZERO {
+            planned.push((tender, share));
+        }
+    }
+
+    Ok(planned)
+}
+
+/// Execute the validated settlement plan against the customer account and
+/// wallets after the note header, items, and stock movements exist.
+async fn apply_settlement(
     conn: &mut sqlx::PgConnection,
     customer_id: Option<Uuid>,
     note_id: Uuid,
-    total: Decimal,
-    new: &NewCreditNote<'_>,
-) -> Result<Decimal, RepoError> {
-    match customer_id {
-        // A sale with no customer was never charged, so it owes nothing: the
-        // whole note is cash, exactly the refund every older test knows.
-        None => Ok(Decimal::ZERO),
-        Some(customer) => {
-            // One lock for the whole account phase, before any account state
-            // is read. The transaction already holds `FOR NO KEY UPDATE` on
-            // the sale row; taking the customer's advisory lock now fixes the
-            // order sale → customer, and a collection or allocation holds the
-            // customer advisory lock while its `customer_account_allocations`
-            // FK check takes `FOR KEY SHARE` on `sales`, which is compatible
-            // with `FOR NO KEY UPDATE`, so the two cannot deadlock. The lock
-            // also freezes the account between the reads below and the writes
-            // they justify: a collection allocating to this sale cannot change
-            // the outstanding or the tender list under us.
-            customer_accounts::lock_customer(&mut *conn, customer)
-                .await
-                .map_err(map_account_error)?;
-
-            // Clamped at zero: a hand-written ledger can drift past the
-            // guards, and a negative "outstanding" would mint debt back.
-            let outstanding = customer_accounts::outstanding_for_sale_in(&mut *conn, new.sale_id)
-                .await
-                .map_err(map_account_error)?
-                .max(Decimal::ZERO);
-            let cancel = total.min(outstanding);
-
-            // The ledger's copy of the cancellation. `record_credit_note`
-            // re-checks, under the lock this transaction already holds,
-            // everything just read here, so a refusal from it is an internal
-            // error, never a typed rejection the client could act on.
-            if cancel > Decimal::ZERO {
-                customer_accounts::record_credit_note(
-                    &mut *conn,
-                    customer,
-                    new.sale_id,
-                    note_id,
-                    cancel,
-                    new.created_by,
-                )
-                .await
-                .map_err(map_account_error)?;
-            }
-            Ok(cancel)
-        }
-    }
-}
-
-/// Pass 4: the money. `cash` is what the note still owes after the debt
-/// was cancelled; it is refunded through the tenders that actually
-/// collected money for this sale, each capped at what it collected.
-async fn refund_cash_through_tenders(
-    conn: &mut sqlx::PgConnection,
-    note_id: Uuid,
-    cash: Decimal,
     label: &str,
     new: &NewCreditNote<'_>,
-) -> Result<Vec<CreditNoteRefund>, RepoError> {
-    let mut refunds = Vec::new();
-
-    if cash > Decimal::ZERO {
-        // Allocate this note's cash refund proportionally across each tender's
-        // remaining refundable capacity (`collected - prior_refunded`). Unlike
-        // subtracting two cumulative Largest Remainder splits — which can go
-        // negative with 3+ tenders (the Alabama paradox) — allocating directly
-        // against remaining capacities is strictly non-negative for any number
-        // of tenders and never exceeds what any tender collected.
-        let tenders = remaining_tenders(&mut *conn, new.sale_id).await?;
-        let caps: Vec<Decimal> = tenders.iter().map(|t| t.remaining).collect();
-        let shares = split_cash_refund(cash, &caps);
-
-        // The shares must add up to this note's cash, to the cent, and each
-        // one must be non-negative: a short sum means the tenders do not hold
-        // what the note promises in cash. Refusing whole is the only honest
-        // answer.
-        let refunded = shares
-            .iter()
-            .copied()
-            .try_fold(Decimal::ZERO, Decimal::checked_add)
-            .ok_or(RepoError::TotalTooLarge)?;
-        if refunded != cash || shares.iter().any(|share| *share < Decimal::ZERO) {
-            return Err(RepoError::RefundDoesNotAddUp { cash, refunded });
-        }
-
-        for (tender, share) in tenders.iter().zip(shares) {
-            // A zero share would violate `wallet_movements.amount > 0`, and a
-            // movement of nothing explains nothing.
-            if share <= Decimal::ZERO {
-                continue;
-            }
-
-            wallet::insert_movement(
-                &mut *conn,
-                NewWalletMovement {
-                    wallet_id: tender.wallet_id,
-                    kind: WalletMovementKind::SaleRefund,
-                    amount: share,
-                    sale_id: Some(new.sale_id),
-                    purchase_id: None,
-                    payment_method_id: Some(tender.payment_method_id),
-                    credit_note_id: Some(note_id),
-                    purchase_return_id: None,
-                    // Refund money leaves through the sale's own tenders, never
-                    // through a customer's account.
-                    customer_id: None,
-                    supplier_id: None,
-                    note: Some(label),
-                    created_by: Some(new.created_by),
-                },
-            )
-            .await?;
-
-            refunds.push(CreditNoteRefund {
-                wallet_id: tender.wallet_id,
-                wallet_name: tender.wallet_name.clone(),
-                payment_method_id: tender.payment_method_id,
-                payment_method_name: tender.payment_method_name.clone(),
-                amount: share,
-            });
-        }
+    plan: SettlementPlan,
+) -> Result<(Decimal, Decimal, Vec<CreditNoteRefund>), RepoError> {
+    if plan.debt_cancelled > Decimal::ZERO
+        && let Some(customer) = customer_id
+    {
+        customer_accounts::record_credit_note(
+            &mut *conn,
+            customer,
+            new.sale_id,
+            note_id,
+            plan.debt_cancelled,
+            new.created_by,
+        )
+        .await
+        .map_err(map_account_error)?;
     }
 
-    Ok(refunds)
+    let mut refunds = Vec::with_capacity(plan.planned_refunds.len());
+    for (tender, share) in plan.planned_refunds {
+        wallet::insert_movement(
+            &mut *conn,
+            NewWalletMovement {
+                wallet_id: tender.wallet_id,
+                kind: WalletMovementKind::SaleRefund,
+                amount: share,
+                sale_id: Some(new.sale_id),
+                purchase_id: None,
+                payment_method_id: Some(tender.payment_method_id),
+                credit_note_id: Some(note_id),
+                purchase_return_id: None,
+                customer_id: None,
+                supplier_id: None,
+                note: Some(label),
+                created_by: Some(new.created_by),
+            },
+        )
+        .await?;
+
+        refunds.push(CreditNoteRefund {
+            wallet_id: tender.wallet_id,
+            wallet_name: tender.wallet_name,
+            payment_method_id: tender.payment_method_id,
+            payment_method_name: tender.payment_method_name,
+            amount: share,
+        });
+    }
+
+    if plan.credit_granted > Decimal::ZERO
+        && let Some(customer) = customer_id
+    {
+        customer_accounts::record_credit_note_credit(
+            &mut *conn,
+            customer,
+            note_id,
+            plan.credit_granted,
+            Some(label),
+            new.created_by,
+        )
+        .await
+        .map_err(map_account_error)?;
+    }
+
+    Ok((plan.debt_cancelled, plan.credit_granted, refunds))
 }
 
-/// Issue a credit note: validate against the sale, then write both ledgers.
+/// Issue a credit note: validate against the sale, plan settlement under locks,
+/// then write the document, stock movements, and financial ledgers.
 ///
 /// The sale row is locked `FOR NO KEY UPDATE` first. Two cashiers returning
 /// the last unit at the same time would otherwise both pass the "still
@@ -950,6 +1096,10 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
         });
     }
 
+    if new.surplus_mode == CreditNoteSurplusMode::CustomerCredit && sale.customer_id.is_none() {
+        return Err(RepoError::CustomerRequiredForCredit);
+    }
+
     let sale_total = sale.total.ok_or(RepoError::SaleTotalMissing)?;
     let already_refunded = refunded_so_far(&mut tx, new.sale_id).await?;
     let creditable = creditable_lines(&mut *tx, new.sale_id).await?;
@@ -957,22 +1107,17 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
     let (total, accepted) = validate_lines(&creditable, new.lines)?;
     ensure_refund_within_sale(sale_total, already_refunded, total)?;
 
+    // Plan financial settlement under the customer lock (when total > 0 and a
+    // customer is linked) BEFORE inserting the note, items, or stock movements.
+    let plan = plan_settlement(&mut tx, sale.customer_id, total, &new).await?;
+
     // Pass 2: the document.
     let note_id = Uuid::now_v7();
     let insert = insert_note_header(&mut tx, note_id, &new, total).await;
 
     let created_at: DateTime<Utc> = match insert {
         Ok(created_at) => created_at,
-        // The sale row is locked `FOR NO KEY UPDATE` before the replay
-        // pre-check, so a keyed create always serializes behind the winner and
-        // the pre-check above already serves the replay: this arm only runs if
-        // that lock ordering ever changes. It exists so that a future caller
-        // without that sale lock cannot double-write — the unique index turns
-        // the second insert into a replay of the first note instead.
         Err(err) if violated_constraint(&err) == Some(IDEMPOTENCY_KEY_UNIQUE) => {
-            // Two callers with the same key both found no note. The loser's
-            // transaction is aborted by the unique index, so it must roll back
-            // before reading the note the winner committed.
             tx.rollback().await?;
             let detail = load_notes(pool, new.sale_id, new.idempotency_key)
                 .await?
@@ -992,11 +1137,8 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
     let label = format!("credit note {note_id}: {}", new.reason);
 
     let items = insert_note_items_and_stock(&mut tx, note_id, accepted, &label, &new).await?;
-
-    let cancel = cancel_customer_debt(&mut tx, sale.customer_id, note_id, total, &new).await?;
-
-    let cash = total - cancel;
-    let refunds = refund_cash_through_tenders(&mut tx, note_id, cash, &label, &new).await?;
+    let (debt_cancelled, credit_granted, refunds) =
+        apply_settlement(&mut tx, sale.customer_id, note_id, &label, &new, plan).await?;
 
     tx.commit().await?;
 
@@ -1005,11 +1147,14 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
             note: CreditNote {
                 id: note_id,
                 sale_id: new.sale_id,
+                surplus_mode: new.surplus_mode,
                 reason: new.reason.to_string(),
                 total,
                 created_by: new.created_by,
                 created_at,
             },
+            debt_cancelled,
+            credit_granted,
             items,
             refunds,
         },

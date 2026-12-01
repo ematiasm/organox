@@ -969,3 +969,146 @@ async fn account_ledgers_reject_manual_adjustment_kinds_at_db_level(pool: PgPool
         );
     }
 }
+
+#[sqlx::test]
+async fn credit_note_split_unique_indexes_and_idempotency_hash_check_hold(pool: PgPool) {
+    let actor = Uuid::now_v7();
+    let customer = seed_customer(&pool, "Split Note Customer").await;
+    let supplier = seed_supplier(&pool, "Split Note Supplier").await;
+    let sale = seed_completed_sale(&pool, actor, customer).await;
+
+    // Charge 100.00 to the customer's account for this sale.
+    sqlx::query(
+        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, sale_id, created_by)
+         VALUES ($1, $2, 'sale_charge', 100.00, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(customer)
+    .bind(sale)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed sale_charge");
+
+    let note_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO credit_notes (id, sale_id, total, surplus_mode, reason, created_by)
+         VALUES ($1, $2, 100.00, 'customer_credit', 'Partial debt + credit', $3)",
+    )
+    .bind(note_id)
+    .bind(sale)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed credit_note");
+
+    // One credit note may carry BOTH one `credit_note` (debt cancel) AND one
+    // `credit_note_credit` (surplus credit) entry.
+    sqlx::query(
+        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, sale_id, credit_note_id, created_by)
+         VALUES ($1, $2, 'credit_note', -40.00, $3, $4, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(customer)
+    .bind(sale)
+    .bind(note_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("insert credit_note entry");
+
+    sqlx::query(
+        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, credit_note_id, created_by)
+         VALUES ($1, $2, 'credit_note_credit', -60.00, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(customer)
+    .bind(note_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("insert credit_note_credit entry alongside credit_note");
+
+    // Duplicate `credit_note` on the same note is rejected.
+    let dup_cancel = sqlx::query(
+        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, sale_id, credit_note_id, created_by)
+         VALUES ($1, $2, 'credit_note', -10.00, $3, $4, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(customer)
+    .bind(sale)
+    .bind(note_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("duplicate credit_note entry must fail unique index");
+    assert_eq!(db_error_code(&dup_cancel).as_deref(), Some("23505"));
+
+    // Duplicate `credit_note_credit` on the same note is rejected.
+    let dup_credit = sqlx::query(
+        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, credit_note_id, created_by)
+         VALUES ($1, $2, 'credit_note_credit', -10.00, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(customer)
+    .bind(note_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("duplicate credit_note_credit entry must fail unique index");
+    assert_eq!(db_error_code(&dup_credit).as_deref(), Some("23505"));
+
+    // `idempotency_hash` without `idempotency_key` is rejected on both ledgers.
+    let (wallet, method) = seed_wallet_and_method(&pool, "Hash Wallet", "Hash Method").await;
+    let c_wm = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, customer_id, created_by)
+         VALUES ($1, $2, $3, 'account_payment', 10.00, $4, $5)",
+    )
+    .bind(c_wm)
+    .bind(wallet)
+    .bind(method)
+    .bind(customer)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed customer wm");
+    let err = sqlx::query(
+        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, wallet_movement_id, idempotency_hash, created_by)
+         VALUES ($1, $2, 'receipt', -10.00, $3, 'deadbeef', $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(customer)
+    .bind(c_wm)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("customer idempotency_hash without key must fail CHECK");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    let s_wm = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, supplier_id, created_by)
+         VALUES ($1, $2, $3, 'supplier_account_payment', 10.00, $4, $5)",
+    )
+    .bind(s_wm)
+    .bind(wallet)
+    .bind(method)
+    .bind(supplier)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed supplier wm");
+    let err = sqlx::query(
+        "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, wallet_movement_id, idempotency_hash, created_by)
+         VALUES ($1, $2, 'payment', -10.00, $3, 'deadbeef', $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(supplier)
+    .bind(s_wm)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("supplier idempotency_hash without key must fail CHECK");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+}

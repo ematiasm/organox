@@ -676,8 +676,9 @@ impl From<ReceiptsError> for AppError {
             ReceiptsError::CustomerNotFound | ReceiptsError::SaleNotFound => AppError::NotFound,
             // The busy answer mirrors sale completion's: the account is
             // serialized on purpose, and "retry" is the action.
-            ReceiptsError::CustomerBusy => AppError::Conflict(err.to_string()),
-            ReceiptsError::AlreadyRecorded => AppError::Conflict(err.to_string()),
+            ReceiptsError::CustomerBusy
+            | ReceiptsError::AlreadyRecorded
+            | ReceiptsError::IdempotencyConflict => AppError::Conflict(err.to_string()),
             ReceiptsError::MethodUnavailable
             | ReceiptsError::AmountTooLarge { .. }
             | ReceiptsError::RefundNoteRequired
