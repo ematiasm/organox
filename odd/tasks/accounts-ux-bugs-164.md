@@ -119,3 +119,5 @@ L18 (native review of the tail, `571474d..HEAD`): approved, authority burned (`r
 - `R3-003` (WARNING, informational) — "The candidate adds no automated assertion for the new report-page debounce cancellation, the `$effect` teardown cleanup and `goTo` clearing `pendingSearch`". Left open: proving a cancelled timer from the browser costs more than it protects.
 
 CI note: the `Tests` job failed once on `concurrency_cost_edit_preserves_an_explicit_price_edit` (`tests/catalog.rs:1346`), a lock-ordering test this branch does not touch; the job was re-run.
+
+L19 (CI): run `46754388561` on head `6f24149` is green on every check — Tests 9m29s, Format and lints, Frontend, Generated files are current, Analyze (actions, javascript-typescript, rust) and CodeQL. PR #174 is ready for the owner's merge decision; nothing else is pending on my side.
