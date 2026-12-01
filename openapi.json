@@ -15,7 +15,7 @@
           "supplier_accounts"
         ],
         "summary": "Accounts payable report across every supplier with an open position.",
-        "description": "Lists suppliers whose `balance != 0` or `available_credit != 0`, ordered by\nhighest balance first, with open-purchase aging buckets computed from each\npurchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is\nbounded with `limit` (default 50, clamped to 1..=200) and `offset`\n(default 0), while totals, aging, and `items_total` always describe the\nwhole report.",
+        "description": "Lists suppliers whose `balance != 0` or `available_credit != 0`, ordered by\nhighest balance first, with open-purchase aging buckets computed from each\npurchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `search`\nmatches the supplier name or tax id server-side. `items` is bounded with\n`limit` (default 50, clamped to 1..=200) and `offset` (default 0), while\ntotals, aging, and `items_total` always describe the whole matching report.",
         "operationId": "supplier_accounts_list_payables",
         "parameters": [
           {
@@ -36,6 +36,15 @@
             "schema": {
               "type": "integer",
               "format": "int64"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Matches the supplier name or their tax id, case-insensitively.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -69,7 +78,7 @@
           "customer_accounts"
         ],
         "summary": "Accounts receivable report across customers with an open position.",
-        "description": "Lists customers whose `balance != 0` or `available_credit != 0`, ordered by\nhighest balance first, with open-sale aging buckets computed from each\nsale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is\nbounded with `limit` (default 50, clamped to 1..=200) and `offset`\n(default 0), while totals, aging, and `items_total` always describe the\nwhole report.",
+        "description": "Lists customers whose `balance != 0` or `available_credit != 0`, ordered by\nhighest balance first, with open-sale aging buckets computed from each\nsale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `search` matches\nthe customer name or tax id server-side. `items` is bounded with `limit`\n(default 50, clamped to 1..=200) and `offset` (default 0), while totals,\naging, and `items_total` always describe the whole matching report.",
         "operationId": "customer_accounts_list_receivables",
         "parameters": [
           {
@@ -90,6 +99,15 @@
             "schema": {
               "type": "integer",
               "format": "int64"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Matches the customer name or their tax id, case-insensitively.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -5614,7 +5632,7 @@
           "items_total": {
             "type": "integer",
             "format": "int64",
-            "description": "Suppliers in the whole report, not just this page."
+            "description": "Suppliers matching the current search in the whole report, not just\nthis page."
           },
           "total_available_credit": {
             "type": "string",
@@ -5637,6 +5655,7 @@
           "name",
           "wallet_id",
           "wallet_name",
+          "wallet_is_active",
           "is_active",
           "created_at",
           "updated_at"
@@ -5664,6 +5683,10 @@
             "type": "string",
             "format": "uuid",
             "description": "The wallet this method pays into. The UI shows its name so nobody\ncharges into the wrong account without noticing."
+          },
+          "wallet_is_active": {
+            "type": "boolean",
+            "description": "Whether the wallet can still take money. A method may stay active while\nits wallet is deactivated; the active selector hides it regardless."
           },
           "wallet_name": {
             "type": "string"
@@ -6440,7 +6463,7 @@
           "items_total": {
             "type": "integer",
             "format": "int64",
-            "description": "Customers in the whole report, not just this page."
+            "description": "Customers matching the current search in the whole report, not just\nthis page."
           },
           "total_available_credit": {
             "type": "string",

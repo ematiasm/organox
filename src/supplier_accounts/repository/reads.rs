@@ -453,39 +453,44 @@ pub async fn list_payments_in(
 
 /// Portfolio-wide payables report: one row per supplier with an open position
 /// (`balance != 0` or `available_credit != 0`), plus totals over the whole
-/// report.
+/// matching report.
 ///
-/// `limit`/`offset` choose which suppliers come back; the totals are window
-/// aggregates over the filtered set, so they describe every supplier with a
-/// balance no matter which page the caller asked for.
+/// `pattern` is a finished `LIKE` pattern built by [`crate::search::contains`]
+/// and matched against the supplier name or tax id, so a search box reaches a
+/// supplier who is not on the loaded page. `limit`/`offset` choose which
+/// suppliers come back; the totals are window aggregates over the filtered
+/// set, so they describe every matching supplier no matter which page the
+/// caller asked for.
 ///
 /// Elapsed whole days `floor((now - completed_at) / 86400)` partition every
 /// open purchase into exactly one bucket (`<= 30`, `31..=60`, `61..=90`,
 /// `> 90`), so the four buckets always sum to `outstanding_total`.
 pub async fn list_payables(
     pool: &PgPool,
+    pattern: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<PayableSupplier>, PayablesTotals), RepoError> {
     let mut conn = pool.acquire().await?;
-    list_payables_in(&mut conn, limit, offset).await
+    list_payables_in(&mut conn, pattern, limit, offset).await
 }
 
 /// [`list_payables`] inside an open transaction (such as a `REPEATABLE READ,
 /// READ ONLY` snapshot).
 pub async fn list_payables_in(
     conn: &mut PgConnection,
+    pattern: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<PayableSupplier>, PayablesTotals), RepoError> {
-    let (items, totals) = payables_page(conn, limit, offset).await?;
+    let (items, totals) = payables_page(conn, pattern, limit, offset).await?;
 
     // A window past the end has no rows to carry the aggregates, and answering
     // zeroed totals for a report that has suppliers would be a lie. Only
     // re-read when `offset > 0` (an empty first page proves the report is empty)
     // and bound the fallback to `LIMIT 1` so window totals come back in one row.
     if items.is_empty() && offset > 0 {
-        let (_, totals) = payables_page(conn, 1, 0).await?;
+        let (_, totals) = payables_page(conn, pattern, 1, 0).await?;
         return Ok((Vec::new(), totals));
     }
 
@@ -494,6 +499,7 @@ pub async fn list_payables_in(
 
 async fn payables_page(
     conn: &mut PgConnection,
+    pattern: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<PayableSupplier>, PayablesTotals), RepoError> {
@@ -593,13 +599,22 @@ async fn payables_page(
         JOIN suppliers s ON s.id = et.supplier_id
         LEFT JOIN supplier_allocated sa ON sa.supplier_id = et.supplier_id
         LEFT JOIN aging_by_supplier ag ON ag.supplier_id = et.supplier_id
-        WHERE et.balance <> 0
-           OR (et.paid - et.refunded - COALESCE(sa.total, 0)) <> 0
+        WHERE (
+                et.balance <> 0
+                OR (et.paid - et.refunded - COALESCE(sa.total, 0)) <> 0
+              )
+          -- One box at the counter: a name or a document fragment both count.
+          AND (
+                $3::text IS NULL
+                OR s.name ILIKE $3::text ESCAPE E'\\'
+                OR s.tax_id ILIKE $3::text ESCAPE E'\\'
+              )
         ORDER BY et.balance DESC, lower(s.name) ASC, s.id ASC
         LIMIT $1 OFFSET $2
         "#,
         limit,
-        offset
+        offset,
+        pattern
     )
     .fetch_all(&mut *conn)
     .await?;

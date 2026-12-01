@@ -1134,6 +1134,121 @@ async fn receivables_windows_items_and_keeps_the_portfolio_totals(pool: PgPool) 
     assert_eq!(beyond["total_balance"], full["total_balance"]);
 }
 
+/// The report box searches the whole portfolio on the server: a name or a
+/// document fragment typed at the counter must find a customer who is not on
+/// the loaded page, and the totals must describe what was found.
+#[sqlx::test(migrations = "./migrations")]
+async fn receivables_search_matches_name_or_tax_id_case_insensitively(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool).await;
+    let app = app(pool);
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+
+    for (name, tax_id, amount) in [
+        ("South Depot", Some("30-11111111-1"), "10.00"),
+        ("North Depot", Some("30-22222222-2"), "20.00"),
+        ("Bakery", None, "40.00"),
+    ] {
+        let customer_id = create_customer(&app, &cookie, name, tax_id, None).await;
+        let (status, body) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/customers/{customer_id}/receipts"),
+            Some(&cookie),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": "advance",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "receipt {name}: {body}");
+    }
+
+    let (status, named) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=depot",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "search by name: {named}");
+    assert_eq!(named["items"].as_array().unwrap().len(), 2);
+    assert_eq!(named["items_total"], 2);
+    assert_eq!(named["total_balance"], "-30.00");
+
+    let (status, shouted) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=DEPOT",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "case-insensitive: {shouted}");
+    assert_eq!(shouted["items_total"], 2);
+
+    let (status, by_document) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=22222222",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "search by tax id: {by_document}");
+    assert_eq!(by_document["items_total"], 1);
+    assert_eq!(by_document["items"][0]["customer_name"], "North Depot");
+    assert_eq!(by_document["total_balance"], "-20.00");
+
+    // The window slides inside the matching set, never inside the portfolio.
+    let (status, second) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=depot&limit=1&offset=1",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "windowed search: {second}");
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert_eq!(second["items"][0]["customer_name"], "North Depot");
+    assert_eq!(second["items_total"], 2);
+    assert_eq!(second["total_balance"], "-30.00");
+
+    // A blank box is no search at all.
+    let (status, blank) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=%20%20",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "blank search: {blank}");
+    assert_eq!(blank["items_total"], 3);
+    assert_eq!(blank["total_balance"], "-70.00");
+
+    // Nothing matches: no rows and zeroed totals, never the portfolio sums.
+    for query in ["", "&offset=5"] {
+        let (status, empty) = send(
+            &app,
+            "GET",
+            &format!("/api/v1/accounts/receivables?search=nowhere{query}"),
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "empty search ({query}): {empty}");
+        assert_eq!(empty["items"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["items_total"], 0);
+        assert_eq!(empty["total_balance"], "0.00");
+        assert_eq!(empty["total_outstanding"], "0.00");
+    }
+}
+
 /// Two equal balances: the name decides, and it must decide the way the
 /// counter reads it. Byte order would file `Banana` before `apple`.
 #[sqlx::test(migrations = "./migrations")]

@@ -140,8 +140,8 @@ pub struct ListAccountLogQuery {
 
 /// Window over a portfolio report (`/accounts/receivables`).
 ///
-/// The totals and aging describe the whole report either way; only the `items`
-/// array is windowed (default 50, clamped to 1..=200).
+/// The totals and aging describe the whole matching report, search included;
+/// only the `items` array is windowed (default 50, clamped to 1..=200).
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListReportQuery {
@@ -149,6 +149,8 @@ pub struct ListReportQuery {
     pub limit: Option<i64>,
     /// Customers to skip from the first (default 0).
     pub offset: Option<i64>,
+    /// Matches the customer name or their tax id, case-insensitively.
+    pub search: Option<String>,
 }
 
 /// Window over the ledger entries of an account statement.
@@ -295,7 +297,8 @@ pub struct ReceivablesResponse {
     pub aging: AgingBucketsResponse,
     /// Customers on this page.
     pub items: Vec<ReceivableCustomerResponse>,
-    /// Customers in the whole report, not just this page.
+    /// Customers matching the current search in the whole report, not just
+    /// this page.
     pub items_total: i64,
 }
 
@@ -504,10 +507,10 @@ async fn list_receipts(
 ///
 /// Lists customers whose `balance != 0` or `available_credit != 0`, ordered by
 /// highest balance first, with open-sale aging buckets computed from each
-/// sale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is
-/// bounded with `limit` (default 50, clamped to 1..=200) and `offset`
-/// (default 0), while totals, aging, and `items_total` always describe the
-/// whole report.
+/// sale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `search` matches
+/// the customer name or tax id server-side. `items` is bounded with `limit`
+/// (default 50, clamped to 1..=200) and `offset` (default 0), while totals,
+/// aging, and `items_total` always describe the whole matching report.
 #[utoipa::path(
     get,
     operation_id = "customer_accounts_list_receivables",
@@ -528,7 +531,7 @@ async fn list_receivables(
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let summary = service::receivables(&state.pool, limit, offset).await?;
+    let summary = service::receivables(&state.pool, query.search.as_deref(), limit, offset).await?;
     Ok(Json(to_receivables_response(summary)))
 }
 

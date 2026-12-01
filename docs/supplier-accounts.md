@@ -215,7 +215,8 @@ prevents a deactivation from racing an on-account purchase.
   `available_credit != 0` (ordered by `balance DESC, lower(name) ASC, id ASC`;
   `items` paginated by default with `?limit=` default 50, clamped to `1..=200`,
   and `?offset=` default 0, while totals, aging and `items_total` always
-  describe the whole report),
+  describe the whole matching report; `?search=` matches the supplier name or
+  tax id case-insensitively, server-side),
   plus portfolio totals (`total_balance`, `total_available_credit`,
   `total_outstanding`) and 4 aging buckets (`0-30`,
   `31-60`, `61-90`, `90+`) computed from each open purchase's
@@ -238,7 +239,7 @@ suppliers. Errors use `application/problem+json` (RFC 7807).
 | GET | `/api/v1/suppliers/{id}/payments?limit=&before_id=` | `200` `SupplierPaymentLogResponse[]` (newest first, `limit` 1..=200, default 50); `404` unknown supplier |
 | POST | `/api/v1/suppliers/{id}/payments` | `201` fresh / `200` replay `SupplierPaymentResponse`; `404` unknown supplier or purchase; `409` busy account or cross-kind key collision; `422` invalid method, amount, key or allocation |
 | POST | `/api/v1/suppliers/{id}/credit-refunds` | `201` fresh / `200` replay `SupplierCreditRefundResponse`; `404` unknown supplier; `409` busy account or cross-kind key collision; `422` invalid method, blank note, bad amount or insufficient credit |
-| GET | `/api/v1/accounts/payables` | `200` `PayablesResponse` (portfolio totals, aging buckets, open-position suppliers, `items_total`; `?limit=` default 50, 1..=200, `?offset=` default 0) |
+| GET | `/api/v1/accounts/payables?limit=&offset=&search=` | `200` `PayablesResponse` (portfolio totals, aging buckets, open-position suppliers, `items_total`; `?limit=` default 50, 1..=200, `?offset=` default 0, `?search=` matches name or tax id) |
 
 Purchase completion (`POST /api/v1/purchases/{id}/complete`) and supplier
 management (`GET/POST/PATCH /api/v1/suppliers`,

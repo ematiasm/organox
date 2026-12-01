@@ -138,8 +138,8 @@ pub struct ListSupplierAccountLogQuery {
 
 /// Window over a portfolio report (`/accounts/payables`).
 ///
-/// The totals and aging describe the whole report either way; only the `items`
-/// array is windowed (default 50, clamped to 1..=200).
+/// The totals and aging describe the whole matching report, search included;
+/// only the `items` array is windowed (default 50, clamped to 1..=200).
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListReportQuery {
@@ -147,6 +147,8 @@ pub struct ListReportQuery {
     pub limit: Option<i64>,
     /// Suppliers to skip from the first (default 0).
     pub offset: Option<i64>,
+    /// Matches the supplier name or their tax id, case-insensitively.
+    pub search: Option<String>,
 }
 
 /// Window over the ledger entries of a supplier account statement.
@@ -296,7 +298,8 @@ pub struct PayablesResponse {
     pub aging: PayablesAgingBucketsResponse,
     /// Suppliers on this page.
     pub items: Vec<PayableSupplierResponse>,
-    /// Suppliers in the whole report, not just this page.
+    /// Suppliers matching the current search in the whole report, not just
+    /// this page.
     pub items_total: i64,
 }
 
@@ -502,10 +505,10 @@ async fn list_payments(
 ///
 /// Lists suppliers whose `balance != 0` or `available_credit != 0`, ordered by
 /// highest balance first, with open-purchase aging buckets computed from each
-/// purchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is
-/// bounded with `limit` (default 50, clamped to 1..=200) and `offset`
-/// (default 0), while totals, aging, and `items_total` always describe the
-/// whole report.
+/// purchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `search`
+/// matches the supplier name or tax id server-side. `items` is bounded with
+/// `limit` (default 50, clamped to 1..=200) and `offset` (default 0), while
+/// totals, aging, and `items_total` always describe the whole matching report.
 #[utoipa::path(
     get,
     operation_id = "supplier_accounts_list_payables",
@@ -526,7 +529,7 @@ async fn list_payables(
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let summary = service::payables(&state.pool, limit, offset).await?;
+    let summary = service::payables(&state.pool, query.search.as_deref(), limit, offset).await?;
     Ok(Json(to_payables_response(summary)))
 }
 

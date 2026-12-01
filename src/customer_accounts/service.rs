@@ -525,19 +525,27 @@ pub async fn list_receipts(
 
 /// Portfolio receivables report: customers with `balance != 0` or
 /// `available_credit != 0`, aging buckets from open sales, and totals summed
-/// across all listed customers.
+/// across every customer the search matches.
 pub async fn receivables(
     pool: &PgPool,
+    search: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<ReceivablesSummary, ReceiptsError> {
     let limit = limit.clamp(1, 200);
     let offset = offset.max(0);
 
+    let search = search.map(str::trim).filter(|value| !value.is_empty());
+    // Escaped here, once, so the SQL binds a finished pattern and `%` typed in
+    // the report box is text, not a wildcard.
+    let pattern = search.map(crate::search::contains);
+
     let mut tx = begin_read_snapshot(pool).await?;
-    // The repository already reports totals over the whole report, so paging
-    // never changes what the portfolio owes — only which customers come back.
-    let (items, totals) = repository::list_receivables_in(&mut tx, limit, offset).await?;
+    // The repository reports totals over the matching report, so paging never
+    // changes what the filtered portfolio owes — only which customers come
+    // back.
+    let (items, totals) =
+        repository::list_receivables_in(&mut tx, pattern.as_deref(), limit, offset).await?;
     tx.commit().await?;
 
     Ok(ReceivablesSummary {

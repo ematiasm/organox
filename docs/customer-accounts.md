@@ -210,10 +210,12 @@ movements: no wallet ever collected money for it. See `docs/credit-notes.md`.
   `total_available_credit`, `total_outstanding`) and aging buckets (`0-30`,
   `31-60`, `61-90`, `90+`) computed from each open sale's `completed_at`
   timestamp in whole elapsed days (`FLOOR(EXTRACT(EPOCH FROM (NOW() -
-  completed_at)) / 86400)`). There is no due date in this delivery. `items` is
-  paginated by default (`?limit=` default 50, clamped to `1..=200`, `?offset=`
-  default 0). Totals, aging and `items_total` always describe the whole report,
-  never the page.
+  completed_at)) / 86400)`). There is no due date in this delivery. `?search=mat`
+  matches the customer name or tax id server-side (case-insensitive, `%` and
+  `_` are text), so a customer who is not on the loaded page is still found;
+  `items` is paginated by default (`?limit=` default 50, clamped to `1..=200`,
+  `?offset=` default 0). Totals, aging and `items_total` always describe the
+  whole matching report, never the page.
 - **`GET /api/v1/customers` and `GET /api/v1/customers/{id}`**: include derived
   `balance` and `available_credit` alongside `credit_limit`.
 
@@ -230,7 +232,7 @@ payments, and customers. Errors are `application/problem+json` (RFC 7807).
 | GET | `/api/v1/customers/{id}/receipts?limit=&before_id=` | `200` `ReceiptLogResponse[]` (newest first, `limit` 1..=200, default 50); `404` unknown customer |
 | POST | `/api/v1/customers/{id}/receipts` | `201` fresh / `200` replay `ReceiptResponse`; `404` unknown customer or sale; `409` busy account or cross-kind key collision; `422` invalid method, amount, key or allocation |
 | POST | `/api/v1/customers/{id}/credit-refunds` | `201` fresh / `200` replay `CreditRefundResponse`; `404` unknown customer; `409` busy account or cross-kind key collision; `422` invalid method, blank note, bad amount or insufficient credit |
-| GET | `/api/v1/accounts/receivables` | `200` `ReceivablesResponse` (portfolio totals, aging buckets, open-position customers, `items_total`; `?limit=` default 50, 1..=200, `?offset=` default 0) |
+| GET | `/api/v1/accounts/receivables?limit=&offset=&search=` | `200` `ReceivablesResponse` (portfolio totals, aging buckets, open-position customers, `items_total`; `?limit=` default 50, 1..=200, `?offset=` default 0, `?search=` matches name or tax id) |
 
 Checkout (`POST /api/v1/sales/{id}/complete`), credit notes
 (`POST /api/v1/sales/{id}/credit-notes`), and customer management

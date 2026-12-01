@@ -461,39 +461,44 @@ pub async fn list_receipts_in(
 
 /// Portfolio-wide receivables report: one row per customer with an open
 /// position (`balance != 0` or `available_credit != 0`), plus totals over the
-/// whole report.
+/// whole matching report.
 ///
-/// `limit`/`offset` choose which customers come back; the totals are window
-/// aggregates over the filtered set, so they describe every customer with a
-/// balance no matter which page the caller asked for.
+/// `pattern` is a finished `LIKE` pattern built by [`crate::search::contains`]
+/// and matched against the customer name or tax id, so a search box reaches a
+/// customer who is not on the loaded page. `limit`/`offset` choose which
+/// customers come back; the totals are window aggregates over the filtered
+/// set, so they describe every matching customer no matter which page the
+/// caller asked for.
 ///
 /// Elapsed whole days `floor((now - completed_at) / 86400)` partition every
 /// open sale into exactly one bucket (`<= 30`, `31..=60`, `61..=90`, `> 90`),
 /// so the four buckets always sum to `outstanding_total`.
 pub async fn list_receivables(
     pool: &PgPool,
+    pattern: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<ReceivableCustomer>, ReceivablesTotals), RepoError> {
     let mut conn = pool.acquire().await?;
-    list_receivables_in(&mut conn, limit, offset).await
+    list_receivables_in(&mut conn, pattern, limit, offset).await
 }
 
 /// [`list_receivables`] inside an open transaction (such as a `REPEATABLE READ,
 /// READ ONLY` snapshot).
 pub async fn list_receivables_in(
     conn: &mut PgConnection,
+    pattern: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<ReceivableCustomer>, ReceivablesTotals), RepoError> {
-    let (items, totals) = receivables_page(conn, limit, offset).await?;
+    let (items, totals) = receivables_page(conn, pattern, limit, offset).await?;
 
     // A window past the end has no rows to carry the aggregates, and answering
     // zeroed totals for a report that has customers would be a lie. Only
     // re-read when `offset > 0` (an empty first page proves the report is empty)
     // and bound the fallback to `LIMIT 1` so window totals come back in one row.
     if items.is_empty() && offset > 0 {
-        let (_, totals) = receivables_page(conn, 1, 0).await?;
+        let (_, totals) = receivables_page(conn, pattern, 1, 0).await?;
         return Ok((Vec::new(), totals));
     }
 
@@ -502,6 +507,7 @@ pub async fn list_receivables_in(
 
 async fn receivables_page(
     conn: &mut PgConnection,
+    pattern: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<ReceivableCustomer>, ReceivablesTotals), RepoError> {
@@ -601,13 +607,22 @@ async fn receivables_page(
         JOIN customers c ON c.id = et.customer_id
         LEFT JOIN customer_allocated ca ON ca.customer_id = et.customer_id
         LEFT JOIN aging_by_customer ag ON ag.customer_id = et.customer_id
-        WHERE et.balance <> 0
-           OR (et.received - et.refunded - COALESCE(ca.total, 0)) <> 0
+        WHERE (
+                et.balance <> 0
+                OR (et.received - et.refunded - COALESCE(ca.total, 0)) <> 0
+              )
+          -- One box at the counter: a name or a document fragment both count.
+          AND (
+                $3::text IS NULL
+                OR c.name ILIKE $3::text ESCAPE E'\\'
+                OR c.tax_id ILIKE $3::text ESCAPE E'\\'
+              )
         ORDER BY et.balance DESC, lower(c.name) ASC, c.id ASC
         LIMIT $1 OFFSET $2
         "#,
         limit,
-        offset
+        offset,
+        pattern
     )
     .fetch_all(&mut *conn)
     .await?;

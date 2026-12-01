@@ -15,10 +15,10 @@ export interface paths {
          * Accounts payable report across every supplier with an open position.
          * @description Lists suppliers whose `balance != 0` or `available_credit != 0`, ordered by
          *     highest balance first, with open-purchase aging buckets computed from each
-         *     purchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is
-         *     bounded with `limit` (default 50, clamped to 1..=200) and `offset`
-         *     (default 0), while totals, aging, and `items_total` always describe the
-         *     whole report.
+         *     purchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `search`
+         *     matches the supplier name or tax id server-side. `items` is bounded with
+         *     `limit` (default 50, clamped to 1..=200) and `offset` (default 0), while
+         *     totals, aging, and `items_total` always describe the whole matching report.
          */
         get: operations["supplier_accounts_list_payables"];
         put?: never;
@@ -40,10 +40,10 @@ export interface paths {
          * Accounts receivable report across customers with an open position.
          * @description Lists customers whose `balance != 0` or `available_credit != 0`, ordered by
          *     highest balance first, with open-sale aging buckets computed from each
-         *     sale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is
-         *     bounded with `limit` (default 50, clamped to 1..=200) and `offset`
-         *     (default 0), while totals, aging, and `items_total` always describe the
-         *     whole report.
+         *     sale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `search` matches
+         *     the customer name or tax id server-side. `items` is bounded with `limit`
+         *     (default 50, clamped to 1..=200) and `offset` (default 0), while totals,
+         *     aging, and `items_total` always describe the whole matching report.
          */
         get: operations["customer_accounts_list_receivables"];
         put?: never;
@@ -1587,7 +1587,8 @@ export interface components {
             items: components["schemas"]["PayableSupplierResponse"][];
             /**
              * Format: int64
-             * @description Suppliers in the whole report, not just this page.
+             * @description Suppliers matching the current search in the whole report, not just
+             *     this page.
              */
             items_total: number;
             /** @example 0.00 */
@@ -1612,6 +1613,11 @@ export interface components {
              *     charges into the wrong account without noticing.
              */
             wallet_id: string;
+            /**
+             * @description Whether the wallet can still take money. A method may stay active while
+             *     its wallet is deactivated; the active selector hides it regardless.
+             */
+            wallet_is_active: boolean;
             wallet_name: string;
         };
         /** @description RFC 7807 error body. Same shape for every status code. */
@@ -1920,7 +1926,8 @@ export interface components {
             items: components["schemas"]["ReceivableCustomerResponse"][];
             /**
              * Format: int64
-             * @description Customers in the whole report, not just this page.
+             * @description Customers matching the current search in the whole report, not just
+             *     this page.
              */
             items_total: number;
             /** @example 0.00 */
@@ -2502,6 +2509,8 @@ export interface operations {
                 limit?: number;
                 /** @description Suppliers to skip from the first (default 0). */
                 offset?: number;
+                /** @description Matches the supplier name or their tax id, case-insensitively. */
+                search?: string;
             };
             header?: never;
             path?: never;
@@ -2536,6 +2545,8 @@ export interface operations {
                 limit?: number;
                 /** @description Customers to skip from the first (default 0). */
                 offset?: number;
+                /** @description Matches the customer name or their tax id, case-insensitively. */
+                search?: string;
             };
             header?: never;
             path?: never;
