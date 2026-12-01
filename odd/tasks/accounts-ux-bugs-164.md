@@ -40,8 +40,8 @@ S7. Delivery hygiene (repository convention):
 | T3 | receivables/payables: server-side `search` filter on both report endpoints | S5 | inline (worker unusable) | done | aec2563 |
 | T4 | statements: newest-first ordering for customer and supplier accounts | S3 | inline (worker unusable) | done | T5 commit |
 | T5 | receipts/payments: single-item lookup endpoints | S2 | inline (worker unusable) | done | T5 commit |
-| T6 | frontend: selectors by `wallet_is_active`, panels newest-first single request, dialog single-item lookup | S1, S2, S3 | worker (Svelte) | pending | pending |
-| T7 | frontend: receivables/payables URL search, POS balance refresh and `0.00` total, purchases `paymentRows` reconcile | S4, S5 | worker (Svelte) | pending | pending |
+| T6 | frontend: selectors by `wallet_is_active`, panels newest-first single request, dialog single-item lookup | S1, S2, S3 | inline (worker unusable) | done | T6 commit |
+| T7 | frontend: receivables/payables URL search, POS balance refresh and `0.00` total, purchases `paymentRows` reconcile | S4, S5 | inline (worker unusable) | done | T6 commit |
 | T8 | docs, `make prepare`, `make fe-schema`, full checks, independent verification | S6, S7 | inline | pending | pending |
 
 ## Log

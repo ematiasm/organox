@@ -84,7 +84,9 @@
 	const toChargeDisplay = $derived(
 		onAccountError === null ? formatCents(toChargeCents) : '—'
 	);
-	const needsPaymentMethod = $derived(toChargeCents > 0n || activeOnAccountCents === 0n);
+	// A 0.00 sale moves no money at the till, and a total covered by the account
+	// does not need a method either: only a positive cash remainder does.
+	const needsPaymentMethod = $derived(toChargeCents > 0n);
 	const availableCreditCents = $derived(
 		selectedCustomer ? (parseCents(selectedCustomer.available_credit) ?? 0n) : 0n
 	);
@@ -162,6 +164,15 @@
 					: [];
 
 			const done = await api.completeSale(sale.id, payments, onAccountParam);
+			// The sale moved the customer's balance, credit and limit preview;
+			// read the account again instead of showing pre-sale numbers.
+			if (sale.customer_id) {
+				try {
+					selectedCustomer = await api.getCustomer(sale.customer_id);
+				} catch {
+					// The sale is recorded: a stale preview beats a false failure.
+				}
+			}
 			const creditAppliedCents = parseCents(done.credit_applied) ?? 0n;
 			const tillPayment = payments[0] ?? null;
 			completed = {
