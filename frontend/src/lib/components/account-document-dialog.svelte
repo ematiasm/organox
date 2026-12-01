@@ -130,16 +130,6 @@
 						title: `Credit refund #${e.id.slice(0, 8)}`,
 						subtitle: `Credit handed back to customer · ${when(e.created_at)}`
 					};
-				case 'adjustment_in':
-					return {
-						title: `Manual adjustment (+)`,
-						subtitle: `Debt increase · ${when(e.created_at)}`
-					};
-				case 'adjustment_out':
-					return {
-						title: `Manual adjustment (−)`,
-						subtitle: `Debt decrease · ${when(e.created_at)}`
-					};
 			}
 		} else {
 			const e = current.entry;
@@ -157,7 +147,7 @@
 				case 'purchase_return_credit':
 					return {
 						title: `Return credit #${(e.purchase_return_id ?? e.id).slice(0, 8)}`,
-						subtitle: `Unapplied supplier credit · ${when(e.created_at)}`
+						subtitle: `Supplier return credit · ${when(e.created_at)}`
 					};
 				case 'payment':
 					return {
@@ -168,16 +158,6 @@
 					return {
 						title: `Credit refund #${e.id.slice(0, 8)}`,
 						subtitle: `Advance credit refunded by supplier · ${when(e.created_at)}`
-					};
-				case 'adjustment_in':
-					return {
-						title: `Manual adjustment (+)`,
-						subtitle: `Payable increase · ${when(e.created_at)}`
-					};
-				case 'adjustment_out':
-					return {
-						title: `Manual adjustment (−)`,
-						subtitle: `Payable decrease · ${when(e.created_at)}`
 					};
 			}
 		}

@@ -4,8 +4,6 @@
 		ApiError,
 		type AccountEntryKind,
 		type AccountStatementEntry,
-		type Adjustment,
-		type AdjustmentDirection,
 		type CreditRefund,
 		type CustomerAccount,
 		type OutstandingSale,
@@ -41,22 +39,15 @@
 		sale_charge: 'Sale',
 		receipt: 'Receipt',
 		credit_note: 'Credit note',
-		credit_refund: 'Credit refund',
-		adjustment_in: 'Adjustment (+)',
-		adjustment_out: 'Adjustment (−)'
+		credit_refund: 'Credit refund'
 	};
 
-	const ADJUSTMENT_DIRECTION_LABELS: Record<AdjustmentDirection, string> = {
-		in: 'Increase debt (+)',
-		out: 'Decrease debt (−)'
-	};
-
-	type ActiveForm = 'collect' | 'refund' | 'adjust' | null;
+	type ActiveForm = 'collect' | 'refund' | null;
 
 	type ActionOutcome = {
 		heading: string;
 		balance: string;
-		unapplied_credit: string;
+		available_credit: string;
 	};
 
 	type LedgerItem = {
@@ -82,6 +73,7 @@
 	let amount = $state('');
 	let note = $state('');
 	let allocations = $state<Record<string, string>>({});
+	let manualAllocations = $state(false);
 	let receiptError = $state<string | null>(null);
 
 	// --- Credit refund form state ---
@@ -89,12 +81,6 @@
 	let refundAmount = $state('');
 	let refundNote = $state('');
 	let refundError = $state<string | null>(null);
-
-	// --- Manual adjustment form state ---
-	let adjustmentDirection = $state<AdjustmentDirection>('in');
-	let adjustmentAmount = $state('');
-	let adjustmentNote = $state('');
-	let adjustmentError = $state<string | null>(null);
 
 	// One idempotency key per intended receipt or credit refund, kept across
 	// failures and cleared only after the POST succeeds so a retry replays
@@ -105,7 +91,7 @@
 	let loadSeq = 0;
 
 	const displayBalance = $derived(account?.balance ?? balance);
-	const displayCredit = $derived(account?.unapplied_credit ?? availableCredit);
+	const displayCredit = $derived(account?.available_credit ?? availableCredit);
 	const selectedMethod = $derived(methods.find((m) => m.id === paymentMethodId) ?? null);
 	const selectedRefundMethod = $derived(
 		methods.find((m) => m.id === refundPaymentMethodId) ?? null
@@ -113,12 +99,18 @@
 	const amountCents = $derived(amount.trim() === '' ? null : parseCents(amount));
 	const refundAmountCents = $derived(refundAmount.trim() === '' ? null : parseCents(refundAmount));
 	const refundableCents = $derived(
-		account ? maxRefundableCents(account.balance, account.unapplied_credit) : 0n
+		account ? maxRefundableCents(account.balance, account.available_credit) : 0n
 	);
 	const allocationSummary = $derived.by(() => {
 		let total = 0n;
 		let invalid = false;
-		for (const raw of Object.values(allocations)) {
+		const openSales = account?.outstanding_sales ?? [];
+		const openBySale = new Map<string, bigint>();
+		for (const sale of openSales) {
+			openBySale.set(sale.sale_id, parseCents(sale.outstanding) ?? 0n);
+		}
+		let openAfterManual = 0n;
+		for (const [saleId, raw] of Object.entries(allocations)) {
 			const trimmed = raw.trim();
 			if (!trimmed) continue;
 			const parsed = parseCents(trimmed);
@@ -127,15 +119,26 @@
 				continue;
 			}
 			total += parsed;
+			const open = openBySale.get(saleId);
+			if (open !== undefined) {
+				openBySale.set(saleId, open > parsed ? open - parsed : 0n);
+			}
 		}
-		const unapplied = amountCents !== null && !invalid ? amountCents - total : null;
-		return { total, invalid, unapplied };
+		for (const remaining of openBySale.values()) {
+			openAfterManual += remaining;
+		}
+		const overflow = amountCents !== null && !invalid && total > amountCents ? total - amountCents : 0n;
+		const remainder =
+			amountCents !== null && !invalid && amountCents > total ? amountCents - total : 0n;
+		const autoFifo = remainder < openAfterManual ? remainder : openAfterManual;
+		const creditSurplus = remainder > openAfterManual ? remainder - openAfterManual : 0n;
+		return { total, invalid, overflow, autoFifo, creditSurplus };
 	});
 
 	/**
 	 * Build a unified balance ledger: each sale charge carries its live open
 	 * breakdown and nests any associated credit notes right underneath it, while
-	 * receipts, credit refunds, and manual adjustments appear inline.
+	 * receipts and credit refunds appear inline.
 	 */
 	const ledgerItems = $derived.by<LedgerItem[]>(() => {
 		if (!account) return [];
@@ -167,13 +170,15 @@
 				items.push({
 					entry,
 					openSale: openBySale.get(entry.sale_id) ?? null,
-					creditNotes: creditNotesBySale.get(entry.sale_id) ?? []
+					creditNotes: [...(creditNotesBySale.get(entry.sale_id) ?? [])].reverse()
 				});
 				continue;
 			}
 			items.push({ entry, openSale: null, creditNotes: [] });
 		}
-		return items;
+		// The API lists entries oldest first (running_balance is chronological), so the
+		// newest-first display is produced here, together with the nested credit notes.
+		return items.reverse();
 	});
 
 	function balanceHint(value: string): string {
@@ -228,6 +233,7 @@
 		amount = '';
 		note = '';
 		allocations = {};
+		manualAllocations = false;
 		receiptError = null;
 		idempotencyKey = null;
 	}
@@ -239,15 +245,11 @@
 		refundIdempotencyKey = null;
 	}
 
-	function resetAdjustmentForm() {
-		adjustmentDirection = 'in';
-		adjustmentAmount = '';
-		adjustmentNote = '';
-		adjustmentError = null;
-	}
-
 	function toggleForm(next: Exclude<ActiveForm, null>) {
 		activeForm = activeForm === next ? null : next;
+		if (activeForm === 'collect') {
+			manualAllocations = false;
+		}
 	}
 
 	const statementLastPage = $derived(
@@ -323,16 +325,27 @@
 		refundPaymentMethodId = '';
 		resetReceiptForm();
 		resetRefundForm();
-		resetAdjustmentForm();
 		void loadAccount(id);
 	});
 
+	$effect(() => {
+		if (manualAllocations || activeForm !== 'collect' || !account) return;
+		const cents = amountCents;
+		allocations =
+			cents !== null && cents > 0n ? allocateOldestFirst(cents, account.outstanding_sales) : {};
+	});
+
 	function prefillOldestFirst() {
-		if (!account || amountCents === null || amountCents <= 0n) return;
+		manualAllocations = false;
+		if (!account || amountCents === null || amountCents <= 0n) {
+			allocations = {};
+			return;
+		}
 		allocations = allocateOldestFirst(amountCents, account.outstanding_sales);
 	}
 
 	function clearAllocations() {
+		manualAllocations = true;
 		allocations = {};
 	}
 
@@ -380,7 +393,7 @@
 		lastOutcome = {
 			heading: 'Receipt recorded.',
 			balance: recorded.balance,
-			unapplied_credit: recorded.unapplied_credit
+			available_credit: recorded.available_credit
 		};
 		resetReceiptForm();
 		try {
@@ -421,49 +434,13 @@
 		lastOutcome = {
 			heading: 'Credit refund recorded.',
 			balance: recorded.balance,
-			unapplied_credit: recorded.unapplied_credit
+			available_credit: recorded.available_credit
 		};
 		resetRefundForm();
 		try {
 			await Promise.all([loadAccount(customerId), onMutated()]);
 		} catch (error) {
 			refundError = failure(error, 'Credit refund recorded, but the screen could not refresh.');
-		} finally {
-			submitting = false;
-		}
-	}
-
-	async function submitAdjustment(event: SubmitEvent) {
-		event.preventDefault();
-		if (submitting || !adjustmentAmount.trim() || !adjustmentNote.trim()) return;
-
-		adjustmentError = null;
-		lastOutcome = null;
-		submitting = true;
-
-		let recorded: Adjustment;
-		try {
-			recorded = await api.recordCustomerAdjustment(customerId, {
-				direction: adjustmentDirection,
-				amount: adjustmentAmount.trim(),
-				note: adjustmentNote.trim()
-			});
-		} catch (error) {
-			adjustmentError = failure(error, 'Could not record the manual adjustment.');
-			submitting = false;
-			return;
-		}
-
-		lastOutcome = {
-			heading: 'Adjustment recorded.',
-			balance: recorded.balance,
-			unapplied_credit: recorded.unapplied_credit
-		};
-		resetAdjustmentForm();
-		try {
-			await Promise.all([loadAccount(customerId), onMutated()]);
-		} catch (error) {
-			adjustmentError = failure(error, 'Adjustment recorded, but the screen could not refresh.');
 		} finally {
 			submitting = false;
 		}
@@ -481,7 +458,7 @@
 		<div class="rounded-lg border border-border bg-muted/30 p-3">
 			<div class="text-xs text-muted-foreground">Available credit</div>
 			<div class="mt-0.5 text-xl font-semibold tracking-tight tabular-nums">{displayCredit}</div>
-			<div class="text-[11px] text-muted-foreground">Unapplied receipts</div>
+			<div class="text-[11px] text-muted-foreground">Advance credit</div>
 		</div>
 	</div>
 
@@ -506,16 +483,6 @@
 		>
 			Refund credit
 		</Button>
-		<Button
-			type="button"
-			size="sm"
-			variant={activeForm === 'adjust' ? 'secondary' : 'outline'}
-			aria-pressed={activeForm === 'adjust'}
-			class={cn(activeForm === 'adjust' && 'border-primary')}
-			onclick={() => toggleForm('adjust')}
-		>
-			Manual adjustment
-		</Button>
 	</div>
 
 	{#if loadError}
@@ -530,7 +497,7 @@
 			<strong>{lastOutcome.heading}</strong>
 			Balance: <span class="tabular-nums font-medium">{lastOutcome.balance}</span>
 			· Available credit:
-			<span class="tabular-nums font-medium">{lastOutcome.unapplied_credit}</span>.
+			<span class="tabular-nums font-medium">{lastOutcome.available_credit}</span>.
 		</div>
 	{/if}
 
@@ -654,6 +621,7 @@
 									disabled={submitting}
 									value={allocations[sale.sale_id] ?? ''}
 									oninput={(e) => {
+										manualAllocations = true;
 										allocations[sale.sale_id] = (e.target as HTMLInputElement).value;
 									}}
 								/>
@@ -661,14 +629,27 @@
 						{/each}
 					</div>
 
-					<div class="flex items-center justify-between text-xs text-muted-foreground tabular-nums">
-						<span>Allocated: {formatCents(allocationSummary.total)}</span>
-						{#if allocationSummary.unapplied !== null}
-							<span class={cn(allocationSummary.unapplied < 0n && 'text-destructive')}>
-								{allocationSummary.unapplied < 0n
-									? `Exceeds amount by ${formatCents(-allocationSummary.unapplied)}`
-									: `Unapplied credit: ${formatCents(allocationSummary.unapplied)}`}
-							</span>
+					<div
+						class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums"
+					>
+						<span>
+							Allocated: {formatCents(allocationSummary.total)}
+							{#if allocationSummary.autoFifo > 0n}
+								· Auto oldest-first: {formatCents(allocationSummary.autoFifo)}
+							{/if}
+						</span>
+						{#if amountCents !== null && !allocationSummary.invalid}
+							{#if allocationSummary.overflow > 0n}
+								<span class="text-destructive">
+									Exceeds amount by {formatCents(allocationSummary.overflow)}
+								</span>
+							{:else if allocationSummary.creditSurplus > 0n}
+								<span>Available credit: {formatCents(allocationSummary.creditSurplus)}</span>
+							{:else if allocationSummary.autoFifo > 0n}
+								<span>Remaining auto-allocated oldest-first</span>
+							{:else}
+								<span>Available credit: 0.00</span>
+							{/if}
 						{/if}
 					</div>
 				</div>
@@ -728,7 +709,7 @@
 				</div>
 				{#if refundableCents === 0n}
 					<p class="text-xs text-muted-foreground">
-						No refundable credit available right now. Refunds require unapplied credit and a
+						No refundable credit available right now. Refunds require available credit and a
 						negative balance.
 					</p>
 				{/if}
@@ -810,97 +791,10 @@
 				</Button>
 			</div>
 		</form>
-	{:else if activeForm === 'adjust'}
-		<form
-			class="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5"
-			onsubmit={submitAdjustment}
-		>
-			<div class="flex items-center justify-between gap-2">
-				<h3 class="text-sm font-semibold">Manual adjustment</h3>
-				<Button
-					type="button"
-					variant="ghost"
-					size="xs"
-					disabled={submitting}
-					onclick={() => (activeForm = null)}
-				>
-					Close
-				</Button>
-			</div>
-
-			<p class="text-xs text-muted-foreground">
-				Adjusts the customer debt ledger directly without touching any wallet. Balance must remain
-				0.00 or above.
-			</p>
-
-			<div class="grid gap-3 sm:grid-cols-2">
-				<div class="grid gap-1.5">
-					<Label for="customer-adjustment-direction">Direction</Label>
-					<Select.Root type="single" bind:value={adjustmentDirection}>
-						<Select.Trigger
-							id="customer-adjustment-direction"
-							class="w-full"
-							disabled={submitting}
-						>
-							{ADJUSTMENT_DIRECTION_LABELS[adjustmentDirection]}
-						</Select.Trigger>
-						<Select.Content>
-							<Select.Item value="in" label={ADJUSTMENT_DIRECTION_LABELS.in}>
-								{ADJUSTMENT_DIRECTION_LABELS.in}
-							</Select.Item>
-							<Select.Item value="out" label={ADJUSTMENT_DIRECTION_LABELS.out}>
-								{ADJUSTMENT_DIRECTION_LABELS.out}
-							</Select.Item>
-						</Select.Content>
-					</Select.Root>
-				</div>
-
-				<div class="grid gap-1.5">
-					<Label for="customer-adjustment-amount">Amount</Label>
-					<Input
-						id="customer-adjustment-amount"
-						type="text"
-						inputmode="decimal"
-						placeholder="0.00"
-						bind:value={adjustmentAmount}
-						required
-						disabled={submitting}
-						class="tabular-nums"
-					/>
-				</div>
-			</div>
-
-			<div class="grid gap-1.5">
-				<Label for="customer-adjustment-note">Note</Label>
-				<Input
-					id="customer-adjustment-note"
-					type="text"
-					placeholder="Reason for manual adjustment"
-					bind:value={adjustmentNote}
-					required
-					maxlength={240}
-					disabled={submitting}
-				/>
-			</div>
-
-			{#if adjustmentError}
-				<p class="text-sm text-destructive" role="alert">{adjustmentError}</p>
-			{/if}
-
-			<div class="flex justify-end">
-				<Button
-					type="submit"
-					size="sm"
-					disabled={submitting || !adjustmentAmount.trim() || !adjustmentNote.trim()}
-				>
-					{submitting ? 'Recording…' : 'Record adjustment'}
-				</Button>
-			</div>
-		</form>
 	{/if}
 </section>
 
-<!-- Unified balance ledger: sales (+ nested credit notes), receipts, refunds, adjustments -->
+<!-- Unified balance ledger: sales (+ nested credit notes), receipts, refunds -->
 <section class="grid gap-3 px-4 pb-6" data-slot="balance-ledger">
 	<div class="flex flex-wrap items-center justify-between gap-2">
 		<h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
