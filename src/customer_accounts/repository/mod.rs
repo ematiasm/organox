@@ -162,11 +162,11 @@ pub struct NewReceipt<'a> {
     pub created_by: Uuid,
 }
 
-/// The receipt as recorded, or as it already was: a replay answers the first
-/// entry so a retried collection never collects twice.
+/// The receipt as recorded. A replay never reaches the repository: the
+/// service answers it under the same lock, before the write, so what comes
+/// back is always a fresh entry plus every sale its allocations paid.
 pub struct RecordedReceipt {
     pub entry_id: Uuid,
-    pub replayed: bool,
     /// Every sale the receipt paid, explicit and oldest-first alike.
     pub allocated_sale_ids: Vec<Uuid>,
 }

@@ -6,6 +6,7 @@ use organox::payments::repository::{self as wallets, NewMethod, NewWalletMovemen
 use organox::supplier_accounts::repository::{
     self as ledger, NewSupplierCreditRefund, NewSupplierPayment, RepoError,
 };
+use organox::supplier_accounts::service;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use sqlx::PgPool;
@@ -110,7 +111,54 @@ async fn charge_payment_allocation_and_invariant_hold(pool: PgPool) {
         .unwrap();
     tx.commit().await.unwrap();
 
-    // Pay 250 against p1 (200): 200 closes p1, surplus 50 becomes available credit.
+    // Pay 250 against p1 (200): 200 closes p1, surplus 50 becomes available
+    // credit. Sent through the service, which owns the idempotency replay.
+    let rec = service::record_payment(
+        &pool,
+        supplier,
+        service::RecordPaymentInput {
+            payment_method_id: method,
+            amount: dec!(250.00),
+            allocations: &[(p1, dec!(200.00))],
+            idempotency_key: Some("pay-1"),
+            note: None,
+            actor,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!rec.replayed);
+
+    // Replay answers with the same entry without rewriting it.
+    let replay = service::record_payment(
+        &pool,
+        supplier,
+        service::RecordPaymentInput {
+            payment_method_id: method,
+            amount: dec!(250.00),
+            allocations: &[(p1, dec!(200.00))],
+            idempotency_key: Some("pay-1"),
+            note: None,
+            actor,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.entry_id, rec.entry_id);
+
+    let payments: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM supplier_account_entries WHERE supplier_id = $1 AND kind = 'payment'",
+    )
+    .bind(supplier)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(payments, 1);
+
+    // The service owns the replay; the repository underneath keeps only the
+    // constraint backstop, so a duplicate key that bypasses the service is
+    // refused instead of silently answered.
     let mv = insert_supplier_movement(
         &pool,
         wallet,
@@ -121,44 +169,23 @@ async fn charge_payment_allocation_and_invariant_hold(pool: PgPool) {
         actor,
     )
     .await;
-
     let mut tx = pool.begin().await.unwrap();
-    let rec = ledger::record_payment(
+    let result = ledger::record_payment(
         &mut tx,
         NewSupplierPayment {
             supplier_id: supplier,
             wallet_movement_id: mv,
             amount: dec!(250.00),
-            allocations: &[(p1, dec!(200.00))],
+            allocations: &[],
             idempotency_key: Some("pay-1"),
             idempotency_hash: None,
             note: None,
             created_by: actor,
         },
     )
-    .await
-    .unwrap();
-    assert!(!rec.replayed);
-
-    // Replay returns the same entry without rewriting.
-    let replay = ledger::record_payment(
-        &mut tx,
-        NewSupplierPayment {
-            supplier_id: supplier,
-            wallet_movement_id: mv,
-            amount: dec!(250.00),
-            allocations: &[(p1, dec!(200.00))],
-            idempotency_key: Some("pay-1"),
-            idempotency_hash: None,
-            note: None,
-            created_by: actor,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(replay.replayed);
-    assert_eq!(replay.entry_id, rec.entry_id);
-    tx.commit().await.unwrap();
+    .await;
+    tx.rollback().await.unwrap();
+    assert!(matches!(result, Err(RepoError::AlreadyRecorded)));
 
     let pos = ledger::account_position(&pool, supplier).await.unwrap();
     assert_eq!(pos.balance, dec!(-50.00));
