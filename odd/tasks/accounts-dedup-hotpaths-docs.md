@@ -221,14 +221,14 @@ S17. Do not push and do not open PRs without user approval.
 
 ## Tasks
 
-| ID | Task | Specs | Route | Commit |
-| --- | --- | --- | --- | --- |
-| T1 | Shared backend domain module in `src/accounts/` + dead inner replay removal | S1,S2,S4,S5,S6,S7,S16 | inline | slice 1 |
-| T2 | Single advisory lock proof, lightweight balances, `UNNEST` refund attribution | S1,S8,S9,S10,S11,S16 | inline | slice 2 |
-| T3 | Index cleanup and missing-index migration `0043` + `db_invariants` assertions | S1,S12,S16 | inline | slice 3 |
-| T4 | Shared `AccountAgingReport` component for receivables/payables | S1,S3,S13,S16 | inline | slice 4a |
-| T5 | Shared `AccountPanel` component, drawers stay independent | S1,S3,S14,S16 | inline | slice 4b |
-| T6 | Docs and OpenAPI annotation sync | S1,S15,S16 | inline | slice 5 |
+| ID | Task | Specs | Commit |
+| --- | --- | --- | --- |
+| T1 | Shared backend domain module in `src/accounts/` + dead inner replay removal | S1,S2,S4,S5,S6,S7,S16 | `90263d5` |
+| T2 | Single advisory lock proof, lightweight balances, `UNNEST` refund attribution | S1,S8,S9,S10,S11,S16 | `4637398` (2a), `54b5695` (2b), `d99c22f` (2c) |
+| T3 | Index cleanup and missing-index migration `0043` + `db_invariants` assertions | S1,S12,S16 | `a6dd1f6` |
+| T4 | Shared `AccountAgingReport` component for receivables/payables | S1,S3,S13,S16 | `2eb84f2` |
+| T5 | Shared `AccountPanel` component, drawers stay independent | S1,S3,S14,S16 | `e209a0a` |
+| T6 | Docs and OpenAPI annotation sync | S1,S15,S16 | `0994181` |
 
 ## Delivery
 
@@ -279,3 +279,19 @@ reason and supersede the `0037:8-10` note that kept them. (c) Removed during
 review of T1: an unused `aging_bucket` Rust mirror of the SQL bucket CASE, because
 that boundary is already pinned against the real SQL by
 `tests/account_reads.rs:1100-1250` and a second source of truth can only drift.
+
+L3 (review disposition, decided by the user). Native review is due for this
+branch (`nativeRisk: high`, `reviewDue: true`, candidate `main..HEAD`, 10351
+changed lines across 67 files). The user deferred it to PR time: each slice is
+its own review candidate when the chained PRs are opened, so no native review
+runs on the accumulated branch. Delivery, push and PR creation remain the
+user's decisions (S17).
+
+L4 (delivered state). All six tasks are committed and each slice ended with
+`make check` green: `90263d5` T1 (1923 authored lines), `4637398` + `54b5695` +
+`d99c22f` T2 (2a 2027, 2b 1212, 2c 475), `a6dd1f6` T3 (106), `2eb84f2` T4 (926),
+`e209a0a` T5 (1766), `0994181` T6 (512). `openapi.json` and `schema.d.ts` stayed
+byte-identical through T1-T5 and the T6 regeneration changed description text
+only. The four named Playwright probes ran against a locally served build:
+`report-search` 11/11, `nav-shell` 19/19, `account-actions` 10/10, `customers`
+14/14.
