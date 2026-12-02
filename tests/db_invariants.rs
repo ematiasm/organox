@@ -1112,3 +1112,59 @@ async fn credit_note_split_unique_indexes_and_idempotency_hash_check_hold(pool: 
     .expect_err("supplier idempotency_hash without key must fail CHECK");
     assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
 }
+
+// `0043_account_and_sales_indexes.sql` drops five redundant indexes and adds
+// three missing ones (#165). Reading `pg_indexes` pins the cleanup: a dropped
+// index that comes back or an added index that disappears fails the suite.
+#[sqlx::test]
+async fn account_and_sales_index_cleanup_holds(pool: PgPool) {
+    // The five redundant indexes are gone from every table that had them.
+    let dropped: Vec<String> = sqlx::query_scalar(
+        "SELECT indexname FROM pg_indexes WHERE indexname IN (
+            'sale_items_sale_id_idx',
+            'purchase_items_purchase_id_idx',
+            'purchase_return_items_return_idx',
+            'customer_account_entries_customer_idx',
+            'supplier_account_entries_supplier_idx'
+        )",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("query surviving dropped indexes");
+    assert!(
+        dropped.is_empty(),
+        "indexes dropped by 0043 must not survive: {dropped:?}"
+    );
+
+    // The three added indexes exist with the expected shape. The sales index
+    // is partial: its definition must carry the completed-only predicate.
+    let expected: [(&str, &str); 3] = [
+        (
+            "sales_completed_at_id_idx",
+            "sales USING btree (completed_at DESC, id DESC) \
+             WHERE (status = 'completed'::sale_status)",
+        ),
+        (
+            "customer_account_entries_customer_kind_created_id_idx",
+            "customer_account_entries USING btree \
+             (customer_id, kind, created_at DESC, id DESC)",
+        ),
+        (
+            "supplier_account_entries_supplier_kind_created_id_idx",
+            "supplier_account_entries USING btree \
+             (supplier_id, kind, created_at DESC, id DESC)",
+        ),
+    ];
+    for (name, fragment) in expected {
+        let indexdef: String =
+            sqlx::query_scalar("SELECT indexdef FROM pg_indexes WHERE indexname = $1")
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+                .unwrap_or_else(|_| panic!("index {name} must exist"));
+        assert!(
+            indexdef.contains(fragment),
+            "index {name} must match `{fragment}`, got: {indexdef}"
+        );
+    }
+}
