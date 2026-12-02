@@ -9,7 +9,7 @@ use organox::supplier_accounts::repository::{
 use organox::supplier_accounts::service;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
-use sqlx::PgPool;
+use sqlx::{Connection, PgPool};
 use uuid::Uuid;
 
 fn setup_actor() -> Uuid {
@@ -106,7 +106,10 @@ async fn charge_payment_allocation_and_invariant_hold(pool: PgPool) {
     let (wallet, method) = setup_method(&pool, "Bank").await;
 
     let mut tx = pool.begin().await.unwrap();
-    ledger::record_charge(&mut tx, supplier, p1, dec!(200.00), actor)
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    ledger::record_charge(&mut tx, &lock_supplier, p1, dec!(200.00), actor)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -170,10 +173,13 @@ async fn charge_payment_allocation_and_invariant_hold(pool: PgPool) {
     )
     .await;
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let result = ledger::record_payment(
         &mut tx,
+        &lock_supplier,
         NewSupplierPayment {
-            supplier_id: supplier,
             wallet_movement_id: mv,
             amount: dec!(250.00),
             allocations: &[],
@@ -195,10 +201,13 @@ async fn charge_payment_allocation_and_invariant_hold(pool: PgPool) {
 
     // Now charge p2 (100) and apply available credit (50) automatically to p2.
     let mut tx = pool.begin().await.unwrap();
-    ledger::record_charge(&mut tx, supplier, p2, dec!(100.00), actor)
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    ledger::record_charge(&mut tx, &lock_supplier, p2, dec!(100.00), actor)
         .await
         .unwrap();
-    let applied = ledger::apply_available_credit(&mut tx, supplier, p2, dec!(100.00))
+    let applied = ledger::apply_available_credit(&mut tx, &lock_supplier, p2, dec!(100.00))
         .await
         .unwrap();
     assert_eq!(applied, dec!(50.00));
@@ -221,26 +230,30 @@ async fn credit_limit_authorization_allows_over_cap_and_blocks_inactive_supplier
     // Informational credit_limit (including 0.00 and positive caps) never blocks
     // recording received purchases and real payables.
     let mut tx = pool.begin().await.unwrap();
+    let lock_zero_cap = ledger::lock_supplier(&mut tx, zero_cap)
+        .await
+        .expect("lock");
     assert!(
-        ledger::authorize_credit(&mut tx, zero_cap, dec!(0.00))
+        ledger::authorize_credit(&mut tx, &lock_zero_cap, dec!(0.00))
             .await
             .is_ok()
     );
     assert!(
-        ledger::authorize_credit(&mut tx, zero_cap, dec!(1.00))
+        ledger::authorize_credit(&mut tx, &lock_zero_cap, dec!(1.00))
             .await
             .is_ok()
     );
     tx.rollback().await.unwrap();
 
     let mut tx = pool.begin().await.unwrap();
+    let lock_capped = ledger::lock_supplier(&mut tx, capped).await.expect("lock");
     assert!(
-        ledger::authorize_credit(&mut tx, capped, dec!(100.00))
+        ledger::authorize_credit(&mut tx, &lock_capped, dec!(100.00))
             .await
             .is_ok()
     );
     assert!(
-        ledger::authorize_credit(&mut tx, capped, dec!(100.01))
+        ledger::authorize_credit(&mut tx, &lock_capped, dec!(100.01))
             .await
             .is_ok()
     );
@@ -248,8 +261,11 @@ async fn credit_limit_authorization_allows_over_cap_and_blocks_inactive_supplier
 
     // Unlimited allows large amount.
     let mut tx = pool.begin().await.unwrap();
+    let lock_unlimited = ledger::lock_supplier(&mut tx, unlimited)
+        .await
+        .expect("lock");
     assert!(
-        ledger::authorize_credit(&mut tx, unlimited, dec!(999999.00))
+        ledger::authorize_credit(&mut tx, &lock_unlimited, dec!(999999.00))
             .await
             .is_ok()
     );
@@ -262,7 +278,10 @@ async fn credit_limit_authorization_allows_over_cap_and_blocks_inactive_supplier
         .await
         .unwrap();
     let mut tx = pool.begin().await.unwrap();
-    let err = ledger::authorize_credit(&mut tx, unlimited, dec!(10.00))
+    let lock_unlimited = ledger::lock_supplier(&mut tx, unlimited)
+        .await
+        .expect("lock");
+    let err = ledger::authorize_credit(&mut tx, &lock_unlimited, dec!(10.00))
         .await
         .unwrap_err();
     assert!(matches!(err, RepoError::SupplierInactive));
@@ -287,10 +306,13 @@ async fn credit_refund_enforces_guards(pool: PgPool) {
     )
     .await;
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     ledger::record_payment(
         &mut tx,
+        &lock_supplier,
         NewSupplierPayment {
-            supplier_id: supplier,
             wallet_movement_id: pay_mv,
             amount: dec!(100.00),
             allocations: &[],
@@ -316,10 +338,13 @@ async fn credit_refund_enforces_guards(pool: PgPool) {
     )
     .await;
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     ledger::record_credit_refund(
         &mut tx,
+        &lock_supplier,
         NewSupplierCreditRefund {
-            supplier_id: supplier,
             wallet_movement_id: ref_mv,
             amount: dec!(60.00),
             idempotency_key: Some("ref-1"),
@@ -353,10 +378,13 @@ async fn credit_refund_enforces_guards(pool: PgPool) {
     )
     .await;
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let err = ledger::record_credit_refund(
         &mut tx,
+        &lock_supplier,
         NewSupplierCreditRefund {
-            supplier_id: supplier,
             wallet_movement_id: over_mv,
             amount: dec!(50.00),
             idempotency_key: None,
@@ -383,7 +411,10 @@ async fn append_only_and_wallet_exclusivity_triggers_hold(pool: PgPool) {
     let p = setup_completed_purchase(&pool, supplier, "AppendCo", dec!(50.00), actor).await;
 
     let mut tx = pool.begin().await.unwrap();
-    let entry_id = ledger::record_charge(&mut tx, supplier, p, dec!(50.00), actor)
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    let entry_id = ledger::record_charge(&mut tx, &lock_supplier, p, dec!(50.00), actor)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -449,7 +480,10 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
     .unwrap();
 
     let mut tx = pool.begin().await.unwrap();
-    let err = ledger::record_charge(&mut tx, supplier, p_partial, dec!(60.01), actor)
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    let err = ledger::record_charge(&mut tx, &lock_supplier, p_partial, dec!(60.01), actor)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -462,13 +496,20 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
     tx.rollback().await.unwrap();
 
     let mut tx = pool.begin().await.unwrap();
-    let charge_entry_id = ledger::record_charge(&mut tx, supplier, p_partial, dec!(60.00), actor)
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
         .await
-        .unwrap();
+        .expect("lock");
+    let charge_entry_id =
+        ledger::record_charge(&mut tx, &lock_supplier, p_partial, dec!(60.00), actor)
+            .await
+            .unwrap();
     tx.commit().await.unwrap();
 
     let mut tx = pool.begin().await.unwrap();
-    let err = ledger::record_charge(&mut tx, supplier, p_partial, dec!(10.00), actor)
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    let err = ledger::record_charge(&mut tx, &lock_supplier, p_partial, dec!(10.00), actor)
         .await
         .unwrap_err();
     assert!(matches!(err, RepoError::AlreadyCharged));
@@ -476,10 +517,13 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
 
     // --- ensure_movement_backing: missing, amount mismatch, wrong kind, wrong supplier ---
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let err = ledger::record_payment(
         &mut tx,
+        &lock_supplier,
         NewSupplierPayment {
-            supplier_id: supplier,
             wallet_movement_id: Uuid::now_v7(),
             amount: dec!(10.00),
             allocations: &[],
@@ -507,10 +551,13 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
     .await;
 
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let err = ledger::record_payment(
         &mut tx,
+        &lock_supplier,
         NewSupplierPayment {
-            supplier_id: supplier,
             wallet_movement_id: pay_mv_100,
             amount: dec!(50.00),
             allocations: &[],
@@ -541,10 +588,13 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
     )
     .await;
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let err = ledger::record_payment(
         &mut tx,
+        &lock_supplier,
         NewSupplierPayment {
-            supplier_id: supplier,
             wallet_movement_id: refund_mv_10,
             amount: dec!(10.00),
             allocations: &[],
@@ -574,10 +624,13 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
     )
     .await;
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let err = ledger::record_payment(
         &mut tx,
+        &lock_supplier,
         NewSupplierPayment {
-            supplier_id: supplier,
             wallet_movement_id: other_mv_10,
             amount: dec!(10.00),
             allocations: &[],
@@ -596,16 +649,22 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
     // --- record_payment guards: duplicate allocation, per-purchase outstanding, over-allocation, AlreadyRecorded ---
     let p_second = setup_completed_purchase(&pool, supplier, "GuardCo", dec!(80.00), actor).await;
     let mut tx = pool.begin().await.unwrap();
-    ledger::record_charge(&mut tx, supplier, p_second, dec!(80.00), actor)
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    ledger::record_charge(&mut tx, &lock_supplier, p_second, dec!(80.00), actor)
         .await
         .unwrap();
     tx.commit().await.unwrap();
 
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let err = ledger::record_payment(
         &mut tx,
+        &lock_supplier,
         NewSupplierPayment {
-            supplier_id: supplier,
             wallet_movement_id: pay_mv_100,
             amount: dec!(100.00),
             allocations: &[(p_partial, dec!(10.00)), (p_partial, dec!(10.00))],
@@ -625,10 +684,13 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
     tx.rollback().await.unwrap();
 
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let err = ledger::record_payment(
         &mut tx,
+        &lock_supplier,
         NewSupplierPayment {
-            supplier_id: supplier,
             wallet_movement_id: pay_mv_100,
             amount: dec!(100.00),
             allocations: &[(p_partial, dec!(60.01))],
@@ -651,10 +713,13 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
     tx.rollback().await.unwrap();
 
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let err = ledger::record_payment(
         &mut tx,
+        &lock_supplier,
         NewSupplierPayment {
-            supplier_id: supplier,
             wallet_movement_id: pay_mv_100,
             amount: dec!(100.00),
             allocations: &[(p_partial, dec!(60.00)), (p_second, dec!(50.00))],
@@ -676,10 +741,13 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
 
     // Commit pay_mv_100 (allocated to p_partial), then reuse the same wallet_movement_id -> AlreadyRecorded.
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let pay_entry_id = ledger::record_payment(
         &mut tx,
+        &lock_supplier,
         NewSupplierPayment {
-            supplier_id: supplier,
             wallet_movement_id: pay_mv_100,
             amount: dec!(100.00),
             allocations: &[(p_partial, dec!(60.00))],
@@ -695,10 +763,13 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
     tx.commit().await.unwrap();
 
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let err = ledger::record_payment(
         &mut tx,
+        &lock_supplier,
         NewSupplierPayment {
-            supplier_id: supplier,
             wallet_movement_id: pay_mv_100,
             amount: dec!(100.00),
             allocations: &[],
@@ -750,10 +821,13 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
     )
     .await;
     let mut tx = pool.begin().await.unwrap();
+    let lock_credit_supplier = ledger::lock_supplier(&mut tx, credit_supplier)
+        .await
+        .expect("lock");
     let prepay_entry_id = ledger::record_payment(
         &mut tx,
+        &lock_credit_supplier,
         NewSupplierPayment {
-            supplier_id: credit_supplier,
             wallet_movement_id: prepay_mv,
             amount: dec!(100.00),
             allocations: &[],
@@ -779,10 +853,13 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
     )
     .await;
     let mut tx = pool.begin().await.unwrap();
+    let lock_credit_supplier = ledger::lock_supplier(&mut tx, credit_supplier)
+        .await
+        .expect("lock");
     ledger::record_credit_refund(
         &mut tx,
+        &lock_credit_supplier,
         NewSupplierCreditRefund {
-            supplier_id: credit_supplier,
             wallet_movement_id: ref_mv,
             amount: dec!(60.00),
             idempotency_key: None,
@@ -798,7 +875,10 @@ async fn write_guards_reject_invalid_backing_charges_payments_allocations_and_ad
     let p_credit =
         setup_completed_purchase(&pool, credit_supplier, "CreditBoundCo", dec!(80.00), actor).await;
     let mut tx = pool.begin().await.unwrap();
-    ledger::record_charge(&mut tx, credit_supplier, p_credit, dec!(80.00), actor)
+    let lock_credit_supplier = ledger::lock_supplier(&mut tx, credit_supplier)
+        .await
+        .expect("lock");
+    ledger::record_charge(&mut tx, &lock_credit_supplier, p_credit, dec!(80.00), actor)
         .await
         .unwrap();
     let err = ledger::allocate(&mut tx, prepay_entry_id, p_credit, dec!(50.00))
@@ -859,7 +939,10 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
 
     // Charge p1 (200) on account.
     let mut tx = pool.begin().await.unwrap();
-    ledger::record_charge(&mut tx, supplier, p1, dec!(200.00), actor)
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    ledger::record_charge(&mut tx, &lock_supplier, p1, dec!(200.00), actor)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -896,9 +979,12 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
 
     // Cancel 80 of p1's 200 debt and grant 40 as supplier return credit.
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     ledger::record_purchase_return(
         &mut tx,
-        supplier,
+        &lock_supplier,
         p1,
         ret1,
         dec!(80.00),
@@ -909,7 +995,7 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
     .unwrap();
     ledger::record_purchase_return_credit(
         &mut tx,
-        supplier,
+        &lock_supplier,
         ret1,
         dec!(40.00),
         Some("ret1 credit"),
@@ -950,10 +1036,13 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
     )
     .await;
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let err = ledger::record_payment(
         &mut tx,
+        &lock_supplier,
         NewSupplierPayment {
-            supplier_id: supplier,
             wallet_movement_id: pay_mv,
             amount: dec!(150.00),
             allocations: &[(p1, dec!(80.01))],
@@ -975,10 +1064,13 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
 
     // Charge p2 (100) on account: return credit was already consumed on p1, so 0 left to apply.
     let mut tx = pool.begin().await.unwrap();
-    ledger::record_charge(&mut tx, supplier, p2, dec!(100.00), actor)
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    ledger::record_charge(&mut tx, &lock_supplier, p2, dec!(100.00), actor)
         .await
         .unwrap();
-    let applied = ledger::apply_available_credit(&mut tx, supplier, p2, dec!(100.00))
+    let applied = ledger::apply_available_credit(&mut tx, &lock_supplier, p2, dec!(100.00))
         .await
         .unwrap();
     assert_eq!(applied, dec!(0.00));
@@ -1040,10 +1132,13 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
     )
     .await;
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let p1 = ledger::record_payment(
         &mut tx,
+        &lock_supplier,
         NewSupplierPayment {
-            supplier_id: supplier,
             wallet_movement_id: mv_p1,
             amount: dec!(100.00),
             allocations: &[],
@@ -1069,10 +1164,13 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
     )
     .await;
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let ref1 = ledger::record_credit_refund(
         &mut tx,
+        &lock_supplier,
         NewSupplierCreditRefund {
-            supplier_id: supplier,
             wallet_movement_id: mv_ref1,
             amount: dec!(100.00),
             idempotency_key: None,
@@ -1096,10 +1194,13 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
     )
     .await;
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let p2 = ledger::record_payment(
         &mut tx,
+        &lock_supplier,
         NewSupplierPayment {
-            supplier_id: supplier,
             wallet_movement_id: mv_p2,
             amount: dec!(50.00),
             allocations: &[],
@@ -1117,7 +1218,10 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
     let purchase1 =
         setup_completed_purchase(&pool, supplier, "RefundAttrCo", dec!(50.00), actor).await;
     let mut tx = pool.begin().await.unwrap();
-    ledger::record_charge(&mut tx, supplier, purchase1, dec!(50.00), actor)
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    ledger::record_charge(&mut tx, &lock_supplier, purchase1, dec!(50.00), actor)
         .await
         .unwrap();
 
@@ -1197,10 +1301,13 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
 
     // apply_available_credit on purchase1 consumes Payment 2 ($50).
     let mut tx = pool.begin().await.unwrap();
-    ledger::record_charge(&mut tx, supplier, purchase1, dec!(50.00), actor)
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    ledger::record_charge(&mut tx, &lock_supplier, purchase1, dec!(50.00), actor)
         .await
         .unwrap();
-    let applied = ledger::apply_available_credit(&mut tx, supplier, purchase1, dec!(50.00))
+    let applied = ledger::apply_available_credit(&mut tx, &lock_supplier, purchase1, dec!(50.00))
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -1241,9 +1348,12 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
     .await;
 
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let rc_id = ledger::record_purchase_return_credit(
         &mut tx,
-        supplier,
+        &lock_supplier,
         ret,
         dec!(60.00),
         Some("return credit"),
@@ -1253,8 +1363,8 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
     .unwrap();
     let p3 = ledger::record_payment(
         &mut tx,
+        &lock_supplier,
         NewSupplierPayment {
-            supplier_id: supplier,
             wallet_movement_id: mv_p3,
             amount: dec!(50.00),
             allocations: &[],
@@ -1280,10 +1390,13 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
     )
     .await;
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     let ref_b = ledger::record_credit_refund(
         &mut tx,
+        &lock_supplier,
         NewSupplierCreditRefund {
-            supplier_id: supplier,
             wallet_movement_id: mv_ref_b,
             amount: dec!(50.00),
             idempotency_key: None,
@@ -1316,10 +1429,13 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
     )
     .await;
     let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
     ledger::record_credit_refund(
         &mut tx,
+        &lock_supplier,
         NewSupplierCreditRefund {
-            supplier_id: supplier,
             wallet_movement_id: mv_ref_a,
             amount: dec!(20.00),
             idempotency_key: None,
@@ -1335,10 +1451,13 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
     let purchase2 =
         setup_completed_purchase(&pool, supplier, "RefundAttrCo", dec!(60.00), actor).await;
     let mut tx = pool.begin().await.unwrap();
-    ledger::record_charge(&mut tx, supplier, purchase2, dec!(60.00), actor)
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    ledger::record_charge(&mut tx, &lock_supplier, purchase2, dec!(60.00), actor)
         .await
         .unwrap();
-    let applied2 = ledger::apply_available_credit(&mut tx, supplier, purchase2, dec!(60.00))
+    let applied2 = ledger::apply_available_credit(&mut tx, &lock_supplier, purchase2, dec!(60.00))
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -1374,10 +1493,13 @@ async fn applying_credit_consumes_more_than_100_payments_oldest_first(pool: PgPo
         )
         .await;
         let mut tx = pool.begin().await.unwrap();
+        let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+            .await
+            .expect("lock");
         ledger::record_payment(
             &mut tx,
+            &lock_supplier,
             NewSupplierPayment {
-                supplier_id: supplier,
                 wallet_movement_id: mv,
                 amount: dec!(1.00),
                 allocations: &[],
@@ -1393,7 +1515,10 @@ async fn applying_credit_consumes_more_than_100_payments_oldest_first(pool: PgPo
     }
 
     let mut tx = pool.begin().await.unwrap();
-    ledger::record_charge(&mut tx, supplier, purchase, dec!(120.50), actor)
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    ledger::record_charge(&mut tx, &lock_supplier, purchase, dec!(120.50), actor)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -1410,8 +1535,8 @@ async fn applying_credit_consumes_more_than_100_payments_oldest_first(pool: PgPo
     assert_eq!(ordered_payments.len(), 125);
 
     let mut tx = pool.begin().await.unwrap();
-    ledger::lock_supplier(&mut tx, supplier).await.unwrap();
-    let applied = ledger::apply_available_credit(&mut tx, supplier, purchase, dec!(120.50))
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier).await.unwrap();
+    let applied = ledger::apply_available_credit(&mut tx, &lock_supplier, purchase, dec!(120.50))
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -1454,10 +1579,13 @@ async fn a_purchase_return_must_belong_to_the_purchase_it_cancels(pool: PgPool) 
         setup_completed_purchase(&pool, supplier, "MismatchSupplier", dec!(100.00), actor).await;
 
     let mut tx = pool.begin().await.unwrap();
-    ledger::record_charge(&mut tx, supplier, first, dec!(100.00), actor)
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    ledger::record_charge(&mut tx, &lock_supplier, first, dec!(100.00), actor)
         .await
         .unwrap();
-    ledger::record_charge(&mut tx, supplier, other, dec!(100.00), actor)
+    ledger::record_charge(&mut tx, &lock_supplier, other, dec!(100.00), actor)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -1475,9 +1603,19 @@ async fn a_purchase_return_must_belong_to_the_purchase_it_cancels(pool: PgPool) 
     .unwrap();
 
     let mut tx = pool.begin().await.unwrap();
-    let result =
-        ledger::record_purchase_return(&mut tx, supplier, other, ret, dec!(30.00), None, actor)
-            .await;
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    let result = ledger::record_purchase_return(
+        &mut tx,
+        &lock_supplier,
+        other,
+        ret,
+        dec!(30.00),
+        None,
+        actor,
+    )
+    .await;
     assert!(matches!(result, Err(RepoError::PurchaseReturnMismatch)));
     tx.rollback().await.unwrap();
 
@@ -1513,14 +1651,17 @@ async fn a_purchase_return_cannot_cancel_or_credit_more_than_it_carries(pool: Pg
     .unwrap();
 
     let mut tx = pool.begin().await.unwrap();
-    ledger::record_charge(&mut tx, supplier, purchase, dec!(100.00), actor)
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    ledger::record_charge(&mut tx, &lock_supplier, purchase, dec!(100.00), actor)
         .await
         .unwrap();
 
     // Missing purchase_return -> PurchaseReturnNotFound.
     let missing = ledger::record_purchase_return(
         &mut tx,
-        supplier,
+        &lock_supplier,
         purchase,
         Uuid::now_v7(),
         dec!(10.00),
@@ -1531,9 +1672,16 @@ async fn a_purchase_return_cannot_cancel_or_credit_more_than_it_carries(pool: Pg
     assert!(matches!(missing, Err(RepoError::PurchaseReturnNotFound)));
 
     // Cancelling 30 against a 20 return -> PurchaseReturnExceeded.
-    let exceeded =
-        ledger::record_purchase_return(&mut tx, supplier, purchase, ret, dec!(30.00), None, actor)
-            .await;
+    let exceeded = ledger::record_purchase_return(
+        &mut tx,
+        &lock_supplier,
+        purchase,
+        ret,
+        dec!(30.00),
+        None,
+        actor,
+    )
+    .await;
     assert!(matches!(
         exceeded,
         Err(RepoError::PurchaseReturnExceeded { requested, available })
@@ -1541,9 +1689,15 @@ async fn a_purchase_return_cannot_cancel_or_credit_more_than_it_carries(pool: Pg
     ));
 
     // Crediting 25 against a 20 return -> PurchaseReturnExceeded.
-    let credit_exceeded =
-        ledger::record_purchase_return_credit(&mut tx, supplier, ret, dec!(25.00), None, actor)
-            .await;
+    let credit_exceeded = ledger::record_purchase_return_credit(
+        &mut tx,
+        &lock_supplier,
+        ret,
+        dec!(25.00),
+        None,
+        actor,
+    )
+    .await;
     assert!(matches!(
         credit_exceeded,
         Err(RepoError::PurchaseReturnExceeded { requested, available })
@@ -1551,9 +1705,12 @@ async fn a_purchase_return_cannot_cancel_or_credit_more_than_it_carries(pool: Pg
     ));
 
     // Crediting another supplier for this return -> PurchaseOfAnotherSupplier.
+    let lock_other_supplier = ledger::lock_supplier(&mut tx, other_supplier)
+        .await
+        .expect("lock");
     let wrong_supplier = ledger::record_purchase_return_credit(
         &mut tx,
-        other_supplier,
+        &lock_other_supplier,
         ret,
         dec!(10.00),
         None,
@@ -1568,7 +1725,7 @@ async fn a_purchase_return_cannot_cancel_or_credit_more_than_it_carries(pool: Pg
     // Missing return on credit -> PurchaseReturnNotFound.
     let missing_credit = ledger::record_purchase_return_credit(
         &mut tx,
-        supplier,
+        &lock_supplier,
         Uuid::now_v7(),
         dec!(10.00),
         None,
@@ -1581,4 +1738,225 @@ async fn a_purchase_return_cannot_cancel_or_credit_more_than_it_carries(pool: Pg
     ));
 
     tx.rollback().await.unwrap();
+}
+
+/// `lock_supplier`'s bounded wait exists only for the advisory lock: once
+/// the lock is held, the parameter goes back on the default the session
+/// STARTED with instead of being forced to `0`. Postgres resets to the
+/// database/role configuration, never to a `SET` the session made later, so
+/// the test raises the startup default for its own throwaway database and
+/// opens a fresh connection to inherit it; a forced
+/// `SET LOCAL lock_timeout = 0` would still report `0` here.
+#[sqlx::test]
+async fn lock_supplier_restores_the_sessions_lock_timeout_default(pool: PgPool) {
+    let supplier = setup_supplier(&pool, "TimeoutDefaultCo", None).await;
+
+    let db: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"ALTER DATABASE "{db}" SET lock_timeout = '250ms'"#
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // The test database is dropped when the test ends, so the setting never
+    // leaks. A connection opened after the ALTER is the one whose startup
+    // default differs from `0`.
+    let mut conn = sqlx::postgres::PgConnection::connect_with(&*pool.connect_options())
+        .await
+        .unwrap();
+    let startup: String = sqlx::query_scalar("SHOW lock_timeout")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(startup, "250ms");
+
+    let mut tx = conn.begin().await.unwrap();
+    let _lock = ledger::lock_supplier(&mut tx, supplier).await.unwrap();
+
+    let after: String = sqlx::query_scalar("SHOW lock_timeout")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(after, "250ms");
+
+    tx.rollback().await.unwrap();
+}
+
+/// `allocate` is the one balance-changing writer that still acquires the
+/// advisory lock itself: while another transaction holds the account, it
+/// must answer the busy variant instead of writing unguarded.
+#[sqlx::test]
+async fn allocate_acquires_the_advisory_lock_and_answers_busy_when_the_account_is_held(
+    pool: PgPool,
+) {
+    let actor = setup_actor();
+    let supplier = setup_supplier(&pool, "HeldAccountCo", None).await;
+    let purchase =
+        setup_completed_purchase(&pool, supplier, "HeldAccountCo", dec!(100.00), actor).await;
+    let (wallet, method) = setup_method(&pool, "Bank").await;
+    let pay_mv = insert_supplier_movement(
+        &pool,
+        wallet,
+        method,
+        supplier,
+        WalletMovementKind::SupplierAccountPayment,
+        dec!(50.00),
+        actor,
+    )
+    .await;
+
+    // A payment to spend, seeded the way every real payment is: through the
+    // proof-taking writer, in its own committed transaction.
+    let mut seed_tx = pool.begin().await.unwrap();
+    let lock = ledger::lock_supplier(&mut seed_tx, supplier).await.unwrap();
+    let payment = ledger::record_payment(
+        &mut seed_tx,
+        &lock,
+        NewSupplierPayment {
+            wallet_movement_id: pay_mv,
+            amount: dec!(50.00),
+            allocations: &[],
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: actor,
+        },
+    )
+    .await
+    .unwrap()
+    .entry_id;
+    seed_tx.commit().await.unwrap();
+
+    // Another transaction holds the supplier advisory lock (seed 1).
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))")
+        .bind(supplier.to_string())
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let mut waiter = pool.begin().await.unwrap();
+    let err = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        ledger::allocate(&mut waiter, payment, purchase, dec!(10.00)),
+    )
+    .await
+    .expect("allocate did not time out within the bound")
+    .unwrap_err();
+    assert!(matches!(err, RepoError::SupplierBusy));
+
+    // PostgreSQL marks the timed-out transaction as aborted (25P02:
+    // rollback-only), and the ledger shows the allocation never happened.
+    let follow_up = sqlx::query("SELECT 1").execute(&mut *waiter).await;
+    assert!(matches!(
+        follow_up,
+        Err(sqlx::Error::Database(ref db)) if db.code().as_deref() == Some("25P02")
+    ));
+    waiter.rollback().await.unwrap();
+    holder.rollback().await.unwrap();
+
+    let allocations: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM supplier_account_allocations WHERE entry_id = $1")
+            .bind(payment)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(allocations, 0);
+}
+
+/// One acquisition holds the account for the whole transaction: the same
+/// advisory lock (seed 1) taken before the first writer is still held at
+/// the last one, a concurrent transaction cannot take it in between
+/// (`pg_try_advisory_xact_lock` answers immediately, so the probe is
+/// deterministic), and the several writers below compose correctly under
+/// it. It does NOT pin the absence of a reentrant re-lock inside a writer:
+/// advisory locks are reentrant within one transaction, so a redundant
+/// re-lock would pass this test — that property is enforced by the
+/// proof-taking signatures, which leave no writer callable without a
+/// lock in scope.
+#[sqlx::test]
+async fn one_advisory_lock_acquisition_holds_the_account_for_the_whole_transaction(pool: PgPool) {
+    let actor = setup_actor();
+    let supplier = setup_supplier(&pool, "OneLockCo", Some(dec!(500.00))).await;
+    let p1 = setup_completed_purchase(&pool, supplier, "OneLockCo", dec!(100.00), actor).await;
+    let p2 = setup_completed_purchase(&pool, supplier, "OneLockCo", dec!(60.00), actor).await;
+    let p3 = setup_completed_purchase(&pool, supplier, "OneLockCo", dec!(50.00), actor).await;
+    let (wallet, method) = setup_method(&pool, "Bank").await;
+    let pay_mv = insert_supplier_movement(
+        &pool,
+        wallet,
+        method,
+        supplier,
+        WalletMovementKind::SupplierAccountPayment,
+        dec!(250.00),
+        actor,
+    )
+    .await;
+
+    let mut tx = pool.begin().await.unwrap();
+    let lock = ledger::lock_supplier(&mut tx, supplier).await.unwrap();
+
+    // Mid-flight probe: the one acquisition already excludes every other
+    // writer on the account, before any writer below has run.
+    let mut probe = pool.begin().await.unwrap();
+    let held: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 1))")
+            .bind(supplier.to_string())
+            .fetch_one(&mut *probe)
+            .await
+            .unwrap();
+    assert!(
+        !held,
+        "the single acquisition must already hold the account"
+    );
+    probe.rollback().await.unwrap();
+
+    // Every balance-changing step a purchase-shaped transaction takes, all
+    // under the same proof: authorize, charge, pay, charge once more, and
+    // the automatic credit application.
+    ledger::authorize_credit(&mut tx, &lock, dec!(210.00))
+        .await
+        .unwrap();
+    ledger::record_charge(&mut tx, &lock, p1, dec!(100.00), actor)
+        .await
+        .unwrap();
+    ledger::record_charge(&mut tx, &lock, p2, dec!(60.00), actor)
+        .await
+        .unwrap();
+    ledger::record_payment(
+        &mut tx,
+        &lock,
+        NewSupplierPayment {
+            wallet_movement_id: pay_mv,
+            amount: dec!(250.00),
+            allocations: &[],
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: actor,
+        },
+    )
+    .await
+    .unwrap();
+    ledger::record_charge(&mut tx, &lock, p3, dec!(50.00), actor)
+        .await
+        .unwrap();
+    let applied = ledger::apply_available_credit(&mut tx, &lock, p3, dec!(90.00))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    // The payment paid the first two purchases in full and left 40 usable;
+    // the third charge took all of it, so nothing was applied beyond it.
+    assert_eq!(applied, dec!(50.00));
+
+    let pos = ledger::account_position(&pool, supplier).await.unwrap();
+    assert_eq!(pos.balance, dec!(-40.00));
+    assert_eq!(pos.available_credit, dec!(40.00));
+    assert_eq!(pos.outstanding_total, Decimal::ZERO);
+    assert!(pos.is_consistent());
 }

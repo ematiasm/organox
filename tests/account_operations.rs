@@ -143,7 +143,10 @@ async fn seed_completed_sale(pool: &PgPool, customer_id: Uuid, total: Decimal) -
 
 async fn charge_sale(pool: &PgPool, customer_id: Uuid, sale_id: Uuid, amount: Decimal) {
     let mut tx = pool.begin().await.expect("transaction");
-    ledger::record_charge(&mut tx, customer_id, sale_id, amount, Uuid::now_v7())
+    let lock = ledger::lock_customer(&mut tx, customer_id)
+        .await
+        .expect("lock");
+    ledger::record_charge(&mut tx, &lock, sale_id, amount, Uuid::now_v7())
         .await
         .expect("charge");
     tx.commit().await.expect("commit");

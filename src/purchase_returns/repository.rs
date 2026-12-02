@@ -11,7 +11,9 @@
 //!    (`Lock 1` below carries the full reasoning)
 //! 2. `products FOR UPDATE` (ordered by `product_id ASC`)
 //! 3. Supplier advisory lock (`hashtextextended(supplier_id::text, 1)`, 5s timeout)
-//! 4. `suppliers FOR UPDATE` (when checking `is_active` for `supplier_credit`)
+//! 4. The supplier-account entries under that lock's proof
+//!    (`record_purchase_return` / `record_purchase_return_credit`), which
+//!    never re-take the advisory lock and never lock the `suppliers` row.
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
@@ -101,6 +103,14 @@ pub enum RepoError {
         "the wallet refund split did not add up to the surplus: surplus {surplus}, refunded {refunded}"
     )]
     RefundDoesNotAddUp { surplus: Decimal, refunded: Decimal },
+
+    /// A settlement that decided a supplier-account write must carry the
+    /// lock that serializes it. Reaching this is a broken invariant, not a
+    /// client error: skipping the write would silently drop a decided
+    /// ledger entry, and an append-only ledger can never audit back an
+    /// entry that was never written.
+    #[error("the settlement decided an account entry but holds no account lock")]
+    SettlementWithoutLock,
 
     #[error(transparent)]
     Wallet(#[from] wallet::RepoError),
@@ -801,8 +811,11 @@ async fn lock_products_and_check_stock(
 /// What the return's total does to the supplier's side of the ledger,
 /// decided under the supplier advisory lock before anything is written:
 /// debt cancelled on the purchase, credit left with the supplier, and the
-/// wallet refunds the surplus mode allows.
+/// wallet refunds the surplus mode allows. `lock` is the proof that decision
+/// ran under: the account writers below demand it, so one acquisition
+/// carries the whole settlement.
 struct SettlementPlan {
+    lock: Option<supplier_accounts::SupplierLock>,
     debt_cancelled: Decimal,
     credit_granted: Decimal,
     planned_refunds: Vec<(RemainingTender, Decimal)>,
@@ -813,7 +826,8 @@ struct SettlementPlan {
 ///
 /// Debt is cancelled first; only the surplus is disposed of, through the
 /// wallets that paid (`WalletRefund`) or as supplier credit
-/// (`SupplierCredit`). Returns the decided plan; nothing is written yet.
+/// (`SupplierCredit`). Returns the decided plan, proof included; nothing is
+/// written yet.
 async fn plan_settlement(
     conn: &mut sqlx::PgConnection,
     supplier_id: Uuid,
@@ -821,15 +835,17 @@ async fn plan_settlement(
     new: &NewPurchaseReturn<'_>,
 ) -> Result<SettlementPlan, RepoError> {
     let mut plan = SettlementPlan {
+        lock: None,
         debt_cancelled: Decimal::ZERO,
         credit_granted: Decimal::ZERO,
         planned_refunds: Vec::new(),
     };
 
     if total > Decimal::ZERO {
-        supplier_accounts::lock_supplier(&mut *conn, supplier_id)
+        let lock = supplier_accounts::lock_supplier(&mut *conn, supplier_id)
             .await
             .map_err(map_account_error)?;
+        plan.lock = Some(lock);
 
         let outstanding =
             supplier_accounts::outstanding_for_purchase_in(&mut *conn, new.purchase_id)
@@ -994,19 +1010,24 @@ async fn insert_return_items_and_stock(
 }
 
 /// Pass 4, account half: write the supplier-account entries the settlement
-/// plan decided — debt cancelled first, then credit granted.
+/// plan decided — debt cancelled first, then credit granted. The proof from
+/// the plan carries the writers: the supplier comes from it, and nothing
+/// here re-takes the advisory lock. A decided amount without the proof is
+/// refused, never skipped.
 async fn record_supplier_account_entries(
     conn: &mut sqlx::PgConnection,
-    supplier_id: Uuid,
+    lock: Option<&supplier_accounts::SupplierLock>,
     return_id: Uuid,
     plan: &SettlementPlan,
     label: &str,
     new: &NewPurchaseReturn<'_>,
 ) -> Result<(), RepoError> {
     if plan.debt_cancelled > Decimal::ZERO {
+        let lock = lock.ok_or(RepoError::SettlementWithoutLock)?;
+
         supplier_accounts::record_purchase_return(
             &mut *conn,
-            supplier_id,
+            lock,
             new.purchase_id,
             return_id,
             plan.debt_cancelled,
@@ -1018,9 +1039,11 @@ async fn record_supplier_account_entries(
     }
 
     if plan.credit_granted > Decimal::ZERO {
+        let lock = lock.ok_or(RepoError::SettlementWithoutLock)?;
+
         supplier_accounts::record_purchase_return_credit(
             &mut *conn,
-            supplier_id,
+            lock,
             return_id,
             plan.credit_granted,
             Some(label),
@@ -1143,7 +1166,8 @@ pub async fn create(
     let items = insert_return_items_and_stock(&mut tx, return_id, accepted, &label, &new).await?;
 
     // Pass 4: supplier-account entries and/or wallet refunds.
-    record_supplier_account_entries(&mut tx, supplier_id, return_id, &plan, &label, &new).await?;
+    let lock = plan.lock;
+    record_supplier_account_entries(&mut tx, lock.as_ref(), return_id, &plan, &label, &new).await?;
     let refunds =
         insert_wallet_refunds(&mut tx, return_id, plan.planned_refunds, &label, &new).await?;
 
@@ -1167,4 +1191,66 @@ pub async fn create(
         },
         replayed: false,
     })
+}
+
+#[cfg(test)]
+mod settlement_lock_tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+
+    /// A settlement that decided a supplier-account write must carry the
+    /// lock; `None` is refused, never skipped. The guard fires before any
+    /// statement runs, so the test needs only a live connection, no
+    /// fixtures — driving the private pass directly is the honest way to
+    /// reach an invariant the public flow cannot express.
+    #[sqlx::test]
+    async fn a_decided_settlement_write_without_a_lock_is_refused_not_skipped(pool: sqlx::PgPool) {
+        let mut tx = pool.begin().await.unwrap();
+        let new = NewPurchaseReturn {
+            purchase_id: Uuid::now_v7(),
+            reason: "invariant probe",
+            lines: &[],
+            surplus_mode: SurplusMode::SupplierCredit,
+            created_by: Uuid::now_v7(),
+            idempotency_key: None,
+        };
+        let plan = SettlementPlan {
+            lock: None,
+            debt_cancelled: dec!(10.00),
+            credit_granted: Decimal::ZERO,
+            planned_refunds: Vec::new(),
+        };
+        let err = record_supplier_account_entries(
+            &mut tx,
+            None,
+            Uuid::now_v7(),
+            &plan,
+            "purchase return probe",
+            &new,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, RepoError::SettlementWithoutLock));
+
+        // The credit-grant half refuses the same impossible state.
+        let plan = SettlementPlan {
+            lock: None,
+            debt_cancelled: Decimal::ZERO,
+            credit_granted: dec!(10.00),
+            planned_refunds: Vec::new(),
+        };
+        let err = record_supplier_account_entries(
+            &mut tx,
+            None,
+            Uuid::now_v7(),
+            &plan,
+            "purchase return probe",
+            &new,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, RepoError::SettlementWithoutLock));
+
+        tx.rollback().await.unwrap();
+    }
 }

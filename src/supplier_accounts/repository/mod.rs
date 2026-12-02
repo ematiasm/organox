@@ -6,10 +6,11 @@
 //! - `outstanding(purchase)` is `purchase_charge - purchase_return - SUM(allocations)`;
 //! - `available_credit` is `(payment + purchase_return_credit) - refunded - allocated >= 0`.
 //!
-//! Concurrency: every balance-changing writer calls [`lock_supplier`] first,
-//! acquiring `pg_advisory_xact_lock(hashtextextended(supplier_id, 1))` with a
-//! 5-second local lock timeout before locking any `suppliers` row `FOR UPDATE`.
-//! Using seed `1` keeps the advisory lock namespace disjoint from
+//! Concurrency: whoever owns a transaction calls [`lock_supplier`] first and
+//! passes the returned proof to every balance-changing writer, acquiring
+//! `pg_advisory_xact_lock(hashtextextended(supplier_id, 1))` with a
+//! 5-second local lock timeout before any `suppliers` row is locked `FOR
+//! UPDATE`. Using seed `1` keeps the advisory lock namespace disjoint from
 //! `customer_accounts` (which uses seed `0`).
 //!
 //! The reads live in `reads`, the writers in `writes`; both halves are
@@ -134,9 +135,10 @@ pub enum RepoError {
 }
 
 /// A supplier payment: the wallet outflow that moved the money, and the
-/// completed purchases the operator chose to allocate it to.
+/// completed purchases the operator chose to allocate it to. The supplier
+/// comes from the [`SupplierLock`](super::SupplierLock) the writer is invoked
+/// under, never from the request twice.
 pub struct NewSupplierPayment<'a> {
-    pub supplier_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub amount: Decimal,
     pub allocations: &'a [(Uuid, Decimal)],
@@ -170,8 +172,9 @@ pub struct ExistingSupplierCreditRefund {
     pub idempotency_hash: Option<String>,
 }
 
+/// A supplier credit refund. The supplier comes from the
+/// [`SupplierLock`](super::SupplierLock) the writer is invoked under.
 pub struct NewSupplierCreditRefund<'a> {
-    pub supplier_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub amount: Decimal,
     pub idempotency_key: Option<&'a str>,

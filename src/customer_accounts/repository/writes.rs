@@ -41,6 +41,25 @@ fn plan_error_to_repo(err: PlanError) -> RepoError {
     }
 }
 
+/// Proof that this transaction holds the customer's advisory lock.
+///
+/// The only constructor is [`lock_customer`]: the field is private, so no
+/// caller can fabricate the proof, and a writer that takes `&CustomerLock`
+/// can only be reached by a transaction that took the lock first. Writers
+/// read their customer from the proof, so the id the lock vouches for and
+/// the id the writer bills can never disagree.
+#[derive(Debug, Clone, Copy)]
+pub struct CustomerLock {
+    customer_id: Uuid,
+}
+
+impl CustomerLock {
+    /// The customer this lock vouches for: a writer's only source of the id.
+    pub fn customer_id(&self) -> Uuid {
+        self.customer_id
+    }
+}
+
 /// One writer, one lock, taken first. The lock is deliberately not the
 /// customer's row: the sale-completion transaction already locks the sale and
 /// its products, so a collection that locked the customer row first could
@@ -48,13 +67,24 @@ fn plan_error_to_repo(err: PlanError) -> RepoError {
 /// balance-changing writer the same first step, and concurrent collections
 /// serialize here instead of racing on the sums.
 ///
-/// The wait is bounded: a writer that never finished would otherwise park
-/// every later collection behind it forever, so the lock times out and the
-/// caller answers "busy, retry". `SET LOCAL` keeps the timeout inside this
-/// transaction, and the session default is restored right after — the
-/// connection goes back to the pool and must not carry a timeout the pool
-/// never set.
-pub async fn lock_customer(conn: &mut PgConnection, customer_id: Uuid) -> Result<(), RepoError> {
+/// The wait is bounded, and only the wait for this lock: a writer that never
+/// finished would otherwise park every later collection behind it forever,
+/// so `pg_advisory_xact_lock` runs under a 5-second `lock_timeout` and the
+/// caller answers "busy, retry" when it fires. `SET LOCAL` keeps that bound
+/// inside the transaction, and `RESET` afterwards puts the parameter back on
+/// the default the session started with — the value from the server,
+/// database, or role configuration, which is `0` (unbounded) in this
+/// deployment because nothing sets it. A deployment that does configure a
+/// default therefore keeps it for the row locks this transaction takes after
+/// the gate; forcing `0` here would silently unbind them instead.
+///
+/// Returns the proof the writers below demand: whoever owns the transaction
+/// calls this once and passes the proof down, so a multi-step transaction
+/// takes the lock exactly once.
+pub async fn lock_customer(
+    conn: &mut PgConnection,
+    customer_id: Uuid,
+) -> Result<CustomerLock, RepoError> {
     let found = sqlx::query!(
         r#"SELECT 1 AS found FROM customers WHERE id = $1"#,
         customer_id
@@ -84,25 +114,25 @@ pub async fn lock_customer(conn: &mut PgConnection, customer_id: Uuid) -> Result
         return Err(err.into());
     }
 
-    sqlx::query!("SET LOCAL lock_timeout = 0")
+    sqlx::query!("RESET lock_timeout")
         .execute(&mut *conn)
         .await?;
 
-    Ok(())
+    Ok(CustomerLock { customer_id })
 }
 
 /// Authorize one charge before it is written: the gate a completion passes
 /// through, and the only place the registry's decisions about credit are
 /// enforced.
 ///
-/// The order of the two locks is the whole point. The advisory lock is taken
-/// first, so this gate serializes with every other balance-changing writer on
-/// the account; then the customer's row is read `FOR UPDATE`, so a
-/// deactivation racing the checkout cannot slip between the gate and the
-/// charge — it waits for the advisory lock first and then the row lock, the
-/// exact same order, so the two orders cannot invert and when deactivation
-/// finally runs it sees the new balance (or the next completion sees
-/// `is_active = false`).
+/// The order of the two locks is the whole point. The caller already holds
+/// the advisory lock — the proof is the evidence — so this gate serializes
+/// with every other balance-changing writer on the account; then the
+/// customer's row is read `FOR UPDATE`, so a deactivation racing the checkout
+/// cannot slip between the gate and the charge — it waits for the advisory
+/// lock first and then the row lock, the exact same order, so the two orders
+/// cannot invert and when deactivation finally runs it sees the new balance
+/// (or the next completion sees `is_active = false`).
 ///
 /// The rejection is on exposure, not on the single sale: `balance + amount`
 /// against `credit_limit`, where `NULL` means no limit at all and `0` means
@@ -118,10 +148,10 @@ pub async fn lock_customer(conn: &mut PgConnection, customer_id: Uuid) -> Result
 /// cost without a decision.
 pub async fn authorize_credit(
     conn: &mut PgConnection,
-    customer_id: Uuid,
+    lock: &CustomerLock,
     amount: Decimal,
 ) -> Result<(), RepoError> {
-    lock_customer(conn, customer_id).await?;
+    let customer_id = lock.customer_id();
 
     let customer = sqlx::query!(
         r#"
@@ -241,15 +271,19 @@ async fn ensure_movement_backing(
 /// the real double-charge guard — the sale-completion path of a later slice
 /// writes the same entry — so a retried completion cannot bill the same sale
 /// twice even if it never goes through this function.
+///
+/// The caller must already hold the customer's advisory lock: the proof is
+/// the evidence, and this writer never re-takes what its caller already
+/// holds.
 pub async fn record_charge(
     conn: &mut PgConnection,
-    customer_id: Uuid,
+    lock: &CustomerLock,
     sale_id: Uuid,
     amount: Decimal,
     created_by: Uuid,
 ) -> Result<Uuid, RepoError> {
     ensure_cents(amount)?;
-    lock_customer(conn, customer_id).await?;
+    let customer_id = lock.customer_id();
     ensure_chargeable_sale(conn, customer_id, sale_id).await?;
 
     // A charge may only carry what the sale still leaves unpaid: the wallet's
@@ -336,12 +370,13 @@ fn ensure_distinct_sales(allocations: &[(Uuid, Decimal)]) -> Result<(), RepoErro
 /// sale too much names the sale, not the sum.
 async fn ensure_receipt_allocations_fit(
     conn: &mut PgConnection,
+    customer_id: Uuid,
     receipt: &NewReceipt<'_>,
 ) -> Result<(), RepoError> {
     let mut allocated = Decimal::ZERO;
     for (sale_id, amount) in receipt.allocations {
         ensure_cents(*amount)?;
-        ensure_chargeable_sale(conn, receipt.customer_id, *sale_id).await?;
+        ensure_chargeable_sale(conn, customer_id, *sale_id).await?;
         ensure_within_outstanding(conn, *sale_id, *amount).await?;
         allocated = crate::money::checked_add_amount(allocated, *amount).ok_or(
             RepoError::AmountTooLarge {
@@ -363,6 +398,7 @@ async fn ensure_receipt_allocations_fit(
 async fn insert_receipt_entry(
     conn: &mut PgConnection,
     entry_id: Uuid,
+    customer_id: Uuid,
     receipt: &NewReceipt<'_>,
 ) -> Result<(), RepoError> {
     sqlx::query!(
@@ -372,7 +408,7 @@ async fn insert_receipt_entry(
         VALUES ($1, $2, 'receipt', $3, $4, $5, $6, $7, $8)
         "#,
         entry_id,
-        receipt.customer_id,
+        customer_id,
         -receipt.amount,
         receipt.wallet_movement_id,
         receipt.idempotency_key,
@@ -425,16 +461,21 @@ async fn insert_receipt_allocations(
 /// the service, under the same advisory lock, before this runs; the unique
 /// index on `idempotency_key` stays as the backstop that keeps a second copy
 /// of one request from collecting twice.
+///
+/// The caller must already hold the customer's advisory lock: the service
+/// takes it once and passes the proof down, so the replay lookup, the
+/// movement and this write all serialize on the same acquisition.
 pub async fn record_receipt(
     conn: &mut PgConnection,
+    lock: &CustomerLock,
     receipt: NewReceipt<'_>,
 ) -> Result<RecordedReceipt, RepoError> {
     ensure_cents(receipt.amount)?;
-    lock_customer(conn, receipt.customer_id).await?;
+    let customer_id = lock.customer_id();
 
     ensure_movement_backing(
         conn,
-        receipt.customer_id,
+        customer_id,
         receipt.wallet_movement_id,
         receipt.amount,
         "account_payment",
@@ -443,12 +484,12 @@ pub async fn record_receipt(
 
     ensure_distinct_sales(receipt.allocations)?;
 
-    ensure_receipt_allocations_fit(conn, &receipt).await?;
+    ensure_receipt_allocations_fit(conn, customer_id, &receipt).await?;
 
     // Credit only exists once every debt is settled: whatever the explicit
     // allocations leave over pays the oldest open sales first, in the same
     // locked transaction, and only the surplus stays as available credit.
-    let open = outstanding_by_sale_in(conn, receipt.customer_id).await?;
+    let open = outstanding_by_sale_in(conn, customer_id).await?;
     let allocations = crate::money::allocate_oldest_first(
         receipt.amount,
         receipt.allocations,
@@ -456,7 +497,7 @@ pub async fn record_receipt(
     );
 
     let entry_id = Uuid::now_v7();
-    insert_receipt_entry(conn, entry_id, &receipt).await?;
+    insert_receipt_entry(conn, entry_id, customer_id, &receipt).await?;
     insert_receipt_allocations(conn, entry_id, &allocations).await?;
 
     Ok(RecordedReceipt {
@@ -604,6 +645,12 @@ async fn insert_allocation(
 /// Point already-collected money at one more sale. This is the primitive the
 /// credit-application slice will call: it moves no balance, it only says which
 /// sale the money pays.
+///
+/// This writer keeps acquiring the lock itself, unlike the writers that take
+/// `&CustomerLock`: it is a one-step transaction — no caller ever holds the
+/// proof when it runs — and the customer it must lock is derived from the
+/// entry, not supplied by the caller, so a proof parameter could only be
+/// checked against data this function reads for itself.
 pub async fn allocate(
     conn: &mut PgConnection,
     entry_id: Uuid,
@@ -739,10 +786,11 @@ async fn insert_planned_allocations(
 /// cannot deliver twice.
 pub async fn apply_available_credit(
     conn: &mut PgConnection,
-    customer_id: Uuid,
+    lock: &CustomerLock,
     sale_id: Uuid,
     up_to: Decimal,
 ) -> Result<Decimal, RepoError> {
+    let customer_id = lock.customer_id();
     let cap = credit_application_cap(conn, customer_id, up_to).await?;
     if cap <= Decimal::ZERO {
         return Ok(Decimal::ZERO);
@@ -774,16 +822,19 @@ pub async fn apply_available_credit(
 /// the remainder is refunded in cash — belongs to the credit-note slice that
 /// writes the note document. This writer refuses only what the ledger itself
 /// forbids: cancelling debt that does not exist.
+///
+/// The caller must already hold the customer's advisory lock: the note's
+/// settlement plan takes it once and passes the proof down.
 pub async fn record_credit_note(
     conn: &mut PgConnection,
-    customer_id: Uuid,
+    lock: &CustomerLock,
     sale_id: Uuid,
     credit_note_id: Uuid,
     amount: Decimal,
     created_by: Uuid,
 ) -> Result<Uuid, RepoError> {
     ensure_cents(amount)?;
-    lock_customer(conn, customer_id).await?;
+    let customer_id = lock.customer_id();
     ensure_chargeable_sale(conn, customer_id, sale_id).await?;
 
     // The note is the document this entry copies, so the document decides:
@@ -856,14 +907,14 @@ pub async fn record_credit_note(
 /// `available_credit`.
 pub async fn record_credit_note_credit(
     conn: &mut PgConnection,
-    customer_id: Uuid,
+    lock: &CustomerLock,
     credit_note_id: Uuid,
     amount: Decimal,
     note: Option<&str>,
     created_by: Uuid,
 ) -> Result<Uuid, RepoError> {
     ensure_cents(amount)?;
-    lock_customer(conn, customer_id).await?;
+    let customer_id = lock.customer_id();
 
     let cn = sqlx::query!(
         r#"
@@ -930,9 +981,11 @@ pub async fn record_credit_note_credit(
 /// Hand collected money back to a customer who holds credit. The wallet
 /// movement is the money actually leaving; the entry is the ledger's copy,
 /// stored positive because a refund moves the balance toward zero.
+///
+/// The caller must already hold the customer's advisory lock.
 pub async fn record_credit_refund(
     conn: &mut PgConnection,
-    customer_id: Uuid,
+    lock: &CustomerLock,
     wallet_movement_id: Uuid,
     amount: Decimal,
     note: Option<&str>,
@@ -940,8 +993,8 @@ pub async fn record_credit_refund(
 ) -> Result<Uuid, RepoError> {
     record_credit_refund_with_key(
         conn,
+        lock,
         NewCreditRefund {
-            customer_id,
             wallet_movement_id,
             amount,
             idempotency_key: None,
@@ -982,6 +1035,7 @@ async fn ensure_refund_not_recorded(
 async fn insert_credit_refund_entry(
     conn: &mut PgConnection,
     id: Uuid,
+    customer_id: Uuid,
     refund: &NewCreditRefund<'_>,
 ) -> Result<(), RepoError> {
     sqlx::query!(
@@ -991,7 +1045,7 @@ async fn insert_credit_refund_entry(
         VALUES ($1, $2, 'credit_refund', $3, $4, $5, $6, $7, $8)
         "#,
         id,
-        refund.customer_id,
+        customer_id,
         refund.amount,
         refund.wallet_movement_id,
         refund.idempotency_key,
@@ -1090,20 +1144,24 @@ async fn attribute_refund_to_receipts(
     Ok(())
 }
 
-/// [`record_credit_refund`] with an optional idempotency key.
+/// [`record_credit_refund`] with an optional idempotency key. The caller must
+/// already hold the customer's advisory lock: the service takes it once and
+/// passes the proof down, so the replay lookup, the movement and this write
+/// all serialize on the same acquisition.
 pub async fn record_credit_refund_with_key(
     conn: &mut PgConnection,
+    lock: &CustomerLock,
     refund: NewCreditRefund<'_>,
 ) -> Result<Uuid, RepoError> {
     ensure_cents(refund.amount)?;
-    lock_customer(conn, refund.customer_id).await?;
+    let customer_id = lock.customer_id();
 
     // The same checks the receipt makes, for the same reasons: the movement
     // carried what the entry claims, its kind is `account_payment_refund`, and
     // it belongs to this customer.
     let refund_wallet_id = ensure_movement_backing(
         conn,
-        refund.customer_id,
+        customer_id,
         refund.wallet_movement_id,
         refund.amount,
         "account_payment_refund",
@@ -1112,7 +1170,7 @@ pub async fn record_credit_refund_with_key(
 
     ensure_refund_not_recorded(conn, refund.wallet_movement_id).await?;
 
-    let position = account_position_in(conn, refund.customer_id).await?;
+    let position = account_position_in(conn, customer_id).await?;
     let available = refundable_credit(&position);
     if refund.amount > available {
         return Err(RepoError::CreditRefundExceedsCredit {
@@ -1122,10 +1180,9 @@ pub async fn record_credit_refund_with_key(
     }
 
     let id = Uuid::now_v7();
-    insert_credit_refund_entry(conn, id, &refund).await?;
+    insert_credit_refund_entry(conn, id, customer_id, &refund).await?;
 
-    let receipts =
-        unapplied_receipts_wallet_first(conn, refund.customer_id, refund_wallet_id).await?;
+    let receipts = unapplied_receipts_wallet_first(conn, customer_id, refund_wallet_id).await?;
     attribute_refund_to_receipts(conn, id, receipts, refund.amount).await?;
 
     Ok(id)

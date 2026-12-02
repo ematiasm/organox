@@ -98,10 +98,15 @@ whatever allocations are submitted.
 
 Every balance-changing transaction takes
 `pg_advisory_xact_lock(hashtextextended(customer_id::text, 0))` as its
-**first** lock, with a local `lock_timeout` of 5 seconds. If another writer
-holds the account longer than that, Postgres raises `55P03` and the API answers
-`409` ("customer account is busy") so the operator retries instead of queueing
-indefinitely.
+**first** lock, waiting under a local `lock_timeout` of 5 seconds. If another
+writer holds the account longer than that, Postgres raises `55P03` and the API
+answers `409` ("customer account is busy") so the operator retries instead of
+queueing indefinitely. The bound covers only that wait: once the lock is held,
+`RESET lock_timeout` puts the parameter back on the default the session
+started with — the server, database, or role configuration, which is `0`
+(unbounded) in this deployment because nothing sets it — so a deployment
+that does configure a default keeps it for the row locks the rest of the
+transaction takes.
 
 Operations that also mutate or check the `customers` row (`authorize_credit`
 during an on-account checkout, `POST /customers/{id}/deactivate`, and

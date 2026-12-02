@@ -192,7 +192,7 @@ pub async fn record_payment(
     });
 
     let mut tx = pool.begin().await?;
-    repository::lock_supplier(&mut tx, supplier_id).await?;
+    let lock = repository::lock_supplier(&mut tx, supplier_id).await?;
 
     if let Some(key) = idempotency_key
         && let Some(existing) = repository::payment_by_key_in(&mut tx, supplier_id, key).await?
@@ -243,8 +243,8 @@ pub async fn record_payment(
 
     let recorded = repository::record_payment(
         &mut tx,
+        &lock,
         repository::NewSupplierPayment {
-            supplier_id,
             wallet_movement_id: movement_id,
             amount: input.amount,
             allocations: input.allocations,
@@ -314,7 +314,7 @@ pub async fn refund_credit(
     });
 
     let mut tx = pool.begin().await?;
-    repository::lock_supplier(&mut tx, supplier_id).await?;
+    let lock = repository::lock_supplier(&mut tx, supplier_id).await?;
 
     if let Some(key) = idempotency_key
         && let Some(existing) =
@@ -362,8 +362,8 @@ pub async fn refund_credit(
 
     let entry_id = repository::record_credit_refund(
         &mut tx,
+        &lock,
         repository::NewSupplierCreditRefund {
-            supplier_id,
             wallet_movement_id: movement_id,
             amount: input.amount,
             idempotency_key,
