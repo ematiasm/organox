@@ -232,7 +232,8 @@
 				{#if Number(created.credit_granted) > 0}
 					<li>Customer credit granted: {created.credit_granted}</li>
 				{/if}
-				<!-- The index is part of the key: a sale paid twice with one method produces two refunds with the same wallet and method. -->
+				<!-- One refund per wallet and payment method; the key names both, and the
+				     index keeps it unique if a note ever repeats a tender. -->
 				{#each created.refunds as refund, i (refund.wallet_id + ':' + refund.payment_method_id + ':' + i)}
 					<li>
 						Wallet refund — {refund.wallet_name} ({refund.payment_method_name}): {refund.amount}
