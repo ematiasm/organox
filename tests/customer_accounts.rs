@@ -3405,6 +3405,133 @@ async fn credit_refund_attribution_blocks_manual_allocate_prefers_same_wallet_an
 }
 
 #[sqlx::test]
+async fn credit_refund_attribution_spans_two_wallets_one_row_each_in_plan_order(pool: PgPool) {
+    let actor = Uuid::now_v7();
+    let ana = seed_customer(&pool, "Ana Refund Span").await;
+
+    let wallet_a = Uuid::now_v7();
+    let method_a = Uuid::now_v7();
+    let wallet_b = Uuid::now_v7();
+    let method_b = Uuid::now_v7();
+    for (w, w_name, m, m_name) in [
+        (wallet_a, "Cash Span A", method_a, "Cash Span Method A"),
+        (wallet_b, "Card Span B", method_b, "Card Span Method B"),
+    ] {
+        sqlx::query("INSERT INTO wallets (id, name) VALUES ($1, $2)")
+            .bind(w)
+            .bind(w_name)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO payment_methods (id, name, wallet_id) VALUES ($1, $2, $3)")
+            .bind(m)
+            .bind(m_name)
+            .bind(w)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let insert_mv = |wallet: Uuid, method: Uuid, kind: &'static str, amount: Decimal| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::now_v7();
+            sqlx::query(
+                r#"
+                INSERT INTO wallet_movements (id, wallet_id, kind, amount, payment_method_id, customer_id)
+                VALUES ($1, $2, $3::wallet_movement_kind, $4, $5, $6)
+                "#,
+            )
+            .bind(id)
+            .bind(wallet)
+            .bind(kind)
+            .bind(amount)
+            .bind(method)
+            .bind(ana)
+            .execute(&pool)
+            .await
+            .unwrap();
+            id
+        }
+    };
+
+    // Receipt 1 ($100, Wallet A) and Receipt 2 ($30, Wallet B): the refund
+    // below must consume both, crossing the wallet-preference boundary.
+    let mv_r1 = insert_mv(wallet_a, method_a, "account_payment", dec!(100.00)).await;
+    let mv_r2 = insert_mv(wallet_b, method_b, "account_payment", dec!(30.00)).await;
+    let mut tx = pool.begin().await.unwrap();
+    let lock_ana = repository::lock_customer(&mut tx, ana).await.expect("lock");
+    let r1 = repository::record_receipt(
+        &mut tx,
+        &lock_ana,
+        repository::NewReceipt {
+            wallet_movement_id: mv_r1,
+            amount: dec!(100.00),
+            allocations: &[],
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: actor,
+        },
+    )
+    .await
+    .unwrap()
+    .entry_id;
+    let r2 = repository::record_receipt(
+        &mut tx,
+        &lock_ana,
+        repository::NewReceipt {
+            wallet_movement_id: mv_r2,
+            amount: dec!(30.00),
+            allocations: &[],
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: actor,
+        },
+    )
+    .await
+    .unwrap()
+    .entry_id;
+    tx.commit().await.unwrap();
+
+    // Refunding $120 via Wallet A prefers the same wallet's Receipt 1 in
+    // full ($100), then the remainder ($20) from Receipt 2.
+    let mv_ref = insert_mv(wallet_a, method_a, "account_payment_refund", dec!(120.00)).await;
+    let mut tx = pool.begin().await.unwrap();
+    let lock_ana = repository::lock_customer(&mut tx, ana).await.expect("lock");
+    let (refund_entry, _) = repository::record_credit_refund(
+        &mut tx,
+        &lock_ana,
+        mv_ref,
+        dec!(120.00),
+        Some("cross-wallet span"),
+        actor,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // What this observes: one allocation row per consumed receipt, the
+    // planner's amounts, ids ascending in plan order, and the 0033
+    // completeness trigger satisfied at commit (the sum equals the refund).
+    // What it cannot observe: whether one statement or several wrote the
+    // rows — a per-row loop produces the same table state.
+    let rows: Vec<(Uuid, Uuid, Decimal)> = sqlx::query_as(
+        "SELECT id, receipt_entry_id, amount FROM customer_account_credit_refund_allocations WHERE refund_entry_id = $1 ORDER BY id",
+    )
+    .bind(refund_entry)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2, "one allocation row per receipt consumed");
+    assert_eq!((rows[0].1, rows[0].2), (r1, dec!(100.00)));
+    assert_eq!((rows[1].1, rows[1].2), (r2, dec!(20.00)));
+    assert!(rows[0].0 < rows[1].0, "allocation ids ascend in plan order");
+    assert_eq!(rows.iter().map(|row| row.2).sum::<Decimal>(), dec!(120.00));
+}
+
+#[sqlx::test]
 async fn credit_refund_cross_wallet_split_idempotency_and_negative_triggers(pool: PgPool) {
     let actor = Uuid::now_v7();
     let ana = seed_customer(&pool, "Ana Split").await;

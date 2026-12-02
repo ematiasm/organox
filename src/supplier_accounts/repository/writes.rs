@@ -818,8 +818,12 @@ async fn unapplied_sources_wallet_first(
 
 /// Attribute the refund across the sources that hold it, one row per source
 /// consumed, until the whole refund is placed. The pure FIFO selection comes
-/// from [`crate::accounts::plan_refund_attribution`]; this half only executes
-/// the rows it planned, one insert per source.
+/// from [`crate::accounts::plan_refund_attribution`]; this half only
+/// executes the rows it planned, all of them in one batched insert. The ids
+/// are generated in Rust in plan order — the order the ledger reads the rows
+/// back by — so the database never invents ids the plan did not choose, and
+/// an empty plan issues no statement at all rather than an insert over empty
+/// arrays.
 async fn attribute_refund_to_sources(
     conn: &mut PgConnection,
     refund_entry_id: Uuid,
@@ -827,21 +831,34 @@ async fn attribute_refund_to_sources(
     amount: Decimal,
 ) -> Result<(), RepoError> {
     let attribution = plan_refund_attribution(sources, amount).map_err(plan_error_to_repo)?;
-    for (source_entry_id, take) in attribution {
-        sqlx::query!(
-            r#"
-            INSERT INTO supplier_account_credit_refund_allocations
-                (id, refund_entry_id, source_entry_id, amount)
-            VALUES ($1, $2, $3, $4)
-            "#,
-            Uuid::now_v7(),
-            refund_entry_id,
-            source_entry_id,
-            take,
-        )
-        .execute(&mut *conn)
-        .await?;
+    if attribution.is_empty() {
+        return Ok(());
     }
+
+    let mut ids = Vec::with_capacity(attribution.len());
+    let mut source_ids = Vec::with_capacity(attribution.len());
+    let mut amounts = Vec::with_capacity(attribution.len());
+    for (source_entry_id, take) in attribution {
+        ids.push(Uuid::now_v7());
+        source_ids.push(source_entry_id);
+        amounts.push(take);
+    }
+
+    sqlx::query!(
+        r#"
+        INSERT INTO supplier_account_credit_refund_allocations
+            (id, refund_entry_id, source_entry_id, amount)
+        SELECT id, $2, source_entry_id, amount
+        FROM UNNEST($1::uuid[], $3::uuid[], $4::numeric(14, 2)[])
+            AS planned(id, source_entry_id, amount)
+        "#,
+        &ids,
+        refund_entry_id,
+        &source_ids,
+        &amounts,
+    )
+    .execute(&mut *conn)
+    .await?;
 
     Ok(())
 }
@@ -1058,4 +1075,39 @@ pub async fn record_purchase_return_credit(
     insert_payment_allocations(conn, id, &allocations).await?;
 
     Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An empty plan must leave the attribution table untouched. The public
+    /// refund path never plans empty — its amounts are validated positive
+    /// before the planner runs — so this calls the private helper directly
+    /// with the one input that plans no rows. The assertion observes the row
+    /// count; an insert over empty arrays would leave the same count, so the
+    /// no-statement half of the contract rests on the helper's early return,
+    /// not on anything observable here.
+    #[sqlx::test]
+    async fn an_empty_attribution_plan_writes_nothing(pool: sqlx::PgPool) {
+        let mut conn = pool.acquire().await.unwrap();
+        attribute_refund_to_sources(
+            &mut conn,
+            Uuid::now_v7(),
+            vec![UnappliedEntry {
+                entry_id: Uuid::now_v7(),
+                available: Decimal::ONE_HUNDRED,
+            }],
+            Decimal::ZERO,
+        )
+        .await
+        .expect("an empty plan is not an error");
+
+        let written: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM supplier_account_credit_refund_allocations")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(written, 0);
+    }
 }

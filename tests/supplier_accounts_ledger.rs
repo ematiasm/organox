@@ -1510,6 +1510,124 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
 }
 
 #[sqlx::test]
+async fn credit_refund_attribution_spans_two_wallets_one_row_each_in_plan_order(pool: PgPool) {
+    let actor = setup_actor();
+    let (wallet_a, method_a) = setup_method(&pool, "Cash Span A").await;
+    let (wallet_b, method_b) = setup_method(&pool, "Bank Span B").await;
+    let supplier = setup_supplier(&pool, "RefundSpanCo", None).await;
+
+    // Payment 1 ($100, Wallet A) and Payment 2 ($30, Wallet B): the refund
+    // below must consume both, crossing the wallet-preference boundary.
+    let mv_p1 = insert_supplier_movement(
+        &pool,
+        wallet_a,
+        method_a,
+        supplier,
+        WalletMovementKind::SupplierAccountPayment,
+        dec!(100.00),
+        actor,
+    )
+    .await;
+    let mv_p2 = insert_supplier_movement(
+        &pool,
+        wallet_b,
+        method_b,
+        supplier,
+        WalletMovementKind::SupplierAccountPayment,
+        dec!(30.00),
+        actor,
+    )
+    .await;
+    let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    let p1 = ledger::record_payment(
+        &mut tx,
+        &lock_supplier,
+        NewSupplierPayment {
+            wallet_movement_id: mv_p1,
+            amount: dec!(100.00),
+            allocations: &[],
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: actor,
+        },
+    )
+    .await
+    .unwrap()
+    .entry_id;
+    let p2 = ledger::record_payment(
+        &mut tx,
+        &lock_supplier,
+        NewSupplierPayment {
+            wallet_movement_id: mv_p2,
+            amount: dec!(30.00),
+            allocations: &[],
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: actor,
+        },
+    )
+    .await
+    .unwrap()
+    .entry_id;
+    tx.commit().await.unwrap();
+
+    // Refunding $120 into Wallet A prefers the same wallet's Payment 1 in
+    // full ($100), then the remainder ($20) from Payment 2.
+    let mv_ref = insert_supplier_movement(
+        &pool,
+        wallet_a,
+        method_a,
+        supplier,
+        WalletMovementKind::SupplierAccountRefund,
+        dec!(120.00),
+        actor,
+    )
+    .await;
+    let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    let (refund_entry, _) = ledger::record_credit_refund(
+        &mut tx,
+        &lock_supplier,
+        NewSupplierCreditRefund {
+            wallet_movement_id: mv_ref,
+            amount: dec!(120.00),
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: Some("cross-wallet span"),
+            created_by: actor,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // What this observes: one allocation row per consumed payment, the
+    // planner's amounts, ids ascending in plan order, and the 0033
+    // completeness trigger satisfied at commit (the sum equals the refund).
+    // What it cannot observe: whether one statement or several wrote the
+    // rows — a per-row loop produces the same table state.
+    let rows: Vec<(Uuid, Uuid, Decimal)> = sqlx::query_as(
+        "SELECT id, source_entry_id, amount FROM supplier_account_credit_refund_allocations WHERE refund_entry_id = $1 ORDER BY id",
+    )
+    .bind(refund_entry)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2, "one allocation row per payment consumed");
+    assert_eq!((rows[0].1, rows[0].2), (p1, dec!(100.00)));
+    assert_eq!((rows[1].1, rows[1].2), (p2, dec!(20.00)));
+    assert!(rows[0].0 < rows[1].0, "allocation ids ascend in plan order");
+    assert_eq!(rows.iter().map(|row| row.2).sum::<Decimal>(), dec!(120.00));
+}
+
+#[sqlx::test]
 async fn applying_credit_consumes_more_than_100_payments_oldest_first(pool: PgPool) {
     let actor = setup_actor();
     let supplier = setup_supplier(&pool, "BatchCreditCo", None).await;
