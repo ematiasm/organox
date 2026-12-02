@@ -577,10 +577,13 @@ async fn record_unallocated_supplier_payment(
     )
     .await
     .expect("wallet movement");
+    let lock = supplier_accounts::lock_supplier(&mut tx, supplier_id)
+        .await
+        .expect("lock supplier");
     let rec = supplier_accounts::record_payment(
         &mut tx,
+        &lock,
         NewSupplierPayment {
-            supplier_id,
             wallet_movement_id: mv_id,
             amount,
             allocations: &[],
@@ -1188,10 +1191,13 @@ async fn deactivation_guard_blocks_open_balance_or_unapplied_credit_and_allows_o
     )
     .await
     .unwrap();
+    let lock = supplier_accounts::lock_supplier(&mut tx, prepaid_id)
+        .await
+        .unwrap();
     supplier_accounts::record_credit_refund(
         &mut tx,
+        &lock,
         NewSupplierCreditRefund {
-            supplier_id: prepaid_id,
             wallet_movement_id: refund_mv,
             amount: dec!(120.00),
             idempotency_key: None,

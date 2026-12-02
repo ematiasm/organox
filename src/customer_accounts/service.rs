@@ -180,10 +180,10 @@ async fn position_with_outstanding(
 /// race-free: two copies of one request serialize, and the second sees the
 /// first.
 ///
-/// `record_receipt` re-locks and re-validates inside the same transaction:
-/// harmless (an xact-scoped advisory lock is free the second time) and
-/// deliberate — the ledger owns its own rules, and this endpoint never
-/// trusts its own read of them.
+/// `record_receipt` re-validates inside the same transaction, under the
+/// proof this service passes down — deliberate: the ledger owns its own
+/// rules, and this endpoint never trusts its own read of them. The lock
+/// itself is taken once, right here, and carried instead of re-taken.
 /// Validate and trim an optional idempotency key, matching `credit_notes` and
 /// `purchase_returns`: whitespace is not an identity, blank strings are
 /// rejected with `422`, and the 100-character cap counts trimmed characters.
@@ -222,8 +222,9 @@ pub async fn collect(
     // One lock, taken first: every balance-changing writer starts here, so a
     // collection cannot race a completion or another collection. The same
     // read answers the 404: an unknown customer is refused before any method
-    // or money is even looked at.
-    repository::lock_customer(&mut tx, customer_id).await?;
+    // or money is even looked at. The proof it returns carries every account
+    // write below, so this transaction takes the lock exactly once.
+    let lock = repository::lock_customer(&mut tx, customer_id).await?;
 
     // A replay is answered before anything is written, and the lookup runs
     // under the lock taken above: two copies of one request serialize here,
@@ -292,8 +293,8 @@ pub async fn collect(
 
     let recorded = repository::record_receipt(
         &mut tx,
+        &lock,
         repository::NewReceipt {
-            customer_id,
             wallet_movement_id: movement_id,
             amount: input.amount,
             allocations: input.allocations,
@@ -366,7 +367,7 @@ pub async fn refund_credit(
     });
 
     let mut tx = pool.begin().await?;
-    repository::lock_customer(&mut tx, customer_id).await?;
+    let lock = repository::lock_customer(&mut tx, customer_id).await?;
 
     if let Some(key) = idempotency_key
         && let Some(existing) =
@@ -414,8 +415,8 @@ pub async fn refund_credit(
 
     let entry_id = repository::record_credit_refund_with_key(
         &mut tx,
+        &lock,
         repository::NewCreditRefund {
-            customer_id,
             wallet_movement_id: movement_id,
             amount: input.amount,
             idempotency_key,

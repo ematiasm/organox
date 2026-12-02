@@ -117,11 +117,16 @@ convenience; the server still validates whatever allocations are submitted.
 
 Every balance-changing transaction takes
 `pg_advisory_xact_lock(hashtextextended(supplier_id::text, 1))` as its
-**first** lock — seed `1`, disjoint from `customer_accounts`'s seed `0` — with
-`SET LOCAL lock_timeout = '5s'` (reset to `0` once acquired). If another writer
-holds the account longer than 5 seconds, Postgres raises `55P03` and the API
-answers `409` ("the supplier account is busy, retry") so the operator retries
-instead of queueing indefinitely.
+**first** lock — seed `1`, disjoint from `customer_accounts`'s seed `0` —
+waiting under `SET LOCAL lock_timeout = '5s'`. If another writer holds the
+account longer than that, Postgres raises `55P03` and the API answers `409`
+("the supplier account is busy, retry") so the operator retries instead of
+queueing indefinitely. The bound covers only that wait: once the lock is
+held, `RESET lock_timeout` puts the parameter back on the default the session
+started with — the server, database, or role configuration, which is `0`
+(unbounded) in this deployment because nothing sets it — so a deployment
+that does configure a default keeps it for the row locks the rest of the
+transaction takes.
 
 Operations that also check or mutate the `suppliers` row (`authorize_credit`
 during an on-account purchase completion, `POST /suppliers/{id}/deactivate`,

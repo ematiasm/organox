@@ -41,10 +41,47 @@ fn plan_error_to_repo(err: PlanError) -> RepoError {
     }
 }
 
+/// Proof that this transaction holds the supplier's advisory lock.
+///
+/// The only constructor is [`lock_supplier`]: the field is private, so no
+/// caller can fabricate the proof, and a writer that takes `&SupplierLock`
+/// can only be reached by a transaction that took the lock first. Writers
+/// read their supplier from the proof, so the id the lock vouches for and
+/// the id the writer bills can never disagree.
+#[derive(Debug, Clone, Copy)]
+pub struct SupplierLock {
+    supplier_id: Uuid,
+}
+
+impl SupplierLock {
+    /// The supplier this lock vouches for: a writer's only source of the id.
+    pub fn supplier_id(&self) -> Uuid {
+        self.supplier_id
+    }
+}
+
 /// Serialize every balance-changing writer for a supplier using a bounded
 /// transaction-scoped advisory lock (`seed = 1`, disjoint from
 /// `customer_accounts`'s `seed = 0`).
-pub async fn lock_supplier(conn: &mut PgConnection, supplier_id: Uuid) -> Result<(), RepoError> {
+///
+/// The wait is bounded, and only the wait for this lock: a writer that never
+/// finished would otherwise park every later payment behind it forever, so
+/// `pg_advisory_xact_lock` runs under a 5-second `lock_timeout` and the
+/// caller answers "busy, retry" when it fires. `SET LOCAL` keeps that bound
+/// inside the transaction, and `RESET` afterwards puts the parameter back on
+/// the default the session started with — the value from the server,
+/// database, or role configuration, which is `0` (unbounded) in this
+/// deployment because nothing sets it. A deployment that does configure a
+/// default therefore keeps it for the row locks this transaction takes after
+/// the gate; forcing `0` here would silently unbind them instead.
+///
+/// Returns the proof the writers below demand: whoever owns the transaction
+/// calls this once and passes the proof down, so a multi-step transaction
+/// takes the lock exactly once.
+pub async fn lock_supplier(
+    conn: &mut PgConnection,
+    supplier_id: Uuid,
+) -> Result<SupplierLock, RepoError> {
     let found = sqlx::query!(
         r#"SELECT 1 AS found FROM suppliers WHERE id = $1"#,
         supplier_id
@@ -73,11 +110,11 @@ pub async fn lock_supplier(conn: &mut PgConnection, supplier_id: Uuid) -> Result
         return Err(err.into());
     }
 
-    sqlx::query!("SET LOCAL lock_timeout = 0")
+    sqlx::query!("RESET lock_timeout")
         .execute(&mut *conn)
         .await?;
 
-    Ok(())
+    Ok(SupplierLock { supplier_id })
 }
 
 /// Authorize one on-account purchase charge under the supplier lock order:
@@ -86,13 +123,15 @@ pub async fn lock_supplier(conn: &mut PgConnection, supplier_id: Uuid) -> Result
 /// reference cap rather than a hard block so recording received inventory and
 /// real payables is never prevented.
 ///
-/// Lock order: advisory lock first, then `suppliers FOR UPDATE`.
+/// Lock order: the caller already holds the advisory lock — the proof is the
+/// evidence — then `suppliers FOR UPDATE` is taken here, the same order every
+/// writer follows.
 pub async fn authorize_credit(
     conn: &mut PgConnection,
-    supplier_id: Uuid,
+    lock: &SupplierLock,
     _amount: Decimal,
 ) -> Result<(), RepoError> {
-    lock_supplier(conn, supplier_id).await?;
+    let supplier_id = lock.supplier_id();
 
     let is_active = sqlx::query_scalar!(
         "SELECT is_active FROM suppliers WHERE id = $1 FOR UPDATE",
@@ -171,15 +210,19 @@ async fn ensure_movement_backing(
 }
 
 /// Charge one completed purchase's unpaid part to the supplier account.
+///
+/// The caller must already hold the supplier's advisory lock: the proof is
+/// the evidence, and this writer never re-takes what its caller already
+/// holds.
 pub async fn record_charge(
     conn: &mut PgConnection,
-    supplier_id: Uuid,
+    lock: &SupplierLock,
     purchase_id: Uuid,
     amount: Decimal,
     created_by: Uuid,
 ) -> Result<Uuid, RepoError> {
     ensure_cents(amount)?;
-    lock_supplier(conn, supplier_id).await?;
+    let supplier_id = lock.supplier_id();
     ensure_chargeable_purchase(conn, supplier_id, purchase_id).await?;
 
     let purchase = sqlx::query!(
@@ -262,12 +305,13 @@ fn ensure_distinct_purchases(allocations: &[(Uuid, Decimal)]) -> Result<(), Repo
 /// purchase too much names the purchase, not the sum.
 async fn ensure_payment_allocations_fit(
     conn: &mut PgConnection,
+    supplier_id: Uuid,
     payment: &NewSupplierPayment<'_>,
 ) -> Result<(), RepoError> {
     let mut allocated = Decimal::ZERO;
     for (purchase_id, amount) in payment.allocations {
         ensure_cents(*amount)?;
-        ensure_chargeable_purchase(conn, payment.supplier_id, *purchase_id).await?;
+        ensure_chargeable_purchase(conn, supplier_id, *purchase_id).await?;
         ensure_within_outstanding(conn, *purchase_id, *amount).await?;
         allocated = crate::money::checked_add_amount(allocated, *amount).ok_or(
             RepoError::AmountTooLarge {
@@ -289,6 +333,7 @@ async fn ensure_payment_allocations_fit(
 async fn insert_payment_entry(
     conn: &mut PgConnection,
     entry_id: Uuid,
+    supplier_id: Uuid,
     payment: &NewSupplierPayment<'_>,
 ) -> Result<(), RepoError> {
     sqlx::query!(
@@ -298,7 +343,7 @@ async fn insert_payment_entry(
         VALUES ($1, $2, 'payment', $3, $4, $5, $6, $7, $8)
         "#,
         entry_id,
-        payment.supplier_id,
+        supplier_id,
         -payment.amount,
         payment.wallet_movement_id,
         payment.idempotency_key,
@@ -347,16 +392,21 @@ async fn insert_payment_allocations(
 /// The idempotency replay is answered by the service, under the same advisory
 /// lock, before this runs; the unique index on `idempotency_key` stays as the
 /// backstop that keeps a second copy of one request from paying twice.
+///
+/// The caller must already hold the supplier's advisory lock: the service
+/// takes it once and passes the proof down, so the replay lookup, the
+/// movement and this write all serialize on the same acquisition.
 pub async fn record_payment(
     conn: &mut PgConnection,
+    lock: &SupplierLock,
     payment: NewSupplierPayment<'_>,
 ) -> Result<RecordedSupplierPayment, RepoError> {
     ensure_cents(payment.amount)?;
-    lock_supplier(conn, payment.supplier_id).await?;
+    let supplier_id = lock.supplier_id();
 
     ensure_movement_backing(
         conn,
-        payment.supplier_id,
+        supplier_id,
         payment.wallet_movement_id,
         payment.amount,
         "supplier_account_payment",
@@ -365,18 +415,13 @@ pub async fn record_payment(
 
     ensure_distinct_purchases(payment.allocations)?;
 
-    ensure_payment_allocations_fit(conn, &payment).await?;
+    ensure_payment_allocations_fit(conn, supplier_id, &payment).await?;
 
-    let allocations = allocate_to_open_purchases(
-        conn,
-        payment.supplier_id,
-        payment.amount,
-        payment.allocations,
-    )
-    .await?;
+    let allocations =
+        allocate_to_open_purchases(conn, supplier_id, payment.amount, payment.allocations).await?;
 
     let entry_id = Uuid::now_v7();
-    insert_payment_entry(conn, entry_id, &payment).await?;
+    insert_payment_entry(conn, entry_id, supplier_id, &payment).await?;
     insert_payment_allocations(conn, entry_id, &allocations).await?;
 
     Ok(RecordedSupplierPayment {
@@ -536,6 +581,12 @@ async fn insert_allocation(
 }
 
 /// Allocate already-paid supplier money to one completed purchase.
+///
+/// This writer keeps acquiring the lock itself, unlike the writers that take
+/// `&SupplierLock`: it is a one-step transaction — no caller ever holds the
+/// proof when it runs — and the supplier it must lock is derived from the
+/// entry, not supplied by the caller, so a proof parameter could only be
+/// checked against data this function reads for itself.
 pub async fn allocate(
     conn: &mut PgConnection,
     entry_id: Uuid,
@@ -564,13 +615,15 @@ pub async fn allocate(
 /// actually applied (`0` when none was available).
 ///
 /// The caller must already hold the supplier advisory lock (e.g. via
-/// [`authorize_credit`]).
+/// [`authorize_credit`]): the proof is the evidence, and this writer never
+/// re-takes what its caller already holds.
 pub async fn apply_available_credit(
     conn: &mut PgConnection,
-    supplier_id: Uuid,
+    lock: &SupplierLock,
     purchase_id: Uuid,
     up_to: Decimal,
 ) -> Result<Decimal, RepoError> {
+    let supplier_id = lock.supplier_id();
     let position = account_position_in(conn, supplier_id).await?;
     let cap = up_to.min(position.available_credit);
     if cap <= Decimal::ZERO {
@@ -670,6 +723,7 @@ async fn ensure_refund_not_recorded(
 async fn insert_credit_refund_entry(
     conn: &mut PgConnection,
     id: Uuid,
+    supplier_id: Uuid,
     refund: &NewSupplierCreditRefund<'_>,
 ) -> Result<(), RepoError> {
     sqlx::query!(
@@ -679,7 +733,7 @@ async fn insert_credit_refund_entry(
         VALUES ($1, $2, 'credit_refund', $3, $4, $5, $6, $7, $8)
         "#,
         id,
-        refund.supplier_id,
+        supplier_id,
         refund.amount,
         refund.wallet_movement_id,
         refund.idempotency_key,
@@ -778,16 +832,21 @@ async fn attribute_refund_to_sources(
 
 /// Record cash returned by a supplier against unapplied advance/credit. Stored
 /// positive because returning our credit moves the balance toward zero.
+///
+/// The caller must already hold the supplier's advisory lock: the service
+/// takes it once and passes the proof down, so the replay lookup, the
+/// movement and this write all serialize on the same acquisition.
 pub async fn record_credit_refund(
     conn: &mut PgConnection,
+    lock: &SupplierLock,
     refund: NewSupplierCreditRefund<'_>,
 ) -> Result<Uuid, RepoError> {
     ensure_cents(refund.amount)?;
-    lock_supplier(conn, refund.supplier_id).await?;
+    let supplier_id = lock.supplier_id();
 
     let refund_wallet_id = ensure_movement_backing(
         conn,
-        refund.supplier_id,
+        supplier_id,
         refund.wallet_movement_id,
         refund.amount,
         "supplier_account_refund",
@@ -796,7 +855,7 @@ pub async fn record_credit_refund(
 
     ensure_refund_not_recorded(conn, refund.wallet_movement_id).await?;
 
-    let position = account_position_in(conn, refund.supplier_id).await?;
+    let position = account_position_in(conn, supplier_id).await?;
     let available = refundable_credit(&position);
     if refund.amount > available {
         return Err(RepoError::CreditRefundExceedsCredit {
@@ -806,10 +865,9 @@ pub async fn record_credit_refund(
     }
 
     let id = Uuid::now_v7();
-    insert_credit_refund_entry(conn, id, &refund).await?;
+    insert_credit_refund_entry(conn, id, supplier_id, &refund).await?;
 
-    let sources =
-        unapplied_sources_wallet_first(conn, refund.supplier_id, refund_wallet_id).await?;
+    let sources = unapplied_sources_wallet_first(conn, supplier_id, refund_wallet_id).await?;
     attribute_refund_to_sources(conn, id, sources, refund.amount).await?;
 
     Ok(id)
@@ -823,7 +881,7 @@ pub async fn record_credit_refund(
 /// `purchase_return_id`.
 pub async fn record_purchase_return(
     conn: &mut PgConnection,
-    supplier_id: Uuid,
+    lock: &SupplierLock,
     purchase_id: Uuid,
     purchase_return_id: Uuid,
     amount: Decimal,
@@ -831,7 +889,7 @@ pub async fn record_purchase_return(
     created_by: Uuid,
 ) -> Result<Uuid, RepoError> {
     ensure_cents(amount)?;
-    lock_supplier(conn, supplier_id).await?;
+    let supplier_id = lock.supplier_id();
     ensure_chargeable_purchase(conn, supplier_id, purchase_id).await?;
 
     // Mirror customer_accounts::record_credit_note: the return document itself
@@ -905,14 +963,14 @@ pub async fn record_purchase_return(
 /// `available_credit` by `amount` and decreasing `balance` by `amount`.
 pub async fn record_purchase_return_credit(
     conn: &mut PgConnection,
-    supplier_id: Uuid,
+    lock: &SupplierLock,
     purchase_return_id: Uuid,
     amount: Decimal,
     note: Option<&str>,
     created_by: Uuid,
 ) -> Result<Uuid, RepoError> {
     ensure_cents(amount)?;
-    lock_supplier(conn, supplier_id).await?;
+    let supplier_id = lock.supplier_id();
 
     let ret = sqlx::query!(
         r#"

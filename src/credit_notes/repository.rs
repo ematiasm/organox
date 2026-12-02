@@ -90,6 +90,14 @@ pub enum RepoError {
     #[error("the refund does not add up to the note's cash part: cash {cash}, refunded {refunded}")]
     RefundDoesNotAddUp { cash: Decimal, refunded: Decimal },
 
+    /// A settlement that decided a customer-account write must carry the
+    /// lock that serializes it. Reaching this is a broken invariant, not a
+    /// client error: skipping the write would silently drop a decided
+    /// ledger entry, and an append-only ledger can never audit back an
+    /// entry that was never written.
+    #[error("the settlement decided an account entry but holds no account lock")]
+    SettlementWithoutLock,
+
     #[error(transparent)]
     Wallet(#[from] wallet::RepoError),
 
@@ -877,8 +885,11 @@ async fn insert_note_items_and_stock(
 
 /// What the credit note's total does to the customer account and wallets,
 /// decided under the customer advisory lock (when applicable) BEFORE any
-/// note, line, or stock row is inserted.
+/// note, line, or stock row is inserted. `lock` is the proof that decision
+/// ran under: the account writers below demand it, so one acquisition
+/// carries the whole settlement.
 struct SettlementPlan {
+    lock: Option<customer_accounts::CustomerLock>,
     debt_cancelled: Decimal,
     credit_granted: Decimal,
     planned_refunds: Vec<(RemainingTender, Decimal)>,
@@ -899,6 +910,7 @@ async fn plan_settlement(
     new: &NewCreditNote<'_>,
 ) -> Result<SettlementPlan, RepoError> {
     let mut plan = SettlementPlan {
+        lock: None,
         debt_cancelled: Decimal::ZERO,
         credit_granted: Decimal::ZERO,
         planned_refunds: Vec::new(),
@@ -912,10 +924,12 @@ async fn plan_settlement(
                 // or account write. The transaction already holds `FOR NO KEY UPDATE`
                 // on the sale row; taking the customer's advisory lock now fixes
                 // the order sale -> customer, compatible with `FOR KEY SHARE` FK
-                // checks from concurrent receipt allocations.
-                customer_accounts::lock_customer(&mut *conn, customer)
+                // checks from concurrent receipt allocations. The proof stays on
+                // the plan so the writers below never re-take it.
+                let lock = customer_accounts::lock_customer(&mut *conn, customer)
                     .await
                     .map_err(map_account_error)?;
+                plan.lock = Some(lock);
 
                 customer_accounts::outstanding_for_sale_in(&mut *conn, new.sale_id)
                     .await
@@ -989,21 +1003,24 @@ async fn plan_wallet_refunds(
 }
 
 /// Execute the validated settlement plan against the customer account and
-/// wallets after the note header, items, and stock movements exist.
+/// wallets after the note header, items, and stock movements exist. The
+/// proof from the plan carries the writers: the customer comes from it, and
+/// nothing here re-takes the advisory lock. A decided amount without the
+/// proof is refused, never skipped.
 async fn apply_settlement(
     conn: &mut sqlx::PgConnection,
-    customer_id: Option<Uuid>,
+    lock: Option<&customer_accounts::CustomerLock>,
     note_id: Uuid,
     label: &str,
     new: &NewCreditNote<'_>,
     plan: SettlementPlan,
 ) -> Result<(Decimal, Decimal, Vec<CreditNoteRefund>), RepoError> {
-    if plan.debt_cancelled > Decimal::ZERO
-        && let Some(customer) = customer_id
-    {
+    if plan.debt_cancelled > Decimal::ZERO {
+        let lock = lock.ok_or(RepoError::SettlementWithoutLock)?;
+
         customer_accounts::record_credit_note(
             &mut *conn,
-            customer,
+            lock,
             new.sale_id,
             note_id,
             plan.debt_cancelled,
@@ -1043,12 +1060,12 @@ async fn apply_settlement(
         });
     }
 
-    if plan.credit_granted > Decimal::ZERO
-        && let Some(customer) = customer_id
-    {
+    if plan.credit_granted > Decimal::ZERO {
+        let lock = lock.ok_or(RepoError::SettlementWithoutLock)?;
+
         customer_accounts::record_credit_note_credit(
             &mut *conn,
-            customer,
+            lock,
             note_id,
             plan.credit_granted,
             Some(label),
@@ -1137,8 +1154,9 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
     let label = format!("credit note {note_id}: {}", new.reason);
 
     let items = insert_note_items_and_stock(&mut tx, note_id, accepted, &label, &new).await?;
+    let lock = plan.lock;
     let (debt_cancelled, credit_granted, refunds) =
-        apply_settlement(&mut tx, sale.customer_id, note_id, &label, &new, plan).await?;
+        apply_settlement(&mut tx, lock.as_ref(), note_id, &label, &new, plan).await?;
 
     tx.commit().await?;
 
@@ -1160,4 +1178,66 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
         },
         replayed: false,
     })
+}
+
+#[cfg(test)]
+mod settlement_lock_tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+
+    /// A settlement that decided a customer-account write must carry the
+    /// lock; `None` is refused, never skipped. The guard fires before any
+    /// statement runs, so the test needs only a live connection, no
+    /// fixtures — driving the private pass directly is the honest way to
+    /// reach an invariant the public flow cannot express.
+    #[sqlx::test]
+    async fn a_decided_settlement_write_without_a_lock_is_refused_not_skipped(pool: sqlx::PgPool) {
+        let mut tx = pool.begin().await.unwrap();
+        let new = NewCreditNote {
+            sale_id: Uuid::now_v7(),
+            surplus_mode: CreditNoteSurplusMode::CustomerCredit,
+            reason: "invariant probe",
+            lines: &[],
+            created_by: Uuid::now_v7(),
+            idempotency_key: None,
+        };
+        let plan = SettlementPlan {
+            lock: None,
+            debt_cancelled: dec!(10.00),
+            credit_granted: Decimal::ZERO,
+            planned_refunds: Vec::new(),
+        };
+        let err = apply_settlement(
+            &mut tx,
+            None,
+            Uuid::now_v7(),
+            "credit note probe",
+            &new,
+            plan,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, RepoError::SettlementWithoutLock));
+
+        // The credit-grant half refuses the same impossible state.
+        let plan = SettlementPlan {
+            lock: None,
+            debt_cancelled: Decimal::ZERO,
+            credit_granted: dec!(10.00),
+            planned_refunds: Vec::new(),
+        };
+        let err = apply_settlement(
+            &mut tx,
+            None,
+            Uuid::now_v7(),
+            "credit note probe",
+            &new,
+            plan,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, RepoError::SettlementWithoutLock));
+
+        tx.rollback().await.unwrap();
+    }
 }

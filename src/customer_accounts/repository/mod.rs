@@ -147,12 +147,13 @@ pub enum RepoError {
 }
 
 /// A collection: the movement that carried the money, and the sales it pays.
+/// The customer comes from the [`CustomerLock`](super::CustomerLock) the
+/// writer is invoked under, never from the request twice.
 ///
 /// `allocations` is what the operator decided, never something the server
 /// invents; the remainder of `amount` carries no row anywhere and that is
 /// exactly what an available credit is.
 pub struct NewReceipt<'a> {
-    pub customer_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub amount: Decimal,
     pub allocations: &'a [(Uuid, Decimal)],
@@ -189,9 +190,10 @@ pub struct ExistingCreditRefund {
     pub idempotency_hash: Option<String>,
 }
 
-/// Input for recording a credit refund with an optional idempotency key.
+/// Input for recording a credit refund with an optional idempotency key. The
+/// customer comes from the [`CustomerLock`](super::CustomerLock) the writer is
+/// invoked under.
 pub struct NewCreditRefund<'a> {
-    pub customer_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub amount: Decimal,
     pub idempotency_key: Option<&'a str>,

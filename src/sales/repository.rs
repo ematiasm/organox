@@ -833,7 +833,7 @@ async fn lock_products_and_check_stock(
 
 /// Decide whether this completion charges the customer's account, and when
 /// it does, authorize the charge under the customer's lock. Returns the
-/// customer to charge, or `None` when nothing is on account.
+/// proof for the customer to charge, or `None` when nothing is on account.
 ///
 /// An on-account part is debt, and debt is extended only within what the
 /// registry still vouches for: the draft must carry a customer, that
@@ -844,19 +844,27 @@ async fn lock_products_and_check_stock(
 /// between the gate and the charge. The gate runs ONLY when something is
 /// on account: a customer deactivated mid-draft must not block a sale the
 /// till collects in full.
+///
+/// This is the one place the completion touches the account's advisory lock:
+/// the proof it returns carries the charge and the automatic credit below,
+/// so the whole transaction takes the lock exactly once.
 async fn authorize_on_account(
     conn: &mut sqlx::PgConnection,
     customer_id: Option<Uuid>,
     on_account: Decimal,
-) -> Result<Option<Uuid>, RepoError> {
+) -> Result<Option<crate::customer_accounts::repository::CustomerLock>, RepoError> {
     if on_account > Decimal::ZERO {
         let customer_id = customer_id.ok_or(RepoError::OnAccountNeedsCustomer)?;
 
-        crate::customer_accounts::repository::authorize_credit(&mut *conn, customer_id, on_account)
+        let lock = crate::customer_accounts::repository::lock_customer(&mut *conn, customer_id)
             .await
             .map_err(map_authorize_error)?;
 
-        Ok(Some(customer_id))
+        crate::customer_accounts::repository::authorize_credit(&mut *conn, &lock, on_account)
+            .await
+            .map_err(map_authorize_error)?;
+
+        Ok(Some(lock))
     } else {
         Ok(None)
     }
@@ -972,8 +980,9 @@ async fn close_sale(
 /// together or not at all. `record_charge` re-derives its own ceiling — the
 /// total minus what the wallets just collected — from the rows this
 /// transaction wrote, so the charge is by construction exactly the
-/// on-account part. Its advisory lock serializes this write against
-/// collections on the same account.
+/// on-account part. The proof from the credit gate carries the same advisory
+/// lock the gate took, so this write serializes against collections on the
+/// same account without taking the lock a second time.
 ///
 /// And the moment the charge exists, the customer's available credit pays
 /// it: the same transaction allocates from their receipts, oldest first,
@@ -985,28 +994,21 @@ async fn close_sale(
 /// Returns the credit applied, zero when the sale charged no account.
 async fn charge_customer_account(
     conn: &mut sqlx::PgConnection,
-    customer_id: Option<Uuid>,
+    lock: Option<&crate::customer_accounts::repository::CustomerLock>,
     sale_id: Uuid,
     on_account: Decimal,
     actor: Uuid,
 ) -> Result<Decimal, RepoError> {
     let mut credit_applied = Decimal::ZERO;
-    if let Some(customer_id) = customer_id {
+    if let Some(lock) = lock {
         crate::customer_accounts::repository::record_charge(
-            &mut *conn,
-            customer_id,
-            sale_id,
-            on_account,
-            actor,
+            &mut *conn, lock, sale_id, on_account, actor,
         )
         .await
         .map_err(map_charge_error)?;
 
         credit_applied = crate::customer_accounts::repository::apply_available_credit(
-            &mut *conn,
-            customer_id,
-            sale_id,
-            on_account,
+            &mut *conn, lock, sale_id, on_account,
         )
         .await
         .map_err(map_apply_error)?;
@@ -1046,7 +1048,7 @@ pub async fn complete(
     // Checked before any write.
     let charges = resolve_payments(&mut tx, payments_input, on_account, total).await?;
 
-    let charge_customer = authorize_on_account(&mut tx, customer_id, on_account).await?;
+    let charge_lock = authorize_on_account(&mut tx, customer_id, on_account).await?;
 
     let note = format!("Sale {}", &sale_id.to_string()[..8]);
 
@@ -1055,7 +1057,7 @@ pub async fn complete(
         insert_payment_movements(&mut tx, &charges, sale_id, &note, actor).await?;
     let completed_at = close_sale(&mut tx, sale_id, total, actor).await?;
     let credit_applied =
-        charge_customer_account(&mut tx, charge_customer, sale_id, on_account, actor).await?;
+        charge_customer_account(&mut tx, charge_lock.as_ref(), sale_id, on_account, actor).await?;
 
     tx.commit().await?;
 

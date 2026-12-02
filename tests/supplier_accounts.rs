@@ -2335,9 +2335,12 @@ async fn allocating_the_same_purchase_twice_is_a_typed_conflict(pool: PgPool) {
     .await
     .unwrap();
     let mut tx = pool.begin().await.unwrap();
+    let lock = organox::supplier_accounts::repository::lock_supplier(&mut tx, supplier_id)
+        .await
+        .unwrap();
     organox::supplier_accounts::repository::record_charge(
         &mut tx,
-        supplier_id,
+        &lock,
         purchase_id,
         dec!(100.00),
         actor,

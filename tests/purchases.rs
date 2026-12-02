@@ -976,10 +976,13 @@ async fn prepay_supplier(
     )
     .await
     .unwrap();
+    let lock = supplier_accounts::lock_supplier(&mut tx, supplier_id)
+        .await
+        .unwrap();
     let rec = supplier_accounts::record_payment(
         &mut tx,
+        &lock,
         NewSupplierPayment {
-            supplier_id,
             wallet_movement_id: mv_id,
             amount,
             allocations: &[],

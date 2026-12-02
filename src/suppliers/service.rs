@@ -193,9 +193,11 @@ pub async fn deactivate_supplier(pool: &PgPool, id: Uuid) -> Result<(), Supplier
 
 /// Acquire the supplier advisory lock first — matching `authorize_credit` —
 /// and verify the account holds neither a balance nor available credit before
-/// deactivating.
+/// deactivating. The proof is deliberately not passed on: deactivation writes
+/// no account entry, the lock only guards this read against a racing
+/// balance-changing writer.
 async fn ensure_zero_position_in(conn: &mut PgConnection, id: Uuid) -> Result<(), SupplierError> {
-    accounts::lock_supplier(conn, id)
+    let _lock = accounts::lock_supplier(conn, id)
         .await
         .map_err(map_account_error)?;
     let position = accounts::account_position_in(conn, id)

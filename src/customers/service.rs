@@ -210,9 +210,11 @@ pub async fn deactivate_customer(pool: &PgPool, id: Uuid) -> Result<(), Customer
 
 /// Take the customer's advisory lock first — the same lock order
 /// `authorize_credit` uses — and verify the account carries neither a balance
-/// nor available credit before deactivating the row.
+/// nor available credit before deactivating the row. The proof is
+/// deliberately not passed on: deactivation writes no account entry, the
+/// lock only guards this read against a racing balance-changing writer.
 async fn ensure_zero_position_in(conn: &mut PgConnection, id: Uuid) -> Result<(), CustomerError> {
-    accounts::lock_customer(conn, id)
+    let _lock = accounts::lock_customer(conn, id)
         .await
         .map_err(map_account_error)?;
     let position = accounts::account_position_in(conn, id)
