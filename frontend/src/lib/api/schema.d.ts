@@ -15,10 +15,10 @@ export interface paths {
          * Accounts payable report across every supplier with an open position.
          * @description Lists suppliers whose `balance != 0` or `available_credit != 0`, ordered by
          *     highest balance first, with open-purchase aging buckets computed from each
-         *     purchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is
-         *     bounded with `limit` (default 50, clamped to 1..=200) and `offset`
-         *     (default 0), while totals, aging, and `items_total` always describe the
-         *     whole report.
+         *     purchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `search`
+         *     matches the supplier name or tax id server-side. `items` is bounded with
+         *     `limit` (default 50, clamped to 1..=200) and `offset` (default 0), while
+         *     totals, aging, and `items_total` always describe the whole matching report.
          */
         get: operations["supplier_accounts_list_payables"];
         put?: never;
@@ -40,10 +40,10 @@ export interface paths {
          * Accounts receivable report across customers with an open position.
          * @description Lists customers whose `balance != 0` or `available_credit != 0`, ordered by
          *     highest balance first, with open-sale aging buckets computed from each
-         *     sale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is
-         *     bounded with `limit` (default 50, clamped to 1..=200) and `offset`
-         *     (default 0), while totals, aging, and `items_total` always describe the
-         *     whole report.
+         *     sale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `search` matches
+         *     the customer name or tax id server-side. `items` is bounded with `limit`
+         *     (default 50, clamped to 1..=200) and `offset` (default 0), while totals,
+         *     aging, and `items_total` always describe the whole matching report.
          */
         get: operations["customer_accounts_list_receivables"];
         put?: never;
@@ -277,6 +277,26 @@ export interface paths {
          *     of collecting twice.
          */
         post: operations["customer_accounts_collect_receipt"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/customers/{id}/receipts/{receipt_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One collection by id, so a document older than the bounded log still opens
+         *     with its wallet, method, allocations and positive amount.
+         */
+        get: operations["customer_accounts_get_receipt"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -909,6 +929,26 @@ export interface paths {
          *     `200` instead of paying twice.
          */
         post: operations["supplier_accounts_record_payment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/suppliers/{id}/payments/{payment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One supplier payment by id, so a document older than the bounded log still
+         *     opens with its wallet, method, allocations and positive amount.
+         */
+        get: operations["supplier_accounts_get_payment"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1587,7 +1627,8 @@ export interface components {
             items: components["schemas"]["PayableSupplierResponse"][];
             /**
              * Format: int64
-             * @description Suppliers in the whole report, not just this page.
+             * @description Suppliers matching the current search in the whole report, not just
+             *     this page.
              */
             items_total: number;
             /** @example 0.00 */
@@ -1612,6 +1653,11 @@ export interface components {
              *     charges into the wrong account without noticing.
              */
             wallet_id: string;
+            /**
+             * @description Whether the wallet can still take money. A method may stay active while
+             *     its wallet is deactivated; the active selector hides it regardless.
+             */
+            wallet_is_active: boolean;
             wallet_name: string;
         };
         /** @description RFC 7807 error body. Same shape for every status code. */
@@ -1920,7 +1966,8 @@ export interface components {
             items: components["schemas"]["ReceivableCustomerResponse"][];
             /**
              * Format: int64
-             * @description Customers in the whole report, not just this page.
+             * @description Customers matching the current search in the whole report, not just
+             *     this page.
              */
             items_total: number;
             /** @example 0.00 */
@@ -2128,6 +2175,15 @@ export interface components {
              */
             customer_id?: string | null;
         };
+        /**
+         * @description Which end of a statement a page starts from.
+         *
+         *     The running balance stays chronological either way; this only decides the
+         *     order the page comes back in, so a screen can open on the newest line with
+         *     one request instead of walking to the last page first.
+         * @enum {string}
+         */
+        StatementOrder: "oldest_first" | "newest_first";
         /**
          * @description Why the supplier's account moved.
          * @enum {string}
@@ -2502,6 +2558,8 @@ export interface operations {
                 limit?: number;
                 /** @description Suppliers to skip from the first (default 0). */
                 offset?: number;
+                /** @description Matches the supplier name or their tax id, case-insensitively. */
+                search?: string;
             };
             header?: never;
             path?: never;
@@ -2536,6 +2594,8 @@ export interface operations {
                 limit?: number;
                 /** @description Customers to skip from the first (default 0). */
                 offset?: number;
+                /** @description Matches the customer name or their tax id, case-insensitively. */
+                search?: string;
             };
             header?: never;
             path?: never;
@@ -2912,8 +2972,10 @@ export interface operations {
             query?: {
                 /** @description Maximum number of entries to return (default 100, clamped to 1..=500). */
                 limit?: number;
-                /** @description Entries to skip from the oldest (default 0). */
+                /** @description Entries to skip from the start of the chosen order (default 0). */
                 offset?: number;
+                /** @description `oldest_first` (default) or `newest_first`. */
+                order?: components["schemas"]["StatementOrder"];
             };
             header?: never;
             path: {
@@ -3182,6 +3244,49 @@ export interface operations {
             };
             /** @description Unknown or inactive payment method, a non-positive, too precise or too large amount, or allocations beyond what the sales owe */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    customer_accounts_get_receipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Customer ID */
+                id: string;
+                /** @description Ledger entry id of the receipt */
+                receipt_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The collection with wallet, method and allocations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReceiptLogResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown customer or receipt */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5012,8 +5117,10 @@ export interface operations {
             query?: {
                 /** @description Maximum number of entries to return (default 100, clamped to 1..=500). */
                 limit?: number;
-                /** @description Entries to skip from the oldest (default 0). */
+                /** @description Entries to skip from the start of the chosen order (default 0). */
                 offset?: number;
+                /** @description `oldest_first` (default) or `newest_first`. */
+                order?: components["schemas"]["StatementOrder"];
             };
             header?: never;
             path: {
@@ -5282,6 +5389,49 @@ export interface operations {
             };
             /** @description Unknown or inactive payment method, invalid amount, overlong idempotency key, or invalid allocations */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    supplier_accounts_get_payment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Supplier ID */
+                id: string;
+                /** @description Ledger entry id of the payment */
+                payment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The payment with wallet, method and allocations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupplierPaymentLogResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown supplier or payment */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

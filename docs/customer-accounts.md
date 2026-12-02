@@ -196,24 +196,33 @@ movements: no wallet ever collected money for it. See `docs/credit-notes.md`.
   `running_balance`), and `outstanding_sales` (oldest first with `charged`,
   `cancelled`, `allocated`, `outstanding`) all come from one consistent
   snapshot with zero write locks. Entries are paginated by default (`?limit=`
-  default 100, clamped to `1..=500`, `?offset=` default 0). `running_balance`
-  is a window over the whole ledger, so a later page still reports the balance
-  the account really had at that entry, and `entries_total` always counts every
-  entry. The account panel opens on the latest page so recent activity is
-  visible immediately.
+  default 100, clamped to `1..=500`, `?offset=` default 0) and ordered
+  `oldest_first` unless `?order=newest_first` asks for the other end, so the
+  panel opens on recent activity in one request. `running_balance` is a window
+  over the whole ledger in chronological order, so a later page still reports
+  the balance the account really had at that entry, and `entries_total` always
+  counts every entry.
 - **`GET /api/v1/customers/{id}/receipts`**: write log of collections, newest
   first (`?limit=`, default 50, clamped to `1..=200`, paged by cursor with
   `?before_id=`), joining wallet, payment method, and note from
   `wallet_movements` and batch-loading allocations.
+- **`GET /api/v1/customers/{id}/receipts/{receipt_id}`**: one collection by
+  ledger entry id with the same detail, so a document older than the bounded log
+  still opens in full. A receipt of another customer, or an entry of another
+  kind on this account, answers `404`.
 - **`GET /api/v1/accounts/receivables`**: every customer with `balance != 0` or
   `available_credit != 0`, plus portfolio totals (`total_balance`,
   `total_available_credit`, `total_outstanding`) and aging buckets (`0-30`,
   `31-60`, `61-90`, `90+`) computed from each open sale's `completed_at`
   timestamp in whole elapsed days (`FLOOR(EXTRACT(EPOCH FROM (NOW() -
-  completed_at)) / 86400)`). There is no due date in this delivery. `items` is
-  paginated by default (`?limit=` default 50, clamped to `1..=200`, `?offset=`
-  default 0). Totals, aging and `items_total` always describe the whole report,
-  never the page.
+  completed_at)) / 86400)`). There is no due date in this delivery. `?search=mat`
+  matches the customer name or tax id server-side (case-insensitive, `%` and
+  `_` are text, and the term is trimmed, stripped of control characters and cut
+  at 100 characters), so a customer who is not on the loaded page is still
+  found;
+  `items` is paginated by default (`?limit=` default 50, clamped to `1..=200`,
+  `?offset=` default 0). Totals, aging and `items_total` always describe the
+  whole matching report, never the page.
 - **`GET /api/v1/customers` and `GET /api/v1/customers/{id}`**: include derived
   `balance` and `available_credit` alongside `credit_limit`.
 
@@ -226,11 +235,12 @@ payments, and customers. Errors are `application/problem+json` (RFC 7807).
 
 | Method | Route | Result |
 |---|---|---|
-| GET | `/api/v1/customers/{id}/account` | `200` `CustomerAccountResponse` (position, oldest-first entries with running balance and `entries_total`, open sales; `?limit=` default 100, 1..=500, `?offset=` default 0); `404` unknown customer |
+| GET | `/api/v1/customers/{id}/account` | `200` `CustomerAccountResponse` (position, entries with running balance and `entries_total`, open sales; `?limit=` default 100, 1..=500, `?offset=` default 0, `?order=` `oldest_first`/`newest_first`); `404` unknown customer; `400` unknown order |
 | GET | `/api/v1/customers/{id}/receipts?limit=&before_id=` | `200` `ReceiptLogResponse[]` (newest first, `limit` 1..=200, default 50); `404` unknown customer |
+| GET | `/api/v1/customers/{id}/receipts/{receipt_id}` | `200` `ReceiptLogResponse` (wallet, method, allocations, note); `404` unknown customer, unknown receipt, or a receipt of another customer |
 | POST | `/api/v1/customers/{id}/receipts` | `201` fresh / `200` replay `ReceiptResponse`; `404` unknown customer or sale; `409` busy account or cross-kind key collision; `422` invalid method, amount, key or allocation |
 | POST | `/api/v1/customers/{id}/credit-refunds` | `201` fresh / `200` replay `CreditRefundResponse`; `404` unknown customer; `409` busy account or cross-kind key collision; `422` invalid method, blank note, bad amount or insufficient credit |
-| GET | `/api/v1/accounts/receivables` | `200` `ReceivablesResponse` (portfolio totals, aging buckets, open-position customers, `items_total`; `?limit=` default 50, 1..=200, `?offset=` default 0) |
+| GET | `/api/v1/accounts/receivables?limit=&offset=&search=` | `200` `ReceivablesResponse` (portfolio totals, aging buckets, open-position customers, `items_total`; `?limit=` default 50, 1..=200, `?offset=` default 0, `?search=` matches name or tax id) |
 
 Checkout (`POST /api/v1/sales/{id}/complete`), credit notes
 (`POST /api/v1/sales/{id}/credit-notes`), and customer management

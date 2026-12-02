@@ -83,6 +83,7 @@ pub struct Problem {
         crate::customers::handlers::deactivate_customer,
         crate::customer_accounts::handlers::get_account_statement,
         crate::customer_accounts::handlers::list_receipts,
+        crate::customer_accounts::handlers::get_receipt,
         crate::customer_accounts::handlers::collect_receipt,
         crate::customer_accounts::handlers::refund_credit,
         crate::customer_accounts::handlers::list_receivables,
@@ -113,6 +114,7 @@ pub struct Problem {
         crate::suppliers::handlers::deactivate_supplier,
         crate::supplier_accounts::handlers::get_account_statement,
         crate::supplier_accounts::handlers::list_payments,
+        crate::supplier_accounts::handlers::get_payment,
         crate::supplier_accounts::handlers::record_payment,
         crate::supplier_accounts::handlers::refund_credit,
         crate::supplier_accounts::handlers::list_payables,
@@ -130,6 +132,7 @@ pub struct Problem {
     ),
     components(schemas(
         Problem,
+        crate::paging::StatementOrder,
         crate::auth::handlers::LoginRequest,
         crate::auth::handlers::UserResponse,
         crate::auth::handlers::LoginResponse,

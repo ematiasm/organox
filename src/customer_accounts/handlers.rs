@@ -24,7 +24,7 @@ use crate::AppState;
 use crate::auth::AuthUser;
 use crate::customer_accounts::model::{
     AccountStatement, AccountStatementEntry, AgingBuckets, CustomerAccountEntryKind,
-    ReceiptLogItem, ReceivableCustomer, ReceivablesSummary, SaleOutstanding,
+    ReceiptLogItem, ReceivableCustomer, ReceivablesSummary, SaleOutstanding, StatementOrder,
 };
 use crate::customer_accounts::service::{self, CollectedReceipt, ReceiptsError, RefundedCredit};
 use crate::error::AppError;
@@ -37,6 +37,7 @@ pub fn router() -> Router<AppState> {
             "/customers/{id}/receipts",
             get(list_receipts).post(collect_receipt),
         )
+        .route("/customers/{id}/receipts/{receipt_id}", get(get_receipt))
         .route("/customers/{id}/credit-refunds", post(refund_credit))
         .route("/accounts/receivables", get(list_receivables))
 }
@@ -140,8 +141,8 @@ pub struct ListAccountLogQuery {
 
 /// Window over a portfolio report (`/accounts/receivables`).
 ///
-/// The totals and aging describe the whole report either way; only the `items`
-/// array is windowed (default 50, clamped to 1..=200).
+/// The totals and aging describe the whole matching report, search included;
+/// only the `items` array is windowed (default 50, clamped to 1..=200).
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListReportQuery {
@@ -149,19 +150,24 @@ pub struct ListReportQuery {
     pub limit: Option<i64>,
     /// Customers to skip from the first (default 0).
     pub offset: Option<i64>,
+    /// Matches the customer name or their tax id, case-insensitively.
+    pub search: Option<String>,
 }
 
 /// Window over the ledger entries of an account statement.
 ///
 /// Entries are paginated by default (default 100, clamped to 1..=500);
-/// `entries_total` still reports the whole ledger.
+/// `entries_total` still reports the whole ledger. `order` chooses the end the
+/// window starts from, so a screen opens on the newest entry in one request.
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListStatementQuery {
     /// Maximum number of entries to return (default 100, clamped to 1..=500).
     pub limit: Option<i64>,
-    /// Entries to skip from the oldest (default 0).
+    /// Entries to skip from the start of the chosen order (default 0).
     pub offset: Option<i64>,
+    /// `oldest_first` (default) or `newest_first`.
+    pub order: Option<StatementOrder>,
 }
 
 /// One ledger line in a customer's account statement, with the balance right
@@ -295,7 +301,8 @@ pub struct ReceivablesResponse {
     pub aging: AgingBucketsResponse,
     /// Customers on this page.
     pub items: Vec<ReceivableCustomerResponse>,
-    /// Customers in the whole report, not just this page.
+    /// Customers matching the current search in the whole report, not just
+    /// this page.
     pub items_total: i64,
 }
 
@@ -464,7 +471,8 @@ async fn get_account_statement(
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let statement = service::account_statement(&state.pool, id, limit, offset).await?;
+    let order = query.order.unwrap_or_default();
+    let statement = service::account_statement(&state.pool, id, order, limit, offset).await?;
     Ok(Json(to_account_response(statement)))
 }
 
@@ -500,14 +508,44 @@ async fn list_receipts(
     Ok(Json(receipts.into_iter().map(to_receipt_log).collect()))
 }
 
+/// One collection by id, so a document older than the bounded log still opens
+/// with its wallet, method, allocations and positive amount.
+#[utoipa::path(
+    get,
+    operation_id = "customer_accounts_get_receipt",
+    path = "/api/v1/customers/{id}/receipts/{receipt_id}",
+    tag = "customer_accounts",
+    params(
+        ("id" = Uuid, Path, description = "Customer ID"),
+        ("receipt_id" = Uuid, Path, description = "Ledger entry id of the receipt"),
+    ),
+    responses(
+        (status = 200, description = "The collection with wallet, method and allocations", body = ReceiptLogResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Unknown customer or receipt", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_receipt(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath((id, receipt_id)): AppPath<(Uuid, Uuid)>,
+) -> Result<Json<ReceiptLogResponse>, AppError> {
+    let Some(receipt) = service::get_receipt(&state.pool, id, receipt_id).await? else {
+        return Err(AppError::NotFound);
+    };
+    Ok(Json(to_receipt_log(receipt)))
+}
+
 /// Accounts receivable report across customers with an open position.
 ///
 /// Lists customers whose `balance != 0` or `available_credit != 0`, ordered by
 /// highest balance first, with open-sale aging buckets computed from each
-/// sale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is
-/// bounded with `limit` (default 50, clamped to 1..=200) and `offset`
-/// (default 0), while totals, aging, and `items_total` always describe the
-/// whole report.
+/// sale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `search` matches
+/// the customer name or tax id server-side. `items` is bounded with `limit`
+/// (default 50, clamped to 1..=200) and `offset` (default 0), while totals,
+/// aging, and `items_total` always describe the whole matching report.
 #[utoipa::path(
     get,
     operation_id = "customer_accounts_list_receivables",
@@ -528,7 +566,7 @@ async fn list_receivables(
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let summary = service::receivables(&state.pool, limit, offset).await?;
+    let summary = service::receivables(&state.pool, query.search.as_deref(), limit, offset).await?;
     Ok(Json(to_receivables_response(summary)))
 }
 

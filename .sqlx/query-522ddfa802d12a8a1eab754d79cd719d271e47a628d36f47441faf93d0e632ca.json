@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT pm.id,\n               pm.name,\n               pm.wallet_id,\n               w.name AS \"wallet_name!\",\n               w.is_active AS \"wallet_is_active!\",\n               pm.is_active,\n               pm.created_at,\n               pm.updated_at\n        FROM payment_methods pm\n        JOIN wallets w ON w.id = pm.wallet_id\n        WHERE $1 OR pm.is_active\n        ORDER BY lower(pm.name)\n        ",
+  "query": "\n        SELECT pm.id,\n               pm.name,\n               pm.wallet_id,\n               w.name AS \"wallet_name!\",\n               w.is_active AS \"wallet_is_active!\",\n               pm.is_active,\n               pm.created_at,\n               pm.updated_at\n        FROM payment_methods pm\n        JOIN wallets w ON w.id = pm.wallet_id\n        WHERE $1 OR (pm.is_active AND w.is_active)\n        ORDER BY lower(pm.name)\n        ",
   "describe": {
     "columns": [
       {
@@ -108,5 +108,5 @@
       false
     ]
   },
-  "hash": "9c13c9217bf258f0cfe3983f07861cd5ece03c9c1673e56fd5733480e95b8d4d"
+  "hash": "522ddfa802d12a8a1eab754d79cd719d271e47a628d36f47441faf93d0e632ca"
 }

@@ -12,6 +12,7 @@ pub mod extract;
 pub mod http;
 pub mod money;
 pub mod openapi;
+pub mod paging;
 pub mod payments;
 pub mod purchase_returns;
 pub mod purchases;

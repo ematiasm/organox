@@ -23,6 +23,8 @@ use std::fmt;
 use std::str::FromStr;
 use uuid::Uuid;
 
+pub use crate::paging::StatementOrder;
+
 /// Why the supplier's account moved.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
@@ -156,7 +158,7 @@ pub struct SupplierAccountStatementEntry {
     pub running_balance: Decimal,
 }
 
-/// Complete account statement for one supplier: entries oldest first, current
+/// Complete account statement for one supplier: entries in the requested order, current
 /// position, and every purchase with open payable.
 #[derive(Debug, Clone)]
 pub struct SupplierAccountStatement {

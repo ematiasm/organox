@@ -38,6 +38,8 @@ export type CreatePurchaseReturnRequest = components['schemas']['CreatePurchaseR
 export type SurplusMode = components['schemas']['SurplusMode'];
 export type CreditNoteSurplusMode = components['schemas']['CreditNoteSurplusMode'];
 export type CustomerAccount = components['schemas']['CustomerAccountResponse'];
+/// Which end of an account statement a page starts from.
+export type StatementOrder = components['schemas']['StatementOrder'];
 export type AccountStatementEntry = components['schemas']['AccountStatementEntryResponse'];
 export type AccountEntryKind = components['schemas']['CustomerAccountEntryKind'];
 export type OutstandingSale = components['schemas']['OutstandingSaleResponse'];
@@ -436,15 +438,24 @@ export const api = {
 	// Debt ledger, receipts, credit refunds, and receivables.
 	// Amounts travel as decimal strings; the server owns every invariant.
 
-	getCustomerAccount: (customerId: string, params?: { limit?: number; offset?: number }) =>
+	getCustomerAccount: (
+		customerId: string,
+		params?: { limit?: number; offset?: number; order?: StatementOrder }
+	) =>
 		request<CustomerAccount>(`/api/v1/customers/${encodeURIComponent(customerId)}/account`, {
-			query: { limit: params?.limit, offset: params?.offset }
+			query: { limit: params?.limit, offset: params?.offset, order: params?.order }
 		}),
 
 	listCustomerReceipts: (customerId: string, limit?: number) =>
 		request<ReceiptLog[]>(`/api/v1/customers/${encodeURIComponent(customerId)}/receipts`, {
 			query: { limit }
 		}),
+
+	/// One collection by ledger entry id, however old it is.
+	getCustomerReceipt: (customerId: string, receiptId: string) =>
+		request<ReceiptLog>(
+			`/api/v1/customers/${encodeURIComponent(customerId)}/receipts/${encodeURIComponent(receiptId)}`
+		),
 
 	collectCustomerReceipt: (customerId: string, body: CollectReceiptRequest) =>
 		request<Receipt>(`/api/v1/customers/${encodeURIComponent(customerId)}/receipts`, {
@@ -458,9 +469,9 @@ export const api = {
 			body
 		}),
 
-	getReceivables: (params?: { limit?: number; offset?: number }) =>
+	getReceivables: (params?: { limit?: number; offset?: number; search?: string }) =>
 		request<Receivables>('/api/v1/accounts/receivables', {
-			query: { limit: params?.limit, offset: params?.offset }
+			query: { limit: params?.limit, offset: params?.offset, search: params?.search }
 		}),
 
 	// --- Supplier accounts ---
@@ -468,15 +479,24 @@ export const api = {
 	// Payables ledger, supplier payments, credit refunds, and aging report.
 	// Amounts travel as decimal strings; the server owns every invariant.
 
-	getSupplierAccount: (supplierId: string, params?: { limit?: number; offset?: number }) =>
+	getSupplierAccount: (
+		supplierId: string,
+		params?: { limit?: number; offset?: number; order?: StatementOrder }
+	) =>
 		request<SupplierAccount>(`/api/v1/suppliers/${encodeURIComponent(supplierId)}/account`, {
-			query: { limit: params?.limit, offset: params?.offset }
+			query: { limit: params?.limit, offset: params?.offset, order: params?.order }
 		}),
 
 	listSupplierPayments: (supplierId: string, limit?: number) =>
 		request<SupplierPaymentLog[]>(`/api/v1/suppliers/${encodeURIComponent(supplierId)}/payments`, {
 			query: { limit }
 		}),
+
+	/// One supplier payment by ledger entry id, however old it is.
+	getSupplierPayment: (supplierId: string, paymentId: string) =>
+		request<SupplierPaymentLog>(
+			`/api/v1/suppliers/${encodeURIComponent(supplierId)}/payments/${encodeURIComponent(paymentId)}`
+		),
 
 	recordSupplierPayment: (supplierId: string, body: RecordSupplierPaymentRequest) =>
 		request<SupplierPayment>(`/api/v1/suppliers/${encodeURIComponent(supplierId)}/payments`, {
@@ -493,9 +513,9 @@ export const api = {
 			}
 		),
 
-	getPayables: (params?: { limit?: number; offset?: number }) =>
+	getPayables: (params?: { limit?: number; offset?: number; search?: string }) =>
 		request<Payables>('/api/v1/accounts/payables', {
-			query: { limit: params?.limit, offset: params?.offset }
+			query: { limit: params?.limit, offset: params?.offset, search: params?.search }
 		}),
 
 	// --- Wallets and payment methods ---

@@ -16,33 +16,59 @@
 	let { data } = $props();
 
 	let search = $state('');
+	let pendingSearch: ReturnType<typeof setTimeout> | undefined;
 	let refreshing = $state(false);
 
-	function goTo(page: number) {
-		search = '';
-		goto(page > 1 ? `/payables?page=${page}` : '/payables');
-	}
-
-	const filtered = $derived.by(() => {
-		const term = search.trim().toLowerCase();
-		if (!term) return data.report.items;
-		return data.report.items.filter(
-			(item) =>
-				item.supplier_name.toLowerCase().includes(term) ||
-				(item.tax_id ?? '').toLowerCase().includes(term)
-		);
+	// Keep the box in step with the URL: a reload or a pager click restores the
+	// term the server actually answered with.
+	$effect(() => {
+		const committed = data.search ?? '';
+		// A pending keystroke owns the box: the server's answer arrives after it.
+		if (pendingSearch !== undefined) return;
+		search = committed;
 	});
 
+	// The timer belongs to the box and dies with it.
+	$effect(() => () => clearTimeout(pendingSearch));
+
+	const rows = $derived(data.report.items);
+
+	function href(page: number, term: string): string {
+		const params = new URLSearchParams();
+		if (page > 1) params.set('page', String(page));
+		if (term.trim()) params.set('search', term.trim());
+		const query = params.toString();
+		return query ? `/payables?${query}` : '/payables';
+	}
+
+	function goTo(page: number) {
+		// Any other navigation cancels a pending keystroke, so a late timer can
+		// never pull the operator back to the report or overwrite a chosen page.
+		clearTimeout(pendingSearch);
+		pendingSearch = undefined;
+		goto(href(page, search));
+	}
+
+	/// The server owns the search. Ask once the operator stops typing, and go
+	/// back to page 1 because the match set changed.
+	function onSearchInput(value: string) {
+		search = value;
+		clearTimeout(pendingSearch);
+		pendingSearch = setTimeout(() => {
+			pendingSearch = undefined;
+			goto(href(1, value), { replace: true, reset: false });
+		}, 250);
+	}
+
 	const counter = $derived.by(() => {
-		if (data.total === 0) return '0 accounts';
-		if (search.trim()) {
-			const shown = filtered.length;
-			return `${shown} ${shown === 1 ? 'account' : 'accounts'} matching on this page (${data.total} total)`;
+		const noun = data.total === 1 ? 'account' : 'accounts';
+		if (data.total === 0) {
+			return data.search ? `0 ${noun} matching “${data.search}”` : `0 ${noun}`;
 		}
 		const from = data.offset + 1;
 		const to = data.offset + data.report.items.length;
-		const noun = data.total === 1 ? 'account' : 'accounts';
-		return `${from}–${to} of ${data.total} ${noun}`;
+		const range = `${from}–${to} of ${data.total} ${noun}`;
+		return data.search ? `${range} matching “${data.search}”` : range;
 	});
 
 	async function refresh() {
@@ -108,37 +134,37 @@
 	</div>
 </div>
 
-{#if data.total === 0}
+<div class="mb-4 max-w-sm">
+	<Input
+		type="search"
+		placeholder="Search by supplier or document…"
+		value={search}
+		oninput={(event) => onSearchInput(event.currentTarget.value)}
+	/>
+</div>
+
+{#if data.total === 0 && !data.search}
 	<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
 		No suppliers with an open balance or available credit.
 	</div>
 {:else if data.report.items.length === 0}
 	<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
-		<p>
-			No suppliers on page {data.page}. There are {data.total}
-			{data.total === 1 ? 'account' : 'accounts'} across {data.lastPage}
-			{data.lastPage === 1 ? 'page' : 'pages'}.
-		</p>
-		<Button variant="outline" size="sm" class="mt-4" onclick={() => goTo(data.lastPage)}>
-			Go to page {data.lastPage}
-		</Button>
+		{#if data.total > 0}
+			<p>
+				No suppliers on page {data.page}. There are {data.total}
+				{data.total === 1 ? 'account' : 'accounts'} across {data.lastPage}
+				{data.lastPage === 1 ? 'page' : 'pages'}.
+			</p>
+			<Button variant="outline" size="sm" class="mt-4" onclick={() => goTo(data.lastPage)}>
+				Go to page {data.lastPage}
+			</Button>
+		{:else if data.search}
+			<p>No open accounts match “{data.search}”.</p>
+		{:else}
+			<p>No suppliers with an open balance or available credit.</p>
+		{/if}
 	</div>
 {:else}
-	<div class="mb-4 max-w-sm">
-		<Input
-			type="search"
-			placeholder={data.lastPage > 1
-				? 'Filter this page by supplier or document…'
-				: 'Filter by supplier or document…'}
-			bind:value={search}
-		/>
-	</div>
-
-	{#if filtered.length === 0}
-		<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
-			No open accounts match “{search.trim()}”.
-		</div>
-	{:else}
 		<div class="overflow-x-auto rounded-lg border border-border">
 			<Table>
 				<TableHeader>
@@ -155,7 +181,7 @@
 					</TableRow>
 				</TableHeader>
 				<TableBody>
-					{#each filtered as row (row.supplier_id)}
+					{#each rows as row (row.supplier_id)}
 						<TableRow>
 							<TableCell class="font-medium">
 								<a
@@ -222,5 +248,4 @@
 				</div>
 			{/if}
 		</div>
-	{/if}
 {/if}

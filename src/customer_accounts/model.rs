@@ -23,6 +23,8 @@ use std::fmt;
 use std::str::FromStr;
 use uuid::Uuid;
 
+pub use crate::paging::StatementOrder;
+
 /// Why the customer's account moved.
 ///
 /// An enum, like `WalletMovementKind`, for the same reason: a new kind always
@@ -166,7 +168,7 @@ pub struct AccountStatementEntry {
     pub running_balance: Decimal,
 }
 
-/// Complete account statement for one customer: entries oldest first, current
+/// Complete account statement for one customer: entries in the requested order, current
 /// position, and every sale with open debt.
 #[derive(Debug, Clone)]
 pub struct AccountStatement {

@@ -195,9 +195,9 @@
 			}
 			items.push({ entry, openPurchase: null, purchaseReturns: [] });
 		}
-		// The API lists entries oldest first (running_balance is chronological), so the
-		// newest-first display is produced here, together with the nested returns.
-		return items.reverse();
+		// The API already lists entries newest first (the running balance stays
+		// chronological); the nested returns are attached here.
+		return items;
 	});
 
 	function balanceHint(value: string): string {
@@ -290,7 +290,8 @@
 				const targetPage = Math.max(1, requestedPage);
 				const nextAccount = await api.getSupplierAccount(id, {
 					limit: STATEMENT_PAGE_SIZE,
-					offset: (targetPage - 1) * STATEMENT_PAGE_SIZE
+					offset: (targetPage - 1) * STATEMENT_PAGE_SIZE,
+					order: 'newest_first'
 				});
 				if (seq !== loadSeq) return;
 				account = nextAccount;
@@ -298,28 +299,22 @@
 				return;
 			}
 
-			// Default to the latest page of the oldest-first ledger so the operator
-			// always sees recent activity first. Accounts with <= 100 entries finish
-			// in one request.
-			const [firstPage, nextMethods] = await Promise.all([
-				api.getSupplierAccount(id, { limit: STATEMENT_PAGE_SIZE, offset: 0 }),
+			// The ledger opens on its newest entry in a single request: the server
+			// pages from the end, so there is no second round-trip to reach it.
+			const [nextAccount, nextMethods] = await Promise.all([
+				api.getSupplierAccount(id, {
+					limit: STATEMENT_PAGE_SIZE,
+					offset: 0,
+					order: 'newest_first'
+				}),
 				api.listPaymentMethods()
 			]);
 			if (seq !== loadSeq) return;
 
-			const lastPage = Math.max(1, Math.ceil(firstPage.entries_total / STATEMENT_PAGE_SIZE));
-			let resolvedAccount = firstPage;
-			if (lastPage > 1) {
-				resolvedAccount = await api.getSupplierAccount(id, {
-					limit: STATEMENT_PAGE_SIZE,
-					offset: (lastPage - 1) * STATEMENT_PAGE_SIZE
-				});
-				if (seq !== loadSeq) return;
-			}
-
-			account = resolvedAccount;
-			statementPage = lastPage;
-			methods = nextMethods.filter((m) => m.is_active);
+			account = nextAccount;
+			statementPage = 1;
+			// A method on a deactivated wallet is no longer a way to take money.
+			methods = nextMethods.filter((m) => m.is_active && m.wallet_is_active);
 		} catch (error) {
 			if (seq !== loadSeq) return;
 			loadError = failure(error, 'Could not load the supplier account.');
@@ -981,15 +976,15 @@
 					<Button
 						variant="outline"
 						size="sm"
-						disabled={loading || statementPage <= 1}
-						onclick={() => loadAccount(supplierId, statementPage - 1)}>Older</Button
+						disabled={loading || statementPage >= statementLastPage}
+						onclick={() => loadAccount(supplierId, statementPage + 1)}>Older</Button
 					>
 					<span class="tabular-nums">Page {statementPage} of {statementLastPage}</span>
 					<Button
 						variant="outline"
 						size="sm"
-						disabled={loading || statementPage >= statementLastPage}
-						onclick={() => loadAccount(supplierId, statementPage + 1)}>Newer</Button
+						disabled={loading || statementPage <= 1}
+						onclick={() => loadAccount(supplierId, statementPage - 1)}>Newer</Button
 					>
 				</div>
 			</div>

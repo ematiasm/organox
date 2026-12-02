@@ -66,6 +66,9 @@ pub struct PaymentMethodResponse {
     /// charges into the wrong account without noticing.
     pub wallet_id: Uuid,
     pub wallet_name: String,
+    /// Whether the wallet can still take money. A method may stay active while
+    /// its wallet is deactivated; the active selector hides it regardless.
+    pub wallet_is_active: bool,
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -467,6 +470,7 @@ fn to_method_response(method: PaymentMethod) -> PaymentMethodResponse {
         name: method.name,
         wallet_id: method.wallet_id,
         wallet_name: method.wallet_name,
+        wallet_is_active: method.wallet_is_active,
         is_active: method.is_active,
         created_at: method.created_at,
         updated_at: method.updated_at,

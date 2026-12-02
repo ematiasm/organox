@@ -20,8 +20,9 @@ use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::extract::{AppJson, AppPath, AppQuery};
 use crate::supplier_accounts::model::{
-    AgingBuckets, PayableSupplier, PayablesSummary, PurchaseOutstanding, SupplierAccountEntryKind,
-    SupplierAccountStatement, SupplierAccountStatementEntry, SupplierPaymentLogItem,
+    AgingBuckets, PayableSupplier, PayablesSummary, PurchaseOutstanding, StatementOrder,
+    SupplierAccountEntryKind, SupplierAccountStatement, SupplierAccountStatementEntry,
+    SupplierPaymentLogItem,
 };
 use crate::supplier_accounts::service::{
     self, RecordedPayment, RefundedCredit, SupplierAccountError,
@@ -34,6 +35,7 @@ pub fn router() -> Router<AppState> {
             "/suppliers/{id}/payments",
             get(list_payments).post(record_payment),
         )
+        .route("/suppliers/{id}/payments/{payment_id}", get(get_payment))
         .route("/suppliers/{id}/credit-refunds", post(refund_credit))
         .route("/accounts/payables", get(list_payables))
 }
@@ -138,8 +140,8 @@ pub struct ListSupplierAccountLogQuery {
 
 /// Window over a portfolio report (`/accounts/payables`).
 ///
-/// The totals and aging describe the whole report either way; only the `items`
-/// array is windowed (default 50, clamped to 1..=200).
+/// The totals and aging describe the whole matching report, search included;
+/// only the `items` array is windowed (default 50, clamped to 1..=200).
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListReportQuery {
@@ -147,19 +149,24 @@ pub struct ListReportQuery {
     pub limit: Option<i64>,
     /// Suppliers to skip from the first (default 0).
     pub offset: Option<i64>,
+    /// Matches the supplier name or their tax id, case-insensitively.
+    pub search: Option<String>,
 }
 
 /// Window over the ledger entries of a supplier account statement.
 ///
 /// Entries are paginated by default (default 100, clamped to 1..=500);
-/// `entries_total` still reports the whole ledger.
+/// `entries_total` still reports the whole ledger. `order` chooses the end the
+/// window starts from, so a screen opens on the newest entry in one request.
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListStatementQuery {
     /// Maximum number of entries to return (default 100, clamped to 1..=500).
     pub limit: Option<i64>,
-    /// Entries to skip from the oldest (default 0).
+    /// Entries to skip from the start of the chosen order (default 0).
     pub offset: Option<i64>,
+    /// `oldest_first` (default) or `newest_first`.
+    pub order: Option<StatementOrder>,
 }
 
 /// One ledger line in a supplier's account statement, with the running balance
@@ -296,7 +303,8 @@ pub struct PayablesResponse {
     pub aging: PayablesAgingBucketsResponse,
     /// Suppliers on this page.
     pub items: Vec<PayableSupplierResponse>,
-    /// Suppliers in the whole report, not just this page.
+    /// Suppliers matching the current search in the whole report, not just
+    /// this page.
     pub items_total: i64,
 }
 
@@ -462,7 +470,8 @@ async fn get_account_statement(
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let statement = service::account_statement(&state.pool, id, limit, offset).await?;
+    let order = query.order.unwrap_or_default();
+    let statement = service::account_statement(&state.pool, id, order, limit, offset).await?;
     Ok(Json(to_account_response(statement)))
 }
 
@@ -498,14 +507,44 @@ async fn list_payments(
     Ok(Json(payments.into_iter().map(to_payment_log).collect()))
 }
 
+/// One supplier payment by id, so a document older than the bounded log still
+/// opens with its wallet, method, allocations and positive amount.
+#[utoipa::path(
+    get,
+    operation_id = "supplier_accounts_get_payment",
+    path = "/api/v1/suppliers/{id}/payments/{payment_id}",
+    tag = "supplier_accounts",
+    params(
+        ("id" = Uuid, Path, description = "Supplier ID"),
+        ("payment_id" = Uuid, Path, description = "Ledger entry id of the payment"),
+    ),
+    responses(
+        (status = 200, description = "The payment with wallet, method and allocations", body = SupplierPaymentLogResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Unknown supplier or payment", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_payment(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath((id, payment_id)): AppPath<(Uuid, Uuid)>,
+) -> Result<Json<SupplierPaymentLogResponse>, AppError> {
+    let Some(payment) = service::get_payment(&state.pool, id, payment_id).await? else {
+        return Err(AppError::NotFound);
+    };
+    Ok(Json(to_payment_log(payment)))
+}
+
 /// Accounts payable report across every supplier with an open position.
 ///
 /// Lists suppliers whose `balance != 0` or `available_credit != 0`, ordered by
 /// highest balance first, with open-purchase aging buckets computed from each
-/// purchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is
-/// bounded with `limit` (default 50, clamped to 1..=200) and `offset`
-/// (default 0), while totals, aging, and `items_total` always describe the
-/// whole report.
+/// purchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `search`
+/// matches the supplier name or tax id server-side. `items` is bounded with
+/// `limit` (default 50, clamped to 1..=200) and `offset` (default 0), while
+/// totals, aging, and `items_total` always describe the whole matching report.
 #[utoipa::path(
     get,
     operation_id = "supplier_accounts_list_payables",
@@ -526,7 +565,7 @@ async fn list_payables(
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let summary = service::payables(&state.pool, limit, offset).await?;
+    let summary = service::payables(&state.pool, query.search.as_deref(), limit, offset).await?;
     Ok(Json(to_payables_response(summary)))
 }
 

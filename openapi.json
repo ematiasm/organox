@@ -15,7 +15,7 @@
           "supplier_accounts"
         ],
         "summary": "Accounts payable report across every supplier with an open position.",
-        "description": "Lists suppliers whose `balance != 0` or `available_credit != 0`, ordered by\nhighest balance first, with open-purchase aging buckets computed from each\npurchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is\nbounded with `limit` (default 50, clamped to 1..=200) and `offset`\n(default 0), while totals, aging, and `items_total` always describe the\nwhole report.",
+        "description": "Lists suppliers whose `balance != 0` or `available_credit != 0`, ordered by\nhighest balance first, with open-purchase aging buckets computed from each\npurchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `search`\nmatches the supplier name or tax id server-side. `items` is bounded with\n`limit` (default 50, clamped to 1..=200) and `offset` (default 0), while\ntotals, aging, and `items_total` always describe the whole matching report.",
         "operationId": "supplier_accounts_list_payables",
         "parameters": [
           {
@@ -36,6 +36,15 @@
             "schema": {
               "type": "integer",
               "format": "int64"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Matches the supplier name or their tax id, case-insensitively.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -69,7 +78,7 @@
           "customer_accounts"
         ],
         "summary": "Accounts receivable report across customers with an open position.",
-        "description": "Lists customers whose `balance != 0` or `available_credit != 0`, ordered by\nhighest balance first, with open-sale aging buckets computed from each\nsale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is\nbounded with `limit` (default 50, clamped to 1..=200) and `offset`\n(default 0), while totals, aging, and `items_total` always describe the\nwhole report.",
+        "description": "Lists customers whose `balance != 0` or `available_credit != 0`, ordered by\nhighest balance first, with open-sale aging buckets computed from each\nsale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `search` matches\nthe customer name or tax id server-side. `items` is bounded with `limit`\n(default 50, clamped to 1..=200) and `offset` (default 0), while totals,\naging, and `items_total` always describe the whole matching report.",
         "operationId": "customer_accounts_list_receivables",
         "parameters": [
           {
@@ -90,6 +99,15 @@
             "schema": {
               "type": "integer",
               "format": "int64"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Matches the customer name or their tax id, case-insensitively.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -600,11 +618,20 @@
           {
             "name": "offset",
             "in": "query",
-            "description": "Entries to skip from the oldest (default 0).",
+            "description": "Entries to skip from the start of the chosen order (default 0).",
             "required": false,
             "schema": {
               "type": "integer",
               "format": "int64"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "`oldest_first` (default) or `newest_first`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/StatementOrder"
             }
           }
         ],
@@ -950,6 +977,69 @@
           },
           "422": {
             "description": "Unknown or inactive payment method, a non-positive, too precise or too large amount, or allocations beyond what the sales owe",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/customers/{id}/receipts/{receipt_id}": {
+      "get": {
+        "tags": [
+          "customer_accounts"
+        ],
+        "summary": "One collection by id, so a document older than the bounded log still opens\nwith its wallet, method, allocations and positive amount.",
+        "operationId": "customer_accounts_get_receipt",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Customer ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "receipt_id",
+            "in": "path",
+            "description": "Ledger entry id of the receipt",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The collection with wallet, method and allocations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiptLogResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown customer or receipt",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3406,11 +3496,20 @@
           {
             "name": "offset",
             "in": "query",
-            "description": "Entries to skip from the oldest (default 0).",
+            "description": "Entries to skip from the start of the chosen order (default 0).",
             "required": false,
             "schema": {
               "type": "integer",
               "format": "int64"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "`oldest_first` (default) or `newest_first`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/StatementOrder"
             }
           }
         ],
@@ -3756,6 +3855,69 @@
           },
           "422": {
             "description": "Unknown or inactive payment method, invalid amount, overlong idempotency key, or invalid allocations",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/suppliers/{id}/payments/{payment_id}": {
+      "get": {
+        "tags": [
+          "supplier_accounts"
+        ],
+        "summary": "One supplier payment by id, so a document older than the bounded log still\nopens with its wallet, method, allocations and positive amount.",
+        "operationId": "supplier_accounts_get_payment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Supplier ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "payment_id",
+            "in": "path",
+            "description": "Ledger entry id of the payment",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The payment with wallet, method and allocations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SupplierPaymentLogResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown supplier or payment",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5614,7 +5776,7 @@
           "items_total": {
             "type": "integer",
             "format": "int64",
-            "description": "Suppliers in the whole report, not just this page."
+            "description": "Suppliers matching the current search in the whole report, not just\nthis page."
           },
           "total_available_credit": {
             "type": "string",
@@ -5637,6 +5799,7 @@
           "name",
           "wallet_id",
           "wallet_name",
+          "wallet_is_active",
           "is_active",
           "created_at",
           "updated_at"
@@ -5664,6 +5827,10 @@
             "type": "string",
             "format": "uuid",
             "description": "The wallet this method pays into. The UI shows its name so nobody\ncharges into the wrong account without noticing."
+          },
+          "wallet_is_active": {
+            "type": "boolean",
+            "description": "Whether the wallet can still take money. A method may stay active while\nits wallet is deactivated; the active selector hides it regardless."
           },
           "wallet_name": {
             "type": "string"
@@ -6440,7 +6607,7 @@
           "items_total": {
             "type": "integer",
             "format": "int64",
-            "description": "Customers in the whole report, not just this page."
+            "description": "Customers matching the current search in the whole report, not just\nthis page."
           },
           "total_available_credit": {
             "type": "string",
@@ -6905,6 +7072,14 @@
             "description": "The customer to attach, or `null` to leave the sale anonymous."
           }
         }
+      },
+      "StatementOrder": {
+        "type": "string",
+        "description": "Which end of a statement a page starts from.\n\nThe running balance stays chronological either way; this only decides the\norder the page comes back in, so a screen can open on the newest line with\none request instead of walking to the last page first.",
+        "enum": [
+          "oldest_first",
+          "newest_first"
+        ]
       },
       "SupplierAccountEntryKind": {
         "type": "string",
