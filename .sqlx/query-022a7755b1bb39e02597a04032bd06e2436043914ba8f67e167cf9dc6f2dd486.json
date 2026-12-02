@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH entries AS (\n            SELECT COALESCE(SUM(amount), 0) AS balance,\n                   COALESCE(SUM(CASE WHEN kind IN ('receipt', 'credit_note_credit') THEN -amount ELSE 0 END), 0)\n                       AS received,\n                   COALESCE(SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END), 0)\n                       AS refunded\n            FROM customer_account_entries\n            WHERE customer_id = $1\n        ),\n        allocated AS (\n            SELECT COALESCE(SUM(a.amount), 0) AS total\n            FROM customer_account_allocations a\n            JOIN customer_account_entries e ON e.id = a.entry_id\n            WHERE e.customer_id = $1\n        )\n        SELECT balance::numeric(14, 2)                       AS \"balance!: Decimal\",\n               (received - refunded - allocated.total)::numeric(14, 2)\n                                                             AS \"available_credit!: Decimal\"\n        FROM entries, allocated\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "balance!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "available_credit!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "022a7755b1bb39e02597a04032bd06e2436043914ba8f67e167cf9dc6f2dd486"
+}

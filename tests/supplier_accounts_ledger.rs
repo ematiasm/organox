@@ -207,9 +207,18 @@ async fn charge_payment_allocation_and_invariant_hold(pool: PgPool) {
     ledger::record_charge(&mut tx, &lock_supplier, p2, dec!(100.00), actor)
         .await
         .unwrap();
-    let applied = ledger::apply_available_credit(&mut tx, &lock_supplier, p2, dec!(100.00))
+    let balances = ledger::account_balances_in(&mut tx, supplier)
         .await
         .unwrap();
+    let applied = ledger::apply_available_credit(
+        &mut tx,
+        &lock_supplier,
+        p2,
+        dec!(100.00),
+        balances.available_credit,
+    )
+    .await
+    .unwrap();
     assert_eq!(applied, dec!(50.00));
     tx.commit().await.unwrap();
 
@@ -1070,9 +1079,18 @@ async fn purchase_return_and_return_credit_preserve_invariants_and_apply_to_futu
     ledger::record_charge(&mut tx, &lock_supplier, p2, dec!(100.00), actor)
         .await
         .unwrap();
-    let applied = ledger::apply_available_credit(&mut tx, &lock_supplier, p2, dec!(100.00))
+    let balances = ledger::account_balances_in(&mut tx, supplier)
         .await
         .unwrap();
+    let applied = ledger::apply_available_credit(
+        &mut tx,
+        &lock_supplier,
+        p2,
+        dec!(100.00),
+        balances.available_credit,
+    )
+    .await
+    .unwrap();
     assert_eq!(applied, dec!(0.00));
     tx.commit().await.unwrap();
 
@@ -1167,7 +1185,7 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
     let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
         .await
         .expect("lock");
-    let ref1 = ledger::record_credit_refund(
+    let (ref1, _) = ledger::record_credit_refund(
         &mut tx,
         &lock_supplier,
         NewSupplierCreditRefund {
@@ -1307,9 +1325,18 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
     ledger::record_charge(&mut tx, &lock_supplier, purchase1, dec!(50.00), actor)
         .await
         .unwrap();
-    let applied = ledger::apply_available_credit(&mut tx, &lock_supplier, purchase1, dec!(50.00))
+    let balances = ledger::account_balances_in(&mut tx, supplier)
         .await
         .unwrap();
+    let applied = ledger::apply_available_credit(
+        &mut tx,
+        &lock_supplier,
+        purchase1,
+        dec!(50.00),
+        balances.available_credit,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(applied, dec!(50.00));
 
@@ -1393,7 +1420,7 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
     let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
         .await
         .expect("lock");
-    let ref_b = ledger::record_credit_refund(
+    let (ref_b, _) = ledger::record_credit_refund(
         &mut tx,
         &lock_supplier,
         NewSupplierCreditRefund {
@@ -1457,9 +1484,18 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
     ledger::record_charge(&mut tx, &lock_supplier, purchase2, dec!(60.00), actor)
         .await
         .unwrap();
-    let applied2 = ledger::apply_available_credit(&mut tx, &lock_supplier, purchase2, dec!(60.00))
+    let balances = ledger::account_balances_in(&mut tx, supplier)
         .await
         .unwrap();
+    let applied2 = ledger::apply_available_credit(
+        &mut tx,
+        &lock_supplier,
+        purchase2,
+        dec!(60.00),
+        balances.available_credit,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(applied2, dec!(40.00));
 
@@ -1471,6 +1507,124 @@ async fn credit_refund_attribution_blocks_manual_allocate_handles_return_credits
     .await
     .unwrap();
     assert_eq!(allocs2, vec![(rc_id, dec!(40.00))]);
+}
+
+#[sqlx::test]
+async fn credit_refund_attribution_spans_two_wallets_one_row_each_in_plan_order(pool: PgPool) {
+    let actor = setup_actor();
+    let (wallet_a, method_a) = setup_method(&pool, "Cash Span A").await;
+    let (wallet_b, method_b) = setup_method(&pool, "Bank Span B").await;
+    let supplier = setup_supplier(&pool, "RefundSpanCo", None).await;
+
+    // Payment 1 ($100, Wallet A) and Payment 2 ($30, Wallet B): the refund
+    // below must consume both, crossing the wallet-preference boundary.
+    let mv_p1 = insert_supplier_movement(
+        &pool,
+        wallet_a,
+        method_a,
+        supplier,
+        WalletMovementKind::SupplierAccountPayment,
+        dec!(100.00),
+        actor,
+    )
+    .await;
+    let mv_p2 = insert_supplier_movement(
+        &pool,
+        wallet_b,
+        method_b,
+        supplier,
+        WalletMovementKind::SupplierAccountPayment,
+        dec!(30.00),
+        actor,
+    )
+    .await;
+    let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    let p1 = ledger::record_payment(
+        &mut tx,
+        &lock_supplier,
+        NewSupplierPayment {
+            wallet_movement_id: mv_p1,
+            amount: dec!(100.00),
+            allocations: &[],
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: actor,
+        },
+    )
+    .await
+    .unwrap()
+    .entry_id;
+    let p2 = ledger::record_payment(
+        &mut tx,
+        &lock_supplier,
+        NewSupplierPayment {
+            wallet_movement_id: mv_p2,
+            amount: dec!(30.00),
+            allocations: &[],
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: actor,
+        },
+    )
+    .await
+    .unwrap()
+    .entry_id;
+    tx.commit().await.unwrap();
+
+    // Refunding $120 into Wallet A prefers the same wallet's Payment 1 in
+    // full ($100), then the remainder ($20) from Payment 2.
+    let mv_ref = insert_supplier_movement(
+        &pool,
+        wallet_a,
+        method_a,
+        supplier,
+        WalletMovementKind::SupplierAccountRefund,
+        dec!(120.00),
+        actor,
+    )
+    .await;
+    let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier)
+        .await
+        .expect("lock");
+    let (refund_entry, _) = ledger::record_credit_refund(
+        &mut tx,
+        &lock_supplier,
+        NewSupplierCreditRefund {
+            wallet_movement_id: mv_ref,
+            amount: dec!(120.00),
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: Some("cross-wallet span"),
+            created_by: actor,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // What this observes: one allocation row per consumed payment, the
+    // planner's amounts, ids ascending in plan order, and the 0033
+    // completeness trigger satisfied at commit (the sum equals the refund).
+    // What it cannot observe: whether one statement or several wrote the
+    // rows — a per-row loop produces the same table state.
+    let rows: Vec<(Uuid, Uuid, Decimal)> = sqlx::query_as(
+        "SELECT id, source_entry_id, amount FROM supplier_account_credit_refund_allocations WHERE refund_entry_id = $1 ORDER BY id",
+    )
+    .bind(refund_entry)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2, "one allocation row per payment consumed");
+    assert_eq!((rows[0].1, rows[0].2), (p1, dec!(100.00)));
+    assert_eq!((rows[1].1, rows[1].2), (p2, dec!(20.00)));
+    assert!(rows[0].0 < rows[1].0, "allocation ids ascend in plan order");
+    assert_eq!(rows.iter().map(|row| row.2).sum::<Decimal>(), dec!(120.00));
 }
 
 #[sqlx::test]
@@ -1536,9 +1690,18 @@ async fn applying_credit_consumes_more_than_100_payments_oldest_first(pool: PgPo
 
     let mut tx = pool.begin().await.unwrap();
     let lock_supplier = ledger::lock_supplier(&mut tx, supplier).await.unwrap();
-    let applied = ledger::apply_available_credit(&mut tx, &lock_supplier, purchase, dec!(120.50))
+    let balances = ledger::account_balances_in(&mut tx, supplier)
         .await
         .unwrap();
+    let applied = ledger::apply_available_credit(
+        &mut tx,
+        &lock_supplier,
+        purchase,
+        dec!(120.50),
+        balances.available_credit,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
 
     assert_eq!(applied, dec!(120.50));
@@ -1945,9 +2108,13 @@ async fn one_advisory_lock_acquisition_holds_the_account_for_the_whole_transacti
     ledger::record_charge(&mut tx, &lock, p3, dec!(50.00), actor)
         .await
         .unwrap();
-    let applied = ledger::apply_available_credit(&mut tx, &lock, p3, dec!(90.00))
+    let balances = ledger::account_balances_in(&mut tx, supplier)
         .await
         .unwrap();
+    let applied =
+        ledger::apply_available_credit(&mut tx, &lock, p3, dec!(90.00), balances.available_credit)
+            .await
+            .unwrap();
     tx.commit().await.unwrap();
 
     // The payment paid the first two purchases in full and left 40 usable;
@@ -1959,4 +2126,250 @@ async fn one_advisory_lock_acquisition_holds_the_account_for_the_whole_transacti
     assert_eq!(pos.available_credit, dec!(40.00));
     assert_eq!(pos.outstanding_total, Decimal::ZERO);
     assert!(pos.is_consistent());
+}
+
+// --- The lightweight balances read --------------------------------------
+
+/// The two-CTE read every write guard uses must agree with the full five-CTE
+/// position on exactly the two fields it answers. The ledger below carries
+/// every balance-moving kind — charges, a payment with allocations, a credit
+/// refund, a purchase return, and a purchase the remaining credit was applied
+/// to — plus a fully settled purchase the debt list's `> 0` filter drops.
+/// (A purchase over-allocated into a negative outstanding cannot exist: the
+/// deferred `supplier_account_allocations_fit_the_purchase` ceiling refuses
+/// it at commit.)
+#[sqlx::test]
+async fn the_light_balances_read_agrees_with_the_full_position_query(pool: PgPool) {
+    let actor = setup_actor();
+    let supplier = setup_supplier(&pool, "Luz S.A.", None).await;
+    let name = "Luz S.A.";
+    let p1 = setup_completed_purchase(&pool, supplier, name, dec!(100.00), actor).await;
+    let p2 = setup_completed_purchase(&pool, supplier, name, dec!(100.00), actor).await;
+    let (wallet, method) = setup_method(&pool, "Bank").await;
+    let paid = insert_supplier_movement(
+        &pool,
+        wallet,
+        method,
+        supplier,
+        WalletMovementKind::SupplierAccountPayment,
+        dec!(150.00),
+        actor,
+    )
+    .await;
+    let refunded_mv = insert_supplier_movement(
+        &pool,
+        wallet,
+        method,
+        supplier,
+        WalletMovementKind::SupplierAccountRefund,
+        dec!(20.00),
+        actor,
+    )
+    .await;
+
+    // A purchase-return document for the cancellation below, seeded before
+    // the transaction so the entry writer can read it inside its snapshot.
+    let ret = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO purchase_returns (id, purchase_id, total, surplus_mode, reason, created_by)
+         VALUES ($1, $2, 30.00, 'supplier_credit', 'Damaged batch', $3)",
+    )
+    .bind(ret)
+    .bind(p2)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier).await.unwrap();
+    ledger::record_charge(&mut tx, &lock_supplier, p1, dec!(100.00), actor)
+        .await
+        .unwrap();
+    ledger::record_payment(
+        &mut tx,
+        &lock_supplier,
+        NewSupplierPayment {
+            wallet_movement_id: paid,
+            amount: dec!(150.00),
+            allocations: &[(p1, dec!(100.00))],
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: actor,
+        },
+    )
+    .await
+    .unwrap();
+    ledger::record_credit_refund(
+        &mut tx,
+        &lock_supplier,
+        NewSupplierCreditRefund {
+            wallet_movement_id: refunded_mv,
+            amount: dec!(20.00),
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: Some("supplier returned the advance"),
+            created_by: actor,
+        },
+    )
+    .await
+    .unwrap();
+
+    // The second charge mirrors a checkout: one balances read gates it, and
+    // that same reading caps the automatic credit application.
+    let balances = ledger::account_balances_in(&mut tx, supplier)
+        .await
+        .unwrap();
+    ledger::record_charge(&mut tx, &lock_supplier, p2, dec!(100.00), actor)
+        .await
+        .unwrap();
+    let applied = ledger::apply_available_credit(
+        &mut tx,
+        &lock_supplier,
+        p2,
+        dec!(100.00),
+        balances.available_credit,
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied, balances.available_credit);
+
+    ledger::record_purchase_return(
+        &mut tx,
+        &lock_supplier,
+        p2,
+        ret,
+        dec!(30.00),
+        Some("ret"),
+        actor,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // The ledger really carries every kind the two sums count.
+    let kinds: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT kind::text, COUNT(*) FROM supplier_account_entries WHERE supplier_id = $1 GROUP BY kind ORDER BY kind",
+    )
+    .bind(supplier)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        kinds,
+        vec![
+            ("credit_refund".into(), 1),
+            ("payment".into(), 1),
+            ("purchase_charge".into(), 2),
+            ("purchase_return".into(), 1),
+        ]
+    );
+
+    // The agreement: the lightweight read and the full query, one snapshot.
+    let mut tx = pool.begin().await.unwrap();
+    let light = ledger::account_balances_in(&mut tx, supplier)
+        .await
+        .unwrap();
+    let full = ledger::account_position_in(&mut tx, supplier)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(light.balance, full.balance);
+    assert_eq!(light.available_credit, full.available_credit);
+    assert!(full.is_consistent());
+
+    // The statement service derives its `outstanding_total` from the open
+    // purchases it lists instead of a second full scan, so the derivation
+    // and the full query agree by construction — pin it end to end, the
+    // supplier mirror of the customer oracle.
+    let statement = service::account_statement(
+        &pool,
+        supplier,
+        organox::supplier_accounts::model::StatementOrder::OldestFirst,
+        100,
+        0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(statement.position.outstanding_total, full.outstanding_total);
+    assert_eq!(statement.position.balance, full.balance);
+    assert_eq!(statement.position.available_credit, full.available_credit);
+}
+
+/// What a refund answers must be what the ledger says on the next, separate
+/// read — and joined with the outstanding it cannot have changed, it must
+/// satisfy the ledger's invariant.
+#[sqlx::test]
+async fn a_credit_refund_answers_with_a_state_the_next_read_confirms(pool: PgPool) {
+    let actor = setup_actor();
+    let supplier = setup_supplier(&pool, "Rosa S.A.", None).await;
+    let p1 = setup_completed_purchase(&pool, supplier, "Rosa S.A.", dec!(100.00), actor).await;
+    let (wallet, method) = setup_method(&pool, "Bank").await;
+    let paid = insert_supplier_movement(
+        &pool,
+        wallet,
+        method,
+        supplier,
+        WalletMovementKind::SupplierAccountPayment,
+        dec!(150.00),
+        actor,
+    )
+    .await;
+
+    let mut tx = pool.begin().await.unwrap();
+    let lock_supplier = ledger::lock_supplier(&mut tx, supplier).await.unwrap();
+    ledger::record_charge(&mut tx, &lock_supplier, p1, dec!(100.00), actor)
+        .await
+        .unwrap();
+    ledger::record_payment(
+        &mut tx,
+        &lock_supplier,
+        NewSupplierPayment {
+            wallet_movement_id: paid,
+            amount: dec!(150.00),
+            allocations: &[(p1, dec!(100.00))],
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: actor,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let before = ledger::account_position(&pool, supplier).await.unwrap();
+
+    let refunded = service::refund_credit(
+        &pool,
+        supplier,
+        service::RefundCreditInput {
+            payment_method_id: method,
+            amount: dec!(20.00),
+            note: "credit back",
+            idempotency_key: None,
+            actor,
+        },
+    )
+    .await
+    .unwrap();
+
+    // A fresh read in its own transaction confirms the returned state.
+    let after = ledger::account_position(&pool, supplier).await.unwrap();
+    assert_eq!(refunded.balance, after.balance);
+    assert_eq!(refunded.available_credit, after.available_credit);
+
+    // The refund moved no document's debt: outstanding is what it was.
+    assert_eq!(after.outstanding_total, before.outstanding_total);
+
+    // What the response carries, joined with the outstanding it cannot have
+    // changed, satisfies the ledger's invariant.
+    let answered = organox::supplier_accounts::model::SupplierAccountPosition {
+        balance: refunded.balance,
+        available_credit: refunded.available_credit,
+        outstanding_total: after.outstanding_total,
+    };
+    assert!(answered.is_consistent());
 }

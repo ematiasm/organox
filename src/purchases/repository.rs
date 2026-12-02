@@ -861,6 +861,15 @@ async fn lock_products_and_compute_total(
     Ok(total)
 }
 
+/// What the credit gate hands the charge it authorized: the lock it took,
+/// plus the balances it read under that lock. One reading serves both writes
+/// below — the charge and the automatic credit application — so a completion
+/// scans the ledger's sums exactly once.
+struct AuthorizedAccount {
+    lock: crate::supplier_accounts::repository::SupplierLock,
+    balances: crate::accounts::AccountBalances,
+}
+
 /// Lock and validate the supplier and payments before any write.
 ///
 /// On the cash path (`on_account == 0`), lock `suppliers FOR UPDATE` and
@@ -874,39 +883,35 @@ async fn lock_products_and_compute_total(
 /// `products` -> [advisory lock] -> `suppliers`.
 ///
 /// Returns the resolved charges, the supplier name to freeze on the
-/// purchase, and the proof for the on-account path — the cash path takes no
-/// advisory lock and writes no account entry, so its proof is `None`.
+/// purchase, and the proof for the on-account path — the lock plus the
+/// balances the gate read under it — while the cash path takes no advisory
+/// lock, writes no account entry, and reads no balances, so its proof is
+/// `None`.
 async fn resolve_supplier_and_payments(
     conn: &mut sqlx::PgConnection,
     supplier_id: Uuid,
     payments_input: &[PurchasePaymentInput],
     on_account: Decimal,
     total: Decimal,
-) -> Result<
-    (
-        Vec<ResolvedPayment>,
-        String,
-        Option<crate::supplier_accounts::repository::SupplierLock>,
-    ),
-    RepoError,
-> {
-    let (charges, supplier_name, lock) = if on_account > Decimal::ZERO {
+) -> Result<(Vec<ResolvedPayment>, String, Option<AuthorizedAccount>), RepoError> {
+    let (charges, supplier_name, authorization) = if on_account > Decimal::ZERO {
         let charges = resolve_payments(&mut *conn, payments_input, on_account, total).await?;
 
         let lock = crate::supplier_accounts::repository::lock_supplier(&mut *conn, supplier_id)
             .await
             .map_err(map_authorize_error)?;
 
-        crate::supplier_accounts::repository::authorize_credit(&mut *conn, &lock, on_account)
-            .await
-            .map_err(map_authorize_error)?;
+        let balances =
+            crate::supplier_accounts::repository::authorize_credit(&mut *conn, &lock, on_account)
+                .await
+                .map_err(map_authorize_error)?;
 
         let name = sqlx::query_scalar!("SELECT name FROM suppliers WHERE id = $1", supplier_id)
             .fetch_optional(&mut *conn)
             .await?
             .ok_or(RepoError::SupplierNotFound)?;
 
-        (charges, name, Some(lock))
+        (charges, name, Some(AuthorizedAccount { lock, balances }))
     } else {
         let supplier = sqlx::query!(
             "SELECT name, is_active FROM suppliers WHERE id = $1 FOR UPDATE",
@@ -924,7 +929,7 @@ async fn resolve_supplier_and_payments(
         (charges, supplier.name, None)
     };
 
-    Ok((charges, supplier_name, lock))
+    Ok((charges, supplier_name, authorization))
 }
 
 /// Pass 2: record stock inflows.
@@ -1030,26 +1035,29 @@ async fn close_purchase(
 /// Record the on-account payable and automatically apply any available
 /// unapplied supplier advance credit oldest-first inside the same commit.
 ///
-/// The proof comes from the credit gate: it carries the same advisory lock
-/// the gate took, so neither write re-takes what this transaction already
-/// holds. A decided on-account amount without the proof is refused, never
-/// skipped.
+/// The proof comes from the credit gate — the lock it took plus the balances
+/// it read under that lock — so neither write re-takes or re-reads what this
+/// transaction already holds: a `purchase_charge` is none of the three sums
+/// `available_credit` counts (`paid - refunded - allocated`), and allocations
+/// never point at a charge entry, so the gate's reading is still current
+/// after the charge. A decided on-account amount without the proof is
+/// refused, never skipped.
 ///
 /// Returns the credit applied, zero when nothing was on account.
 async fn charge_supplier_account(
     conn: &mut sqlx::PgConnection,
-    lock: Option<&crate::supplier_accounts::repository::SupplierLock>,
+    authorization: Option<&AuthorizedAccount>,
     purchase_id: Uuid,
     on_account: Decimal,
     actor: Uuid,
 ) -> Result<Decimal, RepoError> {
     let mut credit_applied = Decimal::ZERO;
     if on_account > Decimal::ZERO {
-        let lock = lock.ok_or(RepoError::SettlementWithoutLock)?;
+        let authorization = authorization.ok_or(RepoError::SettlementWithoutLock)?;
 
         crate::supplier_accounts::repository::record_charge(
             &mut *conn,
-            lock,
+            &authorization.lock,
             purchase_id,
             on_account,
             actor,
@@ -1059,9 +1067,10 @@ async fn charge_supplier_account(
 
         credit_applied = crate::supplier_accounts::repository::apply_available_credit(
             &mut *conn,
-            lock,
+            &authorization.lock,
             purchase_id,
             on_account,
+            authorization.balances.available_credit,
         )
         .await
         .map_err(map_account_write_error)?;
@@ -1086,7 +1095,7 @@ pub async fn complete(
         .ok_or(RepoError::SupplierRequired)?;
     let items = load_draft_lines(&mut tx, purchase_id).await?;
     let total = lock_products_and_compute_total(&mut tx, &items).await?;
-    let (charges, supplier_name, supplier_lock) =
+    let (charges, supplier_name, supplier_authorization) =
         resolve_supplier_and_payments(&mut tx, supplier_id, payments_input, on_account, total)
             .await?;
 
@@ -1099,7 +1108,7 @@ pub async fn complete(
         close_purchase(&mut tx, purchase_id, total, &supplier_name, actor, note).await?;
     let credit_applied = charge_supplier_account(
         &mut tx,
-        supplier_lock.as_ref(),
+        supplier_authorization.as_ref(),
         purchase_id,
         on_account,
         actor,

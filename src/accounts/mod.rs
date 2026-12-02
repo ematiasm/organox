@@ -27,7 +27,7 @@ pub use planner::{
     PlannedCreditApplication, UnappliedEntry, ensure_distinct_ids, plan_credit_application,
     plan_refund_attribution,
 };
-pub use position::{AccountPosition, refundable_credit};
+pub use position::{AccountBalances, AccountPosition, refundable_credit};
 pub use validation::{MAX_IDEMPOTENCY_KEY_LEN, normalize_idempotency_key, validate_amount};
 
 use sqlx::PgPool;

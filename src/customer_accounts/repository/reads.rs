@@ -33,6 +33,11 @@ pub async fn account_position(
 /// total from the next. The scalar subquery repeats the definition
 /// [`outstanding_by_sale_in`] lists — per sale, charge minus cancelled minus
 /// allocated, positive rows only — so the two surfaces cannot disagree.
+///
+/// Write guards never need the debt list: they read
+/// [`account_balances_in`] instead, and this full scan stays for the
+/// surfaces that actually report `outstanding_total` — and as the oracle
+/// the lightweight read is pinned against.
 pub async fn account_position_in(
     conn: &mut PgConnection,
     customer_id: Uuid,
@@ -96,6 +101,60 @@ pub async fn account_position_in(
         balance: row.balance,
         available_credit: row.available_credit,
         outstanding_total: row.outstanding_total,
+    })
+}
+
+/// The customer's two balances as of now: the signed balance and the usable
+/// credit, without the per-sale debt scan the full position pays for.
+pub async fn account_balances(
+    pool: &PgPool,
+    customer_id: Uuid,
+) -> Result<crate::accounts::AccountBalances, RepoError> {
+    let mut conn = pool.acquire().await?;
+    account_balances_in(&mut conn, customer_id).await
+}
+
+/// [`account_balances`] inside an open transaction.
+///
+/// The two sums every write guard gates on, and nothing else: no `GROUP BY`
+/// per sale, no debt join — a guard never pays for the `outstanding_total`
+/// it never reads. The columns are the first two of [`account_position_in`]
+/// over the same rows, and `tests/customer_accounts.rs` pins the agreement
+/// against that full query.
+pub async fn account_balances_in(
+    conn: &mut PgConnection,
+    customer_id: Uuid,
+) -> Result<crate::accounts::AccountBalances, RepoError> {
+    let row = sqlx::query!(
+        r#"
+        WITH entries AS (
+            SELECT COALESCE(SUM(amount), 0) AS balance,
+                   COALESCE(SUM(CASE WHEN kind IN ('receipt', 'credit_note_credit') THEN -amount ELSE 0 END), 0)
+                       AS received,
+                   COALESCE(SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END), 0)
+                       AS refunded
+            FROM customer_account_entries
+            WHERE customer_id = $1
+        ),
+        allocated AS (
+            SELECT COALESCE(SUM(a.amount), 0) AS total
+            FROM customer_account_allocations a
+            JOIN customer_account_entries e ON e.id = a.entry_id
+            WHERE e.customer_id = $1
+        )
+        SELECT balance::numeric(14, 2)                       AS "balance!: Decimal",
+               (received - refunded - allocated.total)::numeric(14, 2)
+                                                             AS "available_credit!: Decimal"
+        FROM entries, allocated
+        "#,
+        customer_id
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+
+    Ok(crate::accounts::AccountBalances {
+        balance: row.balance,
+        available_credit: row.available_credit,
     })
 }
 

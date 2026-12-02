@@ -6,11 +6,11 @@ use rust_decimal::Decimal;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::reads::{account_position_in, outstanding_by_purchase_in, outstanding_for_purchase_in};
+use super::reads::{account_balances_in, outstanding_by_purchase_in, outstanding_for_purchase_in};
 use super::{NewSupplierCreditRefund, NewSupplierPayment, RecordedSupplierPayment, RepoError};
 use crate::accounts::{
-    AmountError, PlanError, UnappliedEntry, ensure_distinct_ids, plan_credit_application,
-    plan_refund_attribution, refundable_credit,
+    AccountBalances, AmountError, PlanError, UnappliedEntry, ensure_distinct_ids,
+    plan_credit_application, plan_refund_attribution, refundable_credit,
 };
 use crate::db::violated_constraint;
 use crate::supplier_accounts::model::SupplierAccountEntryKind;
@@ -126,11 +126,16 @@ pub async fn lock_supplier(
 /// Lock order: the caller already holds the advisory lock — the proof is the
 /// evidence — then `suppliers FOR UPDATE` is taken here, the same order every
 /// writer follows.
+///
+/// The balances are read even though no ceiling compares them, so the gate
+/// always yields the reading the caller reuses: a completion passes the
+/// `available_credit` it read here into its automatic credit application, and
+/// the whole completion transaction scans the ledger's sums exactly once.
 pub async fn authorize_credit(
     conn: &mut PgConnection,
     lock: &SupplierLock,
     _amount: Decimal,
-) -> Result<(), RepoError> {
+) -> Result<AccountBalances, RepoError> {
     let supplier_id = lock.supplier_id();
 
     let is_active = sqlx::query_scalar!(
@@ -145,7 +150,7 @@ pub async fn authorize_credit(
         return Err(RepoError::SupplierInactive);
     }
 
-    Ok(())
+    account_balances_in(conn, supplier_id).await
 }
 
 async fn ensure_chargeable_purchase(
@@ -530,13 +535,13 @@ async fn ensure_allocation_within_credit(
     .fetch_one(&mut *conn)
     .await?;
 
-    let position = account_position_in(conn, supplier_id).await?;
+    let balances = account_balances_in(conn, supplier_id).await?;
     let entry_available = paid
         .checked_sub(already)
         .and_then(|rem| rem.checked_sub(refunded))
         .unwrap_or(Decimal::ZERO)
         .max(Decimal::ZERO);
-    let available = position.available_credit.min(entry_available);
+    let available = balances.available_credit.min(entry_available);
     if amount > available {
         return Err(RepoError::AllocationExceedsCredit {
             requested: amount,
@@ -614,6 +619,17 @@ pub async fn allocate(
 /// on one newly completed purchase, oldest payment first, returning the amount
 /// actually applied (`0` when none was available).
 ///
+/// The account-level ceiling — what the account can actually pay with — comes
+/// from the caller as `available_credit`: the completion passes the balances
+/// its credit gate already read under the same lock (a `purchase_charge` cannot
+/// change `available_credit`, which is `paid - refunded - allocated`, so the
+/// gate's reading is still current after the charge), and any other caller
+/// reads the balances once itself. What this function re-derives is everything
+/// below that ceiling — the purchase's outstanding and every payment's own
+/// unallocated remainder — with the database's per-payment ceiling behind
+/// them, so a number nobody can vouch for still cannot overspend a single
+/// payment.
+///
 /// The caller must already hold the supplier advisory lock (e.g. via
 /// [`authorize_credit`]): the proof is the evidence, and this writer never
 /// re-takes what its caller already holds.
@@ -622,10 +638,10 @@ pub async fn apply_available_credit(
     lock: &SupplierLock,
     purchase_id: Uuid,
     up_to: Decimal,
+    available_credit: Decimal,
 ) -> Result<Decimal, RepoError> {
     let supplier_id = lock.supplier_id();
-    let position = account_position_in(conn, supplier_id).await?;
-    let cap = up_to.min(position.available_credit);
+    let cap = up_to.min(available_credit);
     if cap <= Decimal::ZERO {
         return Ok(Decimal::ZERO);
     }
@@ -802,8 +818,12 @@ async fn unapplied_sources_wallet_first(
 
 /// Attribute the refund across the sources that hold it, one row per source
 /// consumed, until the whole refund is placed. The pure FIFO selection comes
-/// from [`crate::accounts::plan_refund_attribution`]; this half only executes
-/// the rows it planned, one insert per source.
+/// from [`crate::accounts::plan_refund_attribution`]; this half only
+/// executes the rows it planned, all of them in one batched insert. The ids
+/// are generated in Rust in plan order — the order the ledger reads the rows
+/// back by — so the database never invents ids the plan did not choose, and
+/// an empty plan issues no statement at all rather than an insert over empty
+/// arrays.
 async fn attribute_refund_to_sources(
     conn: &mut PgConnection,
     refund_entry_id: Uuid,
@@ -811,27 +831,49 @@ async fn attribute_refund_to_sources(
     amount: Decimal,
 ) -> Result<(), RepoError> {
     let attribution = plan_refund_attribution(sources, amount).map_err(plan_error_to_repo)?;
-    for (source_entry_id, take) in attribution {
-        sqlx::query!(
-            r#"
-            INSERT INTO supplier_account_credit_refund_allocations
-                (id, refund_entry_id, source_entry_id, amount)
-            VALUES ($1, $2, $3, $4)
-            "#,
-            Uuid::now_v7(),
-            refund_entry_id,
-            source_entry_id,
-            take,
-        )
-        .execute(&mut *conn)
-        .await?;
+    if attribution.is_empty() {
+        return Ok(());
     }
+
+    let mut ids = Vec::with_capacity(attribution.len());
+    let mut source_ids = Vec::with_capacity(attribution.len());
+    let mut amounts = Vec::with_capacity(attribution.len());
+    for (source_entry_id, take) in attribution {
+        ids.push(Uuid::now_v7());
+        source_ids.push(source_entry_id);
+        amounts.push(take);
+    }
+
+    sqlx::query!(
+        r#"
+        INSERT INTO supplier_account_credit_refund_allocations
+            (id, refund_entry_id, source_entry_id, amount)
+        SELECT id, $2, source_entry_id, amount
+        FROM UNNEST($1::uuid[], $3::uuid[], $4::numeric(14, 2)[])
+            AS planned(id, source_entry_id, amount)
+        "#,
+        &ids,
+        refund_entry_id,
+        &source_ids,
+        &amounts,
+    )
+    .execute(&mut *conn)
+    .await?;
 
     Ok(())
 }
 
 /// Record cash returned by a supplier against unapplied advance/credit. Stored
 /// positive because returning our credit moves the balance toward zero.
+///
+/// Returns the entry together with the post-refund balances, derived from
+/// the one reading the affordability gate performs: a `credit_refund` entry
+/// raises `balance` by its amount and lowers `available_credit` (`paid -
+/// refunded - allocated`) by the same amount, and nothing a refund writes
+/// touches any document's outstanding debt. Deriving the post-write state
+/// from the pre-write reading is exact — the affordability gate guarantees
+/// `amount <= available_credit`, so the derived credit never goes negative —
+/// and it keeps the whole refund transaction at one balances read.
 ///
 /// The caller must already hold the supplier's advisory lock: the service
 /// takes it once and passes the proof down, so the replay lookup, the
@@ -840,7 +882,7 @@ pub async fn record_credit_refund(
     conn: &mut PgConnection,
     lock: &SupplierLock,
     refund: NewSupplierCreditRefund<'_>,
-) -> Result<Uuid, RepoError> {
+) -> Result<(Uuid, AccountBalances), RepoError> {
     ensure_cents(refund.amount)?;
     let supplier_id = lock.supplier_id();
 
@@ -855,8 +897,8 @@ pub async fn record_credit_refund(
 
     ensure_refund_not_recorded(conn, refund.wallet_movement_id).await?;
 
-    let position = account_position_in(conn, supplier_id).await?;
-    let available = refundable_credit(&position);
+    let balances = account_balances_in(conn, supplier_id).await?;
+    let available = refundable_credit(&balances);
     if refund.amount > available {
         return Err(RepoError::CreditRefundExceedsCredit {
             requested: refund.amount,
@@ -870,7 +912,13 @@ pub async fn record_credit_refund(
     let sources = unapplied_sources_wallet_first(conn, supplier_id, refund_wallet_id).await?;
     attribute_refund_to_sources(conn, id, sources, refund.amount).await?;
 
-    Ok(id)
+    Ok((
+        id,
+        AccountBalances {
+            balance: balances.balance + refund.amount,
+            available_credit: balances.available_credit - refund.amount,
+        },
+    ))
 }
 
 /// Cancel open debt on a completed purchase from a purchase return.
@@ -1027,4 +1075,39 @@ pub async fn record_purchase_return_credit(
     insert_payment_allocations(conn, id, &allocations).await?;
 
     Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An empty plan must leave the attribution table untouched. The public
+    /// refund path never plans empty — its amounts are validated positive
+    /// before the planner runs — so this calls the private helper directly
+    /// with the one input that plans no rows. The assertion observes the row
+    /// count; an insert over empty arrays would leave the same count, so the
+    /// no-statement half of the contract rests on the helper's early return,
+    /// not on anything observable here.
+    #[sqlx::test]
+    async fn an_empty_attribution_plan_writes_nothing(pool: sqlx::PgPool) {
+        let mut conn = pool.acquire().await.unwrap();
+        attribute_refund_to_sources(
+            &mut conn,
+            Uuid::now_v7(),
+            vec![UnappliedEntry {
+                entry_id: Uuid::now_v7(),
+                available: Decimal::ONE_HUNDRED,
+            }],
+            Decimal::ZERO,
+        )
+        .await
+        .expect("an empty plan is not an error");
+
+        let written: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM supplier_account_credit_refund_allocations")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(written, 0);
+    }
 }
