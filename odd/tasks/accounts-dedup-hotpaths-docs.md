@@ -230,6 +230,19 @@ S17. Do not push and do not open PRs without user approval.
 | T5 | Shared `AccountPanel` component, drawers stay independent | S1,S3,S14,S16 | inline | slice 4b |
 | T6 | Docs and OpenAPI annotation sync | S1,S15,S16 | inline | slice 5 |
 
+## Delivery
+
+Work-unit commits on `refactor/165-accounts-dedup-hotpaths-docs`, one per
+reviewable unit, each independently green. Slice 2 is delivered as three
+green commits — 2a lock proofs, 2b lightweight balances, 2c `UNNEST`
+attribution — because the single slice the plan describes is far past the ~400
+authored-line review slice on its own; each sub-commit is green on its own and
+all three map to T2. Slices 1 and 4b are cohesive deletions that exceed the
+same bound as single mechanical units (a shared module extraction and a
+component merge); they stay one commit each so every caller moves with its
+definition, and the size is recorded here and in the handoff report instead of
+being split into commits that would not compile on their own.
+
 ## Log
 
 L1 (verbatim user request). "vamos a empezar a trabajar en el issue #165." followed

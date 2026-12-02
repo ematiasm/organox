@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH entries AS (\n            SELECT COALESCE(SUM(amount), 0) AS balance,\n                   COALESCE(SUM(CASE WHEN kind IN ('payment', 'purchase_return_credit')\n                                     THEN -amount ELSE 0 END), 0)\n                       AS paid,\n                   COALESCE(SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END), 0)\n                       AS refunded\n            FROM supplier_account_entries\n            WHERE supplier_id = $1\n        ),\n        allocated AS (\n            SELECT COALESCE(SUM(a.amount), 0) AS total\n            FROM supplier_account_allocations a\n            JOIN supplier_account_entries e ON e.id = a.entry_id\n            WHERE e.supplier_id = $1\n        )\n        SELECT balance::numeric(14, 2)                       AS \"balance!: Decimal\",\n               (paid - refunded - allocated.total)::numeric(14, 2)\n                                                             AS \"available_credit!: Decimal\"\n        FROM entries, allocated\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "balance!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "available_credit!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "3156df6c959e98860c41cbb154b9f9afea36338e5a8abd6a1e1a9c6637ae58aa"
+}

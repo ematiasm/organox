@@ -27,6 +27,23 @@ pub struct AccountPosition {
     pub outstanding_total: Decimal,
 }
 
+/// The two sums every account writer actually gates on.
+///
+/// Deliberately without `outstanding_total`: that third number costs three
+/// more CTEs — per-document charges, cancellations and allocations joined
+/// into a debt list — and no write guard or refund ever reads it. The
+/// guards gate on these two sums alone, so a lightweight read exists for
+/// them; whoever needs the full picture (statements, reports) asks for
+/// [`AccountPosition`] and pays for the debt list it actually uses.
+#[derive(Debug, Clone)]
+pub struct AccountBalances {
+    /// Positive: the account carries debt. Negative: the holder holds credit.
+    pub balance: Decimal,
+    /// Money collected or paid that no document has been charged against
+    /// yet.
+    pub available_credit: Decimal,
+}
+
 impl AccountPosition {
     /// The one identity the two books must always satisfy, plus the floor
     /// and mutual-exclusivity invariant:
@@ -48,10 +65,10 @@ impl AccountPosition {
 /// Either quantity alone could lie — unapplied credit next to open debt, or
 /// a negative balance with the credit already refunded — so the refund sees
 /// the smaller of the two.
-pub fn refundable_credit(position: &AccountPosition) -> Decimal {
-    position
+pub fn refundable_credit(balances: &AccountBalances) -> Decimal {
+    balances
         .available_credit
-        .min(-position.balance)
+        .min(-balances.balance)
         .max(Decimal::ZERO)
 }
 
@@ -100,34 +117,30 @@ mod tests {
 
     #[test]
     fn a_refund_may_only_hand_back_credit_the_account_actually_holds() {
-        let debt_only = AccountPosition {
+        let debt_only = AccountBalances {
             balance: dec!(100.00),
             available_credit: Decimal::ZERO,
-            outstanding_total: dec!(100.00),
         };
         assert_eq!(refundable_credit(&debt_only), Decimal::ZERO);
 
-        let credit = AccountPosition {
+        let credit = AccountBalances {
             balance: dec!(-40.00),
             available_credit: dec!(40.00),
-            outstanding_total: Decimal::ZERO,
         };
         assert_eq!(refundable_credit(&credit), dec!(40.00));
 
         // Unapplied credit beside open debt: the balance wins, because the
         // unapplied number alone could be stale.
-        let credit_beside_debt = AccountPosition {
+        let credit_beside_debt = AccountBalances {
             balance: dec!(50.00),
             available_credit: dec!(30.00),
-            outstanding_total: dec!(50.00),
         };
         assert_eq!(refundable_credit(&credit_beside_debt), Decimal::ZERO);
 
         // A negative balance beyond what was never spent: the credit wins.
-        let credit_beyond_balance = AccountPosition {
+        let credit_beyond_balance = AccountBalances {
             balance: dec!(-40.00),
             available_credit: dec!(10.00),
-            outstanding_total: Decimal::ZERO,
         };
         assert_eq!(refundable_credit(&credit_beyond_balance), dec!(10.00));
     }

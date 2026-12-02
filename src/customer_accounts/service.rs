@@ -12,7 +12,8 @@ use uuid::Uuid;
 
 use crate::accounts::{AmountError, IdempotencyKeyError, LIST_MAX_LIMIT, STATEMENT_MAX_LIMIT};
 use crate::customer_accounts::model::{
-    AccountStatement, AccountStatementEntry, ReceiptLogItem, ReceivablesSummary, StatementOrder,
+    AccountPosition, AccountStatement, AccountStatementEntry, ReceiptLogItem, ReceivablesSummary,
+    StatementOrder,
 };
 use crate::customer_accounts::repository::{self, RepoError};
 use crate::payments::model::WalletMovementKind;
@@ -156,19 +157,21 @@ pub struct CollectedReceipt {
 /// The balance, the usable credit and what each allocated sale still owes,
 /// read inside the transaction that answered the request, so the response
 /// reports one consistent snapshot rather than two reads that could straddle
-/// a commit.
+/// a commit. Only the two balances are needed here — the response never
+/// carries what the other sales owe — so the lightweight read serves it
+/// instead of the full position scan.
 async fn position_with_outstanding(
     conn: &mut PgConnection,
     customer_id: Uuid,
     sale_ids: impl Iterator<Item = Uuid>,
 ) -> Result<(Decimal, Decimal, Vec<(Uuid, Decimal)>), RepoError> {
-    let position = repository::account_position_in(conn, customer_id).await?;
+    let balances = repository::account_balances_in(conn, customer_id).await?;
     let mut outstanding = Vec::new();
     for sale_id in sale_ids {
         let owed = repository::outstanding_for_sale_in(conn, sale_id).await?;
         outstanding.push((sale_id, owed));
     }
-    Ok((position.balance, position.available_credit, outstanding))
+    Ok((balances.balance, balances.available_credit, outstanding))
 }
 
 /// Collect money against a customer's account.
@@ -376,13 +379,13 @@ pub async fn refund_credit(
         if existing.idempotency_hash.as_deref() != idempotency_hash.as_deref() {
             return Err(ReceiptsError::IdempotencyConflict);
         }
-        let position = repository::account_position_in(&mut tx, customer_id).await?;
+        let balances = repository::account_balances_in(&mut tx, customer_id).await?;
         tx.commit().await?;
         return Ok(RefundedCredit {
             entry_id: existing.entry_id,
             wallet_movement_id: existing.wallet_movement_id,
-            balance: position.balance,
-            available_credit: position.available_credit,
+            balance: balances.balance,
+            available_credit: balances.available_credit,
             replayed: true,
         });
     }
@@ -413,7 +416,7 @@ pub async fn refund_credit(
     )
     .await?;
 
-    let entry_id = repository::record_credit_refund_with_key(
+    let (entry_id, balances) = repository::record_credit_refund_with_key(
         &mut tx,
         &lock,
         repository::NewCreditRefund {
@@ -427,14 +430,16 @@ pub async fn refund_credit(
     )
     .await?;
 
-    let position = repository::account_position_in(&mut tx, customer_id).await?;
+    // The refund write returns the post-refund balances it derived from its
+    // own affordability reading, so the response needs no second scan of the
+    // ledger: the whole transaction reads the balances exactly once.
     tx.commit().await?;
 
     Ok(RefundedCredit {
         entry_id,
         wallet_movement_id: movement_id,
-        balance: position.balance,
-        available_credit: position.available_credit,
+        balance: balances.balance,
+        available_credit: balances.available_credit,
         replayed: false,
     })
 }
@@ -470,7 +475,7 @@ pub async fn account_statement(
         return Err(ReceiptsError::CustomerNotFound);
     }
 
-    let position = repository::account_position_in(&mut tx, customer_id).await?;
+    let balances = repository::account_balances_in(&mut tx, customer_id).await?;
     let (rows, entries_total) =
         repository::list_entries_in(&mut tx, customer_id, order, limit, offset).await?;
     // A window past the end carries no count; only re-count when offset > 0,
@@ -482,6 +487,22 @@ pub async fn account_statement(
     };
     let outstanding_sales = repository::outstanding_by_sale_in(&mut tx, customer_id).await?;
     tx.commit().await?;
+
+    // `outstanding_total` is not a second scan: it is the sum of the open
+    // documents this same snapshot just listed. The scalar the full position
+    // query computes and the list it backs agree by construction — both take
+    // each sale's charge minus its cancellations minus its allocations with
+    // the same `> 0` filter, every `sale_charge` names an existing sale
+    // (foreign key plus the `sale_link` CHECK), and the database's per-sale
+    // ceilings keep every document's outstanding non-negative, so a row one
+    // side sums and the other lists can never diverge.
+    // `the_outstanding_total_agrees_with_the_sale_list` pins that agreement
+    // against the full query.
+    let position = AccountPosition {
+        balance: balances.balance,
+        available_credit: balances.available_credit,
+        outstanding_total: outstanding_sales.iter().map(|sale| sale.outstanding).sum(),
+    };
 
     let entries = rows
         .into_iter()

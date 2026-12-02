@@ -2088,6 +2088,223 @@ async fn the_outstanding_total_agrees_with_the_sale_list(pool: PgPool) {
     assert_eq!(position.outstanding_total, listed);
     assert_eq!(position.outstanding_total, dec!(140.00));
     assert!(position.is_consistent());
+
+    // The statement service derives its `outstanding_total` from this same
+    // list instead of a second full scan, so the derivation and the full
+    // query agree by construction — pin it end to end.
+    let statement = service::account_statement(
+        &pool,
+        customer,
+        organox::customer_accounts::model::StatementOrder::OldestFirst,
+        100,
+        0,
+    )
+    .await
+    .expect("statement");
+    assert_eq!(statement.position.outstanding_total, listed);
+    assert_eq!(statement.position.balance, position.balance);
+    assert_eq!(
+        statement.position.available_credit,
+        position.available_credit
+    );
+}
+
+// --- The lightweight balances read --------------------------------------
+
+/// The two-CTE read every write guard uses must agree with the full five-CTE
+/// position on exactly the two fields it answers. The ledger below carries
+/// every balance-moving kind — charges, a receipt with allocations, a credit
+/// refund, a credit note, and a sale the remaining credit was applied to —
+/// plus a fully settled sale the debt list's `> 0` filter drops. (A sale
+/// over-allocated into a negative outstanding cannot exist: the deferred
+/// `customer_account_allocations_fit_the_sale` ceiling refuses it at commit,
+/// which is what the test above this one proves.)
+#[sqlx::test]
+async fn the_light_balances_read_agrees_with_the_full_position_query(pool: PgPool) {
+    let actor = Uuid::now_v7();
+    let customer = seed_customer(&pool, "Luz").await;
+    let first = seed_completed_sale(&pool, customer, dec!(100.00)).await;
+    let second = seed_completed_sale(&pool, customer, dec!(100.00)).await;
+    let collected = seed_account_payment(&pool, customer, dec!(150.00)).await;
+    let refunded = seed_account_payment_refund(&pool, customer, dec!(20.00)).await;
+    let note = seed_credit_note(&pool, second, dec!(30.00)).await;
+
+    let mut tx = pool.begin().await.expect("transaction");
+    let lock_customer = repository::lock_customer(&mut tx, customer)
+        .await
+        .expect("lock");
+    repository::record_charge(&mut tx, &lock_customer, first, dec!(100.00), actor)
+        .await
+        .expect("first charge");
+    repository::record_receipt(
+        &mut tx,
+        &lock_customer,
+        repository::NewReceipt {
+            wallet_movement_id: collected,
+            amount: dec!(150.00),
+            allocations: &[(first, dec!(100.00))],
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: actor,
+        },
+    )
+    .await
+    .expect("receipt");
+    repository::record_credit_refund(
+        &mut tx,
+        &lock_customer,
+        refunded,
+        dec!(20.00),
+        Some("customer asked for the credit back"),
+        actor,
+    )
+    .await
+    .expect("refund");
+
+    // The second charge mirrors a checkout: one balances read gates it, and
+    // that same reading caps the automatic credit application.
+    let balances = repository::account_balances_in(&mut tx, customer)
+        .await
+        .expect("balances");
+    repository::record_charge(&mut tx, &lock_customer, second, dec!(100.00), actor)
+        .await
+        .expect("second charge");
+    let applied = repository::apply_available_credit(
+        &mut tx,
+        &lock_customer,
+        second,
+        dec!(100.00),
+        balances.available_credit,
+    )
+    .await
+    .expect("credit applied");
+    assert_eq!(applied, balances.available_credit);
+
+    repository::record_credit_note(&mut tx, &lock_customer, second, note, dec!(30.00), actor)
+        .await
+        .expect("note");
+    tx.commit().await.expect("commit");
+
+    // The ledger really carries every kind the two sums count.
+    let kinds: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT kind::text, COUNT(*) FROM customer_account_entries WHERE customer_id = $1 GROUP BY kind ORDER BY kind",
+    )
+    .bind(customer)
+    .fetch_all(&pool)
+    .await
+    .expect("kinds");
+    assert_eq!(
+        kinds,
+        vec![
+            ("credit_note".into(), 1),
+            ("credit_refund".into(), 1),
+            ("receipt".into(), 1),
+            ("sale_charge".into(), 2),
+        ]
+    );
+
+    // The agreement: the lightweight read and the full query, one snapshot.
+    let mut tx = pool.begin().await.expect("transaction");
+    let light = repository::account_balances_in(&mut tx, customer)
+        .await
+        .expect("light read");
+    let full = repository::account_position_in(&mut tx, customer)
+        .await
+        .expect("full read");
+    tx.commit().await.expect("commit");
+
+    assert_eq!(light.balance, full.balance);
+    assert_eq!(light.available_credit, full.available_credit);
+    assert!(full.is_consistent());
+}
+
+/// What a refund answers must be what the ledger says on the next, separate
+/// read — and joined with the outstanding it cannot have changed, it must
+/// satisfy the ledger's invariant.
+#[sqlx::test]
+async fn a_credit_refund_answers_with_a_state_the_next_read_confirms(pool: PgPool) {
+    let actor = Uuid::now_v7();
+    let customer = seed_customer(&pool, "Rosa").await;
+    let sale = seed_completed_sale(&pool, customer, dec!(100.00)).await;
+    let collected = seed_account_payment(&pool, customer, dec!(150.00)).await;
+
+    let wallet = Uuid::now_v7();
+    let method = Uuid::now_v7();
+    sqlx::query("INSERT INTO wallets (id, name) VALUES ($1, $2)")
+        .bind(wallet)
+        .bind("Refund wallet")
+        .execute(&pool)
+        .await
+        .expect("wallet");
+    sqlx::query("INSERT INTO payment_methods (id, name, wallet_id) VALUES ($1, $2, $3)")
+        .bind(method)
+        .bind("Refund method")
+        .bind(wallet)
+        .execute(&pool)
+        .await
+        .expect("method");
+
+    let mut tx = pool.begin().await.expect("transaction");
+    let lock_customer = repository::lock_customer(&mut tx, customer)
+        .await
+        .expect("lock");
+    repository::record_charge(&mut tx, &lock_customer, sale, dec!(100.00), actor)
+        .await
+        .expect("charge");
+    repository::record_receipt(
+        &mut tx,
+        &lock_customer,
+        repository::NewReceipt {
+            wallet_movement_id: collected,
+            amount: dec!(150.00),
+            allocations: &[(sale, dec!(100.00))],
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: actor,
+        },
+    )
+    .await
+    .expect("receipt");
+    tx.commit().await.expect("commit");
+
+    let before = repository::account_position(&pool, customer)
+        .await
+        .expect("position before");
+
+    let refunded = service::refund_credit(
+        &pool,
+        customer,
+        service::RefundCreditInput {
+            payment_method_id: method,
+            amount: dec!(20.00),
+            note: "credit back",
+            idempotency_key: None,
+            actor,
+        },
+    )
+    .await
+    .expect("refund");
+
+    // A fresh read in its own transaction confirms the returned state.
+    let after = repository::account_position(&pool, customer)
+        .await
+        .expect("position after");
+    assert_eq!(refunded.balance, after.balance);
+    assert_eq!(refunded.available_credit, after.available_credit);
+
+    // The refund moved no document's debt: outstanding is what it was.
+    assert_eq!(after.outstanding_total, before.outstanding_total);
+
+    // What the response carries, joined with the outstanding it cannot have
+    // changed, satisfies the ledger's invariant.
+    let answered = organox::customer_accounts::model::AccountPosition {
+        balance: refunded.balance,
+        available_credit: refunded.available_credit,
+        outstanding_total: after.outstanding_total,
+    };
+    assert!(answered.is_consistent());
 }
 
 #[sqlx::test]
@@ -2525,9 +2742,18 @@ async fn applying_credit_consumes_the_oldest_receipt_first(pool: PgPool) {
     let lock_customer = repository::lock_customer(&mut tx, customer)
         .await
         .expect("lock");
-    let applied = repository::apply_available_credit(&mut tx, &lock_customer, sale, dec!(20.00))
+    let balances = repository::account_balances_in(&mut tx, customer)
         .await
-        .expect("credit applied");
+        .expect("balances");
+    let applied = repository::apply_available_credit(
+        &mut tx,
+        &lock_customer,
+        sale,
+        dec!(20.00),
+        balances.available_credit,
+    )
+    .await
+    .expect("credit applied");
     tx.commit().await.expect("commit");
 
     assert_eq!(applied, dec!(20.00));
@@ -2631,9 +2857,18 @@ async fn applying_credit_never_exceeds_the_usable_credit(pool: PgPool) {
     let lock_customer = repository::lock_customer(&mut tx, customer)
         .await
         .expect("lock");
-    let applied = repository::apply_available_credit(&mut tx, &lock_customer, sale, dec!(200.00))
+    let balances = repository::account_balances_in(&mut tx, customer)
         .await
-        .expect("credit applied");
+        .expect("balances");
+    let applied = repository::apply_available_credit(
+        &mut tx,
+        &lock_customer,
+        sale,
+        dec!(200.00),
+        balances.available_credit,
+    )
+    .await
+    .expect("credit applied");
     tx.commit().await.expect("commit");
 
     assert_eq!(
@@ -2731,9 +2966,18 @@ async fn applying_credit_consumes_more_than_100_receipts_oldest_first(pool: PgPo
     let lock_customer = repository::lock_customer(&mut tx, customer)
         .await
         .expect("lock customer");
-    let applied = repository::apply_available_credit(&mut tx, &lock_customer, sale, dec!(120.50))
+    let balances = repository::account_balances_in(&mut tx, customer)
         .await
-        .expect("credit applied");
+        .expect("balances");
+    let applied = repository::apply_available_credit(
+        &mut tx,
+        &lock_customer,
+        sale,
+        dec!(120.50),
+        balances.available_credit,
+    )
+    .await
+    .expect("credit applied");
     tx.commit().await.expect("commit apply");
 
     assert_eq!(applied, dec!(120.50));
@@ -2937,7 +3181,7 @@ async fn credit_refund_attribution_blocks_manual_allocate_prefers_same_wallet_an
     let mv_ref1 = insert_mv(wallet_a, method_a, "account_payment_refund", dec!(100.00)).await;
     let mut tx = pool.begin().await.unwrap();
     let lock_ana = repository::lock_customer(&mut tx, ana).await.expect("lock");
-    let ref1 = repository::record_credit_refund(
+    let (ref1, _) = repository::record_credit_refund(
         &mut tx,
         &lock_ana,
         mv_ref1,
@@ -3095,7 +3339,7 @@ async fn credit_refund_attribution_blocks_manual_allocate_prefers_same_wallet_an
     let mv_ref_b = insert_mv(wallet_b, method_b, "account_payment_refund", dec!(50.00)).await;
     let mut tx = pool.begin().await.unwrap();
     let lock_ana = repository::lock_customer(&mut tx, ana).await.expect("lock");
-    let ref_b = repository::record_credit_refund(
+    let (ref_b, _) = repository::record_credit_refund(
         &mut tx,
         &lock_ana,
         mv_ref_b,
@@ -3137,9 +3381,16 @@ async fn credit_refund_attribution_blocks_manual_allocate_prefers_same_wallet_an
     repository::record_charge(&mut tx, &lock_ana, sale2, dec!(80.00), actor)
         .await
         .unwrap();
-    let applied = repository::apply_available_credit(&mut tx, &lock_ana, sale2, dec!(80.00))
-        .await
-        .unwrap();
+    let balances = repository::account_balances_in(&mut tx, ana).await.unwrap();
+    let applied = repository::apply_available_credit(
+        &mut tx,
+        &lock_ana,
+        sale2,
+        dec!(80.00),
+        balances.available_credit,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(applied, dec!(60.00));
 
@@ -3350,9 +3601,16 @@ async fn credit_refund_cross_wallet_split_idempotency_and_negative_triggers(pool
     let charge_id = repository::record_charge(&mut tx, &lock_ana, sale, dec!(50.00), actor)
         .await
         .unwrap();
-    let applied = repository::apply_available_credit(&mut tx, &lock_ana, sale, dec!(50.00))
-        .await
-        .unwrap();
+    let balances = repository::account_balances_in(&mut tx, ana).await.unwrap();
+    let applied = repository::apply_available_credit(
+        &mut tx,
+        &lock_ana,
+        sale,
+        dec!(50.00),
+        balances.available_credit,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(applied, dec!(20.00));
 
@@ -4365,9 +4623,18 @@ async fn one_advisory_lock_acquisition_holds_the_account_for_the_whole_transacti
     repository::record_charge(&mut tx, &lock, third, dec!(50.00), Uuid::now_v7())
         .await
         .expect("third charge");
-    let applied = repository::apply_available_credit(&mut tx, &lock, third, dec!(90.00))
+    let balances = repository::account_balances_in(&mut tx, customer)
         .await
-        .expect("credit applied");
+        .expect("balances");
+    let applied = repository::apply_available_credit(
+        &mut tx,
+        &lock,
+        third,
+        dec!(90.00),
+        balances.available_credit,
+    )
+    .await
+    .expect("credit applied");
     tx.commit().await.expect("commit");
 
     // The receipt paid the first two sales in full and left 40 usable; the
