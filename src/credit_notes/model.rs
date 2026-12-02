@@ -77,7 +77,8 @@ impl CreditNoteItem {
     }
 }
 
-/// Where the money went back: one per original payment that received money, so
+/// Where the money went back: one per wallet and payment method that collected
+/// money. A sale paid twice with one method aggregates into a single tender, so
 /// a cash-and-card sale is refunded to both wallets in the same proportion.
 #[derive(Debug, Clone)]
 pub struct CreditNoteRefund {
