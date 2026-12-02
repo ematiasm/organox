@@ -330,3 +330,27 @@ created, with three lenses: the provider refuses to build reviewer evidence for 
 smaller commits in history, which this branch cannot offer, because the
 lock-proof signature change has to land together with every caller to keep the
 commit green.
+
+L7 (user review correction, before PRs). The user reviewed the branch and handed
+over sixteen findings; fifteen were true and are fixed in `bf04fd3` (code, tests,
+migration, frontend) and `95a5082` (docs). One was partly wrong: it said the
+`reads.rs` comments still described the reverted `outstanding_total` derivation,
+but those were already correct after `8d779f6`; only the two `account_statement`
+test comments were stale, and only those changed.
+
+Two of the fixes are behavioural and deliberate. `plan_refund_attribution` now
+validates each share like `plan_credit_application` does, so a sub-cent share is
+refused instead of being silently rounded by `numeric(14,2)`.
+`charge_customer_account` now demands the proof whenever the decided amount is
+positive, matching the purchases side, so a decided charge can no longer be
+skipped in silence. The other findings were the advisory the 2b review had
+already raised (the oracle tests missing the two special entry kinds), a dead
+`RepoError::IdempotencyConflict`, the `purchase_returns` idempotency cap, an
+`IF NOT EXISTS` gap that made `0043`'s own comment false, a self-comparing
+assertion, an unused panel parameter, and a set of stale doc claims.
+
+Editing `0043` after it had been applied changed its checksum, so the
+development database's `_sqlx_migrations` row for version 43 was deleted and the
+migration re-applied: it succeeded, which is itself the proof that the
+`IF EXISTS` / `IF NOT EXISTS` pair makes it idempotent. Nothing was reset and no
+data was touched.
