@@ -15,8 +15,8 @@ use crate::accounts::{AmountError, IdempotencyKeyError, LIST_MAX_LIMIT, STATEMEN
 use crate::payments::model::WalletMovementKind;
 use crate::payments::repository as wallets;
 use crate::supplier_accounts::model::{
-    PayablesSummary, StatementOrder, SupplierAccountPosition, SupplierAccountStatement,
-    SupplierAccountStatementEntry, SupplierPaymentLogItem,
+    PayablesSummary, StatementOrder, SupplierAccountStatement, SupplierAccountStatementEntry,
+    SupplierPaymentLogItem,
 };
 use crate::supplier_accounts::repository::{self, RepoError};
 
@@ -426,7 +426,10 @@ pub async fn account_statement(
         return Err(SupplierAccountError::SupplierNotFound);
     }
 
-    let balances = repository::account_balances_in(&mut tx, supplier_id).await?;
+    // One query, one row: `balance`, `available_credit` and `outstanding_total`
+    // come from the same statement, so the position is internally consistent
+    // whether or not this transaction is repeatable read.
+    let position = repository::account_position_in(&mut tx, supplier_id).await?;
     let (rows, entries_total) =
         repository::list_entries_in(&mut tx, supplier_id, order, limit, offset).await?;
     // A window past the end carries no count; only re-count when offset > 0,
@@ -439,24 +442,6 @@ pub async fn account_statement(
     let outstanding_purchases =
         repository::outstanding_by_purchase_in(&mut tx, supplier_id).await?;
     tx.commit().await?;
-
-    // `outstanding_total` is not a second scan: it is the sum of the open
-    // documents this same snapshot just listed. The scalar the full position
-    // query computes and the list it backs agree by construction — both take
-    // each purchase's charge minus its cancellations minus its allocations
-    // with the same `> 0` filter, every `purchase_charge` names an existing
-    // purchase (foreign key plus the purchase-link CHECK), and the database's
-    // per-purchase ceilings keep every document's outstanding non-negative, so
-    // a row one side sums and the other lists can never diverge. The supplier
-    // statement tests pin that agreement against the listed purchases.
-    let position = SupplierAccountPosition {
-        balance: balances.balance,
-        available_credit: balances.available_credit,
-        outstanding_total: outstanding_purchases
-            .iter()
-            .map(|purchase| purchase.outstanding)
-            .sum(),
-    };
 
     let entries = rows
         .into_iter()
