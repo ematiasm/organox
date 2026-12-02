@@ -209,20 +209,21 @@ money without deciding yet which sale it pays is a normal state, not an error.
 One transaction, in one order: the customer's advisory lock first, then the
 replay lookup, the payment method, one `account_payment` wallet movement
 (`docs/payments.md`) carrying the customer, and the ledger's `receipt` entry
-linked to that movement. The allocations are the operator's decision, the
-server never invents or auto-applies them, and every rule the ledger enforces
-per sale — a completed sale of this customer, nothing more than it still
-owes, together no more than was collected — rejects the whole request before
-anything is written.
+linked to that movement. The operator's allocations are applied first, any
+remainder is then allocated automatically oldest-first across the customer's
+open sales, and every rule the ledger enforces per sale — a completed sale
+of this customer, nothing more than it still owes, together no more than
+was collected — rejects the whole request before anything is written.
 
 What it does to the numbers:
 
 - the **balance** drops by the full amount collected, the moment the money
   arrives — allocating is saying which sale it pays, not moving the money;
 - each allocation lowers that sale's **outstanding**;
-- whatever no allocation consumed stays as **unapplied credit**: money the
-  shop holds for the customer, and never a second entry or a second table.
-  The next sale that goes on account spends it automatically at completion —
+- whatever remains after the explicit allocations and the oldest-first pass
+  stays as **unapplied credit**: money the shop holds for the customer, and
+  never a second entry or a second table. The next sale that goes on account
+  spends it automatically at completion —
   oldest receipt first, up to the part charged — so a customer holding money
   is never asked for cash again for the same goods.
 

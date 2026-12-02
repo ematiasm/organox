@@ -129,9 +129,10 @@ fn validate_amount(amount: Decimal) -> Result<(), ReceiptsError> {
     })
 }
 
-/// One collection as the operator decided it. The allocations are theirs, not
-/// something the server invents; the remainder of `amount` carries no row
-/// anywhere and that is exactly what an available credit is.
+/// One collection as the operator decided it. The explicit allocations are
+/// theirs; whatever they leave over is allocated oldest-first across the open
+/// sales inside the same transaction, and only the remainder after that pass
+/// — money carrying no row anywhere — is what an available credit is.
 pub struct CollectInput<'a> {
     pub payment_method_id: Uuid,
     pub amount: Decimal,
@@ -458,8 +459,8 @@ async fn begin_read_snapshot(
         .map_err(|err| ReceiptsError::Internal(RepoError::Database(err)))
 }
 
-/// Complete statement for one customer: ledger entries oldest first with a
-/// running balance, current position, and every sale with open debt.
+/// Complete statement for one customer: ledger entries in the requested order
+/// with a running balance, current position, and every sale with open debt.
 pub async fn account_statement(
     pool: &PgPool,
     customer_id: Uuid,

@@ -85,10 +85,12 @@ pub struct WalletMovementResponse {
     pub signed_amount: String,
     /// Set only for a `sale_payment` or `sale_refund`: which sale moved this money.
     pub sale_id: Option<Uuid>,
-    /// Set only for a `purchase_payment`: which purchase paid out this money.
+    /// Set for a `purchase_payment` or `purchase_refund`: which purchase this
+    /// money paid out or came back for.
     pub purchase_id: Option<Uuid>,
-    /// Set for `sale_payment`, `sale_refund`, `account_payment`, `account_payment_refund`,
-    /// `purchase_payment`, `supplier_account_payment`, or `supplier_account_refund`:
+    /// Set for `sale_payment`, `sale_refund`, `account_payment`,
+    /// `account_payment_refund`, `purchase_payment`, `purchase_refund`,
+    /// `supplier_account_payment`, or `supplier_account_refund`:
     /// which payment method was used.
     pub payment_method_id: Option<Uuid>,
     pub note: Option<String>,
@@ -151,11 +153,14 @@ pub struct UpdatePaymentMethodRequest {
 
 #[derive(Deserialize, ToSchema)]
 pub struct ManualMovementRequest {
-    /// `expense`, `adjustment_in` or `adjustment_out`. `sale_payment`,
-    /// `sale_refund`, `account_payment`, `account_payment_refund` and
-    /// `purchase_payment` are rejected: that money is recorded by charging or
-    /// returning a sale, collecting or refunding a customer's account, or
-    /// completing a purchase, not by hand.
+    /// `expense`, `adjustment_in` or `adjustment_out`. The system-owned kinds
+    /// `sale_payment`, `sale_refund`, `account_payment`,
+    /// `account_payment_refund`, `purchase_payment`, `purchase_refund`,
+    /// `supplier_account_payment` and `supplier_account_refund` are rejected:
+    /// that money is recorded by charging or returning a sale, collecting or
+    /// refunding a customer's account, completing a purchase, recording a
+    /// purchase return, or paying or refunding a supplier's account — never by
+    /// hand.
     pub kind: WalletMovementKind,
     #[schema(value_type = String, example = "1200.00")]
     pub amount: Decimal,
@@ -306,10 +311,12 @@ async fn list_wallet_movements(
 
 /// Record money leaving or entering a wallet by hand.
 ///
-/// `sale_payment`, `sale_refund`, `account_payment` and
-/// `account_payment_refund` are rejected with 422: money that belongs to a
-/// sale or a customer's account enters or leaves the ledger only through the
-/// flow that also writes its counterpart, never by hand.
+/// All eight system-owned kinds — `sale_payment`, `sale_refund`,
+/// `account_payment`, `account_payment_refund`, `purchase_payment`,
+/// `purchase_refund`, `supplier_account_payment` and
+/// `supplier_account_refund` — are rejected with 422: money that belongs to
+/// a sale, a purchase, a return or an account enters or leaves the ledger
+/// only through the flow that also writes its counterpart, never by hand.
 #[utoipa::path(
     post,
     operation_id = "payments_record_manual_movement",

@@ -122,9 +122,10 @@ fn validate_amount(amount: Decimal) -> Result<(), SupplierAccountError> {
 
 // --- Supplier payments --------------------------------------------------
 
-/// One payment against a supplier's account. Allocations are explicit and
-/// never invented by the server; any unallocated remainder becomes unapplied
-/// advance credit.
+/// One payment against a supplier's account. The explicit allocations are the
+/// operator's; whatever they leave over is allocated oldest-first across the
+/// open purchases inside the same transaction, and only the remainder after
+/// that pass becomes unapplied advance credit.
 pub struct RecordPaymentInput<'a> {
     pub payment_method_id: Uuid,
     pub amount: Decimal,
@@ -407,8 +408,9 @@ async fn begin_read_snapshot(
         .map_err(|err| SupplierAccountError::Internal(RepoError::Database(err)))
 }
 
-/// Complete statement for one supplier: ledger entries oldest first with a
-/// running balance, current position, and every purchase with open payable.
+/// Complete statement for one supplier: ledger entries in the requested order
+/// with a running balance, current position, and every purchase with open
+/// payable.
 pub async fn account_statement(
     pool: &PgPool,
     supplier_id: Uuid,

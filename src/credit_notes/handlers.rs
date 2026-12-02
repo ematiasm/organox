@@ -133,12 +133,15 @@ pub struct SaleCreditNotesResponse {
 
 /// Return part or all of a charged sale.
 ///
-/// Creates a credit note: the goods rejoin stock and the money leaves the
-/// wallets that received the payment, in proportion to it. The sale is never
-/// edited; a sale can be returned in several notes, but the total returned per
-/// product can never exceed what was sold and the refunds can never exceed
-/// what the sale charged. An optional idempotency key makes a retry return the
-/// original note with 200 instead of issuing a duplicate.
+/// Creates a credit note: the goods rejoin stock, the note first cancels what
+/// the sale still owes on the customer's account, and the paid surplus is
+/// then disposed of by `surplus_mode` — refunded through the tenders that
+/// collected the payment, in proportion to their remaining capacity, or kept
+/// as `customer_credit` advance credit when the sale names a customer. The
+/// sale is never edited; a sale can be returned in several notes, but the
+/// total returned per product can never exceed what was sold and the refunds
+/// can never exceed what the sale charged. An optional idempotency key makes
+/// a retry return the original note with 200 instead of issuing a duplicate.
 #[utoipa::path(
     post,
     operation_id = "credit_notes_create_credit_note",
@@ -154,9 +157,9 @@ pub struct SaleCreditNotesResponse {
          content_type = "application/problem+json"),
         (status = 404, description = "Sale not found", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "Sale not completed, more than what can still be returned, or refunds that would cross what the sale charged; the detail names the money allowance left",
+        (status = 409, description = "Sale not completed, more than what can still be returned, refunds that would cross what the sale charged, remaining wallet capacity too small for a wallet refund, or a busy customer account; the detail names the money allowance or capacity left",
          body = crate::openapi::Problem, content_type = "application/problem+json"),
-        (status = 422, description = "Invalid reason, key, line or quantity",
+        (status = 422, description = "Invalid reason, key, line or quantity, or `customer_credit` on a walk-in sale with no customer",
          body = crate::openapi::Problem, content_type = "application/problem+json"),
     )
 )]

@@ -15,11 +15,12 @@ customers).
 only when cash or bank money actually enters or leaves a wallet — never when a
 purchase goes on account.
 
-Columns on `supplier_account_entries` (`0025_supplier_accounts.sql`): `id`,
-`supplier_id` (`ON DELETE RESTRICT`), `kind` (`supplier_account_entry_kind`),
-`amount numeric(14,2)`, `purchase_id` (`ON DELETE RESTRICT`),
-`wallet_movement_id` (`ON DELETE RESTRICT`), `idempotency_key`, `note`,
-`created_by`, `created_at`. `created_by` carries no foreign key to `users` for
+Columns on `supplier_account_entries` (`0025_supplier_accounts.sql`,
+extended by `0031`/`0040`/`0042`): `id`, `supplier_id` (`ON DELETE
+RESTRICT`), `kind` (`supplier_account_entry_kind`), `amount numeric(14,2)`,
+`purchase_id` (`ON DELETE RESTRICT`), `purchase_return_id`,
+`wallet_movement_id` (`ON DELETE RESTRICT`), `idempotency_key`,
+`idempotency_hash`, `note`, `created_by`, `created_at`. `created_by` carries no foreign key to `users` for
 the same reason `customer_account_entries.created_by` and
 `wallet_movements.created_by` have none: deleting a user account must never
 rewrite or orphan ledger history.
@@ -90,8 +91,8 @@ available_credit >= 0
 ## Allocations are per purchase with oldest-first fallback
 
 `supplier_account_allocations(id, entry_id, purchase_id, amount, created_at)`
-links a `payment` entry to the completed purchases of the same supplier that it
-pays (`supplier_account_allocations_once_per_purchase` `UNIQUE (entry_id,
+links a `payment` or `purchase_return_credit` entry to the completed purchases
+of the same supplier that it pays (`supplier_account_allocations_once_per_purchase` `UNIQUE (entry_id,
 purchase_id)`, `supplier_account_allocations_amount_positive` `CHECK (amount >
 0)`).
 
@@ -100,18 +101,22 @@ Enforced inside the write transaction and backed by triggers in
 deferred constraint triggers `supplier_account_allocations_fit_payment` and
 `supplier_account_allocations_fit_the_purchase`):
 
-- only a `payment` entry may own allocations, and only against a completed
-  purchase of the same supplier;
+- only a `payment` or `purchase_return_credit` entry may own allocations, and
+  only against a completed purchase of the same supplier;
 - `Σ allocations(entry) <= |entry.amount|`;
-- `Σ allocations(purchase) <= charge(purchase)`;
+- `Σ allocations(purchase) <= charge(purchase) − cancelled(purchase)`
+  (`supplier_account_allocations_fit_the_purchase`, redefined in `0031`);
 - `Σ allocations + F <= P` per supplier (`U >= 0`).
 
 Any portion of a payment that is not allocated stays as unapplied advance credit
 `U` — never a second entry and never a second table. On
-`POST /api/v1/suppliers/{id}/payments`, the server never invents allocations:
-passing `allocations: []` leaves the entire payment as available advance credit.
-The supplier drawer UI offers an oldest-first prefill purely as operator
-convenience; the server still validates whatever allocations are submitted.
+`POST /api/v1/suppliers/{id}/payments`, the operator's explicit allocations are
+validated and applied first, and any remainder is then allocated automatically
+oldest-first across the supplier's open purchases in the same locked
+transaction; only the surplus left after that pass becomes available advance
+credit. The supplier drawer UI offers an oldest-first prefill purely as
+operator convenience; the server still validates whatever allocations are
+submitted.
 
 ## One lock order, bounded wait
 
@@ -133,8 +138,11 @@ during an on-account purchase completion, `POST /suppliers/{id}/deactivate`,
 and `PATCH /suppliers/{id}` with `is_active: false`) always take the supplier
 advisory lock **first** and lock the `suppliers` row `FOR UPDATE` **second**.
 One lock order prevents deadlocks, stops concurrent payments from
-over-allocating, stops concurrent completions from breaching a credit limit, and
-prevents a deactivation from racing an on-account purchase.
+over-allocating, and prevents a deactivation from racing an on-account
+purchase. It does not arbitrate a spending ceiling: `suppliers.credit_limit`
+is informational only and is never enforced as an on-account cap (unlike the
+customer side), so there is no limit for the lock to keep concurrent
+completions inside — what it serializes is who writes the ledger next.
 
 ## On-account purchase completion, credit limit and automatic credit
 
@@ -178,9 +186,11 @@ prevents a deactivation from racing an on-account purchase.
   constraint) makes retries safe: fresh writes answer `201`, matching-payload
   replays (verified via stored canonical SHA-256 `idempotency_hash`) answer
   `200` with the original payment paired with the account's **current** balance,
-  available credit, and allocated purchase outstandings at replay time, and
-  reusing a key with a different payload or from another entry kind answers
-  `409 Conflict`.
+  available credit, and allocated purchase outstandings at replay time,
+  reusing a key with a different payload answers `409 Conflict` ("this
+  idempotency key was already used with a different request payload"), and a
+  key already recorded by another entry kind of this account is likewise
+  refused with `409` ("that document is already recorded in the ledger").
 - **Credit refunds (`POST /api/v1/suppliers/{id}/credit-refunds`)**: receives
   available advance credit back from a supplier by writing one
   `supplier_account_refund` wallet movement (`+1` inflow, copying the method's
@@ -204,7 +214,7 @@ prevents a deactivation from racing an on-account purchase.
   ONLY` transaction so supplier existence, current position (`balance`,
   `available_credit`, `outstanding_total`), ledger `entries` with
   `running_balance`, and `outstanding_purchases` (oldest first with `charged`,
-  `allocated`, `outstanding`) all come from one consistent snapshot with zero
+  `cancelled`, `allocated`, `outstanding`) all come from one consistent snapshot with zero
   write locks. Entries are paginated by default (`?limit=` default 100, clamped
   to `1..=500`, `?offset=` default 0) and ordered `oldest_first` unless
   `?order=newest_first` asks for the other end, so the panel opens on recent
@@ -249,8 +259,8 @@ suppliers. Errors use `application/problem+json` (RFC 7807).
 | GET | `/api/v1/suppliers/{id}/account` | `200` `SupplierAccountResponse` (position, entries with running balance and `entries_total`, open purchases; `?limit=` default 100, 1..=500, `?offset=` default 0, `?order=` `oldest_first`/`newest_first`); `404` unknown supplier; `400` unknown order |
 | GET | `/api/v1/suppliers/{id}/payments?limit=&before_id=` | `200` `SupplierPaymentLogResponse[]` (newest first, `limit` 1..=200, default 50); `404` unknown supplier |
 | GET | `/api/v1/suppliers/{id}/payments/{payment_id}` | `200` `SupplierPaymentLogResponse` (wallet, method, allocations, note); `404` unknown supplier, unknown payment, or a payment of another supplier |
-| POST | `/api/v1/suppliers/{id}/payments` | `201` fresh / `200` replay `SupplierPaymentResponse`; `404` unknown supplier or purchase; `409` busy account or cross-kind key collision; `422` invalid method, amount, key or allocation |
-| POST | `/api/v1/suppliers/{id}/credit-refunds` | `201` fresh / `200` replay `SupplierCreditRefundResponse`; `404` unknown supplier; `409` busy account or cross-kind key collision; `422` invalid method, blank note, bad amount or insufficient credit |
+| POST | `/api/v1/suppliers/{id}/payments` | `201` fresh / `200` replay `SupplierPaymentResponse`; `404` unknown supplier or purchase; `409` busy account, reused key with a different payload, or cross-kind key collision; `422` invalid method, amount, key or allocation |
+| POST | `/api/v1/suppliers/{id}/credit-refunds` | `201` fresh / `200` replay `SupplierCreditRefundResponse`; `404` unknown supplier; `409` busy account, reused key with a different payload, or cross-kind key collision; `422` invalid method, blank note, bad amount or insufficient credit |
 | GET | `/api/v1/accounts/payables?limit=&offset=&search=` | `200` `PayablesResponse` (portfolio totals, aging buckets, open-position suppliers, `items_total`; `?limit=` default 50, 1..=200, `?offset=` default 0, `?search=` matches name or tax id) |
 
 Purchase completion (`POST /api/v1/purchases/{id}/complete`) and supplier
