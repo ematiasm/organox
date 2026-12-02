@@ -1301,10 +1301,14 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
 
     // The worker confirms it started without a sleep. Wait until Postgres
     // reports its product query blocked on a lock, so the stale-read window is
-    // exercised rather than merely scheduling two tasks near each other.
+    // exercised rather than merely scheduling two tasks near each other. The
+    // window is wall-clock, not a sample count: `pg_stat_activity` records a
+    // statement only once it starts, and a loaded runner can burn a thousand
+    // samples before that row exists.
     started_rx.await.expect("the cost-edit worker must start");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut waiting_query: Option<String> = None;
-    for _ in 0..1000 {
+    while std::time::Instant::now() < deadline {
         if handle.is_finished() {
             break;
         }
@@ -1317,7 +1321,7 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
         if waiting_query.is_some() {
             break;
         }
-        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
     let finished_while_locked = handle.is_finished();
 
