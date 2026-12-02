@@ -261,7 +261,7 @@
 			}
 		}
 
-		function panelEntry(entry: E, openDoc: OpenDocument | null, rawOpenDoc: D | null): PanelEntry {
+		function panelEntry(entry: E, rawOpenDoc: D | null): PanelEntry {
 			return {
 				id: entry.id,
 				amount: entry.amount,
@@ -289,15 +289,15 @@
 				const openDoc = open?.doc ?? null;
 				const rawOpenDoc = open?.raw ?? null;
 				items.push({
-					entry: panelEntry(entry, openDoc, rawOpenDoc),
+					entry: panelEntry(entry, rawOpenDoc),
 					openDoc,
 					nested: [...(nestedByCharge.get(chargeDocId) ?? [])]
 						.reverse()
-						.map((nested) => panelEntry(nested, openDoc, rawOpenDoc))
+						.map((nested) => panelEntry(nested, rawOpenDoc))
 				});
 				continue;
 			}
-			items.push({ entry: panelEntry(entry, null, null), openDoc: null, nested: [] });
+			items.push({ entry: panelEntry(entry, null), openDoc: null, nested: [] });
 		}
 		// The API already lists entries newest first (the running balance stays
 		// chronological); the nested reversing documents are attached here.

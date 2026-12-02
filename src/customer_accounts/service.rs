@@ -75,7 +75,6 @@ impl From<RepoError> for ReceiptsError {
             RepoError::SaleNotFound => ReceiptsError::SaleNotFound,
             RepoError::CustomerBusy => ReceiptsError::CustomerBusy,
             RepoError::AlreadyRecorded => ReceiptsError::AlreadyRecorded,
-            RepoError::IdempotencyConflict => ReceiptsError::IdempotencyConflict,
             RepoError::AmountTooLarge { max } => ReceiptsError::AmountTooLarge { max },
             RepoError::NonPositiveAmount
             | RepoError::TooManyDecimals { .. }

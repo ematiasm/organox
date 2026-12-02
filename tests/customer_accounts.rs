@@ -2089,9 +2089,9 @@ async fn the_outstanding_total_agrees_with_the_sale_list(pool: PgPool) {
     assert_eq!(position.outstanding_total, dec!(140.00));
     assert!(position.is_consistent());
 
-    // The statement service derives its `outstanding_total` from this same
-    // list instead of a second full scan, so the derivation and the full
-    // query agree by construction — pin it end to end.
+    // The statement service answers its position from the same single query
+    // the full read runs — not from the rows it lists — so the two surfaces
+    // cannot disagree; pin it end to end.
     let statement = service::account_statement(
         &pool,
         customer,
@@ -2114,9 +2114,10 @@ async fn the_outstanding_total_agrees_with_the_sale_list(pool: PgPool) {
 /// The two-CTE read every write guard uses must agree with the full five-CTE
 /// position on exactly the two fields it answers. The ledger below carries
 /// every balance-moving kind — charges, a receipt with allocations, a credit
-/// refund, a credit note, and a sale the remaining credit was applied to —
-/// plus a fully settled sale the debt list's `> 0` filter drops. (A sale
-/// over-allocated into a negative outstanding cannot exist: the deferred
+/// refund, a credit note, a credit note whose paid surplus is kept as customer
+/// credit, and a sale the remaining credit was applied to — plus a fully
+/// settled sale the debt list's `> 0` filter drops. (A sale over-allocated
+/// into a negative outstanding cannot exist: the deferred
 /// `customer_account_allocations_fit_the_sale` ceiling refuses it at commit,
 /// which is what the test above this one proves.)
 #[sqlx::test]
@@ -2128,6 +2129,9 @@ async fn the_light_balances_read_agrees_with_the_full_position_query(pool: PgPoo
     let collected = seed_account_payment(&pool, customer, dec!(150.00)).await;
     let refunded = seed_account_payment_refund(&pool, customer, dec!(20.00)).await;
     let note = seed_credit_note(&pool, second, dec!(30.00)).await;
+    // A second note large enough that its surplus outlives the sale's debt:
+    // it cancels the remaining 40.00 and keeps 30.00 as advance credit.
+    let surplus_note = seed_credit_note(&pool, second, dec!(70.00)).await;
 
     let mut tx = pool.begin().await.expect("transaction");
     let lock_customer = repository::lock_customer(&mut tx, customer)
@@ -2184,6 +2188,31 @@ async fn the_light_balances_read_agrees_with_the_full_position_query(pool: PgPoo
     repository::record_credit_note(&mut tx, &lock_customer, second, note, dec!(30.00), actor)
         .await
         .expect("note");
+
+    // A credit note whose surplus becomes customer credit, written the way
+    // the credit-note slice writes it: the note cancels the rest of the
+    // sale's debt, then the paid surplus is kept as advance credit — the
+    // `credit_note_credit` kind the light query counts specially.
+    repository::record_credit_note(
+        &mut tx,
+        &lock_customer,
+        second,
+        surplus_note,
+        dec!(40.00),
+        actor,
+    )
+    .await
+    .expect("surplus note cancels the rest");
+    repository::record_credit_note_credit(
+        &mut tx,
+        &lock_customer,
+        surplus_note,
+        dec!(30.00),
+        Some("surplus kept as credit"),
+        actor,
+    )
+    .await
+    .expect("surplus credit");
     tx.commit().await.expect("commit");
 
     // The ledger really carries every kind the two sums count.
@@ -2197,7 +2226,8 @@ async fn the_light_balances_read_agrees_with_the_full_position_query(pool: PgPoo
     assert_eq!(
         kinds,
         vec![
-            ("credit_note".into(), 1),
+            ("credit_note".into(), 2),
+            ("credit_note_credit".into(), 1),
             ("credit_refund".into(), 1),
             ("receipt".into(), 1),
             ("sale_charge".into(), 2),

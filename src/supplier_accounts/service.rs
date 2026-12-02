@@ -71,7 +71,6 @@ impl From<RepoError> for SupplierAccountError {
             RepoError::PurchaseNotFound => SupplierAccountError::PurchaseNotFound,
             RepoError::SupplierBusy => SupplierAccountError::SupplierBusy,
             RepoError::AlreadyRecorded => SupplierAccountError::AlreadyRecorded,
-            RepoError::IdempotencyConflict => SupplierAccountError::IdempotencyConflict,
             RepoError::AmountTooLarge { max } => SupplierAccountError::AmountTooLarge { max },
             RepoError::NonPositiveAmount
             | RepoError::TooManyDecimals { .. }

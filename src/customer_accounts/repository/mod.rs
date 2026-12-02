@@ -95,9 +95,6 @@ pub enum RepoError {
     #[error("that document is already recorded in the ledger")]
     AlreadyRecorded,
 
-    #[error("this idempotency key was already used with a different request payload")]
-    IdempotencyConflict,
-
     #[error("the charge of {requested} exceeds the {available} the sale leaves unpaid")]
     ChargeExceedsSaleTotal {
         requested: Decimal,

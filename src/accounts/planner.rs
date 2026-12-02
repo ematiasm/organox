@@ -96,7 +96,9 @@ pub fn plan_credit_application(
 /// refunding wallet's entries first, then oldest-first), and the planner
 /// preserves that order. A remainder nobody could cover means the caps
 /// derived from the locked snapshot disagreed with the ledger's own
-/// invariants.
+/// invariants. A share that broke the money rules is refused rather than
+/// rounded — the ledger column is `numeric(14, 2)`, so Postgres would round
+/// a sub-cent share silently, and a typed rejection beats that write.
 pub fn plan_refund_attribution(
     entries: Vec<UnappliedEntry>,
     mut remaining: Decimal,
@@ -107,6 +109,7 @@ pub fn plan_refund_attribution(
             break;
         }
         let take = remaining.min(entry.available);
+        validate_amount(take).map_err(PlanError::Amount)?;
         attribution.push((entry.entry_id, take));
         remaining -= take;
     }
@@ -153,9 +156,10 @@ mod tests {
     fn the_application_planner_stops_once_the_request_is_covered() {
         let first = entry(dec!(50.00));
         let untouched = entry(dec!(50.00));
+        let first_id = first.entry_id;
 
         let planned = plan_credit_application(vec![first, untouched], dec!(20.00)).unwrap();
-        assert_eq!(planned.entry_ids, vec![planned.entry_ids[0]]);
+        assert_eq!(planned.entry_ids, vec![first_id]);
         assert_eq!(planned.amounts, vec![dec!(20.00)]);
         assert_eq!(planned.applied, dec!(20.00));
         assert_eq!(planned.ids.len(), 1);
@@ -217,6 +221,17 @@ mod tests {
         assert_eq!(
             plan_refund_attribution(vec![only], dec!(40.00)),
             Err(PlanError::Uncovered)
+        );
+    }
+
+    #[test]
+    fn an_entry_beyond_cents_is_refused_not_rounded_by_the_attribution_planner() {
+        let fractional = entry(dec!(0.005));
+        assert_eq!(
+            plan_refund_attribution(vec![fractional], dec!(1.00)).unwrap_err(),
+            PlanError::Amount(AmountError::TooManyDecimals {
+                amount: dec!(0.005)
+            })
         );
     }
 
