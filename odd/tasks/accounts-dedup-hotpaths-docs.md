@@ -354,3 +354,16 @@ development database's `_sqlx_migrations` row for version 43 was deleted and the
 migration re-applied: it succeeded, which is itself the proof that the
 `IF EXISTS` / `IF NOT EXISTS` pair makes it idempotent. Nothing was reset and no
 data was touched.
+
+L8 (closing disposition, decided by the user). T2/2a closes without a native
+review. The provider will not build reviewer evidence for a 2027-line candidate
+(`lens_context_budget_exceeded`, measured twice), and the alternatives were a
+single-lens review that drops `risk` and `reliability`, or a history rewrite
+that would invalidate the already-consumed 2b receipt. The user chose to close it
+on the independent verification that confirmed 8/8 concurrency claims plus the
+`CustomerBusy` / `SupplierBusy` / `one_advisory_lock_acquisition` /
+`allocate_*_busy` tests.
+
+Delivery: `chain_strategy=stacked-to-main`, eight stacked PRs, one per work unit,
+each based on the previous slice's branch and opening against `main` once its
+predecessor merges.
