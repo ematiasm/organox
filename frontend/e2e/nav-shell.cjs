@@ -74,8 +74,10 @@ async function login(page) {
 		if (navs.length === 1) {
 			const links = navs[0].links.join(', ');
 			// The list of charged sales is where credit notes are issued, so it sits
-			// next to the point of sale in the rail.
-			const expected = 'Sale, Sales, Products, Customers, Receivables, Movements, Payments, Users';
+			// next to the point of sale in the rail; purchases, suppliers and
+			// payables complete the trading pair next to their sale-side twins.
+			const expected =
+				'Sale, Sales, Purchases, Products, Customers, Suppliers, Receivables, Payables, Movements, Payments, Users';
 			check('R1', `${path}: canonical navigation`, links === expected, `"${links}" != "${expected}"`);
 		}
 	}

@@ -8,15 +8,15 @@
  * S3: the return form shows the sale totals and the charged line with three
  *     units still returnable.
  * S4: the submit stays disabled until a reason and a quantity are entered, and
- *     the summary names units without inventing a money amount.
+ *     the summary prices the return: units, estimated total and its split.
  * S5: issuing a note shows the server's total and refunds, refreshes what is
  *     left to return and resets the form.
  * S6: a reload keeps the note in the list.
  * S7: asking for more than is left shows the server's 409 detail and writes
  *     nothing.
- * S8: a sale paid twice with the same payment method refunds through both
- *     payments, and the created note renders two refund rows that share one
- *     wallet and method (the duplicate-key case).
+ * S8: a sale paid twice with the same payment method refunds through one
+ *     aggregated tender, so the note carries one refund row for the summed
+ *     share of that wallet and method.
  * S9: a line returned down to zero shows the fully-returned state with its
  *     input disabled.
  *
@@ -43,6 +43,10 @@ const SKU = `CN-${stamp}`;
 const WALLET = `Credit note wallet ${stamp}`;
 const METHOD = `Credit note method ${stamp}`;
 const REASON = `Returned one unit ${stamp}`;
+// The fixture's unit price. Every total this probe expects derives from it:
+// one returned unit credits UNIT_PRICE, and the sale paid twice with one
+// method totals the two payments that fund its two units.
+const UNIT_PRICE = '12.50';
 
 const results = [];
 function check(rule, name, ok, detail) {
@@ -60,6 +64,18 @@ async function attempt(rule, name, action) {
 		check(rule, name, false, String(error).split('\n')[0]);
 		return false;
 	}
+}
+
+/**
+ * The settlement items of every listed credit note, one entry per row, so a
+ * caller reads the first row and the whole table the same way.
+ */
+async function noteSettlements(page) {
+	return page.locator('#credit-notes-table tbody tr').evaluateAll((rows) =>
+		rows.map((row) =>
+			[...row.querySelectorAll('td:last-child li')].map((item) => item.textContent.trim())
+		)
+	);
 }
 
 /** Call the API with the browser's own session, as the payments probe does. */
@@ -126,7 +142,7 @@ async function login(page) {
 		// --- S1: seed an isolated sale and charge it ------------------------
 		const product = await api(page, '/api/v1/products', {
 			method: 'POST',
-			body: { kind: 'product', name: PRODUCT, sku: SKU, price: '12.50' }
+			body: { kind: 'product', name: PRODUCT, sku: SKU, price: UNIT_PRICE }
 		});
 		if (!(await attempt('S1', 'a product is seeded through the API', async () => ({
 			ok: product.status === 201 && typeof product.body?.id === 'string',
@@ -139,7 +155,7 @@ async function login(page) {
 			body: {
 				reason: 'purchase',
 				quantity: '10',
-				unit_cost: '12.50',
+				unit_cost: UNIT_PRICE,
 				note: `Credit note probe stock ${stamp}`
 			}
 		});
@@ -234,7 +250,7 @@ async function login(page) {
 			return {
 				ok:
 					line.includes(PRODUCT) &&
-					line.includes('12.50') &&
+					line.includes(UNIT_PRICE) &&
 					max === '3' &&
 					body.includes(total) &&
 					body.includes('0.00'),
@@ -255,7 +271,7 @@ async function login(page) {
 					(await quantity.inputValue()) === '0',
 				detail: `disabled=${await submit.isDisabled()}`
 			}));
-			await attempt('S4', 'reason and quantity enable submit', async () => {
+			await attempt('S4', 'reason and quantity enable submit and the summary prices it', async () => {
 				await quantity.fill('1');
 				await reason.fill(REASON);
 				const summary = await page.locator('#return-summary').innerText();
@@ -264,8 +280,9 @@ async function login(page) {
 					ok:
 						(await submit.isEnabled()) &&
 						summary.includes('You are returning 1 unit') &&
-						summary.includes('the server will calculate the amount') &&
-						!/\d+\.\d{2}/.test(summary) &&
+						summary.includes('estimated total') &&
+						summary.includes(UNIT_PRICE) &&
+						summary.includes('to wallets') &&
 						counter.includes(`${REASON.length}/200`),
 					detail: `summary=${summary} counter=${counter}`
 				};
@@ -281,7 +298,7 @@ async function login(page) {
 			const response = await issuedResponse;
 			const note = await response.json();
 			if (!(await attempt('S5', 'the server created the note with 201', async () => ({
-				ok: response.status() === 201 && note.total === '12.50',
+				ok: response.status() === 201 && note.total === UNIT_PRICE,
 				detail: `status=${response.status()} note=${JSON.stringify(note)}`
 			})))) throw new Error('setup failed: see the checks above');
 
@@ -344,12 +361,11 @@ async function login(page) {
 				await page.locator(`#return-qty-${productId}`).fill('3');
 				await page.locator('#return-reason').fill(REASON);
 				await page.getByRole('button', { name: 'Issue credit note' }).click();
-				await page.waitForFunction(
-					() => document.querySelector('[role="alert"]')?.textContent?.includes('only 2 left to return'),
-					null,
-					{ timeout: 15000 }
-				);
-				const detail = await page.locator('[role="alert"]').innerText();
+				// Two role="alert" regions can share this screen: the request error and
+				// the wallet-capacity warning. Scope to the error by its own text.
+				const alert = page.getByRole('alert').filter({ hasText: 'only 2 left to return' });
+				await alert.waitFor({ state: 'visible', timeout: 15000 });
+				const detail = await alert.innerText();
 				return { ok: detail.includes('only 2 left to return'), detail };
 			});
 			await attempt('S7', 'the rejected return wrote nothing', async () => {
@@ -367,8 +383,8 @@ async function login(page) {
 		// --- S8: a sale paid twice with one method -------------------------
 		//
 		// Both payments land in the same wallet through the same method, so the
-		// note's two refunds repeat wallet and method: the each key needs the
-		// position to stay unique.
+		// server aggregates them into one tender and the note carries a single
+		// refund row for their summed share.
 		const splitDraft = await api(page, '/api/v1/sales/draft', { method: 'POST' });
 		const splitSaleId = splitDraft.body?.id;
 		const splitAdded = await api(page, `/api/v1/sales/${splitSaleId}/items`, {
@@ -412,38 +428,40 @@ async function login(page) {
 			await page.getByRole('button', { name: 'Issue credit note' }).click();
 			const splitResponse = await splitPosted;
 			const splitNote = await splitResponse.json();
-			await attempt('S8', 'the note refunds through both payments of the method', async () => ({
-				ok:
-					splitResponse.status() === 201 &&
-					splitNote.refunds?.length === 2 &&
-					splitNote.refunds.every((r) => r.wallet_name === WALLET) &&
-					splitNote.refunds.some((r) => r.amount === '5.00') &&
-					splitNote.refunds.some((r) => r.amount === '7.50'),
-				detail: `status=${splitResponse.status()} note=${JSON.stringify(splitNote)}`
-			}));
+			await attempt(
+				'S8',
+				'the note refunds the method through one aggregated tender',
+				async () => ({
+					ok:
+						splitResponse.status() === 201 &&
+						splitNote.refunds?.length === 1 &&
+						splitNote.refunds[0].wallet_name === WALLET &&
+						splitNote.refunds[0].payment_method_name === METHOD &&
+						splitNote.refunds[0].amount === UNIT_PRICE,
+					detail: `status=${splitResponse.status()} note=${JSON.stringify(splitNote)}`
+				})
+			);
 
-			await attempt('S8', 'the created note shows both refund rows of one method', async () => {
+			await attempt('S8', 'the created note shows the one refund row of the method', async () => {
 				await page.locator('.issued').waitFor({ state: 'visible', timeout: 15000 });
 				const rows = page.locator('.issued ul li');
 				const count = await rows.count();
 				const text = await page.locator('.issued').innerText();
 				return {
-					ok: count === 2 && text.includes('5.00') && text.includes('7.50'),
+					ok: count === 1 && text.includes(WALLET) && text.includes(UNIT_PRICE),
 					detail: `count=${count} text=${text}`
 				};
 			});
-			await attempt('S8', 'the notes list shows both refund rows', async () => {
+			await attempt('S8', 'the notes list shows that refund row', async () => {
 				const row = page.locator('#credit-notes-table tbody tr').first();
 				await row.waitFor({ state: 'visible', timeout: 15000 });
-				const refunds = row.locator('td').last().locator('li');
-				const count = await refunds.count();
-				const amounts = await refunds.allInnerTexts();
+				const [settlement = []] = await noteSettlements(page);
 				return {
 					ok:
-						count === 2 &&
-						amounts.some((t) => t.includes('5.00')) &&
-						amounts.some((t) => t.includes('7.50')),
-					detail: `count=${count} amounts=${JSON.stringify(amounts)}`
+						settlement.length === 1 &&
+						settlement[0].includes(METHOD) &&
+						settlement[0].includes(UNIT_PRICE),
+					detail: `settlement=${JSON.stringify(settlement)}`
 				};
 			});
 
@@ -475,18 +493,31 @@ async function login(page) {
 				await page.getByRole('button', { name: 'Issue credit note' }).click();
 				const lastResponse = await lastPosted;
 				const lastNote = await lastResponse.json();
-				await attempt('S9', 'the second note keeps both refund rows distinct', async () => {
+				await attempt('S9', 'the second note keeps its own refund row', async () => {
 					await page.locator('.issued').waitFor({ state: 'visible', timeout: 15000 });
 					const rows = page.locator('.issued ul li');
 					const count = await rows.count();
 					const text = await page.locator('.issued').innerText();
+					// The notes list reloads after the note is issued; wait for both rows.
+					await page.waitForFunction(
+						() => document.querySelectorAll('#credit-notes-table tbody tr').length === 2,
+						null,
+						{ timeout: 15000 }
+					);
+					// Each note settles on its own row: the table lists both notes and
+					// neither borrows the other's refund.
+					const settlements = await noteSettlements(page);
 					return {
 						ok:
 							lastResponse.status() === 201 &&
-							count === 2 &&
-							text.includes('5.00') &&
-							text.includes('7.50'),
-							detail: `status=${lastResponse.status()} count=${count} text=${text}`
+							count === 1 &&
+							text.includes(UNIT_PRICE) &&
+							settlements.length === 2 &&
+							settlements.every(
+								(settlement) =>
+									settlement.length === 1 && settlement[0].includes(UNIT_PRICE)
+							),
+						detail: `status=${lastResponse.status()} count=${count} text=${text} settlements=${JSON.stringify(settlements)}`
 					};
 				});
 				await attempt('S9', 'the line shows the fully-returned state', async () => {
