@@ -43,6 +43,10 @@ const SKU = `CN-${stamp}`;
 const WALLET = `Credit note wallet ${stamp}`;
 const METHOD = `Credit note method ${stamp}`;
 const REASON = `Returned one unit ${stamp}`;
+// The fixture's unit price. Every total this probe expects derives from it:
+// one returned unit credits UNIT_PRICE, and the sale paid twice with one
+// method totals the two payments that fund its two units.
+const UNIT_PRICE = '12.50';
 
 const results = [];
 function check(rule, name, ok, detail) {
@@ -60,6 +64,18 @@ async function attempt(rule, name, action) {
 		check(rule, name, false, String(error).split('\n')[0]);
 		return false;
 	}
+}
+
+/**
+ * The settlement items of every listed credit note, one entry per row, so a
+ * caller reads the first row and the whole table the same way.
+ */
+async function noteSettlements(page) {
+	return page.locator('#credit-notes-table tbody tr').evaluateAll((rows) =>
+		rows.map((row) =>
+			[...row.querySelectorAll('td:last-child li')].map((item) => item.textContent.trim())
+		)
+	);
 }
 
 /** Call the API with the browser's own session, as the payments probe does. */
@@ -126,7 +142,7 @@ async function login(page) {
 		// --- S1: seed an isolated sale and charge it ------------------------
 		const product = await api(page, '/api/v1/products', {
 			method: 'POST',
-			body: { kind: 'product', name: PRODUCT, sku: SKU, price: '12.50' }
+			body: { kind: 'product', name: PRODUCT, sku: SKU, price: UNIT_PRICE }
 		});
 		if (!(await attempt('S1', 'a product is seeded through the API', async () => ({
 			ok: product.status === 201 && typeof product.body?.id === 'string',
@@ -139,7 +155,7 @@ async function login(page) {
 			body: {
 				reason: 'purchase',
 				quantity: '10',
-				unit_cost: '12.50',
+				unit_cost: UNIT_PRICE,
 				note: `Credit note probe stock ${stamp}`
 			}
 		});
@@ -234,7 +250,7 @@ async function login(page) {
 			return {
 				ok:
 					line.includes(PRODUCT) &&
-					line.includes('12.50') &&
+					line.includes(UNIT_PRICE) &&
 					max === '3' &&
 					body.includes(total) &&
 					body.includes('0.00'),
@@ -265,7 +281,7 @@ async function login(page) {
 						(await submit.isEnabled()) &&
 						summary.includes('You are returning 1 unit') &&
 						summary.includes('estimated total') &&
-						summary.includes('12.50') &&
+						summary.includes(UNIT_PRICE) &&
 						summary.includes('to wallets') &&
 						counter.includes(`${REASON.length}/200`),
 					detail: `summary=${summary} counter=${counter}`
@@ -282,7 +298,7 @@ async function login(page) {
 			const response = await issuedResponse;
 			const note = await response.json();
 			if (!(await attempt('S5', 'the server created the note with 201', async () => ({
-				ok: response.status() === 201 && note.total === '12.50',
+				ok: response.status() === 201 && note.total === UNIT_PRICE,
 				detail: `status=${response.status()} note=${JSON.stringify(note)}`
 			})))) throw new Error('setup failed: see the checks above');
 
@@ -421,7 +437,7 @@ async function login(page) {
 						splitNote.refunds?.length === 1 &&
 						splitNote.refunds[0].wallet_name === WALLET &&
 						splitNote.refunds[0].payment_method_name === METHOD &&
-						splitNote.refunds[0].amount === '12.50',
+						splitNote.refunds[0].amount === UNIT_PRICE,
 					detail: `status=${splitResponse.status()} note=${JSON.stringify(splitNote)}`
 				})
 			);
@@ -432,22 +448,20 @@ async function login(page) {
 				const count = await rows.count();
 				const text = await page.locator('.issued').innerText();
 				return {
-					ok: count === 1 && text.includes(WALLET) && text.includes('12.50'),
+					ok: count === 1 && text.includes(WALLET) && text.includes(UNIT_PRICE),
 					detail: `count=${count} text=${text}`
 				};
 			});
 			await attempt('S8', 'the notes list shows that refund row', async () => {
 				const row = page.locator('#credit-notes-table tbody tr').first();
 				await row.waitFor({ state: 'visible', timeout: 15000 });
-				const refunds = row.locator('td').last().locator('li');
-				const count = await refunds.count();
-				const amounts = await refunds.allInnerTexts();
+				const [settlement = []] = await noteSettlements(page);
 				return {
 					ok:
-						count === 1 &&
-						amounts[0]?.includes(METHOD) &&
-						amounts[0]?.includes('12.50'),
-					detail: `count=${count} amounts=${JSON.stringify(amounts)}`
+						settlement.length === 1 &&
+						settlement[0].includes(METHOD) &&
+						settlement[0].includes(UNIT_PRICE),
+					detail: `settlement=${JSON.stringify(settlement)}`
 				};
 			});
 
@@ -492,24 +506,16 @@ async function login(page) {
 					);
 					// Each note settles on its own row: the table lists both notes and
 					// neither borrows the other's refund.
-					const settlements = await page
-						.locator('#credit-notes-table tbody tr')
-						.evaluateAll((trs) =>
-							trs.map((tr) =>
-								[...tr.querySelectorAll('td:last-child li')].map((li) =>
-									li.textContent.trim()
-								)
-							)
-						);
+					const settlements = await noteSettlements(page);
 					return {
 						ok:
 							lastResponse.status() === 201 &&
 							count === 1 &&
-							text.includes('12.50') &&
+							text.includes(UNIT_PRICE) &&
 							settlements.length === 2 &&
 							settlements.every(
 								(settlement) =>
-									settlement.length === 1 && settlement[0].includes('12.50')
+									settlement.length === 1 && settlement[0].includes(UNIT_PRICE)
 							),
 						detail: `status=${lastResponse.status()} count=${count} text=${text} settlements=${JSON.stringify(settlements)}`
 					};
