@@ -28,7 +28,7 @@ sign), `amount` here is **signed**, and the sign is its effect on the balance:
 
 | kind | sign | meaning | required link | forbidden links |
 |---|---|---|---|---|
-| `sale_charge` | `+` | a sale left part of its total on account | `sale_id` (unique per sale) | `wallet_movement_id` |
+| `sale_charge` | `+` | a sale left part of its total on account | `sale_id` (unique per sale) | `credit_note_id`, `wallet_movement_id` |
 | `credit_refund` | `+` | collected credit handed back to the customer | `wallet_movement_id` (unique per movement) | `sale_id`, `credit_note_id` |
 | `receipt` | `−` | money collected against the account | `wallet_movement_id` (unique per movement) | `sale_id`, `credit_note_id` |
 | `credit_note` | `−` | a credit note cancelled part of a sale's debt | `sale_id` + `credit_note_id` (unique per note for `credit_note`) | `wallet_movement_id` |
@@ -143,8 +143,9 @@ deactivation from racing an on-account sale.
 - Inside the same transaction as stock deduction and wallet movements,
   checkout writes one `sale_charge` of `+on_account` (guarded by
   `customer_account_entries_one_charge_per_sale`) and immediately runs
-  `apply_available_credit`, allocating from receipts oldest-first
-  (`created_at, id`) up to `min(on_account, U, sale_outstanding)`.
+  `apply_available_credit`, allocating from receipts and credit-note surplus
+  credit (`credit_note_credit`) oldest-first (`created_at, id`) up to
+  `min(on_account, U, sale_outstanding)`.
 - `CompletedSaleResponse.credit_applied` reports how much available credit
   covered automatically; `on_account - credit_applied` is the net debt added.
 
@@ -204,7 +205,8 @@ movements: no wallet ever collected money for it. See `docs/credit-notes.md`.
   `amount <= available_credit` and `balance + amount <= 0` — money is only
   handed back against money actually held in the customer's favour. Accepts an
   optional `idempotency_key` with the same `201`/`200`/cross-kind `409`
-  contract and current-position replay response.
+  contract and current-position replay response; a reused key with a
+  different payload answers `409` (`IdempotencyConflict`).
 - **Deactivation guard (`POST /api/v1/customers/{id}/deactivate`,
   `PATCH /api/v1/customers/{id}` with `is_active: false`)**: acquires the
   customer advisory lock before the row update and refuses with `409` naming
@@ -220,8 +222,8 @@ movements: no wallet ever collected money for it. See `docs/credit-notes.md`.
   `cancelled`, `allocated`, `outstanding`) all come from one consistent
   snapshot with zero write locks. Entries are paginated by default (`?limit=`
   default 100, clamped to `1..=500`, `?offset=` default 0) and ordered
-  `oldest_first` unless `?order=newest_first` asks for the other end, so the
-  panel opens on recent activity in one request. `running_balance` is a window
+  `oldest_first` unless `?order=newest_first` asks for the other end — which
+  is what the panel passes, so it opens on recent activity in one request. `running_balance` is a window
   over the whole ledger in chronological order, so a later page still reports
   the balance the account really had at that entry, and `entries_total` always
   counts every entry.
