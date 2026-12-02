@@ -10,17 +10,17 @@ use rust_decimal::Decimal;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::accounts::{AmountError, IdempotencyKeyError, LIST_MAX_LIMIT, STATEMENT_MAX_LIMIT};
 use crate::customer_accounts::model::{
     AccountStatement, AccountStatementEntry, ReceiptLogItem, ReceivablesSummary, StatementOrder,
 };
 use crate::customer_accounts::repository::{self, RepoError};
-use crate::money::MAX_AMOUNT;
 use crate::payments::model::WalletMovementKind;
 use crate::payments::repository as wallets;
 
-/// Maximum accepted length of an optional idempotency key in characters
-/// (measured after trimming surrounding whitespace).
-pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 100;
+/// Longest accepted idempotency key, in characters after trimming. Re-exported
+/// from [`crate::accounts`], which both account ledgers share.
+pub use crate::accounts::MAX_IDEMPOTENCY_KEY_LEN;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReceiptsError {
@@ -115,20 +115,17 @@ impl From<wallets::RepoError> for ReceiptsError {
 }
 
 /// Shared money validation at the boundary, in published precedence order:
-/// sign, then precision, then column magnitude.
+/// sign, then precision, then column magnitude. The rule lives in
+/// [`crate::accounts`]; only the mapping onto this endpoint's error type is
+/// here, so every message and status stays exactly what it was.
 fn validate_amount(amount: Decimal) -> Result<(), ReceiptsError> {
-    if amount <= Decimal::ZERO {
-        return Err(ReceiptsError::Validation(RepoError::NonPositiveAmount));
-    }
-    if amount.round_dp(2) != amount {
-        return Err(ReceiptsError::Validation(RepoError::TooManyDecimals {
-            amount,
-        }));
-    }
-    if amount > MAX_AMOUNT {
-        return Err(ReceiptsError::AmountTooLarge { max: MAX_AMOUNT });
-    }
-    Ok(())
+    crate::accounts::validate_amount(amount).map_err(|err| match err {
+        AmountError::NonPositive => ReceiptsError::Validation(RepoError::NonPositiveAmount),
+        AmountError::TooManyDecimals { amount } => {
+            ReceiptsError::Validation(RepoError::TooManyDecimals { amount })
+        }
+        AmountError::TooLarge { max } => ReceiptsError::AmountTooLarge { max },
+    })
 }
 
 /// One collection as the operator decided it. The allocations are theirs, not
@@ -190,18 +187,13 @@ async fn position_with_outstanding(
 /// Validate and trim an optional idempotency key, matching `credit_notes` and
 /// `purchase_returns`: whitespace is not an identity, blank strings are
 /// rejected with `422`, and the 100-character cap counts trimmed characters.
+/// The rule lives in [`crate::accounts`]; only the mapping onto this
+/// endpoint's error type is here.
 pub fn normalize_idempotency_key(raw: Option<&str>) -> Result<Option<&str>, ReceiptsError> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(ReceiptsError::IdempotencyKeyMissing);
-    }
-    if trimmed.chars().count() > MAX_IDEMPOTENCY_KEY_LEN {
-        return Err(ReceiptsError::IdempotencyKeyTooLong);
-    }
-    Ok(Some(trimmed))
+    crate::accounts::normalize_idempotency_key(raw).map_err(|err| match err {
+        IdempotencyKeyError::Missing => ReceiptsError::IdempotencyKeyMissing,
+        IdempotencyKeyError::TooLong => ReceiptsError::IdempotencyKeyTooLong,
+    })
 }
 
 pub async fn collect(
@@ -328,7 +320,9 @@ pub async fn collect(
         balance,
         available_credit,
         allocations,
-        replayed: recorded.replayed,
+        // A replay was answered above, before anything was written; a
+        // receipt that reached the repository is always fresh.
+        replayed: false,
     })
 }
 
@@ -448,14 +442,14 @@ pub async fn refund_credit(
 
 /// Open a read-only repeatable-read transaction so multi-query read surfaces
 /// observe one consistent ledger snapshot without blocking concurrent writers.
+/// The transaction setup lives in [`crate::accounts`]; only the mapping onto
+/// this endpoint's error type is here.
 async fn begin_read_snapshot(
     pool: &PgPool,
 ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, ReceiptsError> {
-    let mut tx = pool.begin().await?;
-    sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
+    crate::accounts::begin_read_snapshot(pool)
+        .await
+        .map_err(|err| ReceiptsError::Internal(RepoError::Database(err)))
 }
 
 /// Complete statement for one customer: ledger entries oldest first with a
@@ -467,7 +461,7 @@ pub async fn account_statement(
     limit: i64,
     offset: i64,
 ) -> Result<AccountStatement, ReceiptsError> {
-    let limit = limit.clamp(1, 500);
+    let limit = limit.clamp(1, STATEMENT_MAX_LIMIT);
     let offset = offset.max(0);
     let mut tx = begin_read_snapshot(pool).await?;
 
@@ -512,7 +506,7 @@ pub async fn list_receipts(
     limit: i64,
     before_id: Option<Uuid>,
 ) -> Result<Vec<ReceiptLogItem>, ReceiptsError> {
-    let limit = limit.clamp(1, 200);
+    let limit = limit.clamp(1, LIST_MAX_LIMIT);
     let mut tx = begin_read_snapshot(pool).await?;
 
     if !repository::customer_exists_in(&mut tx, customer_id).await? {
@@ -554,7 +548,7 @@ pub async fn receivables(
     limit: i64,
     offset: i64,
 ) -> Result<ReceivablesSummary, ReceiptsError> {
-    let limit = limit.clamp(1, 200);
+    let limit = limit.clamp(1, LIST_MAX_LIMIT);
     let offset = offset.max(0);
 
     // Trimmed, bounded and escaped here, once, so the SQL binds a finished

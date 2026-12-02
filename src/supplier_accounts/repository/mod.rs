@@ -146,9 +146,11 @@ pub struct NewSupplierPayment<'a> {
     pub created_by: Uuid,
 }
 
+/// The payment as recorded. A replay never reaches the repository: the
+/// service answers it under the same lock, before the write, so what comes
+/// back is always a fresh entry plus every purchase its allocations paid.
 pub struct RecordedSupplierPayment {
     pub entry_id: Uuid,
-    pub replayed: bool,
     /// Every purchase the payment paid, explicit and oldest-first alike.
     pub allocated_purchase_ids: Vec<Uuid>,
 }

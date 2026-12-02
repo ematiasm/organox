@@ -18,7 +18,8 @@
 
 use std::time::Duration;
 
-use organox::customer_accounts::repository;
+use organox::customer_accounts::{repository, service};
+use organox::payments::repository as wallets;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use sqlx::PgPool;
@@ -615,7 +616,7 @@ async fn a_receipt_collects_money_and_pays_the_sale(pool: PgPool) {
     repository::record_charge(&mut tx, customer, sale, dec!(100.00), Uuid::now_v7())
         .await
         .expect("charge");
-    let recorded = repository::record_receipt(
+    repository::record_receipt(
         &mut tx,
         repository::NewReceipt {
             customer_id: customer,
@@ -630,7 +631,6 @@ async fn a_receipt_collects_money_and_pays_the_sale(pool: PgPool) {
     )
     .await
     .expect("receipt");
-    assert!(!recorded.replayed);
     tx.commit().await.expect("commit");
 
     let position = repository::account_position(&pool, customer)
@@ -687,49 +687,53 @@ async fn a_receipt_can_leave_money_unapplied(pool: PgPool) {
 #[sqlx::test]
 async fn a_replayed_receipt_returns_the_first_one(pool: PgPool) {
     let customer = seed_customer(&pool, "Ana").await;
-    let first_movement = seed_account_payment(&pool, customer, dec!(60.00)).await;
-    let second_movement = seed_account_payment(&pool, customer, dec!(60.00)).await;
+    let wallet = wallets::create_wallet(&pool, "Till").await.expect("wallet");
+    let method = wallets::create_method(
+        &pool,
+        wallets::NewMethod {
+            name: "Cash",
+            wallet_id: wallet,
+        },
+    )
+    .await
+    .expect("method");
 
-    let mut tx = pool.begin().await.expect("transaction");
-    let first = repository::record_receipt(
-        &mut tx,
-        repository::NewReceipt {
-            customer_id: customer,
-            wallet_movement_id: first_movement,
+    // One request, sent twice with the same idempotency key: the replay must
+    // be decided by the key, not by anything about the money, and it is the
+    // service that owns that answer.
+    let first = service::collect(
+        &pool,
+        customer,
+        service::CollectInput {
+            payment_method_id: method,
             amount: dec!(60.00),
             allocations: &[],
             idempotency_key: Some("till-close"),
-            idempotency_hash: None,
             note: None,
-            created_by: Uuid::now_v7(),
+            actor: Uuid::now_v7(),
         },
     )
     .await
     .expect("first receipt");
-    tx.commit().await.expect("commit");
+    assert!(!first.replayed);
 
-    // A different movement carrying the same key: the replay must be decided
-    // by the key, not by anything about the money.
-    let mut tx = pool.begin().await.expect("transaction");
-    let second = repository::record_receipt(
-        &mut tx,
-        repository::NewReceipt {
-            customer_id: customer,
-            wallet_movement_id: second_movement,
+    let second = service::collect(
+        &pool,
+        customer,
+        service::CollectInput {
+            payment_method_id: method,
             amount: dec!(60.00),
             allocations: &[],
             idempotency_key: Some("till-close"),
-            idempotency_hash: None,
             note: None,
-            created_by: Uuid::now_v7(),
+            actor: Uuid::now_v7(),
         },
     )
     .await
     .expect("replay");
-    tx.commit().await.expect("commit");
-
     assert!(second.replayed);
     assert_eq!(second.entry_id, first.entry_id);
+    assert_eq!(second.wallet_movement_id, first.wallet_movement_id);
 
     let receipts: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM customer_account_entries WHERE customer_id = $1 AND kind = 'receipt'",
@@ -739,6 +743,31 @@ async fn a_replayed_receipt_returns_the_first_one(pool: PgPool) {
     .await
     .expect("receipt count");
     assert_eq!(receipts, 1);
+
+    // The service owns the replay; the repository underneath keeps only the
+    // constraint backstop, so a duplicate key that bypasses the service is
+    // refused instead of silently answered.
+    let movement = seed_account_payment(&pool, customer, dec!(60.00)).await;
+    let mut tx = pool.begin().await.expect("transaction");
+    let result = repository::record_receipt(
+        &mut tx,
+        repository::NewReceipt {
+            customer_id: customer,
+            wallet_movement_id: movement,
+            amount: dec!(60.00),
+            allocations: &[],
+            idempotency_key: Some("till-close"),
+            idempotency_hash: None,
+            note: None,
+            created_by: Uuid::now_v7(),
+        },
+    )
+    .await;
+    tx.rollback().await.expect("rollback");
+    assert!(matches!(
+        result,
+        Err(repository::RepoError::AlreadyRecorded)
+    ));
 
     let position = repository::account_position(&pool, customer)
         .await

@@ -18,8 +18,9 @@ use uuid::Uuid;
 /// Longest accepted reason, in characters after trimming.
 pub const MAX_REASON_LEN: usize = 200;
 
-/// Longest accepted idempotency key, in characters after trimming.
-pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 100;
+/// Longest accepted idempotency key, in characters after trimming. Shared with
+/// both account ledgers via [`crate::accounts`].
+pub use crate::accounts::MAX_IDEMPOTENCY_KEY_LEN;
 
 /// Operator choice for how any already-paid surplus above the sale's open
 /// debt is handled on a credit note.

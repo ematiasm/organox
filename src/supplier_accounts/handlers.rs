@@ -467,7 +467,10 @@ async fn get_account_statement(
     AppPath(id): AppPath<Uuid>,
     AppQuery(query): AppQuery<ListStatementQuery>,
 ) -> Result<Json<SupplierAccountResponse>, AppError> {
-    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let limit = query
+        .limit
+        .unwrap_or(crate::accounts::STATEMENT_DEFAULT_LIMIT)
+        .clamp(1, crate::accounts::STATEMENT_MAX_LIMIT);
     let offset = query.offset.unwrap_or(0).max(0);
 
     let order = query.order.unwrap_or_default();
@@ -502,7 +505,10 @@ async fn list_payments(
     AppPath(id): AppPath<Uuid>,
     AppQuery(query): AppQuery<ListSupplierAccountLogQuery>,
 ) -> Result<Json<Vec<SupplierPaymentLogResponse>>, AppError> {
-    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let limit = query
+        .limit
+        .unwrap_or(crate::accounts::LIST_DEFAULT_LIMIT)
+        .clamp(1, crate::accounts::LIST_MAX_LIMIT);
     let payments = service::list_payments(&state.pool, id, limit, query.before_id).await?;
     Ok(Json(payments.into_iter().map(to_payment_log).collect()))
 }
@@ -562,7 +568,10 @@ async fn list_payables(
     _user: AuthUser,
     AppQuery(query): AppQuery<ListReportQuery>,
 ) -> Result<Json<PayablesResponse>, AppError> {
-    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let limit = query
+        .limit
+        .unwrap_or(crate::accounts::LIST_DEFAULT_LIMIT)
+        .clamp(1, crate::accounts::LIST_MAX_LIMIT);
     let offset = query.offset.unwrap_or(0).max(0);
 
     let summary = service::payables(&state.pool, query.search.as_deref(), limit, offset).await?;

@@ -127,29 +127,11 @@ pub struct PurchaseOutstanding {
 }
 
 /// Everything the account says about a supplier at a point in time.
-#[derive(Debug, Clone)]
-pub struct SupplierAccountPosition {
-    /// Positive: we owe the supplier. Negative: we hold advance credit with them.
-    pub balance: Decimal,
-    /// Money paid to the supplier that has neither been allocated to a purchase
-    /// nor refunded back yet. Never negative, and equal to `max(-balance, 0)`.
-    pub available_credit: Decimal,
-    /// Sum of what every open purchase still owes.
-    pub outstanding_total: Decimal,
-}
-
-impl SupplierAccountPosition {
-    /// Core payables identity plus the non-negative floor and
-    /// mutual-exclusivity invariant:
-    /// `balance == outstanding_total - available_credit`,
-    /// `available_credit >= 0`, and
-    /// `(outstanding_total == 0 || available_credit == 0)`.
-    pub fn is_consistent(&self) -> bool {
-        self.balance == self.outstanding_total - self.available_credit
-            && self.available_credit >= Decimal::ZERO
-            && (self.outstanding_total == Decimal::ZERO || self.available_credit == Decimal::ZERO)
-    }
-}
+///
+/// Shared with `customer_accounts`: the position and its invariant live in
+/// [`crate::accounts`]; both models re-export them under the name their side
+/// of the counter always used.
+pub use crate::accounts::AccountPosition as SupplierAccountPosition;
 
 /// One ledger line paired with the supplier's running balance right after it.
 #[derive(Debug, Clone)]
@@ -198,23 +180,9 @@ pub struct SupplierPaymentLogItem {
 }
 
 /// Open purchase payables split into four age buckets computed from each
-/// purchase's `completed_at` timestamp.
-#[derive(Debug, Clone, Default)]
-pub struct AgingBuckets {
-    pub days_0_30: Decimal,
-    pub days_31_60: Decimal,
-    pub days_61_90: Decimal,
-    pub days_90_plus: Decimal,
-}
-
-impl AgingBuckets {
-    pub fn add(&mut self, other: &AgingBuckets) {
-        self.days_0_30 += other.days_0_30;
-        self.days_31_60 += other.days_31_60;
-        self.days_61_90 += other.days_61_90;
-        self.days_90_plus += other.days_90_plus;
-    }
-}
+/// purchase's `completed_at` timestamp. Shared with `customer_accounts`
+/// via [`crate::accounts`].
+pub use crate::accounts::AgingBuckets;
 
 /// One supplier with an open account position (`balance != 0` or
 /// `available_credit != 0`) and their open-purchase aging buckets.
@@ -248,14 +216,7 @@ pub struct PayablesSummary {
 /// They always describe the whole report, never the page: `items_total` is how
 /// many suppliers have an open position, and every amount is the sum over all
 /// of them. Paging only chooses which suppliers come back with it.
-#[derive(Debug, Clone, Default)]
-pub struct PayablesTotals {
-    pub items_total: i64,
-    pub total_balance: Decimal,
-    pub total_available_credit: Decimal,
-    pub total_outstanding: Decimal,
-    pub aging: AgingBuckets,
-}
+pub type PayablesTotals = crate::accounts::AccountReportTotals;
 
 #[cfg(test)]
 mod tests {

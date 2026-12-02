@@ -11,7 +11,7 @@ use rust_decimal::Decimal;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::money::MAX_AMOUNT;
+use crate::accounts::{AmountError, IdempotencyKeyError, LIST_MAX_LIMIT, STATEMENT_MAX_LIMIT};
 use crate::payments::model::WalletMovementKind;
 use crate::payments::repository as wallets;
 use crate::supplier_accounts::model::{
@@ -20,9 +20,9 @@ use crate::supplier_accounts::model::{
 };
 use crate::supplier_accounts::repository::{self, RepoError};
 
-/// Maximum accepted length of an optional idempotency key in characters
-/// (measured after trimming surrounding whitespace).
-pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 100;
+/// Longest accepted idempotency key, in characters after trimming. Re-exported
+/// from [`crate::accounts`], which both account ledgers share.
+pub use crate::accounts::MAX_IDEMPOTENCY_KEY_LEN;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SupplierAccountError {
@@ -106,22 +106,18 @@ impl From<wallets::RepoError> for SupplierAccountError {
     }
 }
 
-/// Boundary money validation in precedence order: sign, precision, magnitude.
+/// Boundary money validation in precedence order: sign, precision,
+/// magnitude. The rule lives in [`crate::accounts`]; only the mapping onto
+/// this endpoint's error type is here, so every message and status stays
+/// exactly what it was.
 fn validate_amount(amount: Decimal) -> Result<(), SupplierAccountError> {
-    if amount <= Decimal::ZERO {
-        return Err(SupplierAccountError::Validation(
-            RepoError::NonPositiveAmount,
-        ));
-    }
-    if amount.round_dp(2) != amount {
-        return Err(SupplierAccountError::Validation(
-            RepoError::TooManyDecimals { amount },
-        ));
-    }
-    if amount > MAX_AMOUNT {
-        return Err(SupplierAccountError::AmountTooLarge { max: MAX_AMOUNT });
-    }
-    Ok(())
+    crate::accounts::validate_amount(amount).map_err(|err| match err {
+        AmountError::NonPositive => SupplierAccountError::Validation(RepoError::NonPositiveAmount),
+        AmountError::TooManyDecimals { amount } => {
+            SupplierAccountError::Validation(RepoError::TooManyDecimals { amount })
+        }
+        AmountError::TooLarge { max } => SupplierAccountError::AmountTooLarge { max },
+    })
 }
 
 // --- Supplier payments --------------------------------------------------
@@ -167,19 +163,13 @@ async fn position_with_outstanding(
 /// Validate and trim an optional idempotency key, matching `credit_notes`,
 /// `purchase_returns`, and `customer_accounts`: whitespace is not an identity,
 /// blank strings are rejected with `422`, and the 100-character cap counts
-/// trimmed characters.
+/// trimmed characters. The rule lives in [`crate::accounts`]; only the
+/// mapping onto this endpoint's error type is here.
 pub fn normalize_idempotency_key(raw: Option<&str>) -> Result<Option<&str>, SupplierAccountError> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(SupplierAccountError::IdempotencyKeyMissing);
-    }
-    if trimmed.chars().count() > MAX_IDEMPOTENCY_KEY_LEN {
-        return Err(SupplierAccountError::IdempotencyKeyTooLong);
-    }
-    Ok(Some(trimmed))
+    crate::accounts::normalize_idempotency_key(raw).map_err(|err| match err {
+        IdempotencyKeyError::Missing => SupplierAccountError::IdempotencyKeyMissing,
+        IdempotencyKeyError::TooLong => SupplierAccountError::IdempotencyKeyTooLong,
+    })
 }
 
 /// Pay money against a supplier's account (`supplier_account_payment` wallet
@@ -281,7 +271,9 @@ pub async fn record_payment(
         balance,
         available_credit,
         allocations,
-        replayed: recorded.replayed,
+        // A replay was answered above, before anything was written; a
+        // payment that reached the repository is always fresh.
+        replayed: false,
     })
 }
 
@@ -398,14 +390,14 @@ pub async fn refund_credit(
 
 /// Open a read-only repeatable-read transaction so multi-query read surfaces
 /// observe one consistent ledger snapshot without blocking concurrent writers.
+/// The transaction setup lives in [`crate::accounts`]; only the mapping onto
+/// this endpoint's error type is here.
 async fn begin_read_snapshot(
     pool: &PgPool,
 ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, SupplierAccountError> {
-    let mut tx = pool.begin().await?;
-    sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
+    crate::accounts::begin_read_snapshot(pool)
+        .await
+        .map_err(|err| SupplierAccountError::Internal(RepoError::Database(err)))
 }
 
 /// Complete statement for one supplier: ledger entries oldest first with a
@@ -417,7 +409,7 @@ pub async fn account_statement(
     limit: i64,
     offset: i64,
 ) -> Result<SupplierAccountStatement, SupplierAccountError> {
-    let limit = limit.clamp(1, 500);
+    let limit = limit.clamp(1, STATEMENT_MAX_LIMIT);
     let offset = offset.max(0);
     let mut tx = begin_read_snapshot(pool).await?;
 
@@ -463,7 +455,7 @@ pub async fn list_payments(
     limit: i64,
     before_id: Option<Uuid>,
 ) -> Result<Vec<SupplierPaymentLogItem>, SupplierAccountError> {
-    let limit = limit.clamp(1, 200);
+    let limit = limit.clamp(1, LIST_MAX_LIMIT);
     let mut tx = begin_read_snapshot(pool).await?;
 
     if !repository::supplier_exists_in(&mut tx, supplier_id).await? {
@@ -506,7 +498,7 @@ pub async fn payables(
     limit: i64,
     offset: i64,
 ) -> Result<PayablesSummary, SupplierAccountError> {
-    let limit = limit.clamp(1, 200);
+    let limit = limit.clamp(1, LIST_MAX_LIMIT);
     let offset = offset.max(0);
 
     // Trimmed, bounded and escaped here, once, so the SQL binds a finished
@@ -540,8 +532,9 @@ mod tests {
 
     #[test]
     fn validate_amount_enforces_sign_precision_and_magnitude() {
+        let max = crate::money::MAX_AMOUNT;
         assert!(validate_amount(dec!(0.01)).is_ok());
-        assert!(validate_amount(MAX_AMOUNT).is_ok());
+        assert!(validate_amount(max).is_ok());
         assert!(matches!(
             validate_amount(dec!(0.00)),
             Err(SupplierAccountError::Validation(
@@ -561,7 +554,7 @@ mod tests {
             ))
         ));
         assert!(matches!(
-            validate_amount(MAX_AMOUNT + dec!(0.01)),
+            validate_amount(max + dec!(0.01)),
             Err(SupplierAccountError::AmountTooLarge { .. })
         ));
     }

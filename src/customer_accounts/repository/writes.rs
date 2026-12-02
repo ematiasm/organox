@@ -4,31 +4,41 @@
 
 use rust_decimal::Decimal;
 use sqlx::PgConnection;
-use std::collections::HashSet;
 use uuid::Uuid;
 
 use super::reads::{account_position_in, outstanding_by_sale_in, outstanding_for_sale_in};
 use super::{NewCreditRefund, NewReceipt, RecordedReceipt, RepoError};
-use crate::customer_accounts::model::{AccountPosition, CustomerAccountEntryKind};
+use crate::accounts::{
+    AmountError, PlanError, PlannedCreditApplication, UnappliedEntry, ensure_distinct_ids,
+    plan_credit_application, plan_refund_attribution, refundable_credit,
+};
+use crate::customer_accounts::model::CustomerAccountEntryKind;
 use crate::db::violated_constraint;
+
+/// Map the shared money rules onto this ledger's typed rejections.
+fn amount_error_to_repo(err: AmountError) -> RepoError {
+    match err {
+        AmountError::NonPositive => RepoError::NonPositiveAmount,
+        AmountError::TooManyDecimals { amount } => RepoError::TooManyDecimals { amount },
+        AmountError::TooLarge { max } => RepoError::AmountTooLarge { max },
+    }
+}
 
 /// An amount a money writer accepts: positive, and no finer than cents. The
 /// column is `numeric(14, 2)`, so Postgres would silently round a third
 /// decimal instead of rejecting it — and a ledger that rounds what the
 /// operator typed is a ledger nobody can audit.
 fn ensure_cents(amount: Decimal) -> Result<(), RepoError> {
-    if amount <= Decimal::ZERO {
-        return Err(RepoError::NonPositiveAmount);
+    crate::accounts::validate_amount(amount).map_err(amount_error_to_repo)
+}
+
+/// Map a planner rejection onto this ledger's typed rejections: an
+/// uncovered plan is an impossible ledger violation, not a client error.
+fn plan_error_to_repo(err: PlanError) -> RepoError {
+    match err {
+        PlanError::Amount(err) => amount_error_to_repo(err),
+        PlanError::Uncovered => RepoError::CreditApplicationBroken,
     }
-    if amount.round_dp(2) != amount {
-        return Err(RepoError::TooManyDecimals { amount });
-    }
-    if amount > crate::money::MAX_AMOUNT {
-        return Err(RepoError::AmountTooLarge {
-            max: crate::money::MAX_AMOUNT,
-        });
-    }
-    Ok(())
 }
 
 /// One writer, one lock, taken first. The lock is deliberately not the
@@ -318,39 +328,7 @@ async fn ensure_within_outstanding(
 /// untyped database error and only after the entry had been written;
 /// refusing it here keeps the rejection typed and the ledger untouched.
 fn ensure_distinct_sales(allocations: &[(Uuid, Decimal)]) -> Result<(), RepoError> {
-    let mut seen = HashSet::new();
-    for (sale_id, _) in allocations {
-        if !seen.insert(*sale_id) {
-            return Err(RepoError::DuplicateAllocation { sale_id: *sale_id });
-        }
-    }
-    Ok(())
-}
-
-/// The entry this idempotency key already collected, or none. Read under
-/// the customer lock, so a retried collection answers the first entry
-/// instead of collecting twice.
-///
-/// The literal keeps the indentation it had inside `record_receipt`:
-/// sqlx hashes the raw query text, so re-indenting it would invalidate the
-/// offline cache for a query that did not change.
-async fn receipt_replay_entry(
-    conn: &mut PgConnection,
-    customer_id: Uuid,
-    idempotency_key: &str,
-) -> Result<Option<(Uuid, Option<String>)>, RepoError> {
-    let first = sqlx::query!(
-        r#"
-            SELECT id, idempotency_hash FROM customer_account_entries
-            WHERE customer_id = $1 AND idempotency_key = $2 AND kind = 'receipt'
-            "#,
-        customer_id,
-        idempotency_key,
-    )
-    .fetch_optional(&mut *conn)
-    .await?;
-
-    Ok(first.map(|row| (row.id, row.idempotency_hash)))
+    ensure_distinct_ids(allocations).map_err(|sale_id| RepoError::DuplicateAllocation { sale_id })
 }
 
 /// Each allocation is checked against what its sale still owes before
@@ -443,9 +421,10 @@ async fn insert_receipt_allocations(
 ///
 /// Everything is validated before the first insert, so a rejection leaves no
 /// entry and no allocation behind — in an append-only ledger a rejected write
-/// must not need a compensating entry. The advisory lock is also what makes
-/// the replay lookup race-free: two concurrent copies of the same request
-/// serialize, and the second one sees the first one's entry.
+/// must not need a compensating entry. The idempotency replay is answered by
+/// the service, under the same advisory lock, before this runs; the unique
+/// index on `idempotency_key` stays as the backstop that keeps a second copy
+/// of one request from collecting twice.
 pub async fn record_receipt(
     conn: &mut PgConnection,
     receipt: NewReceipt<'_>,
@@ -463,20 +442,6 @@ pub async fn record_receipt(
     .await?;
 
     ensure_distinct_sales(receipt.allocations)?;
-
-    if let Some(key) = receipt.idempotency_key
-        && let Some((entry_id, stored_hash)) =
-            receipt_replay_entry(conn, receipt.customer_id, key).await?
-    {
-        if stored_hash.as_deref() != receipt.idempotency_hash {
-            return Err(RepoError::IdempotencyConflict);
-        }
-        return Ok(RecordedReceipt {
-            entry_id,
-            replayed: true,
-            allocated_sale_ids: allocated_sales_of(conn, entry_id).await?,
-        });
-    }
 
     ensure_receipt_allocations_fit(conn, &receipt).await?;
 
@@ -496,23 +461,8 @@ pub async fn record_receipt(
 
     Ok(RecordedReceipt {
         entry_id,
-        replayed: false,
         allocated_sale_ids: allocations.iter().map(|(sale_id, _)| *sale_id).collect(),
     })
-}
-
-/// The sales a recorded receipt paid, in the order its allocations were
-/// written.
-async fn allocated_sales_of(
-    conn: &mut PgConnection,
-    entry_id: Uuid,
-) -> Result<Vec<Uuid>, RepoError> {
-    Ok(sqlx::query_scalar!(
-        "SELECT sale_id FROM customer_account_allocations WHERE entry_id = $1 ORDER BY id",
-        entry_id
-    )
-    .fetch_all(&mut *conn)
-    .await?)
 }
 
 /// The receipt entry an allocation spends from: the customer who collected it
@@ -678,13 +628,6 @@ pub async fn allocate(
     insert_allocation(conn, entry_id, sale_id, amount).await
 }
 
-/// One receipt that still carries unallocated and unrefunded money, and how
-/// much of it the next allocation or refund may consume.
-struct UnappliedReceipt {
-    entry_id: Uuid,
-    available: Decimal,
-}
-
 /// Two ceilings decide before any receipt is read: what the caller asked
 /// for, and what the account can actually pay with.
 async fn credit_application_cap(
@@ -709,7 +652,7 @@ async fn credit_application_cap(
 async fn unapplied_receipts(
     conn: &mut PgConnection,
     customer_id: Uuid,
-) -> Result<Vec<UnappliedReceipt>, RepoError> {
+) -> Result<Vec<UnappliedEntry>, RepoError> {
     let receipts = sqlx::query!(
         r#"
         SELECT e.id AS "entry_id!: Uuid",
@@ -741,58 +684,11 @@ async fn unapplied_receipts(
 
     Ok(receipts
         .into_iter()
-        .map(|receipt| UnappliedReceipt {
+        .map(|receipt| UnappliedEntry {
             entry_id: receipt.entry_id,
             available: receipt.available,
         })
         .collect())
-}
-
-/// The allocations this application plans to write: one row per receipt it
-/// spends, and the total it applied.
-struct PlannedCreditApplication {
-    ids: Vec<Uuid>,
-    entry_ids: Vec<Uuid>,
-    amounts: Vec<Decimal>,
-    applied: Decimal,
-}
-
-/// Spend `remaining` across the receipts oldest first, planning one
-/// allocation per receipt until the sale is covered.
-fn plan_credit_application(
-    receipts: Vec<UnappliedReceipt>,
-    mut remaining: Decimal,
-) -> Result<PlannedCreditApplication, RepoError> {
-    let mut ids = Vec::new();
-    let mut entry_ids = Vec::new();
-    let mut amounts = Vec::new();
-    let mut applied = Decimal::ZERO;
-
-    for receipt in receipts {
-        if remaining.is_zero() {
-            break;
-        }
-        let take = remaining.min(receipt.available);
-        ensure_cents(take)?;
-        ids.push(Uuid::now_v7());
-        entry_ids.push(receipt.entry_id);
-        amounts.push(take);
-        applied += take;
-        remaining -= take;
-    }
-
-    // If the caps derived from the locked snapshot could not be covered by the
-    // account's unapplied receipts, the ledger's own invariants disagreed.
-    if !remaining.is_zero() {
-        return Err(RepoError::CreditApplicationBroken);
-    }
-
-    Ok(PlannedCreditApplication {
-        ids,
-        entry_ids,
-        amounts,
-        applied,
-    })
 }
 
 /// Insert the planned allocations in one batched query.
@@ -863,7 +759,7 @@ pub async fn apply_available_credit(
     ensure_chargeable_sale(conn, customer_id, sale_id).await?;
 
     let receipts = unapplied_receipts(conn, customer_id).await?;
-    let planned = plan_credit_application(receipts, remaining)?;
+    let planned = plan_credit_application(receipts, remaining).map_err(plan_error_to_repo)?;
 
     insert_planned_allocations(conn, sale_id, &planned).await?;
 
@@ -1057,17 +953,6 @@ pub async fn record_credit_refund(
     .await
 }
 
-/// Money is only handed back against money the shop actually holds: the
-/// available credit says it was collected, the negative balance says it was
-/// never spent on debt. So the refund sees the smaller of the two, floored at
-/// zero because a customer who owes has nothing to claim back at all.
-fn refundable_credit(position: &AccountPosition) -> Decimal {
-    position
-        .available_credit
-        .min(-position.balance)
-        .max(Decimal::ZERO)
-}
-
 /// A replay answers by identity, not by re-running the numbers: the first
 /// refund already consumed the credit this one claims, so affordability
 /// alone could not tell a replay from a fresh refund that happens to be
@@ -1134,7 +1019,7 @@ async fn unapplied_receipts_wallet_first(
     conn: &mut PgConnection,
     customer_id: Uuid,
     wallet_id: Uuid,
-) -> Result<Vec<UnappliedReceipt>, RepoError> {
+) -> Result<Vec<UnappliedEntry>, RepoError> {
     let receipts = sqlx::query!(
         r#"
         SELECT e.id AS "entry_id!: Uuid",
@@ -1168,7 +1053,7 @@ async fn unapplied_receipts_wallet_first(
 
     Ok(receipts
         .into_iter()
-        .map(|receipt| UnappliedReceipt {
+        .map(|receipt| UnappliedEntry {
             entry_id: receipt.entry_id,
             available: receipt.available,
         })
@@ -1176,21 +1061,17 @@ async fn unapplied_receipts_wallet_first(
 }
 
 /// Attribute the refund across the receipts that hold it, one row per
-/// receipt consumed, until the whole refund is placed. A remainder nobody
-/// could cover means the caps derived from the locked snapshot disagreed
-/// with the ledger's own invariants.
+/// receipt consumed, until the whole refund is placed. The pure FIFO
+/// selection comes from [`crate::accounts::plan_refund_attribution`]; this
+/// half only executes the rows it planned, one insert per receipt.
 async fn attribute_refund_to_receipts(
     conn: &mut PgConnection,
     refund_entry_id: Uuid,
-    receipts: Vec<UnappliedReceipt>,
+    receipts: Vec<UnappliedEntry>,
     amount: Decimal,
 ) -> Result<(), RepoError> {
-    let mut remaining = amount;
-    for receipt in receipts {
-        if remaining.is_zero() {
-            break;
-        }
-        let take = remaining.min(receipt.available);
+    let attribution = plan_refund_attribution(receipts, amount).map_err(plan_error_to_repo)?;
+    for (receipt_entry_id, take) in attribution {
         sqlx::query!(
             r#"
             INSERT INTO customer_account_credit_refund_allocations
@@ -1199,16 +1080,11 @@ async fn attribute_refund_to_receipts(
             "#,
             Uuid::now_v7(),
             refund_entry_id,
-            receipt.entry_id,
+            receipt_entry_id,
             take,
         )
         .execute(&mut *conn)
         .await?;
-        remaining -= take;
-    }
-
-    if !remaining.is_zero() {
-        return Err(RepoError::CreditApplicationBroken);
     }
 
     Ok(())
