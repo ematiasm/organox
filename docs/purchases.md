@@ -85,7 +85,7 @@ optional supplier advisory lock (seed `1`) → `suppliers FOR UPDATE`, while
 standalone `supplier_accounts` writers and supplier deactivation only acquire
 the supplier advisory lock (seed `1`) → `suppliers FOR UPDATE` and never lock
 `purchases` or `products`. Because no transaction inverts any pair in that
-hierarchy, concurrent completions, account payments/refunds/adjustments, and
+hierarchy, concurrent completions, account payments/refunds, and
 deactivations cannot deadlock.
 
 ## Supplier snapshot at completion
@@ -138,7 +138,7 @@ and the completion invariant is `Σ payments + on_account == purchase.total`.
   no supplier-account entry.
 
 See `docs/supplier-accounts.md` for the full payables ledger, supplier
-payments, credit refunds, adjustments, and payables aging.
+payments, credit refunds, and payables aging.
 
 ## Why a completed purchase cannot be edited or cancelled
 

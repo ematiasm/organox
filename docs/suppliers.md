@@ -126,7 +126,7 @@ catalog and customers. Errors use `application/problem+json` (RFC 7807).
 | PUT | `/api/v1/purchases/{id}/supplier` | `204`; `404` unknown purchase or supplier; `409` closed purchase or inactive supplier; `422` `supplier_id` omitted |
 
 The payables account routes (`/suppliers/{id}/account`, `/payments`,
-`/credit-refunds`, `/adjustments`, and `/accounts/payables`) are documented in
+`/credit-refunds`, and `/accounts/payables`) are documented in
 `docs/supplier-accounts.md`.
 
 The list is ordered by `lower(name), id`, with `limit` defaulting to 50 and

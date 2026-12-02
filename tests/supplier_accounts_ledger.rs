@@ -2133,8 +2133,9 @@ async fn one_advisory_lock_acquisition_holds_the_account_for_the_whole_transacti
 /// The two-CTE read every write guard uses must agree with the full five-CTE
 /// position on exactly the two fields it answers. The ledger below carries
 /// every balance-moving kind — charges, a payment with allocations, a credit
-/// refund, a purchase return, and a purchase the remaining credit was applied
-/// to — plus a fully settled purchase the debt list's `> 0` filter drops.
+/// refund, a purchase return, a purchase return whose paid surplus is kept as
+/// supplier credit, and a purchase the remaining credit was applied to — plus
+/// a fully settled purchase the debt list's `> 0` filter drops.
 /// (A purchase over-allocated into a negative outstanding cannot exist: the
 /// deferred `supplier_account_allocations_fit_the_purchase` ceiling refuses
 /// it at commit.)
@@ -2175,6 +2176,19 @@ async fn the_light_balances_read_agrees_with_the_full_position_query(pool: PgPoo
          VALUES ($1, $2, 30.00, 'supplier_credit', 'Damaged batch', $3)",
     )
     .bind(ret)
+    .bind(p2)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // A second return large enough that its surplus outlives the purchase's
+    // debt: it cancels the remaining 40.00 and keeps 20.00 as advance credit.
+    let ret_surplus = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO purchase_returns (id, purchase_id, total, surplus_mode, reason, created_by)
+         VALUES ($1, $2, 60.00, 'supplier_credit', 'Damaged batch', $3)",
+    )
+    .bind(ret_surplus)
     .bind(p2)
     .bind(actor)
     .execute(&pool)
@@ -2246,6 +2260,33 @@ async fn the_light_balances_read_agrees_with_the_full_position_query(pool: PgPoo
     )
     .await
     .unwrap();
+
+    // A purchase return whose surplus becomes supplier credit, written the
+    // way the purchase-return slice writes it: the return cancels the rest
+    // of the purchase's debt, then the paid surplus is kept as advance
+    // credit — the `purchase_return_credit` kind the light query counts
+    // specially.
+    ledger::record_purchase_return(
+        &mut tx,
+        &lock_supplier,
+        p2,
+        ret_surplus,
+        dec!(40.00),
+        Some("ret"),
+        actor,
+    )
+    .await
+    .unwrap();
+    ledger::record_purchase_return_credit(
+        &mut tx,
+        &lock_supplier,
+        ret_surplus,
+        dec!(20.00),
+        Some("surplus kept as credit"),
+        actor,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
 
     // The ledger really carries every kind the two sums count.
@@ -2262,7 +2303,8 @@ async fn the_light_balances_read_agrees_with_the_full_position_query(pool: PgPoo
             ("credit_refund".into(), 1),
             ("payment".into(), 1),
             ("purchase_charge".into(), 2),
-            ("purchase_return".into(), 1),
+            ("purchase_return".into(), 2),
+            ("purchase_return_credit".into(), 1),
         ]
     );
 
@@ -2280,10 +2322,10 @@ async fn the_light_balances_read_agrees_with_the_full_position_query(pool: PgPoo
     assert_eq!(light.available_credit, full.available_credit);
     assert!(full.is_consistent());
 
-    // The statement service derives its `outstanding_total` from the open
-    // purchases it lists instead of a second full scan, so the derivation
-    // and the full query agree by construction — pin it end to end, the
-    // supplier mirror of the customer oracle.
+    // The statement service answers its position from the same single query
+    // the full read runs — not from the open purchases it lists — so the two
+    // surfaces cannot disagree; pin it end to end, the supplier mirror of
+    // the customer oracle.
     let statement = service::account_statement(
         &pool,
         supplier,

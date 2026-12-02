@@ -200,7 +200,8 @@ completions inside — what it serializes is who writes the ledger next.
   `amount <= available_credit` and `balance + amount <= 0`) — a refund is only
   booked against advance money actually held with the supplier. Accepts an
   optional `idempotency_key` with the same `201`/`200`/cross-kind `409`
-  contract and current-position replay response.
+  contract and current-position replay response; a reused key with a
+  different payload answers `409` (`IdempotencyConflict`).
 - **Deactivation guard (`POST /api/v1/suppliers/{id}/deactivate`,
   `PATCH /api/v1/suppliers/{id}` with `is_active: false`)**: acquires the
   supplier advisory lock (seed `1`) before the row update and refuses with
@@ -217,8 +218,8 @@ completions inside — what it serializes is who writes the ledger next.
   `cancelled`, `allocated`, `outstanding`) all come from one consistent snapshot with zero
   write locks. Entries are paginated by default (`?limit=` default 100, clamped
   to `1..=500`, `?offset=` default 0) and ordered `oldest_first` unless
-  `?order=newest_first` asks for the other end, so the panel opens on recent
-  activity in one request. `running_balance` is a window over the whole ledger
+  `?order=newest_first` asks for the other end — which is what the panel
+  passes, so it opens on recent activity in one request. `running_balance` is a window over the whole ledger
   in chronological order, so a later page still reports the balance the account
   really had at that entry, and `entries_total` always counts every entry.
 - **`GET /api/v1/suppliers/{id}/payments`**: write log of supplier payments,

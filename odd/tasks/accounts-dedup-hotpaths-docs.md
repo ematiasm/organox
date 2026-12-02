@@ -95,11 +95,16 @@ S10. Slice 2 adds `AccountBalances { pub balance: Decimal, pub available_credit:
 Decimal }` in `src/accounts/` and lightweight `account_balances_in` in
 `customer_accounts/repository/reads.rs` and `supplier_accounts/repository/reads.rs`
 computing ONLY `balance` and `available_credit` (no per-sale/per-purchase
-`GROUP BY` or `LEFT JOIN` CTEs for `outstanding_total`). All 14 write-guard and
-non-statement callers switch to it. `account_statement`
-(`customer_accounts/service.rs:478`, `supplier_accounts/service.rs:428`) derives
-`outstanding_total` from the `outstanding_sales`/`outstanding_purchases` it
-already reads in the same `REPEATABLE READ` snapshot. Checkout reads balances at
+`GROUP BY` or `LEFT JOIN` CTEs for `outstanding_total`). Every write-guard and
+non-statement caller switches to it (16 at the time, 15 after the review
+correction below). `account_statement`
+(`customer_accounts/service.rs`, `supplier_accounts/service.rs`) keeps reading
+the full position in one query. The slice first derived `outstanding_total` by
+summing the `outstanding_sales`/`outstanding_purchases` it already lists, which
+is consistent only because that page runs in a `REPEATABLE READ` snapshot; the
+review flagged the coupling and the correction put all three fields back in one
+statement, so the ledger identity no longer depends on the isolation level. A
+checkout reads balances at
 most once: `sales::repository::complete` passes the `authorize_credit` reading
 into `record_charge`/`apply_available_credit` under the same `&CustomerLock`.
 `record_credit_refund*` returns the updated post-refund `AccountBalances` instead
@@ -221,14 +226,14 @@ S17. Do not push and do not open PRs without user approval.
 
 ## Tasks
 
-| ID | Task | Specs | Route | Commit |
-| --- | --- | --- | --- | --- |
-| T1 | Shared backend domain module in `src/accounts/` + dead inner replay removal | S1,S2,S4,S5,S6,S7,S16 | inline | slice 1 |
-| T2 | Single advisory lock proof, lightweight balances, `UNNEST` refund attribution | S1,S8,S9,S10,S11,S16 | inline | slice 2 |
-| T3 | Index cleanup and missing-index migration `0043` + `db_invariants` assertions | S1,S12,S16 | inline | slice 3 |
-| T4 | Shared `AccountAgingReport` component for receivables/payables | S1,S3,S13,S16 | inline | slice 4a |
-| T5 | Shared `AccountPanel` component, drawers stay independent | S1,S3,S14,S16 | inline | slice 4b |
-| T6 | Docs and OpenAPI annotation sync | S1,S15,S16 | inline | slice 5 |
+| ID | Task | Specs | Commit |
+| --- | --- | --- | --- |
+| T1 | Shared backend domain module in `src/accounts/` + dead inner replay removal | S1,S2,S4,S5,S6,S7,S16 | `90263d5` |
+| T2 | Single advisory lock proof, lightweight balances, `UNNEST` refund attribution | S1,S8,S9,S10,S11,S16 | `4637398` (2a), `54b5695` (2b), `d99c22f` (2c) |
+| T3 | Index cleanup and missing-index migration `0043` + `db_invariants` assertions | S1,S12,S16 | `a6dd1f6` |
+| T4 | Shared `AccountAgingReport` component for receivables/payables | S1,S3,S13,S16 | `2eb84f2` |
+| T5 | Shared `AccountPanel` component, drawers stay independent | S1,S3,S14,S16 | `e209a0a` |
+| T6 | Docs and OpenAPI annotation sync | S1,S15,S16 | `0994181` |
 
 ## Delivery
 
@@ -279,3 +284,86 @@ reason and supersede the `0037:8-10` note that kept them. (c) Removed during
 review of T1: an unused `aging_bucket` Rust mirror of the SQL bucket CASE, because
 that boundary is already pinned against the real SQL by
 `tests/account_reads.rs:1100-1250` and a second source of truth can only drift.
+
+L3 (review disposition, decided by the user). Native review is due for this
+branch (`nativeRisk: high`, `reviewDue: true`, candidate `main..HEAD`, 10351
+changed lines across 67 files). The user deferred it to PR time: each slice is
+its own review candidate when the chained PRs are opened, so no native review
+runs on the accumulated branch. Delivery, push and PR creation remain the
+user's decisions (S17).
+
+L4 (delivered state). All six tasks are committed and each slice ended with
+`make check` green: `90263d5` T1 (1923 authored lines), `4637398` + `54b5695` +
+`d99c22f` T2 (2a 2027, 2b 1212, 2c 475), `a6dd1f6` T3 (106), `2eb84f2` T4 (926),
+`e209a0a` T5 (1766), `0994181` T6 (512). `openapi.json` and `schema.d.ts` stayed
+byte-identical through T1-T5 and the T6 regeneration changed description text
+only. The four named Playwright probes ran against a locally served build:
+`report-search` 11/11, `nav-shell` 19/19, `account-actions` 10/10, `customers`
+14/14.
+
+L5 (native review of T2/2b, lineage `review-87a8b193d2890d0d`). Approved, and
+the authority was consumed. The candidate was the 2b commit alone, reviewed as
+`4637398..54b5695` in a detached worktree, because a committed-range candidate
+always ends at the checked-out HEAD rather than at a mid-branch commit.
+
+The review raised one CRITICAL correction finding,
+`R3-statement-position-snapshot`. Its stated mechanism was wrong: it described
+READ COMMITTED, while `account_statement` opens `begin_read_snapshot`, which sets
+`REPEATABLE READ, READ ONLY`, and both reads run on that same transaction, so the
+interleaving window it described did not exist. The concern behind it was still
+real — the derivation was consistent only by virtue of a `SET TRANSACTION` line
+thirty lines away — so the correction restored the single-query read this slice's
+own spec allowed for that page (`8d779f6`). The targeted validator approved the
+correction before the acknowledgement burned the authority.
+
+Two advisory findings were left as follow-ups, never corrections: the balances
+oracle tests do not seed `credit_note_credit` / `purchase_return_credit`, which
+are exactly the entry kinds each light query counts specially, so the
+light-versus-full agreement is unpinned for those kinds; and
+`apply_available_credit`'s cap is now caller-supplied, bounded only by the
+deferred per-source ceilings.
+
+L6 (native review of T2/2a could not run). `gentle_review` start on the 2a
+commit returned `lens_context_budget_exceeded` at preflight with no authority
+created, with three lenses: the provider refuses to build reviewer evidence for a
+2027-line candidate. 2b at 1212 lines fits with two lenses. Reviewing 2a needs
+smaller commits in history, which this branch cannot offer, because the
+lock-proof signature change has to land together with every caller to keep the
+commit green.
+
+L7 (user review correction, before PRs). The user reviewed the branch and handed
+over sixteen findings; fifteen were true and are fixed in `bf04fd3` (code, tests,
+migration, frontend) and `95a5082` (docs). One was partly wrong: it said the
+`reads.rs` comments still described the reverted `outstanding_total` derivation,
+but those were already correct after `8d779f6`; only the two `account_statement`
+test comments were stale, and only those changed.
+
+Two of the fixes are behavioural and deliberate. `plan_refund_attribution` now
+validates each share like `plan_credit_application` does, so a sub-cent share is
+refused instead of being silently rounded by `numeric(14,2)`.
+`charge_customer_account` now demands the proof whenever the decided amount is
+positive, matching the purchases side, so a decided charge can no longer be
+skipped in silence. The other findings were the advisory the 2b review had
+already raised (the oracle tests missing the two special entry kinds), a dead
+`RepoError::IdempotencyConflict`, the `purchase_returns` idempotency cap, an
+`IF NOT EXISTS` gap that made `0043`'s own comment false, a self-comparing
+assertion, an unused panel parameter, and a set of stale doc claims.
+
+Editing `0043` after it had been applied changed its checksum, so the
+development database's `_sqlx_migrations` row for version 43 was deleted and the
+migration re-applied: it succeeded, which is itself the proof that the
+`IF EXISTS` / `IF NOT EXISTS` pair makes it idempotent. Nothing was reset and no
+data was touched.
+
+L8 (closing disposition, decided by the user). T2/2a closes without a native
+review. The provider will not build reviewer evidence for a 2027-line candidate
+(`lens_context_budget_exceeded`, measured twice), and the alternatives were a
+single-lens review that drops `risk` and `reliability`, or a history rewrite
+that would invalidate the already-consumed 2b receipt. The user chose to close it
+on the independent verification that confirmed 8/8 concurrency claims plus the
+`CustomerBusy` / `SupplierBusy` / `one_advisory_lock_acquisition` /
+`allocate_*_busy` tests.
+
+Delivery: `chain_strategy=stacked-to-main`, eight stacked PRs, one per work unit,
+each based on the previous slice's branch and opening against `main` once its
+predecessor merges.

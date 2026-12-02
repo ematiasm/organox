@@ -1,7 +1,8 @@
 -- Index cleanup for the account and sales hot paths (#165).
 --
--- Drops five redundant indexes and adds three missing ones. Every statement is
--- safe to re-run on a fresh database and on one migrated past this point.
+-- Drops five redundant indexes and adds three missing ones. Every statement
+-- carries `IF EXISTS` / `IF NOT EXISTS` as appropriate, so the file is safe
+-- to re-run on a fresh database and on one migrated past this point.
 --
 -- The three item-line indexes are strict leading-prefix subsets of UNIQUE
 -- constraints on their tables: `sale_items (sale_id)` is a leading prefix of
@@ -39,12 +40,12 @@ DROP INDEX IF EXISTS purchase_return_items_return_idx;
 DROP INDEX IF EXISTS customer_account_entries_customer_idx;
 DROP INDEX IF EXISTS supplier_account_entries_supplier_idx;
 
-CREATE INDEX sales_completed_at_id_idx
+CREATE INDEX IF NOT EXISTS sales_completed_at_id_idx
     ON sales (completed_at DESC, id DESC)
     WHERE status = 'completed';
 
-CREATE INDEX customer_account_entries_customer_kind_created_id_idx
+CREATE INDEX IF NOT EXISTS customer_account_entries_customer_kind_created_id_idx
     ON customer_account_entries (customer_id, kind, created_at DESC, id DESC);
 
-CREATE INDEX supplier_account_entries_supplier_kind_created_id_idx
+CREATE INDEX IF NOT EXISTS supplier_account_entries_supplier_kind_created_id_idx
     ON supplier_account_entries (supplier_id, kind, created_at DESC, id DESC);

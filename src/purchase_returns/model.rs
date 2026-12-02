@@ -8,8 +8,9 @@ use uuid::Uuid;
 /// Longest accepted reason, in characters after trimming.
 pub const MAX_REASON_LEN: usize = 500;
 
-/// Longest accepted idempotency key, in characters after trimming.
-pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 100;
+/// Longest accepted idempotency key, in characters after trimming — one
+/// shared constant, like the credit-note and account services use.
+pub use crate::accounts::MAX_IDEMPOTENCY_KEY_LEN;
 
 /// How an already-paid surplus (the portion of a return that exceeds the
 /// purchase's open payable debt) should be settled.

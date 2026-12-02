@@ -12,8 +12,7 @@ use uuid::Uuid;
 
 use crate::accounts::{AmountError, IdempotencyKeyError, LIST_MAX_LIMIT, STATEMENT_MAX_LIMIT};
 use crate::customer_accounts::model::{
-    AccountPosition, AccountStatement, AccountStatementEntry, ReceiptLogItem, ReceivablesSummary,
-    StatementOrder,
+    AccountStatement, AccountStatementEntry, ReceiptLogItem, ReceivablesSummary, StatementOrder,
 };
 use crate::customer_accounts::repository::{self, RepoError};
 use crate::payments::model::WalletMovementKind;
@@ -76,7 +75,6 @@ impl From<RepoError> for ReceiptsError {
             RepoError::SaleNotFound => ReceiptsError::SaleNotFound,
             RepoError::CustomerBusy => ReceiptsError::CustomerBusy,
             RepoError::AlreadyRecorded => ReceiptsError::AlreadyRecorded,
-            RepoError::IdempotencyConflict => ReceiptsError::IdempotencyConflict,
             RepoError::AmountTooLarge { max } => ReceiptsError::AmountTooLarge { max },
             RepoError::NonPositiveAmount
             | RepoError::TooManyDecimals { .. }
@@ -476,7 +474,10 @@ pub async fn account_statement(
         return Err(ReceiptsError::CustomerNotFound);
     }
 
-    let balances = repository::account_balances_in(&mut tx, customer_id).await?;
+    // One query, one row: `balance`, `available_credit` and `outstanding_total`
+    // come from the same statement, so the position is internally consistent
+    // whether or not this transaction is repeatable read.
+    let position = repository::account_position_in(&mut tx, customer_id).await?;
     let (rows, entries_total) =
         repository::list_entries_in(&mut tx, customer_id, order, limit, offset).await?;
     // A window past the end carries no count; only re-count when offset > 0,
@@ -488,22 +489,6 @@ pub async fn account_statement(
     };
     let outstanding_sales = repository::outstanding_by_sale_in(&mut tx, customer_id).await?;
     tx.commit().await?;
-
-    // `outstanding_total` is not a second scan: it is the sum of the open
-    // documents this same snapshot just listed. The scalar the full position
-    // query computes and the list it backs agree by construction — both take
-    // each sale's charge minus its cancellations minus its allocations with
-    // the same `> 0` filter, every `sale_charge` names an existing sale
-    // (foreign key plus the `sale_link` CHECK), and the database's per-sale
-    // ceilings keep every document's outstanding non-negative, so a row one
-    // side sums and the other lists can never diverge.
-    // `the_outstanding_total_agrees_with_the_sale_list` pins that agreement
-    // against the full query.
-    let position = AccountPosition {
-        balance: balances.balance,
-        available_credit: balances.available_credit,
-        outstanding_total: outstanding_sales.iter().map(|sale| sale.outstanding).sum(),
-    };
 
     let entries = rows
         .into_iter()

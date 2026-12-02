@@ -87,6 +87,9 @@ pub enum RepoError {
     #[error("the on-account amount exceeds the {available} the customer still has available")]
     OnAccountExceedsCreditLimit { available: Decimal },
 
+    #[error("the settlement decided an account entry but holds no account lock")]
+    SettlementWithoutLock,
+
     #[error("the customer account is busy, retry")]
     CustomerAccountBusy,
 
@@ -1007,7 +1010,8 @@ async fn close_sale(
 /// `available_credit` counts (`received - refunded - allocated`), and
 /// allocations never point at a charge entry, so the reading the gate took
 /// before the charge is still current after it — the completion reads the
-/// balances once, not twice.
+/// balances once, not twice. A decided on-account amount without the proof
+/// is refused, never skipped.
 ///
 /// Returns the credit applied, zero when the sale charged no account.
 async fn charge_customer_account(
@@ -1018,7 +1022,9 @@ async fn charge_customer_account(
     actor: Uuid,
 ) -> Result<Decimal, RepoError> {
     let mut credit_applied = Decimal::ZERO;
-    if let Some(authorization) = authorization {
+    if on_account > Decimal::ZERO {
+        let authorization = authorization.ok_or(RepoError::SettlementWithoutLock)?;
+
         crate::customer_accounts::repository::record_charge(
             &mut *conn,
             &authorization.lock,
@@ -1196,4 +1202,25 @@ pub async fn count_completed(pool: &PgPool) -> Result<i64, RepoError> {
             .await?;
 
     Ok(count)
+}
+
+#[cfg(test)]
+mod settlement_lock_tests {
+    use super::*;
+
+    /// A decided on-account charge must carry the lock the credit gate
+    /// took; `None` is refused, never skipped. The guard fires before any
+    /// statement runs, so the test needs only a live connection, no
+    /// fixtures — driving the private pass directly is the honest way to
+    /// reach an invariant the public flow cannot express.
+    #[sqlx::test]
+    async fn a_decided_on_account_charge_without_a_lock_is_refused_not_skipped(pool: sqlx::PgPool) {
+        let mut tx = pool.begin().await.unwrap();
+        let err =
+            charge_customer_account(&mut tx, None, Uuid::now_v7(), Decimal::ONE, Uuid::now_v7())
+                .await
+                .unwrap_err();
+        assert!(matches!(err, RepoError::SettlementWithoutLock));
+        tx.rollback().await.unwrap();
+    }
 }
