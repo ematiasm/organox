@@ -192,11 +192,13 @@ export interface paths {
         };
         /**
          * Customer account statement.
-         * @description Returns ledger entries oldest first with their running balance, the
-         *     customer's current balance and unapplied credit (`U`), and every sale that
-         *     still owes money — all read from one consistent snapshot. Entries are
-         *     bounded with `limit` (default 100, clamped to 1..=500) and `offset`
-         *     (default 0), while `entries_total` always reports the whole ledger.
+         * @description Returns ledger entries with their running balance, the customer's current
+         *     balance and unapplied credit (`U`), and every sale that still owes money —
+         *     all read from one consistent snapshot. `order` picks the end the page
+         *     starts from (`oldest_first` by default, `newest_first` for the other
+         *     end). Entries are bounded with `limit` (default 100, clamped to 1..=500)
+         *     and `offset` (default 0), while `entries_total` always reports the whole
+         *     ledger.
          */
         get: operations["customer_accounts_get_account_statement"];
         put?: never;
@@ -270,11 +272,11 @@ export interface paths {
          * Collect money against a customer's account.
          * @description One request, one transaction: the money enters a wallet as a single
          *     `account_payment` movement carrying the customer and the method, and the
-         *     customer's ledger records one receipt linked to it. The allocations are the
-         *     operator's — the server never invents or applies them — and the money no
-         *     allocation consumes becomes the customer's usable credit. An optional
-         *     idempotency key makes a retry return the first receipt with `200` instead
-         *     of collecting twice.
+         *     customer's ledger records one receipt linked to it. The operator's
+         *     allocations are applied first, any remainder is allocated automatically
+         *     oldest-first across the open sales, and only the surplus after that
+         *     becomes the customer's usable credit. An optional idempotency key makes a
+         *     retry return the first receipt with `200` instead of collecting twice.
          */
         post: operations["customer_accounts_collect_receipt"];
         delete?: never;
@@ -718,12 +720,15 @@ export interface paths {
         put?: never;
         /**
          * Return part or all of a charged sale.
-         * @description Creates a credit note: the goods rejoin stock and the money leaves the
-         *     wallets that received the payment, in proportion to it. The sale is never
-         *     edited; a sale can be returned in several notes, but the total returned per
-         *     product can never exceed what was sold and the refunds can never exceed
-         *     what the sale charged. An optional idempotency key makes a retry return the
-         *     original note with 200 instead of issuing a duplicate.
+         * @description Creates a credit note: the goods rejoin stock, the note first cancels what
+         *     the sale still owes on the customer's account, and the paid surplus is
+         *     then disposed of by `surplus_mode` — refunded through the tenders that
+         *     collected the payment, in proportion to their remaining capacity, or kept
+         *     as `customer_credit` advance credit when the sale names a customer. The
+         *     sale is never edited; a sale can be returned in several notes, but the
+         *     total returned per product can never exceed what was sold and the refunds
+         *     can never exceed what the sale charged. An optional idempotency key makes
+         *     a retry return the original note with 200 instead of issuing a duplicate.
          */
         post: operations["credit_notes_create_credit_note"];
         delete?: never;
@@ -847,11 +852,13 @@ export interface paths {
         };
         /**
          * Supplier account statement.
-         * @description Returns ledger entries oldest first with their running balance, the
-         *     supplier's current balance and unapplied credit, and every completed
-         *     purchase with an open payable — all read from one consistent snapshot.
-         *     Entries are bounded with `limit` (default 100, clamped to 1..=500) and
-         *     `offset` (default 0), while `entries_total` always reports the whole ledger.
+         * @description Returns ledger entries with their running balance, the supplier's current
+         *     balance and unapplied credit, and every completed purchase with an open
+         *     payable — all read from one consistent snapshot. `order` picks the end the
+         *     page starts from (`oldest_first` by default, `newest_first` for the other
+         *     end). Entries are bounded with `limit` (default 100, clamped to 1..=500)
+         *     and `offset` (default 0), while `entries_total` always reports the whole
+         *     ledger.
          */
         get: operations["supplier_accounts_get_account_statement"];
         put?: never;
@@ -923,10 +930,11 @@ export interface paths {
          * @description One request, one transaction: money leaves the payment method's wallet as a
          *     `supplier_account_payment` movement carrying the supplier and the method,
          *     and the supplier's ledger records one `payment` entry linked to it.
-         *     Allocations are explicit — the server never invents them — and any
-         *     unallocated remainder becomes unapplied advance credit with the supplier.
-         *     An optional idempotency key makes a retry return the first payment with
-         *     `200` instead of paying twice.
+         *     The operator's allocations are applied first, any remainder is allocated
+         *     automatically oldest-first across the open purchases, and only the surplus
+         *     after that becomes unapplied advance credit with the supplier. An optional
+         *     idempotency key makes a retry return the first payment with `200` instead
+         *     of paying twice.
          */
         post: operations["supplier_accounts_record_payment"];
         delete?: never;
@@ -1048,10 +1056,12 @@ export interface paths {
         put?: never;
         /**
          * Record money leaving or entering a wallet by hand.
-         * @description `sale_payment`, `sale_refund`, `account_payment` and
-         *     `account_payment_refund` are rejected with 422: money that belongs to a
-         *     sale or a customer's account enters or leaves the ledger only through the
-         *     flow that also writes its counterpart, never by hand.
+         * @description All eight system-owned kinds — `sale_payment`, `sale_refund`,
+         *     `account_payment`, `account_payment_refund`, `purchase_payment`,
+         *     `purchase_refund`, `supplier_account_payment` and
+         *     `supplier_account_refund` — are rejected with 422: money that belongs to
+         *     a sale, a purchase, a return or an account enters or leaves the ledger
+         *     only through the flow that also writes its counterpart, never by hand.
          */
         post: operations["payments_record_manual_movement"];
         delete?: never;
@@ -1129,9 +1139,10 @@ export interface components {
         /**
          * @description A collection: money that arrived, and the sales it pays.
          *
-         *     The allocations are the operator's decision; the server never invents one
-         *     and never applies the remainder — that remainder becomes the customer's
-         *     usable credit exactly by carrying no row.
+         *     The allocations are the operator's decision and are applied first; any
+         *     remainder is then allocated automatically oldest-first across the
+         *     customer's open sales, and only the surplus left after that pass becomes
+         *     the customer's usable credit.
          */
         CollectReceiptRequest: {
             allocations?: components["schemas"]["ReceiptAllocationRequest"][];
@@ -1406,8 +1417,8 @@ export interface components {
          */
         CustomerAccountEntryKind: "sale_charge" | "receipt" | "credit_note" | "credit_note_credit" | "credit_refund";
         /**
-         * @description Complete account statement for one customer: entries oldest first with a
-         *     running balance, current position, and every sale with debt.
+         * @description Complete account statement for one customer: entries in the requested
+         *     order with a running balance, current position, and every sale with debt.
          */
         CustomerAccountResponse: {
             /**
@@ -1423,9 +1434,10 @@ export interface components {
             /** Format: uuid */
             customer_id: string;
             /**
-             * @description Ledger entries oldest first, each carrying the running balance after it
-             *     (default 100 per page, clamped to 1..=500). `entries_total` is the whole
-             *     ledger either way.
+             * @description Ledger entries in the requested order (`oldest_first` by default,
+             *     `newest_first` for recent activity first), each carrying the running
+             *     balance after it (default 100 per page, clamped to 1..=500).
+             *     `entries_total` is the whole ledger either way.
              */
             entries: components["schemas"]["AccountStatementEntryResponse"][];
             /**
@@ -1521,11 +1533,14 @@ export interface components {
             /** @example 1200.00 */
             amount: string;
             /**
-             * @description `expense`, `adjustment_in` or `adjustment_out`. `sale_payment`,
-             *     `sale_refund`, `account_payment`, `account_payment_refund` and
-             *     `purchase_payment` are rejected: that money is recorded by charging or
-             *     returning a sale, collecting or refunding a customer's account, or
-             *     completing a purchase, not by hand.
+             * @description `expense`, `adjustment_in` or `adjustment_out`. The system-owned kinds
+             *     `sale_payment`, `sale_refund`, `account_payment`,
+             *     `account_payment_refund`, `purchase_payment`, `purchase_refund`,
+             *     `supplier_account_payment` and `supplier_account_refund` are rejected:
+             *     that money is recorded by charging or returning a sale, collecting or
+             *     refunding a customer's account, completing a purchase, recording a
+             *     purchase return, or paying or refunding a supplier's account — never by
+             *     hand.
              */
             kind: components["schemas"]["WalletMovementKind"];
             note?: string | null;
@@ -1989,8 +2004,10 @@ export interface components {
          * @description A payment to a supplier: money leaving a wallet, and the completed
          *     purchases it pays.
          *
-         *     Allocations are explicit and never invented by the server; any unallocated
-         *     remainder becomes unapplied advance credit with the supplier.
+         *     The allocations are the operator's decision and are applied first; any
+         *     remainder is then allocated automatically oldest-first across the
+         *     supplier's open purchases, and only the surplus left after that pass
+         *     becomes unapplied advance credit with the supplier.
          */
         RecordSupplierPaymentRequest: {
             allocations?: components["schemas"]["SupplierPaymentAllocationRequest"][];
@@ -2190,8 +2207,9 @@ export interface components {
          */
         SupplierAccountEntryKind: "purchase_charge" | "payment" | "purchase_return" | "purchase_return_credit" | "credit_refund";
         /**
-         * @description Complete account statement for one supplier: entries oldest first with a
-         *     running balance, current position, and every purchase with open payable.
+         * @description Complete account statement for one supplier: entries in the requested
+         *     order with a running balance, current position, and every purchase with
+         *     open payable.
          */
         SupplierAccountResponse: {
             /**
@@ -2206,9 +2224,10 @@ export interface components {
              */
             balance: string;
             /**
-             * @description Ledger entries oldest first, each carrying the running balance after it
-             *     (default 100 per page, clamped to 1..=500). `entries_total` is the whole
-             *     ledger either way.
+             * @description Ledger entries in the requested order (`oldest_first` by default,
+             *     `newest_first` for recent activity first), each carrying the running
+             *     balance after it (default 100 per page, clamped to 1..=500).
+             *     `entries_total` is the whole ledger either way.
              */
             entries: components["schemas"]["SupplierAccountStatementEntryResponse"][];
             /**
@@ -2505,14 +2524,16 @@ export interface components {
             note?: string | null;
             /**
              * Format: uuid
-             * @description Set for `sale_payment`, `sale_refund`, `account_payment`, `account_payment_refund`,
-             *     `purchase_payment`, `supplier_account_payment`, or `supplier_account_refund`:
+             * @description Set for `sale_payment`, `sale_refund`, `account_payment`,
+             *     `account_payment_refund`, `purchase_payment`, `purchase_refund`,
+             *     `supplier_account_payment`, or `supplier_account_refund`:
              *     which payment method was used.
              */
             payment_method_id?: string | null;
             /**
              * Format: uuid
-             * @description Set only for a `purchase_payment`: which purchase paid out this money.
+             * @description Set for a `purchase_payment` or `purchase_refund`: which purchase this
+             *     money paid out or came back for.
              */
             purchase_id?: string | null;
             /**
@@ -3067,7 +3088,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Busy customer account, or idempotency key already used by another entry kind */
+            /** @description Busy customer account, or a reused idempotency key (different payload or another entry kind) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3233,7 +3254,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The customer account is busy, retry */
+            /** @description Busy customer account, or a reused idempotency key (different payload or another entry kind) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4671,7 +4692,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Sale not completed, more than what can still be returned, or refunds that would cross what the sale charged; the detail names the money allowance left */
+            /** @description Sale not completed, more than what can still be returned, refunds that would cross what the sale charged, remaining wallet capacity too small for a wallet refund, or a busy customer account; the detail names the money allowance or capacity left */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4680,7 +4701,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Invalid reason, key, line or quantity */
+            /** @description Invalid reason, key, line or quantity, or `customer_credit` on a walk-in sale with no customer */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -5212,7 +5233,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Busy supplier account, or idempotency key already used by another entry kind */
+            /** @description Busy supplier account, or a reused idempotency key (different payload or another entry kind) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5378,7 +5399,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Busy supplier account, or idempotency key already used by another entry kind */
+            /** @description Busy supplier account, or a reused idempotency key (different payload or another entry kind) */
             409: {
                 headers: {
                     [name: string]: unknown;

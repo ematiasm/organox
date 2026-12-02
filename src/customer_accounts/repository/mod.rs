@@ -150,9 +150,10 @@ pub enum RepoError {
 /// The customer comes from the [`CustomerLock`](super::CustomerLock) the
 /// writer is invoked under, never from the request twice.
 ///
-/// `allocations` is what the operator decided, never something the server
-/// invents; the remainder of `amount` carries no row anywhere and that is
-/// exactly what an available credit is.
+/// `allocations` is what the operator decided; whatever it leaves over is
+/// allocated oldest-first across the open sales inside the same write, and
+/// only the remainder after that pass — money carrying no row anywhere — is
+/// what an available credit is.
 pub struct NewReceipt<'a> {
     pub wallet_movement_id: Uuid,
     pub amount: Decimal,

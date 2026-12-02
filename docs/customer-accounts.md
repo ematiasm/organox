@@ -12,13 +12,13 @@ payables mirror for suppliers).
 
 `customer_account_entries` measures **debt**; `wallet_movements` keeps
 measuring **real money**. A wallet movement is written only when cash or bank
-money actually enters or leaves a wallet — never when a sale goes on account,
-and never when an operator records a manual debt adjustment.
+money actually enters or leaves a wallet — never when a sale goes on account.
 
-Columns on `customer_account_entries` (`0015_customer_accounts.sql`): `id`,
-`customer_id` (`ON DELETE RESTRICT`), `kind` (`customer_account_entry_kind`),
-`amount numeric(14,2)`, `sale_id`, `credit_note_id`, `wallet_movement_id`,
-`idempotency_key`, `note`, `created_by`, `created_at`. `created_by` carries no
+Columns on `customer_account_entries` (`0015_customer_accounts.sql`,
+extended by `0041`/`0042`): `id`, `customer_id` (`ON DELETE RESTRICT`), `kind`
+(`customer_account_entry_kind`), `amount numeric(14,2)`, `sale_id`,
+`credit_note_id`, `wallet_movement_id`, `idempotency_key`,
+`idempotency_hash`, `note`, `created_by`, `created_at`. `created_by` carries no
 foreign key to `users` for the same reason `wallet_movements.created_by` has
 none: deleting a user account must never be able to rewrite or orphan ledger
 history.
@@ -28,15 +28,16 @@ sign), `amount` here is **signed**, and the sign is its effect on the balance:
 
 | kind | sign | meaning | required link | forbidden links |
 |---|---|---|---|---|
-| `sale_charge` | `+` | a sale left part of its total on account | `sale_id` (unique per sale) | `note`, `wallet_movement_id` |
-| `credit_refund` | `+` | collected credit handed back to the customer | `wallet_movement_id` (unique per movement) | `sale_id`, `credit_note_id`, `note` |
-| `receipt` | `−` | money collected against the account | `wallet_movement_id` (unique per movement) | `sale_id`, `credit_note_id`, `note` |
+| `sale_charge` | `+` | a sale left part of its total on account | `sale_id` (unique per sale) | `wallet_movement_id` |
+| `credit_refund` | `+` | collected credit handed back to the customer | `wallet_movement_id` (unique per movement) | `sale_id`, `credit_note_id` |
+| `receipt` | `−` | money collected against the account | `wallet_movement_id` (unique per movement) | `sale_id`, `credit_note_id` |
 | `credit_note` | `−` | a credit note cancelled part of a sale's debt | `sale_id` + `credit_note_id` (unique per note for `credit_note`) | `wallet_movement_id` |
 | `credit_note_credit` | `−` | paid surplus of a credit note kept as advance customer credit | `credit_note_id` (unique per note for `credit_note_credit`) | `sale_id`, `wallet_movement_id` |
 
-Note that `receipt` and `credit_refund` store their operator `note` on the
-linked `wallet_movements` row (`customer_account_entries` forbids a duplicate
-`note` column on those kinds so the two ledgers cannot drift).
+Note that `receipt` and `credit_refund` store their operator `note` on both
+the ledger entry and the linked `wallet_movements` row; the collection log
+displays the linked movement's `note` (`wm.note`), so the two copies stay the
+text the operator typed.
 
 A trigger refuses `UPDATE` and `DELETE` on `customer_account_entries`, matching
 `wallet_movements` and `stock_movements`. Neither `customers` nor `sales`
@@ -71,28 +72,33 @@ available_credit >= 0
 ## Allocations are per sale with oldest-first fallback
 
 `customer_account_allocations(id, entry_id, sale_id, amount, created_at)` links
-a `receipt` entry to the completed sales of the same customer that it pays
-(`UNIQUE (entry_id, sale_id)`, `amount > 0`). Explicit allocations are validated
+a `receipt` or `credit_note_credit` entry to the completed sales of the same
+customer that it pays (`UNIQUE (entry_id, sale_id)`, `amount > 0`). Explicit allocations are validated
 and applied first; any remaining receipt amount is automatically allocated
 oldest-first (`completed_at ASC, id ASC`) across open sales in the same locked
 transaction. Only the surplus left after settling every open sale becomes
 `available_credit`.
 
-Enforced inside the write transaction and backed by deferred constraint
-triggers (`customer_account_allocations_fit_receipt` in `0015`,
-`customer_account_allocations_fit_the_sale` in `0016`):
+Enforced inside the write transaction and backed by the database (the
+`customer_account_allocations_are_receipts` owner-kind check, redefined in
+`0042`, plus the deferred constraint triggers
+`customer_account_allocations_fit_receipt` and
+`customer_account_allocations_fit_the_sale`):
 
-- only a `receipt` entry may own allocations;
+- only a `receipt` or `credit_note_credit` entry may own allocations, and only
+  against a completed sale of the same customer;
 - `Σ allocations(entry) <= |entry.amount|`;
 - `Σ allocations(sale) <= outstanding(sale)`;
 - `Σ allocations + F <= R` per customer (`U >= 0`).
 
 Any portion of a receipt that is not allocated stays as unapplied credit `U` —
 never a second entry and never a second table. On `POST /customers/{id}/receipts`,
-the server never invents allocations: passing `allocations: []` leaves the
-entire collection as available credit. The customer account UI offers an
-oldest-first prefill purely as operator convenience; the server still validates
-whatever allocations are submitted.
+the operator's explicit allocations are validated and applied first, and any
+remainder is then allocated automatically oldest-first across the customer's
+open sales in the same locked transaction; only the surplus left after that
+pass becomes available credit. The customer account UI offers an oldest-first
+prefill purely as operator convenience; the server still validates whatever
+allocations are submitted.
 
 ## One lock order, bounded wait
 
@@ -149,13 +155,22 @@ sale with `outstanding = O`:
 
 1. `cancel = min(N, O)` writes one `credit_note` entry of `−cancel` in the
    customer's ledger (nothing is written when `cancel == 0`).
-2. `cash = N − cancel` is split across the tenders that actually collected
-   money for that sale — its original `sale_payment` wallet movements plus the
-   receipts allocated to it — each capped at what it collected minus what was
-   already refunded. Shares are computed in integer cents using largest
-   remainders **cumulatively** across all notes on the sale and subtracted per
-   tender, so three notes of `33.33` on a `100.00` sale refund `99.99`, never a
-   cent more.
+2. `cash = N − cancel` is the paid surplus, disposed of according to the note's
+   `surplus_mode` (`POST /api/v1/sales/{id}/credit-notes`):
+   - **`wallet_refund`** (default): split across the tenders that actually
+     collected money for that sale — its original `sale_payment` wallet
+     movements plus the receipts allocated to it — in integer cents, in
+     proportion to each tender's remaining capacity (what it collected minus
+     what earlier notes already refunded), with the leftover cents going to
+     the largest fractional remainders. When the tenders' remaining capacity
+     cannot cover the surplus, the note is refused whole with `409` naming
+     the wallet capacity left. Three notes of `33.33` on a `100.00` sale
+     refund `99.99`, never a cent more.
+   - **`customer_credit`**: writes one `credit_note_credit` entry
+     (`credit_note_id` linked, no sale) and immediately allocates it
+     oldest-first against the customer's other open sales, leaving only the
+     remainder as `available_credit`. Refused with `422` on a walk-in sale
+     with no customer.
 
 A fully unpaid credit sale therefore writes zero `sale_refund` wallet
 movements: no wallet ever collected money for it. See `docs/credit-notes.md`.
@@ -175,8 +190,11 @@ movements: no wallet ever collected money for it. See `docs/credit-notes.md`.
   `201`, matching-payload replays (verified via stored canonical SHA-256
   `idempotency_hash`) answer `200` with the original receipt paired with the
   account's **current** balance, available credit, and allocated sale
-  outstandings at replay time, and reusing a key with a different payload or
-  from another entry kind answers `409 Conflict`.
+  outstandings at replay time, reusing a key with a different payload answers
+  `409 Conflict` ("this idempotency key was already used with a different
+  request payload"), and a key already recorded by another entry kind of this
+  account is likewise refused with `409` ("that document is already recorded
+  in the ledger").
 - **Credit refunds (`POST /api/v1/customers/{id}/credit-refunds`)**: hands
   collected credit back to the customer by writing one `account_payment_refund`
   wallet movement (`-1`, copying the method's default `wallet_id` at write time
@@ -243,8 +261,8 @@ payments, and customers. Errors are `application/problem+json` (RFC 7807).
 | GET | `/api/v1/customers/{id}/account` | `200` `CustomerAccountResponse` (position, entries with running balance and `entries_total`, open sales; `?limit=` default 100, 1..=500, `?offset=` default 0, `?order=` `oldest_first`/`newest_first`); `404` unknown customer; `400` unknown order |
 | GET | `/api/v1/customers/{id}/receipts?limit=&before_id=` | `200` `ReceiptLogResponse[]` (newest first, `limit` 1..=200, default 50); `404` unknown customer |
 | GET | `/api/v1/customers/{id}/receipts/{receipt_id}` | `200` `ReceiptLogResponse` (wallet, method, allocations, note); `404` unknown customer, unknown receipt, or a receipt of another customer |
-| POST | `/api/v1/customers/{id}/receipts` | `201` fresh / `200` replay `ReceiptResponse`; `404` unknown customer or sale; `409` busy account or cross-kind key collision; `422` invalid method, amount, key or allocation |
-| POST | `/api/v1/customers/{id}/credit-refunds` | `201` fresh / `200` replay `CreditRefundResponse`; `404` unknown customer; `409` busy account or cross-kind key collision; `422` invalid method, blank note, bad amount or insufficient credit |
+| POST | `/api/v1/customers/{id}/receipts` | `201` fresh / `200` replay `ReceiptResponse`; `404` unknown customer or sale; `409` busy account, reused key with a different payload, or cross-kind key collision; `422` invalid method, amount, key or allocation |
+| POST | `/api/v1/customers/{id}/credit-refunds` | `201` fresh / `200` replay `CreditRefundResponse`; `404` unknown customer; `409` busy account, reused key with a different payload, or cross-kind key collision; `422` invalid method, blank note, bad amount or insufficient credit |
 | GET | `/api/v1/accounts/receivables?limit=&offset=&search=` | `200` `ReceivablesResponse` (portfolio totals, aging buckets, open-position customers, `items_total`; `?limit=` default 50, 1..=200, `?offset=` default 0, `?search=` matches name or tax id) |
 
 Checkout (`POST /api/v1/sales/{id}/complete`), credit notes
@@ -269,7 +287,5 @@ receiving the first page again.
 - **Due dates and payment terms**: aging buckets count elapsed days from
   `sales.completed_at`; there is no per-customer term or per-sale due date.
 - **Interest or late fees**: balances do not accrue interest automatically.
-- **Store credit from cash returns**: a credit note's cash surplus above debt
-  always refunds the original tenders rather than turning into `U`.
 - **Statement export**: statements and receivables are viewed in the UI or via
   JSON, not exported to PDF or CSV.

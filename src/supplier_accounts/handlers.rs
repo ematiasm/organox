@@ -53,8 +53,10 @@ pub struct SupplierPaymentAllocationRequest {
 /// A payment to a supplier: money leaving a wallet, and the completed
 /// purchases it pays.
 ///
-/// Allocations are explicit and never invented by the server; any unallocated
-/// remainder becomes unapplied advance credit with the supplier.
+/// The allocations are the operator's decision and are applied first; any
+/// remainder is then allocated automatically oldest-first across the
+/// supplier's open purchases, and only the surplus left after that pass
+/// becomes unapplied advance credit with the supplier.
 #[derive(Deserialize, ToSchema)]
 pub struct RecordSupplierPaymentRequest {
     /// Optional retry key. A repeated payment with the same key returns the
@@ -206,8 +208,9 @@ pub struct OutstandingPurchaseResponse {
     pub outstanding: String,
 }
 
-/// Complete account statement for one supplier: entries oldest first with a
-/// running balance, current position, and every purchase with open payable.
+/// Complete account statement for one supplier: entries in the requested
+/// order with a running balance, current position, and every purchase with
+/// open payable.
 #[derive(Serialize, ToSchema)]
 pub struct SupplierAccountResponse {
     pub supplier_id: Uuid,
@@ -221,9 +224,10 @@ pub struct SupplierAccountResponse {
     /// Sum of what every open purchase still owes.
     #[schema(value_type = String, example = "100.00")]
     pub outstanding_total: String,
-    /// Ledger entries oldest first, each carrying the running balance after it
-    /// (default 100 per page, clamped to 1..=500). `entries_total` is the whole
-    /// ledger either way.
+    /// Ledger entries in the requested order (`oldest_first` by default,
+    /// `newest_first` for recent activity first), each carrying the running
+    /// balance after it (default 100 per page, clamped to 1..=500).
+    /// `entries_total` is the whole ledger either way.
     pub entries: Vec<SupplierAccountStatementEntryResponse>,
     /// Ledger entries in the whole statement, not just this page.
     pub entries_total: i64,
@@ -315,10 +319,11 @@ pub struct PayablesResponse {
 /// One request, one transaction: money leaves the payment method's wallet as a
 /// `supplier_account_payment` movement carrying the supplier and the method,
 /// and the supplier's ledger records one `payment` entry linked to it.
-/// Allocations are explicit — the server never invents them — and any
-/// unallocated remainder becomes unapplied advance credit with the supplier.
-/// An optional idempotency key makes a retry return the first payment with
-/// `200` instead of paying twice.
+/// The operator's allocations are applied first, any remainder is allocated
+/// automatically oldest-first across the open purchases, and only the surplus
+/// after that becomes unapplied advance credit with the supplier. An optional
+/// idempotency key makes a retry return the first payment with `200` instead
+/// of paying twice.
 #[utoipa::path(
     post,
     operation_id = "supplier_accounts_record_payment",
@@ -335,7 +340,7 @@ pub struct PayablesResponse {
          content_type = "application/problem+json"),
         (status = 404, description = "Unknown supplier, or an allocation names an unknown purchase", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "Busy supplier account, or idempotency key already used by another entry kind", body = crate::openapi::Problem,
+        (status = 409, description = "Busy supplier account, or a reused idempotency key (different payload or another entry kind)", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 422, description = "Unknown or inactive payment method, invalid amount, overlong idempotency key, or invalid allocations", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -404,7 +409,7 @@ async fn record_payment(
          content_type = "application/problem+json"),
         (status = 404, description = "Unknown supplier", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "Busy supplier account, or idempotency key already used by another entry kind", body = crate::openapi::Problem,
+        (status = 409, description = "Busy supplier account, or a reused idempotency key (different payload or another entry kind)", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 422, description = "Unknown or inactive payment method, blank note, invalid amount, or amount exceeding refundable credit", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -439,11 +444,13 @@ async fn refund_credit(
 
 /// Supplier account statement.
 ///
-/// Returns ledger entries oldest first with their running balance, the
-/// supplier's current balance and unapplied credit, and every completed
-/// purchase with an open payable — all read from one consistent snapshot.
-/// Entries are bounded with `limit` (default 100, clamped to 1..=500) and
-/// `offset` (default 0), while `entries_total` always reports the whole ledger.
+/// Returns ledger entries with their running balance, the supplier's current
+/// balance and unapplied credit, and every completed purchase with an open
+/// payable — all read from one consistent snapshot. `order` picks the end the
+/// page starts from (`oldest_first` by default, `newest_first` for the other
+/// end). Entries are bounded with `limit` (default 100, clamped to 1..=500)
+/// and `offset` (default 0), while `entries_total` always reports the whole
+/// ledger.
 #[utoipa::path(
     get,
     operation_id = "supplier_accounts_get_account_statement",

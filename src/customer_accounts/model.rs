@@ -185,8 +185,8 @@ pub struct ReceiptLogItem {
     /// Sum of allocations pointing at this receipt.
     pub allocated_total: Decimal,
     pub allocations: Vec<ReceiptLogAllocation>,
-    /// Stored on the entry row itself: `customer_account_entries` has a `note`
-    /// column for every kind, so the receipt keeps its own text.
+    /// The operator's note, stored on both the ledger entry and its linked
+    /// `wallet_movements` row; the log displays the movement's copy.
     pub note: Option<String>,
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,

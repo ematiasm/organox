@@ -54,9 +54,10 @@ pub struct ReceiptAllocationRequest {
 
 /// A collection: money that arrived, and the sales it pays.
 ///
-/// The allocations are the operator's decision; the server never invents one
-/// and never applies the remainder — that remainder becomes the customer's
-/// usable credit exactly by carrying no row.
+/// The allocations are the operator's decision and are applied first; any
+/// remainder is then allocated automatically oldest-first across the
+/// customer's open sales, and only the surplus left after that pass becomes
+/// the customer's usable credit.
 #[derive(Deserialize, ToSchema)]
 pub struct CollectReceiptRequest {
     /// Optional retry key. A repeated collection with the same key returns
@@ -205,8 +206,8 @@ pub struct OutstandingSaleResponse {
     pub outstanding: String,
 }
 
-/// Complete account statement for one customer: entries oldest first with a
-/// running balance, current position, and every sale with debt.
+/// Complete account statement for one customer: entries in the requested
+/// order with a running balance, current position, and every sale with debt.
 #[derive(Serialize, ToSchema)]
 pub struct CustomerAccountResponse {
     pub customer_id: Uuid,
@@ -219,9 +220,10 @@ pub struct CustomerAccountResponse {
     /// Sum of what every open sale still owes.
     #[schema(value_type = String, example = "100.00")]
     pub outstanding_total: String,
-    /// Ledger entries oldest first, each carrying the running balance after it
-    /// (default 100 per page, clamped to 1..=500). `entries_total` is the whole
-    /// ledger either way.
+    /// Ledger entries in the requested order (`oldest_first` by default,
+    /// `newest_first` for recent activity first), each carrying the running
+    /// balance after it (default 100 per page, clamped to 1..=500).
+    /// `entries_total` is the whole ledger either way.
     pub entries: Vec<AccountStatementEntryResponse>,
     /// Ledger entries in the whole statement, not just this page.
     pub entries_total: i64,
@@ -312,11 +314,11 @@ pub struct ReceivablesResponse {
 ///
 /// One request, one transaction: the money enters a wallet as a single
 /// `account_payment` movement carrying the customer and the method, and the
-/// customer's ledger records one receipt linked to it. The allocations are the
-/// operator's — the server never invents or applies them — and the money no
-/// allocation consumes becomes the customer's usable credit. An optional
-/// idempotency key makes a retry return the first receipt with `200` instead
-/// of collecting twice.
+/// customer's ledger records one receipt linked to it. The operator's
+/// allocations are applied first, any remainder is allocated automatically
+/// oldest-first across the open sales, and only the surplus after that
+/// becomes the customer's usable credit. An optional idempotency key makes a
+/// retry return the first receipt with `200` instead of collecting twice.
 #[utoipa::path(
     post,
     operation_id = "customer_accounts_collect_receipt",
@@ -333,7 +335,7 @@ pub struct ReceivablesResponse {
          content_type = "application/problem+json"),
         (status = 404, description = "Unknown customer, or an allocation names an unknown sale", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "The customer account is busy, retry", body = crate::openapi::Problem,
+        (status = 409, description = "Busy customer account, or a reused idempotency key (different payload or another entry kind)", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 422, description = "Unknown or inactive payment method, a non-positive, too precise or too large amount, or allocations beyond what the sales owe", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -405,7 +407,7 @@ async fn collect_receipt(
          content_type = "application/problem+json"),
         (status = 404, description = "Unknown customer", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "Busy customer account, or idempotency key already used by another entry kind", body = crate::openapi::Problem,
+        (status = 409, description = "Busy customer account, or a reused idempotency key (different payload or another entry kind)", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 422, description = "Unknown or inactive payment method, blank note, invalid amount, or amount exceeding available credit", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -440,11 +442,13 @@ async fn refund_credit(
 
 /// Customer account statement.
 ///
-/// Returns ledger entries oldest first with their running balance, the
-/// customer's current balance and unapplied credit (`U`), and every sale that
-/// still owes money — all read from one consistent snapshot. Entries are
-/// bounded with `limit` (default 100, clamped to 1..=500) and `offset`
-/// (default 0), while `entries_total` always reports the whole ledger.
+/// Returns ledger entries with their running balance, the customer's current
+/// balance and unapplied credit (`U`), and every sale that still owes money —
+/// all read from one consistent snapshot. `order` picks the end the page
+/// starts from (`oldest_first` by default, `newest_first` for the other
+/// end). Entries are bounded with `limit` (default 100, clamped to 1..=500)
+/// and `offset` (default 0), while `entries_total` always reports the whole
+/// ledger.
 #[utoipa::path(
     get,
     operation_id = "customer_accounts_get_account_statement",

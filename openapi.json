@@ -592,7 +592,7 @@
           "customer_accounts"
         ],
         "summary": "Customer account statement.",
-        "description": "Returns ledger entries oldest first with their running balance, the\ncustomer's current balance and unapplied credit (`U`), and every sale that\nstill owes money — all read from one consistent snapshot. Entries are\nbounded with `limit` (default 100, clamped to 1..=500) and `offset`\n(default 0), while `entries_total` always reports the whole ledger.",
+        "description": "Returns ledger entries with their running balance, the customer's current\nbalance and unapplied credit (`U`), and every sale that still owes money —\nall read from one consistent snapshot. `order` picks the end the page\nstarts from (`oldest_first` by default, `newest_first` for the other\nend). Entries are bounded with `limit` (default 100, clamped to 1..=500)\nand `offset` (default 0), while `entries_total` always reports the whole\nledger.",
         "operationId": "customer_accounts_get_account_statement",
         "parameters": [
           {
@@ -741,7 +741,7 @@
             }
           },
           "409": {
-            "description": "Busy customer account, or idempotency key already used by another entry kind",
+            "description": "Busy customer account, or a reused idempotency key (different payload or another entry kind)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -900,7 +900,7 @@
           "customer_accounts"
         ],
         "summary": "Collect money against a customer's account.",
-        "description": "One request, one transaction: the money enters a wallet as a single\n`account_payment` movement carrying the customer and the method, and the\ncustomer's ledger records one receipt linked to it. The allocations are the\noperator's — the server never invents or applies them — and the money no\nallocation consumes becomes the customer's usable credit. An optional\nidempotency key makes a retry return the first receipt with `200` instead\nof collecting twice.",
+        "description": "One request, one transaction: the money enters a wallet as a single\n`account_payment` movement carrying the customer and the method, and the\ncustomer's ledger records one receipt linked to it. The operator's\nallocations are applied first, any remainder is allocated automatically\noldest-first across the open sales, and only the surplus after that\nbecomes the customer's usable credit. An optional idempotency key makes a\nretry return the first receipt with `200` instead of collecting twice.",
         "operationId": "customer_accounts_collect_receipt",
         "parameters": [
           {
@@ -966,7 +966,7 @@
             }
           },
           "409": {
-            "description": "The customer account is busy, retry",
+            "description": "Busy customer account, or a reused idempotency key (different payload or another entry kind)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2804,7 +2804,7 @@
           "credit_notes"
         ],
         "summary": "Return part or all of a charged sale.",
-        "description": "Creates a credit note: the goods rejoin stock and the money leaves the\nwallets that received the payment, in proportion to it. The sale is never\nedited; a sale can be returned in several notes, but the total returned per\nproduct can never exceed what was sold and the refunds can never exceed\nwhat the sale charged. An optional idempotency key makes a retry return the\noriginal note with 200 instead of issuing a duplicate.",
+        "description": "Creates a credit note: the goods rejoin stock, the note first cancels what\nthe sale still owes on the customer's account, and the paid surplus is\nthen disposed of by `surplus_mode` — refunded through the tenders that\ncollected the payment, in proportion to their remaining capacity, or kept\nas `customer_credit` advance credit when the sale names a customer. The\nsale is never edited; a sale can be returned in several notes, but the\ntotal returned per product can never exceed what was sold and the refunds\ncan never exceed what the sale charged. An optional idempotency key makes\na retry return the original note with 200 instead of issuing a duplicate.",
         "operationId": "credit_notes_create_credit_note",
         "parameters": [
           {
@@ -2870,7 +2870,7 @@
             }
           },
           "409": {
-            "description": "Sale not completed, more than what can still be returned, or refunds that would cross what the sale charged; the detail names the money allowance left",
+            "description": "Sale not completed, more than what can still be returned, refunds that would cross what the sale charged, remaining wallet capacity too small for a wallet refund, or a busy customer account; the detail names the money allowance or capacity left",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2880,7 +2880,7 @@
             }
           },
           "422": {
-            "description": "Invalid reason, key, line or quantity",
+            "description": "Invalid reason, key, line or quantity, or `customer_credit` on a walk-in sale with no customer",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3470,7 +3470,7 @@
           "supplier_accounts"
         ],
         "summary": "Supplier account statement.",
-        "description": "Returns ledger entries oldest first with their running balance, the\nsupplier's current balance and unapplied credit, and every completed\npurchase with an open payable — all read from one consistent snapshot.\nEntries are bounded with `limit` (default 100, clamped to 1..=500) and\n`offset` (default 0), while `entries_total` always reports the whole ledger.",
+        "description": "Returns ledger entries with their running balance, the supplier's current\nbalance and unapplied credit, and every completed purchase with an open\npayable — all read from one consistent snapshot. `order` picks the end the\npage starts from (`oldest_first` by default, `newest_first` for the other\nend). Entries are bounded with `limit` (default 100, clamped to 1..=500)\nand `offset` (default 0), while `entries_total` always reports the whole\nledger.",
         "operationId": "supplier_accounts_get_account_statement",
         "parameters": [
           {
@@ -3619,7 +3619,7 @@
             }
           },
           "409": {
-            "description": "Busy supplier account, or idempotency key already used by another entry kind",
+            "description": "Busy supplier account, or a reused idempotency key (different payload or another entry kind)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3778,7 +3778,7 @@
           "supplier_accounts"
         ],
         "summary": "Record a payment against a supplier's account.",
-        "description": "One request, one transaction: money leaves the payment method's wallet as a\n`supplier_account_payment` movement carrying the supplier and the method,\nand the supplier's ledger records one `payment` entry linked to it.\nAllocations are explicit — the server never invents them — and any\nunallocated remainder becomes unapplied advance credit with the supplier.\nAn optional idempotency key makes a retry return the first payment with\n`200` instead of paying twice.",
+        "description": "One request, one transaction: money leaves the payment method's wallet as a\n`supplier_account_payment` movement carrying the supplier and the method,\nand the supplier's ledger records one `payment` entry linked to it.\nThe operator's allocations are applied first, any remainder is allocated\nautomatically oldest-first across the open purchases, and only the surplus\nafter that becomes unapplied advance credit with the supplier. An optional\nidempotency key makes a retry return the first payment with `200` instead\nof paying twice.",
         "operationId": "supplier_accounts_record_payment",
         "parameters": [
           {
@@ -3844,7 +3844,7 @@
             }
           },
           "409": {
-            "description": "Busy supplier account, or idempotency key already used by another entry kind",
+            "description": "Busy supplier account, or a reused idempotency key (different payload or another entry kind)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4431,7 +4431,7 @@
           "payments"
         ],
         "summary": "Record money leaving or entering a wallet by hand.",
-        "description": "`sale_payment`, `sale_refund`, `account_payment` and\n`account_payment_refund` are rejected with 422: money that belongs to a\nsale or a customer's account enters or leaves the ledger only through the\nflow that also writes its counterpart, never by hand.",
+        "description": "All eight system-owned kinds — `sale_payment`, `sale_refund`,\n`account_payment`, `account_payment_refund`, `purchase_payment`,\n`purchase_refund`, `supplier_account_payment` and\n`supplier_account_refund` — are rejected with 422: money that belongs to\na sale, a purchase, a return or an account enters or leaves the ledger\nonly through the flow that also writes its counterpart, never by hand.",
         "operationId": "payments_record_manual_movement",
         "parameters": [
           {
@@ -4652,7 +4652,7 @@
       },
       "CollectReceiptRequest": {
         "type": "object",
-        "description": "A collection: money that arrived, and the sales it pays.\n\nThe allocations are the operator's decision; the server never invents one\nand never applies the remainder — that remainder becomes the customer's\nusable credit exactly by carrying no row.",
+        "description": "A collection: money that arrived, and the sales it pays.\n\nThe allocations are the operator's decision and are applied first; any\nremainder is then allocated automatically oldest-first across the\ncustomer's open sales, and only the surplus left after that pass becomes\nthe customer's usable credit.",
         "required": [
           "payment_method_id",
           "amount"
@@ -5294,7 +5294,7 @@
       },
       "CustomerAccountResponse": {
         "type": "object",
-        "description": "Complete account statement for one customer: entries oldest first with a\nrunning balance, current position, and every sale with debt.",
+        "description": "Complete account statement for one customer: entries in the requested\norder with a running balance, current position, and every sale with debt.",
         "required": [
           "customer_id",
           "balance",
@@ -5324,7 +5324,7 @@
             "items": {
               "$ref": "#/components/schemas/AccountStatementEntryResponse"
             },
-            "description": "Ledger entries oldest first, each carrying the running balance after it\n(default 100 per page, clamped to 1..=500). `entries_total` is the whole\nledger either way."
+            "description": "Ledger entries in the requested order (`oldest_first` by default,\n`newest_first` for recent activity first), each carrying the running\nbalance after it (default 100 per page, clamped to 1..=500).\n`entries_total` is the whole ledger either way."
           },
           "entries_total": {
             "type": "integer",
@@ -5530,7 +5530,7 @@
           },
           "kind": {
             "$ref": "#/components/schemas/WalletMovementKind",
-            "description": "`expense`, `adjustment_in` or `adjustment_out`. `sale_payment`,\n`sale_refund`, `account_payment`, `account_payment_refund` and\n`purchase_payment` are rejected: that money is recorded by charging or\nreturning a sale, collecting or refunding a customer's account, or\ncompleting a purchase, not by hand."
+            "description": "`expense`, `adjustment_in` or `adjustment_out`. The system-owned kinds\n`sale_payment`, `sale_refund`, `account_payment`,\n`account_payment_refund`, `purchase_payment`, `purchase_refund`,\n`supplier_account_payment` and `supplier_account_refund` are rejected:\nthat money is recorded by charging or returning a sale, collecting or\nrefunding a customer's account, completing a purchase, recording a\npurchase return, or paying or refunding a supplier's account — never by\nhand."
           },
           "note": {
             "type": [
@@ -6654,7 +6654,7 @@
       },
       "RecordSupplierPaymentRequest": {
         "type": "object",
-        "description": "A payment to a supplier: money leaving a wallet, and the completed\npurchases it pays.\n\nAllocations are explicit and never invented by the server; any unallocated\nremainder becomes unapplied advance credit with the supplier.",
+        "description": "A payment to a supplier: money leaving a wallet, and the completed\npurchases it pays.\n\nThe allocations are the operator's decision and are applied first; any\nremainder is then allocated automatically oldest-first across the\nsupplier's open purchases, and only the surplus left after that pass\nbecomes unapplied advance credit with the supplier.",
         "required": [
           "payment_method_id",
           "amount"
@@ -7094,7 +7094,7 @@
       },
       "SupplierAccountResponse": {
         "type": "object",
-        "description": "Complete account statement for one supplier: entries oldest first with a\nrunning balance, current position, and every purchase with open payable.",
+        "description": "Complete account statement for one supplier: entries in the requested\norder with a running balance, current position, and every purchase with\nopen payable.",
         "required": [
           "supplier_id",
           "balance",
@@ -7120,7 +7120,7 @@
             "items": {
               "$ref": "#/components/schemas/SupplierAccountStatementEntryResponse"
             },
-            "description": "Ledger entries oldest first, each carrying the running balance after it\n(default 100 per page, clamped to 1..=500). `entries_total` is the whole\nledger either way."
+            "description": "Ledger entries in the requested order (`oldest_first` by default,\n`newest_first` for recent activity first), each carrying the running\nbalance after it (default 100 per page, clamped to 1..=500).\n`entries_total` is the whole ledger either way."
           },
           "entries_total": {
             "type": "integer",
@@ -7795,7 +7795,7 @@
               "null"
             ],
             "format": "uuid",
-            "description": "Set for `sale_payment`, `sale_refund`, `account_payment`, `account_payment_refund`,\n`purchase_payment`, `supplier_account_payment`, or `supplier_account_refund`:\nwhich payment method was used."
+            "description": "Set for `sale_payment`, `sale_refund`, `account_payment`,\n`account_payment_refund`, `purchase_payment`, `purchase_refund`,\n`supplier_account_payment`, or `supplier_account_refund`:\nwhich payment method was used."
           },
           "purchase_id": {
             "type": [
@@ -7803,7 +7803,7 @@
               "null"
             ],
             "format": "uuid",
-            "description": "Set only for a `purchase_payment`: which purchase paid out this money."
+            "description": "Set for a `purchase_payment` or `purchase_refund`: which purchase this\nmoney paid out or came back for."
           },
           "sale_id": {
             "type": [
