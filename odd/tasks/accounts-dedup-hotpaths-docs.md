@@ -95,11 +95,16 @@ S10. Slice 2 adds `AccountBalances { pub balance: Decimal, pub available_credit:
 Decimal }` in `src/accounts/` and lightweight `account_balances_in` in
 `customer_accounts/repository/reads.rs` and `supplier_accounts/repository/reads.rs`
 computing ONLY `balance` and `available_credit` (no per-sale/per-purchase
-`GROUP BY` or `LEFT JOIN` CTEs for `outstanding_total`). All 14 write-guard and
-non-statement callers switch to it. `account_statement`
-(`customer_accounts/service.rs:478`, `supplier_accounts/service.rs:428`) derives
-`outstanding_total` from the `outstanding_sales`/`outstanding_purchases` it
-already reads in the same `REPEATABLE READ` snapshot. Checkout reads balances at
+`GROUP BY` or `LEFT JOIN` CTEs for `outstanding_total`). Every write-guard and
+non-statement caller switches to it (16 at the time, 15 after the review
+correction below). `account_statement`
+(`customer_accounts/service.rs`, `supplier_accounts/service.rs`) keeps reading
+the full position in one query. The slice first derived `outstanding_total` by
+summing the `outstanding_sales`/`outstanding_purchases` it already lists, which
+is consistent only because that page runs in a `REPEATABLE READ` snapshot; the
+review flagged the coupling and the correction put all three fields back in one
+statement, so the ledger identity no longer depends on the isolation level. A
+checkout reads balances at
 most once: `sales::repository::complete` passes the `authorize_credit` reading
 into `record_charge`/`apply_available_credit` under the same `&CustomerLock`.
 `record_credit_refund*` returns the updated post-refund `AccountBalances` instead
@@ -295,3 +300,33 @@ byte-identical through T1-T5 and the T6 regeneration changed description text
 only. The four named Playwright probes ran against a locally served build:
 `report-search` 11/11, `nav-shell` 19/19, `account-actions` 10/10, `customers`
 14/14.
+
+L5 (native review of T2/2b, lineage `review-87a8b193d2890d0d`). Approved, and
+the authority was consumed. The candidate was the 2b commit alone, reviewed as
+`4637398..54b5695` in a detached worktree, because a committed-range candidate
+always ends at the checked-out HEAD rather than at a mid-branch commit.
+
+The review raised one CRITICAL correction finding,
+`R3-statement-position-snapshot`. Its stated mechanism was wrong: it described
+READ COMMITTED, while `account_statement` opens `begin_read_snapshot`, which sets
+`REPEATABLE READ, READ ONLY`, and both reads run on that same transaction, so the
+interleaving window it described did not exist. The concern behind it was still
+real — the derivation was consistent only by virtue of a `SET TRANSACTION` line
+thirty lines away — so the correction restored the single-query read this slice's
+own spec allowed for that page (`8d779f6`). The targeted validator approved the
+correction before the acknowledgement burned the authority.
+
+Two advisory findings were left as follow-ups, never corrections: the balances
+oracle tests do not seed `credit_note_credit` / `purchase_return_credit`, which
+are exactly the entry kinds each light query counts specially, so the
+light-versus-full agreement is unpinned for those kinds; and
+`apply_available_credit`'s cap is now caller-supplied, bounded only by the
+deferred per-source ceilings.
+
+L6 (native review of T2/2a could not run). `gentle_review` start on the 2a
+commit returned `lens_context_budget_exceeded` at preflight with no authority
+created, with three lenses: the provider refuses to build reviewer evidence for a
+2027-line candidate. 2b at 1212 lines fits with two lenses. Reviewing 2a needs
+smaller commits in history, which this branch cannot offer, because the
+lock-proof signature change has to land together with every caller to keep the
+commit green.
