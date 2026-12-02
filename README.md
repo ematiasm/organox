@@ -432,6 +432,13 @@ probe). `E2E_BASE` defaults to `http://localhost:3000`, the built app that
 `make run` serves; pass `E2E_BASE=http://localhost:5173` when the probe should
 hit the Vite dev server instead.
 
+Two probes change state the next run notices. `users.cjs` rotates the password
+of the account it signs in with (P7), so run it last or reset that account with
+`make dev-user` before the next probe; without the reset, a rejected login is
+the rotation and not a regression. `sales.cjs` and `pos-customer.cjs` cancel the
+open POS draft a previous run may have left behind, so the cart they measure is
+their own.
+
 When an API type changes, regenerate instead of editing: `make fe-schema`
 runs the OpenAPI generator and then `openapi-typescript`. `schema.d.ts` is
 generated; never edit it by hand.
