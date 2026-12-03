@@ -115,24 +115,39 @@ Handlers do not change, because they already call
 
 ## Creating the first user
 
-`create-user` is the only creation mechanism outside the API. **There is no
-automatic seed at startup**, deliberately:
+On an empty database (`SELECT EXISTS (SELECT 1 FROM users)` is `false`), opening
+the app redirects to `/setup`, which calls `GET /api/v1/setup/status` and
+`POST /api/v1/setup` to create the initial `owner` account and start its session
+in one step.
 
-| Seed via `.env` at boot | `create-user` |
+**There is still no automatic seed at startup**, deliberately:
+
+| Seed via `.env` at boot | First-run `/setup` |
 |---|---|
-| Password remains plaintext in `.env` forever | Does not persist plaintext |
-| Race condition with 2 replicas (SELECT+INSERT) | No |
-| Resurrects deleted users | No |
-| Overwrites changed passwords | No |
-| Works for users 2..N | Yes |
+| Password remains plaintext in `.env` forever | Never stored in `.env` or container env |
+| Race condition with 2 replicas (SELECT+INSERT) | Atomic Postgres tx + `pg_advisory_xact_lock` |
+| Resurrects deleted users | Permanently closed (`409`) once any user exists |
+| Overwrites changed passwords | Never overwrites |
+| Works for users 2..N | Subsequent users are created from `/users` (`POST /api/v1/users`) |
+
+**Deployment assumption (LAN / VPN):** `POST /api/v1/setup` is intentionally
+unauthenticated without a setup token because Organox is deployed on a private
+LAN or tailnet/VPN. If an instance is ever exposed to the public internet,
+complete `/setup` before opening public traffic (or add a one-time setup token).
+
+### Emergency recovery CLI (`create-user`)
+
+The `create-user` binary remains in the repository and container image for
+out-of-band recovery (e.g., if the sole `owner` loses their password) and local
+development:
 
 ```bash
 # interactive (prompts without echo)
-cargo run --bin create-user -- --email owner@pyme.com --role owner
+cargo run --bin create-user -- --email owner@pyme.com --role owner --upsert
 
-# in Docker / non-interactive
-printf '%s' "$ADMIN_PW" | docker compose exec -T app create-user \
-  --email owner@pyme.com --role owner --password-stdin
+# in Docker (interactive recovery)
+docker compose -f compose.prod.yaml exec app \
+  create-user --email owner@pyme.com --role owner --upsert
 ```
 
 The password is never passed as an argument: it would be visible in `ps aux` to

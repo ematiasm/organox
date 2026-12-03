@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use super::{ExistingSupplierCreditRefund, ExistingSupplierPayment, RepoError};
 use crate::supplier_accounts::model::{
-    AgingBuckets, PayableSupplier, PayablesTotals, PurchaseOutstanding, SupplierAccountEntry,
-    SupplierAccountEntryKind, SupplierAccountPosition, SupplierAdjustmentLogItem,
+    AgingBuckets, PayableSupplier, PayablesTotals, PurchaseOutstanding, StatementOrder,
+    SupplierAccountEntry, SupplierAccountEntryKind, SupplierAccountPosition,
     SupplierPaymentLogAllocation, SupplierPaymentLogItem,
 };
 
@@ -26,6 +26,11 @@ pub async fn account_position(
 }
 
 /// [`account_position`] inside an open transaction (single consistent query).
+///
+/// Write guards never need the debt list: they read [`account_balances_in`]
+/// instead, and this full scan stays for the surfaces that actually report
+/// `outstanding_total` — and as the oracle the lightweight read is pinned
+/// against.
 pub async fn account_position_in(
     conn: &mut PgConnection,
     supplier_id: Uuid,
@@ -38,10 +43,7 @@ pub async fn account_position_in(
                                      THEN -amount ELSE 0 END), 0)
                        AS paid,
                    COALESCE(SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END), 0)
-                       AS refunded,
-                   COALESCE(SUM(CASE WHEN kind IN ('adjustment_in', 'adjustment_out')
-                                     THEN amount ELSE 0 END), 0)
-                       AS adjustments
+                       AS refunded
             FROM supplier_account_entries
             WHERE supplier_id = $1
         ),
@@ -78,8 +80,7 @@ pub async fn account_position_in(
         )
         SELECT balance::numeric(14, 2)                       AS "balance!: Decimal",
                (paid - refunded - allocated.total)::numeric(14, 2)
-                                                             AS "unapplied_credit!: Decimal",
-               adjustments::numeric(14, 2)                   AS "adjustments!: Decimal",
+                                                             AS "available_credit!: Decimal",
                COALESCE((SELECT SUM(outstanding) FROM payables WHERE outstanding > 0), 0)
                    ::numeric(14, 2)                          AS "outstanding_total!: Decimal"
         FROM entries, allocated
@@ -91,9 +92,64 @@ pub async fn account_position_in(
 
     Ok(SupplierAccountPosition {
         balance: row.balance,
-        unapplied_credit: row.unapplied_credit,
+        available_credit: row.available_credit,
         outstanding_total: row.outstanding_total,
-        adjustments: row.adjustments,
+    })
+}
+
+/// The supplier's two balances as of now: the signed balance and the usable
+/// credit, without the per-purchase debt scan the full position pays for.
+pub async fn account_balances(
+    pool: &PgPool,
+    supplier_id: Uuid,
+) -> Result<crate::accounts::AccountBalances, RepoError> {
+    let mut conn = pool.acquire().await?;
+    account_balances_in(&mut conn, supplier_id).await
+}
+
+/// [`account_balances`] inside an open transaction.
+///
+/// The two sums every write guard gates on, and nothing else: no `GROUP BY`
+/// per purchase, no debt join — a guard never pays for the
+/// `outstanding_total` it never reads. The columns are the first two of
+/// [`account_position_in`] over the same rows, and
+/// `tests/supplier_accounts_ledger.rs` pins the agreement against that full
+/// query.
+pub async fn account_balances_in(
+    conn: &mut PgConnection,
+    supplier_id: Uuid,
+) -> Result<crate::accounts::AccountBalances, RepoError> {
+    let row = sqlx::query!(
+        r#"
+        WITH entries AS (
+            SELECT COALESCE(SUM(amount), 0) AS balance,
+                   COALESCE(SUM(CASE WHEN kind IN ('payment', 'purchase_return_credit')
+                                     THEN -amount ELSE 0 END), 0)
+                       AS paid,
+                   COALESCE(SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END), 0)
+                       AS refunded
+            FROM supplier_account_entries
+            WHERE supplier_id = $1
+        ),
+        allocated AS (
+            SELECT COALESCE(SUM(a.amount), 0) AS total
+            FROM supplier_account_allocations a
+            JOIN supplier_account_entries e ON e.id = a.entry_id
+            WHERE e.supplier_id = $1
+        )
+        SELECT balance::numeric(14, 2)                       AS "balance!: Decimal",
+               (paid - refunded - allocated.total)::numeric(14, 2)
+                                                             AS "available_credit!: Decimal"
+        FROM entries, allocated
+        "#,
+        supplier_id
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+
+    Ok(crate::accounts::AccountBalances {
+        balance: row.balance,
+        available_credit: row.available_credit,
     })
 }
 
@@ -179,24 +235,33 @@ pub async fn supplier_exists_in(
     Ok(found.is_some())
 }
 
-/// A bounded window of ledger entries for a supplier, oldest first
-/// (`created_at ASC, id ASC`), each carrying the running balance after it.
+/// A bounded window of ledger entries for a supplier, each carrying the running
+/// balance after it.
 ///
-/// The running balance is a window over the whole ledger, not over the page:
-/// `limit`/`offset` only choose which entries come back, so a later page still
-/// reports the balance the account really had at that entry instead of
-/// restarting from zero.
+/// `order` chooses which end of the ledger the window starts from:
+/// `oldest_first` counts up from the first entry, `newest_first` counts down
+/// from the last one, so a screen opens on the latest activity in one request.
+/// The descending order matches `supplier_account_entries_supplier_created_id_idx`
+/// and the ascending order the account index, so both directions stay an index
+/// range instead of a sort of the whole ledger.
+///
+/// The running balance is a window over the whole ledger, not over the page and
+/// never over the requested order: `limit`/`offset` only choose which entries
+/// come back, so a later page still reports the balance the account really had
+/// at that entry instead of restarting from zero.
 ///
 /// The `id` tie-breaker (UUIDv7) keeps the order deterministic when two entries
 /// share the same database timestamp.
 pub async fn list_entries_in(
     conn: &mut PgConnection,
     supplier_id: Uuid,
+    order: StatementOrder,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<(SupplierAccountEntry, Decimal)>, i64), RepoError> {
-    let rows = sqlx::query!(
-        r#"
+    let rows: Vec<EntryPageRow> = match order {
+        StatementOrder::OldestFirst => sqlx::query!(
+            r#"
         SELECT id,
                supplier_id,
                kind AS "kind: SupplierAccountEntryKind",
@@ -217,37 +282,93 @@ pub async fn list_entries_in(
         ORDER BY created_at ASC, id ASC
         LIMIT $2 OFFSET $3
         "#,
-        supplier_id,
-        limit,
-        offset
-    )
-    .fetch_all(&mut *conn)
-    .await?;
+            supplier_id,
+            limit,
+            offset
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|row| EntryPageRow {
+            entry: SupplierAccountEntry {
+                id: row.id,
+                supplier_id: row.supplier_id,
+                kind: row.kind,
+                amount: row.amount,
+                purchase_id: row.purchase_id,
+                purchase_return_id: row.purchase_return_id,
+                wallet_movement_id: row.wallet_movement_id,
+                note: row.note,
+                created_by: row.created_by,
+                created_at: row.created_at,
+            },
+            running_balance: row.running_balance,
+            entries_total: row.entries_total,
+        })
+        .collect(),
+
+        StatementOrder::NewestFirst => sqlx::query!(
+            r#"
+        SELECT id,
+               supplier_id,
+               kind AS "kind: SupplierAccountEntryKind",
+               amount,
+               purchase_id,
+               purchase_return_id,
+               wallet_movement_id,
+               note,
+               created_by,
+               created_at,
+               (SUM(amount) OVER (
+                   ORDER BY created_at ASC, id ASC
+                   ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+               ))::numeric AS "running_balance!: Decimal",
+               COUNT(*) OVER () AS "entries_total!"
+        FROM supplier_account_entries
+        WHERE supplier_id = $1
+        ORDER BY created_at DESC, id DESC
+        LIMIT $2 OFFSET $3
+        "#,
+            supplier_id,
+            limit,
+            offset
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|row| EntryPageRow {
+            entry: SupplierAccountEntry {
+                id: row.id,
+                supplier_id: row.supplier_id,
+                kind: row.kind,
+                amount: row.amount,
+                purchase_id: row.purchase_id,
+                purchase_return_id: row.purchase_return_id,
+                wallet_movement_id: row.wallet_movement_id,
+                note: row.note,
+                created_by: row.created_by,
+                created_at: row.created_at,
+            },
+            running_balance: row.running_balance,
+            entries_total: row.entries_total,
+        })
+        .collect(),
+    };
 
     let entries_total = rows.first().map(|row| row.entries_total).unwrap_or(-1);
-
     let entries = rows
         .into_iter()
-        .map(|row| {
-            (
-                SupplierAccountEntry {
-                    id: row.id,
-                    supplier_id: row.supplier_id,
-                    kind: row.kind,
-                    amount: row.amount,
-                    purchase_id: row.purchase_id,
-                    purchase_return_id: row.purchase_return_id,
-                    wallet_movement_id: row.wallet_movement_id,
-                    note: row.note,
-                    created_by: row.created_by,
-                    created_at: row.created_at,
-                },
-                row.running_balance,
-            )
-        })
+        .map(|row| (row.entry, row.running_balance))
         .collect();
 
     Ok((entries, entries_total))
+}
+
+/// One statement page row, before the window count is split from the entry.
+struct EntryPageRow {
+    entry: SupplierAccountEntry,
+    running_balance: Decimal,
+    entries_total: i64,
 }
 
 /// Total number of ledger entries for a supplier.
@@ -456,149 +577,116 @@ pub async fn list_payments_in(
         .collect())
 }
 
-/// Manual adjustment write log (`adjustment_in` / `adjustment_out`), newest
-/// first, paged by the same resolved-cursor shape as [`list_payments_in`]:
-/// the primary-key probe carries the supplier predicate and this log's own
-/// kind filter, so a payment's or a charge's id — an entry of another log
-/// of this supplier — resolves to nothing and the answer is an empty page.
+/// One supplier payment by ledger entry id, scoped by supplier and kind.
 ///
-/// The page statements compare the row constructor `(created_at, id)` against
-/// the resolved pair as two scalar parameters, which
-/// `supplier_account_entries_supplier_created_id_idx` serves as one bounded
-/// index range in a custom or a generic plan alike.
-pub async fn list_adjustments_in(
+/// The payment log is bounded, so a document older than the newest page is not
+/// there to be found; this answers it directly. A row of another supplier, or
+/// of another kind of entry on this account, never resolves.
+pub async fn find_payment_in(
     conn: &mut PgConnection,
     supplier_id: Uuid,
-    limit: i64,
-    before_id: Option<Uuid>,
-) -> Result<Vec<SupplierAdjustmentLogItem>, RepoError> {
-    let adjustments = match before_id {
-        // First page: no cursor in the WHERE at all.
-        None => sqlx::query!(
-            r#"
-            SELECT id AS entry_id,
-                   kind AS "kind: SupplierAccountEntryKind",
-                   amount,
-                   note AS "note!: String",
-                   created_by,
-                   created_at
-            FROM supplier_account_entries
-            WHERE supplier_id = $1
-              AND kind IN ('adjustment_in', 'adjustment_out')
-            ORDER BY created_at DESC, id DESC
-            LIMIT $2
-            "#,
-            supplier_id,
-            limit
-        )
-        .fetch_all(&mut *conn)
-        .await?
-        .into_iter()
-        .map(|row| SupplierAdjustmentLogItem {
-            entry_id: row.entry_id,
-            kind: row.kind,
-            amount: row.amount,
-            note: row.note,
-            created_by: row.created_by,
-            created_at: row.created_at,
-        })
-        .collect(),
+    payment_id: Uuid,
+) -> Result<Option<SupplierPaymentLogItem>, RepoError> {
+    let row = sqlx::query!(
+        r#"
+        SELECT e.id AS entry_id,
+               e.wallet_movement_id AS "wallet_movement_id!: Uuid",
+               wm.wallet_id,
+               wm.payment_method_id,
+               (-e.amount)::numeric(14, 2) AS "amount!: Decimal",
+               wm.note,
+               e.created_by,
+               e.created_at
+        FROM supplier_account_entries e
+        JOIN wallet_movements wm ON wm.id = e.wallet_movement_id
+        WHERE e.supplier_id = $1
+          AND e.id = $2
+          AND e.kind = 'payment'
+        "#,
+        supplier_id,
+        payment_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
 
-        // Cursor page: `before_id` is resolved first by one primary-key
-        // probe carrying the supplier predicate and this log's own kind
-        // filter, so an entry of another log of this supplier — or no row
-        // at all — resolves to nothing, and the answer is an empty page.
-        Some(before_id) => {
-            let Some(cursor) = sqlx::query!(
-                r#"
-                SELECT created_at, id
-                FROM supplier_account_entries
-                WHERE id = $1
-                  AND supplier_id = $2
-                  AND kind IN ('adjustment_in', 'adjustment_out')
-                "#,
-                before_id,
-                supplier_id,
-            )
-            .fetch_optional(&mut *conn)
-            .await?
-            else {
-                return Ok(Vec::new());
-            };
-
-            sqlx::query!(
-                r#"
-                SELECT id AS entry_id,
-                       kind AS "kind: SupplierAccountEntryKind",
-                       amount,
-                       note AS "note!: String",
-                       created_by,
-                       created_at
-                FROM supplier_account_entries
-                WHERE supplier_id = $1
-                  AND kind IN ('adjustment_in', 'adjustment_out')
-                  AND (created_at, id) < ($2, $3)
-                ORDER BY created_at DESC, id DESC
-                LIMIT $4
-                "#,
-                supplier_id,
-                cursor.created_at,
-                cursor.id,
-                limit
-            )
-            .fetch_all(&mut *conn)
-            .await?
-            .into_iter()
-            .map(|row| SupplierAdjustmentLogItem {
-                entry_id: row.entry_id,
-                kind: row.kind,
-                amount: row.amount,
-                note: row.note,
-                created_by: row.created_by,
-                created_at: row.created_at,
-            })
-            .collect()
-        }
+    let Some(row) = row else {
+        return Ok(None);
     };
 
-    Ok(adjustments)
+    let allocations = sqlx::query!(
+        r#"
+        SELECT purchase_id, amount, created_at
+        FROM supplier_account_allocations
+        WHERE entry_id = $1
+        ORDER BY created_at ASC, id ASC
+        "#,
+        row.entry_id
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|alloc| SupplierPaymentLogAllocation {
+        purchase_id: alloc.purchase_id,
+        amount: alloc.amount,
+        created_at: alloc.created_at,
+    })
+    .collect::<Vec<_>>();
+    let allocated_total = allocations.iter().map(|alloc| alloc.amount).sum();
+
+    Ok(Some(SupplierPaymentLogItem {
+        entry_id: row.entry_id,
+        wallet_movement_id: row.wallet_movement_id,
+        wallet_id: row.wallet_id,
+        payment_method_id: row.payment_method_id,
+        amount: row.amount,
+        allocated_total,
+        allocations,
+        note: row.note,
+        created_by: row.created_by,
+        created_at: row.created_at,
+    }))
 }
 
 /// Portfolio-wide payables report: one row per supplier with an open position
-/// (`balance != 0` or `unapplied_credit != 0`), plus totals over the whole
-/// report.
+/// (`balance != 0` or `available_credit != 0`), plus totals over the whole
+/// matching report.
 ///
-/// `limit`/`offset` choose which suppliers come back; the totals are window
-/// aggregates over the filtered set, so they describe every supplier with a
-/// balance no matter which page the caller asked for.
+/// `pattern` is a finished `LIKE` pattern built by [`crate::search::contains`]
+/// and matched against the supplier name or tax id, so a search box reaches a
+/// supplier who is not on the loaded page. `limit`/`offset` choose which
+/// suppliers come back; the totals are window aggregates over the filtered
+/// set, so they describe every matching supplier no matter which page the
+/// caller asked for.
 ///
 /// Elapsed whole days `floor((now - completed_at) / 86400)` partition every
 /// open purchase into exactly one bucket (`<= 30`, `31..=60`, `61..=90`,
 /// `> 90`), so the four buckets always sum to `outstanding_total`.
 pub async fn list_payables(
     pool: &PgPool,
+    pattern: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<PayableSupplier>, PayablesTotals), RepoError> {
     let mut conn = pool.acquire().await?;
-    list_payables_in(&mut conn, limit, offset).await
+    list_payables_in(&mut conn, pattern, limit, offset).await
 }
 
 /// [`list_payables`] inside an open transaction (such as a `REPEATABLE READ,
 /// READ ONLY` snapshot).
 pub async fn list_payables_in(
     conn: &mut PgConnection,
+    pattern: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<PayableSupplier>, PayablesTotals), RepoError> {
-    let (items, totals) = payables_page(conn, limit, offset).await?;
+    let (items, totals) = payables_page(conn, pattern, limit, offset).await?;
 
     // A window past the end has no rows to carry the aggregates, and answering
     // zeroed totals for a report that has suppliers would be a lie. Only
     // re-read when `offset > 0` (an empty first page proves the report is empty)
     // and bound the fallback to `LIMIT 1` so window totals come back in one row.
     if items.is_empty() && offset > 0 {
-        let (_, totals) = payables_page(conn, 1, 0).await?;
+        let (_, totals) = payables_page(conn, pattern, 1, 0).await?;
         return Ok((Vec::new(), totals));
     }
 
@@ -607,6 +695,7 @@ pub async fn list_payables_in(
 
 async fn payables_page(
     conn: &mut PgConnection,
+    pattern: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<PayableSupplier>, PayablesTotals), RepoError> {
@@ -619,9 +708,7 @@ async fn payables_page(
                 COALESCE(SUM(CASE WHEN kind IN ('payment', 'purchase_return_credit')
                                   THEN -amount ELSE 0 END), 0) AS paid,
                 COALESCE(SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END), 0)
-                    AS refunded,
-                COALESCE(SUM(CASE WHEN kind IN ('adjustment_in', 'adjustment_out')
-                                  THEN amount ELSE 0 END), 0) AS adjustments
+                    AS refunded
             FROM supplier_account_entries
             GROUP BY supplier_id
         ),
@@ -684,9 +771,8 @@ async fn payables_page(
             s.is_active AS "is_active!",
             et.balance::numeric(14, 2) AS "balance!: Decimal",
             (et.paid - et.refunded - COALESCE(sa.total, 0))::numeric(14, 2)
-                AS "unapplied_credit!: Decimal",
+                AS "available_credit!: Decimal",
             COALESCE(ag.outstanding_total, 0)::numeric(14, 2) AS "outstanding_total!: Decimal",
-            et.adjustments::numeric(14, 2) AS "adjustments!: Decimal",
             COALESCE(ag.days_0_30, 0)::numeric(14, 2) AS "days_0_30!: Decimal",
             COALESCE(ag.days_31_60, 0)::numeric(14, 2) AS "days_31_60!: Decimal",
             COALESCE(ag.days_61_90, 0)::numeric(14, 2) AS "days_61_90!: Decimal",
@@ -694,10 +780,9 @@ async fn payables_page(
             COUNT(*) OVER () AS "items_total!",
             (SUM(et.balance) OVER ())::numeric AS "total_balance!: Decimal",
             (SUM(et.paid - et.refunded - COALESCE(sa.total, 0)) OVER ())
-                ::numeric AS "total_unapplied_credit!: Decimal",
+                ::numeric AS "total_available_credit!: Decimal",
             (SUM(COALESCE(ag.outstanding_total, 0)) OVER ())::numeric
                 AS "total_outstanding!: Decimal",
-            (SUM(et.adjustments) OVER ())::numeric AS "total_adjustments!: Decimal",
             (SUM(COALESCE(ag.days_0_30, 0)) OVER ())::numeric
                 AS "aging_days_0_30!: Decimal",
             (SUM(COALESCE(ag.days_31_60, 0)) OVER ())::numeric
@@ -710,13 +795,22 @@ async fn payables_page(
         JOIN suppliers s ON s.id = et.supplier_id
         LEFT JOIN supplier_allocated sa ON sa.supplier_id = et.supplier_id
         LEFT JOIN aging_by_supplier ag ON ag.supplier_id = et.supplier_id
-        WHERE et.balance <> 0
-           OR (et.paid - et.refunded - COALESCE(sa.total, 0)) <> 0
+        WHERE (
+                et.balance <> 0
+                OR (et.paid - et.refunded - COALESCE(sa.total, 0)) <> 0
+              )
+          -- One box at the counter: a name or a document fragment both count.
+          AND (
+                $3::text IS NULL
+                OR s.name ILIKE $3::text ESCAPE E'\\'
+                OR s.tax_id ILIKE $3::text ESCAPE E'\\'
+              )
         ORDER BY et.balance DESC, lower(s.name) ASC, s.id ASC
         LIMIT $1 OFFSET $2
         "#,
         limit,
-        offset
+        offset,
+        pattern
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -728,9 +822,8 @@ async fn payables_page(
     let totals = PayablesTotals {
         items_total: first.items_total,
         total_balance: first.total_balance,
-        total_unapplied_credit: first.total_unapplied_credit,
+        total_available_credit: first.total_available_credit,
         total_outstanding: first.total_outstanding,
-        total_adjustments: first.total_adjustments,
         aging: AgingBuckets {
             days_0_30: first.aging_days_0_30,
             days_31_60: first.aging_days_31_60,
@@ -747,9 +840,8 @@ async fn payables_page(
             tax_id: row.tax_id,
             is_active: row.is_active,
             balance: row.balance,
-            unapplied_credit: row.unapplied_credit,
+            available_credit: row.available_credit,
             outstanding_total: row.outstanding_total,
-            adjustments: row.adjustments,
             aging: AgingBuckets {
                 days_0_30: row.days_0_30,
                 days_31_60: row.days_31_60,
@@ -807,14 +899,15 @@ pub async fn payment_by_key_in(
         r#"
         SELECT e.id                                AS "entry_id!: Uuid",
                e.wallet_movement_id                AS "wallet_movement_id!: Uuid",
+               e.idempotency_hash,
                COALESCE(
-                   ARRAY_REMOVE(ARRAY_AGG(a.purchase_id ORDER BY a.created_at, a.purchase_id), NULL),
+                   ARRAY_REMOVE(ARRAY_AGG(a.purchase_id ORDER BY a.id), NULL),
                    '{}'
                )                                   AS "purchase_ids!: Vec<Uuid>"
         FROM supplier_account_entries e
         LEFT JOIN supplier_account_allocations a ON a.entry_id = e.id
         WHERE e.supplier_id = $1 AND e.idempotency_key = $2 AND e.kind = 'payment'
-        GROUP BY e.id, e.wallet_movement_id
+        GROUP BY e.id, e.wallet_movement_id, e.idempotency_hash
         "#,
         supplier_id,
         idempotency_key,
@@ -825,6 +918,7 @@ pub async fn payment_by_key_in(
     Ok(row.map(|row| ExistingSupplierPayment {
         entry_id: row.entry_id,
         wallet_movement_id: row.wallet_movement_id,
+        idempotency_hash: row.idempotency_hash,
         purchase_ids: row.purchase_ids,
     }))
 }
@@ -839,7 +933,8 @@ pub async fn credit_refund_by_key_in(
     let row = sqlx::query!(
         r#"
         SELECT id                 AS "entry_id!: Uuid",
-               wallet_movement_id AS "wallet_movement_id!: Uuid"
+               wallet_movement_id AS "wallet_movement_id!: Uuid",
+               idempotency_hash
         FROM supplier_account_entries
         WHERE supplier_id = $1 AND idempotency_key = $2 AND kind = 'credit_refund'
         "#,
@@ -852,5 +947,6 @@ pub async fn credit_refund_by_key_in(
     Ok(row.map(|row| ExistingSupplierCreditRefund {
         entry_id: row.entry_id,
         wallet_movement_id: row.wallet_movement_id,
+        idempotency_hash: row.idempotency_hash,
     }))
 }

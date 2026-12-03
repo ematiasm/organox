@@ -22,10 +22,10 @@ pub enum CustomerError {
     #[error("the document is already in use")]
     TaxIdTaken,
 
-    #[error("{}", format_open_position(*.balance, *.unapplied_credit))]
+    #[error("{}", format_open_position(*.balance, *.available_credit))]
     OpenAccountPosition {
         balance: Decimal,
-        unapplied_credit: Decimal,
+        available_credit: Decimal,
     },
 
     #[error("the customer account is busy, retry")]
@@ -38,10 +38,10 @@ pub enum CustomerError {
     Internal(#[from] RepoError),
 }
 
-fn format_open_position(balance: Decimal, unapplied_credit: Decimal) -> String {
-    if !unapplied_credit.is_zero() {
+fn format_open_position(balance: Decimal, available_credit: Decimal) -> String {
+    if !available_credit.is_zero() {
         format!(
-            "the customer cannot be deactivated with balance {balance:.2} and unapplied credit {unapplied_credit:.2}"
+            "the customer cannot be deactivated with balance {balance:.2} and available credit {available_credit:.2}"
         )
     } else {
         format!("the customer cannot be deactivated with balance {balance:.2}")
@@ -100,10 +100,11 @@ pub async fn list_customers(
     let limit = limit.clamp(1, 200);
     let offset = offset.max(0);
 
-    let search = search.map(str::trim).filter(|value| !value.is_empty());
-    // Escaped here, once, so the SQL binds a finished pattern: `%` and `_`
-    // typed by an operator are text, not wildcards.
-    let pattern = search.map(crate::search::contains);
+    // Trimmed, bounded and escaped here, once, so the SQL binds a finished
+    // pattern: `%` and `_` typed by an operator are text, not wildcards.
+    let pattern = search
+        .and_then(crate::search::normalize)
+        .map(|term| crate::search::contains(&term));
 
     let (items, total) =
         repository::list_customers(pool, include_inactive, pattern.as_deref(), limit, offset)
@@ -209,18 +210,22 @@ pub async fn deactivate_customer(pool: &PgPool, id: Uuid) -> Result<(), Customer
 
 /// Take the customer's advisory lock first — the same lock order
 /// `authorize_credit` uses — and verify the account carries neither a balance
-/// nor unapplied credit before deactivating the row.
+/// nor available credit before deactivating the row. The proof is
+/// deliberately not passed on: deactivation writes no account entry, the
+/// lock only guards this read against a racing balance-changing writer.
+/// Only the two balances decide, so the lightweight read serves the gate
+/// without the per-sale debt scan the full position pays for.
 async fn ensure_zero_position_in(conn: &mut PgConnection, id: Uuid) -> Result<(), CustomerError> {
-    accounts::lock_customer(conn, id)
+    let _lock = accounts::lock_customer(conn, id)
         .await
         .map_err(map_account_error)?;
-    let position = accounts::account_position_in(conn, id)
+    let balances = accounts::account_balances_in(conn, id)
         .await
         .map_err(map_account_error)?;
-    if !position.balance.is_zero() || !position.unapplied_credit.is_zero() {
+    if !balances.balance.is_zero() || !balances.available_credit.is_zero() {
         return Err(CustomerError::OpenAccountPosition {
-            balance: position.balance,
-            unapplied_credit: position.unapplied_credit,
+            balance: balances.balance,
+            available_credit: balances.available_credit,
         });
     }
     Ok(())

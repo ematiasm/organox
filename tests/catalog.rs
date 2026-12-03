@@ -1301,13 +1301,25 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
 
     // The worker confirms it started without a sleep. Wait until Postgres
     // reports its product query blocked on a lock, so the stale-read window is
-    // exercised rather than merely scheduling two tasks near each other.
+    // exercised rather than merely scheduling two tasks near each other. Two
+    // details make the wait observable: the window is wall-clock, so a loaded
+    // runner cannot burn a sample count before the statement exists, and every
+    // sample drops the statistics snapshot.
     started_rx.await.expect("the cost-edit worker must start");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut waiting_query: Option<String> = None;
-    for _ in 0..1000 {
+    while std::time::Instant::now() < deadline {
         if handle.is_finished() {
             break;
         }
+        // `pg_stat_activity` is a statistics view: inside one transaction it
+        // answers from the snapshot of its first read, so a miss on the first
+        // sample would repeat for the whole window and the wait would look
+        // absent forever. Dropping the snapshot makes each sample fresh.
+        sqlx::query("SELECT pg_stat_clear_snapshot()")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
         waiting_query = sqlx::query_scalar(
             "SELECT query FROM pg_stat_activity\n             WHERE datname = current_database()\n               AND pid <> pg_backend_pid()\n               AND wait_event_type = 'Lock'\n               AND query LIKE '%products%'\n             LIMIT 1",
         )
@@ -1317,7 +1329,7 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
         if waiting_query.is_some() {
             break;
         }
-        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
     let finished_while_locked = handle.is_finished();
 

@@ -12,13 +12,33 @@
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Longest accepted reason, in characters after trimming.
 pub const MAX_REASON_LEN: usize = 200;
 
-/// Longest accepted idempotency key, in characters after trimming.
-pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 100;
+/// Longest accepted idempotency key, in characters after trimming. Shared with
+/// both account ledgers via [`crate::accounts`].
+pub use crate::accounts::MAX_IDEMPOTENCY_KEY_LEN;
+
+/// Operator choice for how any already-paid surplus above the sale's open
+/// debt is handled on a credit note.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
+)]
+#[sqlx(type_name = "credit_note_surplus_mode", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum CreditNoteSurplusMode {
+    /// Refund surplus proportionally to the wallets that collected payment for
+    /// this sale (default).
+    #[default]
+    WalletRefund,
+    /// Keep surplus as advance credit on the customer's account
+    /// (`credit_note_credit`), auto-allocating oldest-first against other open
+    /// sales before leaving `available_credit`.
+    CustomerCredit,
+}
 
 /// A credit note as stored.
 ///
@@ -29,6 +49,7 @@ pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 100;
 pub struct CreditNote {
     pub id: Uuid,
     pub sale_id: Uuid,
+    pub surplus_mode: CreditNoteSurplusMode,
     pub reason: String,
     pub total: Decimal,
     pub created_by: Uuid,
@@ -57,7 +78,8 @@ impl CreditNoteItem {
     }
 }
 
-/// Where the money went back: one per original payment that received money, so
+/// Where the money went back: one per wallet and payment method that collected
+/// money. A sale paid twice with one method aggregates into a single tender, so
 /// a cash-and-card sale is refunded to both wallets in the same proportion.
 #[derive(Debug, Clone)]
 pub struct CreditNoteRefund {
@@ -73,6 +95,8 @@ pub struct CreditNoteRefund {
 #[derive(Debug, Clone)]
 pub struct CreditNoteDetail {
     pub note: CreditNote,
+    pub debt_cancelled: Decimal,
+    pub credit_granted: Decimal,
     pub items: Vec<CreditNoteItem>,
     pub refunds: Vec<CreditNoteRefund>,
 }

@@ -176,16 +176,39 @@ async function selectOption(page, triggerId, name) {
 
 		await page.goto(`${BASE}/operations/pos`, { waitUntil: 'networkidle' });
 		await page.locator('button.tile:not([disabled])').first().click();
-		const emptyMessage = await page.locator('.pm-empty').innerText();
-		check(
-			'P6',
-			'the POS explains there is no active method',
-			emptyMessage.includes('No active payment methods'),
-			emptyMessage
+		// A cart with a line is what needs a method; an empty cart has nothing to
+		// charge and says so instead. Wait for the line, exactly as P3 does.
+		await page.waitForFunction(
+			() => document.querySelectorAll('.lines .line').length > 0,
+			{ timeout: 10000 }
 		);
+		// The dev database may hold methods other probes created, so assert the
+		// rule instead of the global empty state: the deactivated method is not
+		// offered, and with nothing chosen the charge stays disabled. When no
+		// method is active at all the picker says so instead of listing any.
+		const noMethods = (await page.locator('.pm-empty').count()) > 0;
+		if (noMethods) {
+			const emptyMessage = await page.locator('.pm-empty').innerText();
+			check(
+				'P6',
+				'the POS explains there is no active method',
+				emptyMessage.includes('No active payment methods'),
+				emptyMessage
+			);
+		} else {
+			await page.locator('#payment-method').click();
+			const offered = await page.locator('[role="option"]').allInnerTexts();
+			await page.keyboard.press('Escape');
+			check(
+				'P6',
+				'the deactivated method is not offered',
+				!offered.some((label) => label.includes(METHOD)),
+				offered.join(' | ')
+			);
+		}
 		check(
 			'P6',
-			'Charge stays disabled with no active method',
+			'Charge stays disabled until a method is chosen',
 			await page.getByRole('button', { name: /^Charge$/ }).isDisabled(),
 			'enabled'
 		);

@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO credit_notes (id, sale_id, total, surplus_mode, reason, created_by, idempotency_key)\n        VALUES ($1, $2, $3, $4, $5, $6, $7)\n        RETURNING created_at AS \"created_at!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "created_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "credit_notes",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Numeric",
+        {
+          "Custom": {
+            "name": "credit_note_surplus_mode",
+            "kind": {
+              "Enum": [
+                "wallet_refund",
+                "customer_credit"
+              ]
+            }
+          }
+        },
+        "Text",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "23dc97f211646e5154990de1e73d4248cc31c0b66baa49e673dbbb25105f9ed5"
+}

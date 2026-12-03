@@ -60,14 +60,6 @@ fn require_docker() -> bool {
 ///    that exports `APP_COOKIE_SECURE=true` makes the S17 assertion fail against
 ///    a correct compose file.
 fn render(env_body: &str) -> Result<serde_json::Value, String> {
-    render_with_profiles(env_body, &[])
-}
-
-/// Render with profiles enabled, so a service behind a profile becomes part of
-/// the JSON. Needed because compose omits profiled services from the default
-/// render entirely: a test that only looked at the default output could not
-/// assert anything about `bootstrap` beyond its absence.
-fn render_with_profiles(env_body: &str, profiles: &[&str]) -> Result<serde_json::Value, String> {
     // A directory per call, not per process: tests run in parallel and a shared
     // path would let one test read another's env file.
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -85,18 +77,11 @@ fn render_with_profiles(env_body: &str, profiles: &[&str]) -> Result<serde_json:
     let env_file = dir.join("deploy.env");
     fs::write(&env_file, env_body).expect("write env file");
 
-    let mut cmd = Command::new("docker");
-    cmd.args(["compose", "-f"])
+    let out = Command::new("docker")
+        .args(["compose", "-f"])
         .arg(repo.join("compose.prod.yaml"))
         .arg("--env-file")
-        .arg(&env_file);
-    if !profiles.is_empty() {
-        cmd.arg("--profile");
-        for profile in profiles {
-            cmd.arg(profile);
-        }
-    }
-    let out = cmd
+        .arg(&env_file)
         .args(["config", "--format", "json"])
         .current_dir(&dir)
         .env_clear()
@@ -332,104 +317,50 @@ fn rendered_deployment_contract() {
 
 /// `S18` — the first owner is created by an explicitly named service, never by
 /// `up`, and it can read the password from a terminal.
-///
-/// The failure this prevents: a service that starts on every `up` would recreate
-/// a user that was deleted, and an `environment` password would sit in
-/// `docker inspect` in plaintext forever.
+/// First-run setup happens in the browser (`/setup`), so `compose.prod.yaml`
+/// carries no `bootstrap` service and no admin/user password env vars.
 #[test]
-fn bootstrap_is_profiled_and_carries_no_password() {
+fn compose_has_no_bootstrap_or_admin_password() {
     if !require_docker() {
         return;
     }
 
-    // Read the **rendered** service, not the file's text. Grepping the YAML
-    // meant a YAML alias or anchor could inject `--password-stdin` or a password
-    // key into the service without the string ever appearing in its block.
-    let cfg = render_with_profiles("POSTGRES_PASSWORD=x\n", &["init"])
-        .expect("compose must render with a password");
+    let cfg = render("POSTGRES_PASSWORD=x\n").expect("compose must render with a password");
     let services = cfg["services"].as_object().expect("services");
-    let bootstrap = services
-        .get("bootstrap")
-        .expect("compose.prod.yaml must define a bootstrap service");
 
-    // S18: a profile keeps it out of `up -d`, and a restart cannot resurrect a
-    // user that was deleted.
-    let profiles = bootstrap["profiles"]
-        .as_array()
-        .expect("bootstrap must sit under a profile, or `up -d` would run it");
-    assert!(
-        profiles.iter().any(|p| p == "init"),
-        "bootstrap must be reachable through the init profile, got: {profiles:?}"
-    );
+    let mut service_names: Vec<&String> = services.keys().collect();
+    service_names.sort();
     assert_eq!(
-        bootstrap["restart"], "no",
-        "a one-shot service must not restart itself"
+        service_names,
+        vec!["app", "db", "migrate"],
+        "compose.prod.yaml must define only db, migrate, and app (no bootstrap)"
     );
 
-    // The binary and its arguments, as compose will actually execute them.
-    let entrypoint = bootstrap["entrypoint"]
-        .as_array()
-        .expect("bootstrap must declare an entrypoint");
     assert_eq!(
-        entrypoint.first().and_then(|v| v.as_str()),
-        Some("create-user"),
-        "bootstrap must run the create-user binary, got: {entrypoint:?}"
+        services["app"]["depends_on"]["db"]["condition"], "service_healthy",
+        "app must wait for a healthy database"
     );
-    let flattened = entrypoint
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(
-        !flattened.contains("--password-stdin"),
-        "bootstrap must stay interactive so the password never reaches a shell history"
+    assert_eq!(
+        services["app"]["depends_on"]["migrate"]["condition"], "service_completed_successfully",
+        "app must wait for migrations to complete"
     );
 
-    // The credential rule, read from the rendered environment instead of the
-    // file text. `DATABASE_URL` is the one place the database password is
-    // allowed to appear; it interpolates `POSTGRES_PASSWORD` by design (S16).
-    let env = bootstrap["environment"]
-        .as_object()
-        .expect("bootstrap must declare an environment");
-    let offending: Vec<&String> = env
-        .iter()
-        .filter(|(key, _)| key.contains("PASSWORD") && *key != "DATABASE_URL")
-        .map(|(key, _)| key)
-        .collect();
-    assert!(
-        offending.is_empty(),
-        "the bootstrap service must not carry a password in its environment: {offending:?}"
-    );
-    assert!(
-        env.contains_key("DATABASE_URL"),
-        "bootstrap needs DATABASE_URL to reach the database"
-    );
-
-    // It runs after the schema exists, or it would fail on first deploy.
-    assert_eq!(
-        bootstrap["depends_on"]["db"]["condition"], "service_healthy",
-        "bootstrap must wait for a healthy database"
-    );
-    assert_eq!(
-        bootstrap["depends_on"]["migrate"]["condition"], "service_completed_successfully",
-        "bootstrap must wait for the migrations"
-    );
-
-    // S18, the other half: without the profile the service does not exist, so
-    // `up -d` cannot start it and `app` must not wait for it.
-    let default = render("POSTGRES_PASSWORD=x\n").expect("compose must render with a password");
-    let default_services = default["services"].as_object().expect("services");
-    assert!(
-        !default_services.contains_key("bootstrap"),
-        "bootstrap must not be part of the default service set"
-    );
-    assert_eq!(
-        default["services"]["app"]["depends_on"]
+    // Neither `app` nor `migrate` may carry a user/admin password env var.
+    // `DATABASE_URL` is the only allowed key containing `PASSWORD` (via `POSTGRES_PASSWORD`).
+    for name in ["app", "migrate"] {
+        let env = services[name]["environment"]
             .as_object()
-            .map(|deps| deps.keys().cloned().collect::<Vec<_>>()),
-        Some(vec!["db".to_string(), "migrate".to_string()]),
-        "app must not depend on bootstrap: it is a manual step"
-    );
+            .expect("service must declare an environment");
+        let offending: Vec<&String> = env
+            .iter()
+            .filter(|(key, _)| key.contains("PASSWORD") && *key != "DATABASE_URL")
+            .map(|(key, _)| key)
+            .collect();
+        assert!(
+            offending.is_empty(),
+            "{name} must not carry a password in its environment: {offending:?}"
+        );
+    }
 }
 
 /// `S16` — a missing password refuses to render instead of starting a database

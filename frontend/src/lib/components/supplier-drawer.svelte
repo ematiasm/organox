@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { api, ApiError, type Supplier } from '$lib/api/client';
-	import SupplierAccountPanel from '$lib/components/supplier-account-panel.svelte';
+	import AccountPanel from '$lib/components/account-panel.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -333,8 +333,9 @@
 				</div>
 			</SheetHeader>
 
-			<SupplierAccountPanel
-				supplierId={supplier.id}
+			<AccountPanel
+				party="supplier"
+				entityId={supplier.id}
 				balance={supplier.balance}
 				availableCredit={supplier.available_credit}
 				onMutated={onSaved}

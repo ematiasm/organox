@@ -499,12 +499,6 @@ impl From<PurchaseError> for AppError {
             | PurchaseError::NotEditable
             | PurchaseError::SupplierInactive
             | PurchaseError::SupplierAccountBusy => AppError::Conflict(err.to_string()),
-            PurchaseError::OnAccountExceedsCreditLimit { available } => {
-                AppError::Conflict(format!(
-                    "the on-account amount exceeds the {} the supplier still has available",
-                    format_money(available)
-                ))
-            }
             PurchaseError::PaymentMismatch {
                 total,
                 paid,

@@ -66,22 +66,18 @@ The optional text fields keep the same pragmatic validation rules as
 - **`email`** requires exactly one `@` with text on both sides and nothing else.
 - **`phone`** has no format at all, only a length bound (≤ 40 chars).
 
-## The credit limit: NULL unlimited, 0 cash only
+## The credit limit: informational reference cap
 
-`credit_limit` (`0026_supplier_credit_limit.sql`) is the ceiling on what the
-business is willing to owe one supplier: `numeric(14, 2)`, optional, never
-negative (`suppliers_credit_limit_not_negative`), at most two decimals, and at
-most `999999999999.99`.
+`credit_limit` (`0026_supplier_credit_limit.sql`) is an informational reference
+cap on what the business expects to owe one supplier: `numeric(14, 2)`,
+optional, never negative (`suppliers_credit_limit_not_negative`), at most two
+decimals, and at most `999999999999.99`.
 
-- **`NULL`** (the default, and what existing rows carry) means **unlimited**:
-  on-account purchases are not capped.
-- **`0`** means **cash only**: the supplier can still be purchased from, but
-  any `on_account > 0` completion is rejected with `409`.
-- **`> 0`** caps **total exposure** (`balance + on_account`), enforced under
-  the supplier advisory lock at `POST /purchases/{id}/complete` (`409` naming
-  remaining available credit; `docs/purchases.md`, `docs/supplier-accounts.md`).
-  Holding advance credit (`balance < 0`) spends our own advance before the
-  limit applies.
+- **`NULL`** (the default) means no reference cap is recorded.
+- **`>= 0`** records a reference ceiling for reporting and UI visibility.
+  Unlike customer credit limits, `suppliers.credit_limit` does not hard-block
+  on-account purchase completions (`POST /purchases/{id}/complete` only gates on
+  whether the supplier is active).
 
 ## `include_inactive` and `PATCH` semantics
 
@@ -130,13 +126,15 @@ catalog and customers. Errors use `application/problem+json` (RFC 7807).
 | PUT | `/api/v1/purchases/{id}/supplier` | `204`; `404` unknown purchase or supplier; `409` closed purchase or inactive supplier; `422` `supplier_id` omitted |
 
 The payables account routes (`/suppliers/{id}/account`, `/payments`,
-`/credit-refunds`, `/adjustments`, and `/accounts/payables`) are documented in
+`/credit-refunds`, and `/accounts/payables`) are documented in
 `docs/supplier-accounts.md`.
 
 The list is ordered by `lower(name), id`, with `limit` defaulting to 50 and
 clamped to 1–200. `total` uses `COUNT(*) OVER ()` with a fallback count when
 `offset` is past the end of the result set, and `search` matches `name` or
-`tax_id` case-insensitively using the shared `src/search.rs` LIKE escaping.
+`tax_id` case-insensitively using the shared `src/search.rs` LIKE escaping,
+after the same trim, control-character strip and 100-character cut every list
+search applies.
 
 `SupplierResponse` fields: `id`, `name`, `tax_id`, `email`, `phone`,
 `is_active`, `credit_limit` (`null` = unlimited, `"0.00"` = cash only),
