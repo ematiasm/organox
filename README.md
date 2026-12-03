@@ -409,7 +409,8 @@ Open `http://localhost:3000`. Interactive API documentation is at
 warning. There is no frontend unit-test runner yet: the behavior that matters
 lives in the Rust integration tests, and the behavior only a browser can prove
 lives in manual Playwright probes under `frontend/e2e/` — `nav-shell.cjs` for
-navigation, `drawer.cjs` for the product drawer, `payments.cjs` for wallets and
+navigation, `drawer.cjs` for the product drawer and the sheet geometry every
+drawer shares, `payments.cjs` for wallets and
 methods, `sales.cjs` for the checkout and its credit notes, `pos-customer.cjs`
 for the customer at the counter, `customers.cjs` for the registry screen,
 `users.cjs` for users and credential rotation and `purchase-returns.cjs` for
