@@ -140,6 +140,8 @@
         "tags": [
           "auth"
         ],
+        "summary": "Log in.",
+        "description": "Returns the `session` cookie (HttpOnly, SameSite=Strict) and the user.\n\n`429` means the account is locked after failed attempts; includes\n`Retry-After` with the remaining seconds.",
         "operationId": "auth_login",
         "requestBody": {
           "content": {
@@ -3288,8 +3290,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "Log in.",
-        "description": "Returns the `session` cookie (HttpOnly, SameSite=Strict) and the user.\n\n`429` means the account is locked after failed attempts; includes\n`Retry-After` with the remaining seconds.\nReport whether the installation still needs its initial `owner` account.",
+        "summary": "Report whether the installation still needs its initial `owner` account.",
         "operationId": "setup_status",
         "responses": {
           "200": {

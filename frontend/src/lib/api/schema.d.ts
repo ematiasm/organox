@@ -63,6 +63,13 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /**
+         * Log in.
+         * @description Returns the `session` cookie (HttpOnly, SameSite=Strict) and the user.
+         *
+         *     `429` means the account is locked after failed attempts; includes
+         *     `Retry-After` with the remaining seconds.
+         */
         post: operations["auth_login"];
         delete?: never;
         options?: never;
@@ -817,14 +824,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Log in.
-         * @description Returns the `session` cookie (HttpOnly, SameSite=Strict) and the user.
-         *
-         *     `429` means the account is locked after failed attempts; includes
-         *     `Retry-After` with the remaining seconds.
-         *     Report whether the installation still needs its initial `owner` account.
-         */
+        /** Report whether the installation still needs its initial `owner` account. */
         get: operations["setup_status"];
         put?: never;
         post?: never;

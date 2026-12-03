@@ -2245,6 +2245,8 @@ async fn setup_rejects_with_409_once_any_user_exists(pool: PgPool) {
         response.headers().get("set-cookie").is_none(),
         "rejected setup must not emit a session cookie"
     );
+    let body = body_json(response).await;
+    assert_eq!(body["detail"], "initial setup has already been completed");
     assert_eq!(count_rows(&pool, "users").await, 1);
 }
 

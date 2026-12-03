@@ -124,12 +124,6 @@ fn request_user_agent(headers: &HeaderMap) -> Option<&str> {
     ))
 }
 
-/// Log in.
-///
-/// Returns the `session` cookie (HttpOnly, SameSite=Strict) and the user.
-///
-/// `429` means the account is locked after failed attempts; includes
-/// `Retry-After` with the remaining seconds.
 /// Report whether the installation still needs its initial `owner` account.
 #[utoipa::path(
     get,
@@ -197,6 +191,12 @@ async fn setup(
     ))
 }
 
+/// Log in.
+///
+/// Returns the `session` cookie (HttpOnly, SameSite=Strict) and the user.
+///
+/// `429` means the account is locked after failed attempts; includes
+/// `Retry-After` with the remaining seconds.
 #[utoipa::path(
     post,
     operation_id = "auth_login",
