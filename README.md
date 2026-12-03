@@ -19,14 +19,15 @@ expected to prove.
 cp .env.example .env      # adjust if needed
 make db-up                # Postgres in Docker
 make migrate              # apply migrations
-make create-user EMAIL=owner@pyme.com ROLE=owner   # create the first user
-make run                  # http://localhost:3000
+make run                  # http://localhost:3000 (opens /setup on an empty DB)
 ```
 
-For manual testing, `make dev-user` creates that account once and later resets
-its password instead of forcing a new user per session; it reads `DEV_PASSWORD`
-(12 characters minimum) from the same file, so the literal never enters the
-repository. See `docs/auth.md`.
+On an empty database, opening `http://localhost:3000` redirects to `/setup` to
+create the initial `owner` account from the browser. For manual testing,
+`make dev-user` creates that account once and later resets its password instead
+of forcing a new user per session; it reads `DEV_PASSWORD` (12 characters
+minimum) from the same file, so the literal never enters the repository. See
+`docs/auth.md`.
 
 Quick check:
 
@@ -198,6 +199,8 @@ Base: `/api/v1`. Errors use `application/problem+json` (RFC 7807).
 
 | Method | Route | Auth | Description |
 |---|---|---|---|
+| GET | `/setup/status` | — | `{needs_setup}` — whether the database has no users yet |
+| POST | `/setup` | — | `{email, password}` → 201 initial `owner` + session cookie (`409` once any user exists) |
 | POST | `/auth/login` | — | `{email, password}` → user + session cookie |
 | POST | `/auth/logout` | session | Deletes the session in the DB |
 | GET | `/auth/me` | session | Current user |
@@ -488,28 +491,6 @@ The `migrate` service applies the embedded migrations and exits; the `app`
 service waits for it to complete successfully before starting. The server itself
 never migrates on startup: a restarting process would migrate against itself.
 
-Create the first owner once. There is no seeding, and the password is never a
-container environment variable — it would stay there forever:
-
-```bash
-docker compose -f compose.prod.yaml run --rm bootstrap \
-  --email owner@pyme.com --role owner
-# password:        <- typed here, never echoed, never written to disk
-# repeat password:
-```
-
-`bootstrap` is a service under the `init` profile, so `up -d` never starts it and
-a restart never recreates a user that was deleted. It runs interactively, which
-is why the password can be typed instead of piped: piping it (`--password-stdin`
-with a herestring) leaves the plaintext in the shell history.
-
-The older, non-interactive form still works where there is no terminal:
-
-```bash
-printf '%s' "$PW" | docker compose -f compose.prod.yaml exec -T app \
-  create-user --email owner@pyme.com --role owner --password-stdin
-```
-
 Check it is up:
 
 ```bash
@@ -519,7 +500,19 @@ curl -i http://localhost:3000/readyz              # 204
 curl -i http://localhost:3000/api/v1/does-not-exist # 404 problem+json, not index.html
 ```
 
-Then open `http://<host-lan-ip>:3000` from another machine on the LAN.
+Then open `http://<host-lan-ip>:3000` in the browser. On an empty database, the
+app redirects to `/setup` to create the initial `owner` account once and signs
+you in immediately. Subsequent users (`owner` or `manager`) are created from the
+**Users** screen.
+
+> **Emergency recovery (resetting a lost owner password):** the `create-user`
+> CLI stays in the container image for out-of-band recovery when no owner can
+> sign in:
+>
+> ```bash
+> docker compose -f compose.prod.yaml exec app \
+>   create-user --email owner@pyme.com --role owner --upsert
+> ```
 
 ### Access from the LAN and the tailnet
 

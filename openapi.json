@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "organox",
-    "description": "Business administration for a small or medium enterprise (stock and supplies). Single-tenant.\n\n**Authentication**: except `POST /api/v1/auth/login`, every route requires the `session` cookie (HttpOnly, SameSite=Strict). Without it, routes return `401`.\n\n**Errors**: all error responses use `application/problem+json` (RFC 7807). A `429` also includes the `Retry-After` header in seconds.\n\n**Decimals**: always transmitted as **strings** (`\"1500.50\"`, `\"12.5\"`), never numbers, to avoid losing precision.",
+    "description": "Business administration for a small or medium enterprise (stock and supplies). Single-tenant.\n\n**Authentication**: except `POST /api/v1/auth/login`, `GET /api/v1/setup/status`, and `POST /api/v1/setup`, every route requires the `session` cookie (HttpOnly, SameSite=Strict). Without it, routes return `401`.\n\n**Errors**: all error responses use `application/problem+json` (RFC 7807). A `429` also includes the `Retry-After` header in seconds.\n\n**Decimals**: always transmitted as **strings** (`\"1500.50\"`, `\"12.5\"`), never numbers, to avoid losing precision.",
     "license": {
       "name": ""
     },
@@ -3200,6 +3200,105 @@
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/setup": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Create the initial `owner` account on an empty database and start a session.",
+        "description": "Fails with `409 Conflict` as soon as any user exists.",
+        "operationId": "setup_initial_owner",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Initial owner created and session started",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "session=<token>; HttpOnly; SameSite=Strict"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Initial setup has already been completed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid email or password",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this IP",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/setup/status": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Report whether the installation still needs its initial `owner` account.",
+        "operationId": "setup_status",
+        "responses": {
+          "200": {
+            "description": "Whether initial setup is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupStatusResponse"
                 }
               }
             }
@@ -7070,6 +7169,32 @@
             ],
             "format": "uuid",
             "description": "The customer to attach, or `null` to leave the sale anonymous."
+          }
+        }
+      },
+      "SetupRequest": {
+        "type": "object",
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        }
+      },
+      "SetupStatusResponse": {
+        "type": "object",
+        "required": [
+          "needs_setup"
+        ],
+        "properties": {
+          "needs_setup": {
+            "type": "boolean"
           }
         }
       },
