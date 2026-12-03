@@ -63,13 +63,6 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Log in.
-         * @description Returns the `session` cookie (HttpOnly, SameSite=Strict) and the user.
-         *
-         *     `429` means the account is locked after failed attempts; includes
-         *     `Retry-After` with the remaining seconds.
-         */
         post: operations["auth_login"];
         delete?: never;
         options?: never;
@@ -792,6 +785,50 @@ export interface paths {
         post?: never;
         /** Remove an item from the draft. */
         delete: operations["sales_remove_item"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create the initial `owner` account on an empty database and start a session.
+         * @description Fails with `409 Conflict` as soon as any user exists.
+         */
+        post: operations["setup_initial_owner"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/setup/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Log in.
+         * @description Returns the `session` cookie (HttpOnly, SameSite=Strict) and the user.
+         *
+         *     `429` means the account is locked after failed attempts; includes
+         *     `Retry-After` with the remaining seconds.
+         *     Report whether the installation still needs its initial `owner` account.
+         */
+        get: operations["setup_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2191,6 +2228,13 @@ export interface components {
              * @description The customer to attach, or `null` to leave the sale anonymous.
              */
             customer_id?: string | null;
+        };
+        SetupRequest: {
+            email: string;
+            password: string;
+        };
+        SetupStatusResponse: {
+            needs_setup: boolean;
         };
         /**
          * @description Which end of a statement a page starts from.
@@ -4940,6 +4984,81 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    setup_initial_owner: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetupRequest"];
+            };
+        };
+        responses: {
+            /** @description Initial owner created and session started */
+            201: {
+                headers: {
+                    /** @description session=<token>; HttpOnly; SameSite=Strict */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginResponse"];
+                };
+            };
+            /** @description Initial setup has already been completed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid email or password */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this IP */
+            429: {
+                headers: {
+                    /** @description Seconds until retry */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    setup_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Whether initial setup is required */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupStatusResponse"];
                 };
             };
         };

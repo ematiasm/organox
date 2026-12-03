@@ -46,6 +46,9 @@ pub enum AuthError {
     #[error("the email is already registered")]
     EmailTaken,
 
+    #[error("initial setup has already been completed")]
+    AlreadyInitialized,
+
     #[error("the user does not exist")]
     NotFound,
 
@@ -94,6 +97,74 @@ pub enum LoginOutcome {
     Locked {
         until: DateTime<Utc>,
     },
+}
+
+/// Returns `true` when no user exists yet and first-run setup is required.
+pub async fn needs_setup(pool: &PgPool) -> Result<bool, AuthError> {
+    Ok(!repository::has_any_user(pool).await?)
+}
+
+/// Create the very first `owner` account and issue its initial session.
+///
+/// Order of operations matters:
+///  1. Fast-path `has_any_user` check before Argon2id so requests after setup
+///     cannot burn CPU or hashing semaphore slots.
+///  2. Validate email and password, then hash off-thread *outside* any DB lock.
+///  3. Acquire a transaction-scoped advisory lock in Postgres, re-check
+///     `has_any_user`, insert the `owner` (role fixed server-side), and issue
+///     the session in the same transaction so concurrent setup bursts produce
+///     at most one user.
+pub async fn setup_initial_owner(
+    pool: &PgPool,
+    email: &str,
+    password_plain: &str,
+    user_agent: Option<&str>,
+) -> Result<(User, IssuedSession), AuthError> {
+    if repository::has_any_user(pool).await? {
+        return Err(AuthError::AlreadyInitialized);
+    }
+
+    let email = ValidatedEmail::parse(email)?;
+    validation::validate_password(password_plain)?;
+
+    let password_hash = hash_off_thread(password_plain.to_string()).await?;
+
+    let mut tx = pool.begin().await?;
+    repository::lock_initial_setup(&mut tx).await?;
+
+    if repository::has_any_user(&mut *tx).await? {
+        return Err(AuthError::AlreadyInitialized);
+    }
+
+    let id = repository::create_user(
+        &mut *tx,
+        NewUser {
+            email: &email,
+            password_hash: &password_hash,
+            role: Role::Owner,
+        },
+    )
+    .await
+    .map_err(|err| match err {
+        RepoError::EmailTaken => AuthError::AlreadyInitialized,
+        other => AuthError::Internal(other),
+    })?;
+
+    let token = SessionToken::generate();
+    let expires_at = repository::create_session(&mut *tx, &token.hash(), id, user_agent).await?;
+    tx.commit().await?;
+
+    let now = Utc::now();
+    Ok((
+        User {
+            id,
+            email: email.as_str().to_string(),
+            role: Role::Owner,
+            created_at: now,
+            updated_at: now,
+        },
+        IssuedSession { token, expires_at },
+    ))
 }
 
 /// List every user in email order. Requires the actor to be able to manage users.

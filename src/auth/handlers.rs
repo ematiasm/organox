@@ -29,10 +29,12 @@ pub fn router_with_body_limit(state: AppState, body_limit_bytes: usize) -> Route
     use axum::routing::{get, post, put};
     use tower_http::limit::RequestBodyLimitLayer;
 
-    // Apply the IP limit ONLY to credential-checking routes (`login` and
-    // `password`). Applying it to the entire API would penalize a legitimate
-    // polling frontend and add nothing against brute force.
+    // Apply the IP limit ONLY to credential-checking and unauthenticated
+    // account-creation routes (`login`, `password`, `setup`). Applying it to
+    // the entire API would penalize a legitimate polling frontend and add
+    // nothing against brute force.
     let guarded_auth = Router::new()
+        .route("/setup", post(setup))
         .route("/auth/login", post(login))
         .route("/auth/password", post(change_password))
         .route_layer(from_fn_with_state(
@@ -42,6 +44,7 @@ pub fn router_with_body_limit(state: AppState, body_limit_bytes: usize) -> Route
 
     Router::new()
         .merge(guarded_auth)
+        .route("/setup/status", get(setup_status))
         .route("/auth/logout", post(logout))
         .route("/auth/me", axum::routing::get(me))
         .route("/users", get(list_users).post(create_user))
@@ -54,6 +57,17 @@ pub fn router_with_body_limit(state: AppState, body_limit_bytes: usize) -> Route
 // --- DTOs ---------------------------------------------------------------
 //
 // Never serialize the domain struct. These types are the HTTP contract.
+
+#[derive(Serialize, ToSchema)]
+pub struct SetupStatusResponse {
+    pub needs_setup: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct SetupRequest {
+    pub email: String,
+    pub password: String,
+}
 
 #[derive(Deserialize, ToSchema)]
 pub struct LoginRequest {
@@ -116,6 +130,73 @@ fn request_user_agent(headers: &HeaderMap) -> Option<&str> {
 ///
 /// `429` means the account is locked after failed attempts; includes
 /// `Retry-After` with the remaining seconds.
+/// Report whether the installation still needs its initial `owner` account.
+#[utoipa::path(
+    get,
+    operation_id = "setup_status",
+    path = "/api/v1/setup/status",
+    tag = "auth",
+    responses(
+        (status = 200, description = "Whether initial setup is required", body = SetupStatusResponse),
+    )
+)]
+async fn setup_status(
+    State(state): State<AppState>,
+) -> Result<Json<SetupStatusResponse>, AppError> {
+    let needs_setup = service::needs_setup(&state.pool).await?;
+    Ok(Json(SetupStatusResponse { needs_setup }))
+}
+
+/// Create the initial `owner` account on an empty database and start a session.
+///
+/// Fails with `409 Conflict` as soon as any user exists.
+#[utoipa::path(
+    post,
+    operation_id = "setup_initial_owner",
+    path = "/api/v1/setup",
+    tag = "auth",
+    request_body = SetupRequest,
+    responses(
+        (status = 201, description = "Initial owner created and session started", body = LoginResponse,
+         headers(("Set-Cookie", description = "session=<token>; HttpOnly; SameSite=Strict"))),
+        (status = 409, description = "Initial setup has already been completed", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid email or password", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 429, description = "Too many requests from this IP", body = crate::openapi::Problem,
+         content_type = "application/problem+json",
+         headers(("Retry-After", description = "Seconds until retry"))),
+    )
+)]
+async fn setup(
+    State(state): State<AppState>,
+    cookies: Cookies,
+    headers: HeaderMap,
+    AppJson(body): AppJson<SetupRequest>,
+) -> Result<(StatusCode, Json<LoginResponse>), AppError> {
+    let user_agent = request_user_agent(&headers);
+    let (user, session) =
+        service::setup_initial_owner(&state.pool, &body.email, &body.password, user_agent).await?;
+
+    cookies.add(session_cookie(
+        session.token.as_str().to_string(),
+        session.expires_at,
+        state.cookie_secure,
+    ));
+
+    Ok((
+        StatusCode::CREATED,
+        Json(LoginResponse {
+            user: UserResponse {
+                id: user.id,
+                email: user.email,
+                role: user.role,
+            },
+            expires_at: session.expires_at,
+        }),
+    ))
+}
+
 #[utoipa::path(
     post,
     operation_id = "auth_login",
@@ -425,6 +506,9 @@ impl From<AuthError> for AppError {
             AuthError::Validation(v) => AppError::Validation(v.to_string()),
             AuthError::EmailTaken => {
                 AppError::Conflict("the email is already registered".to_string())
+            }
+            AuthError::AlreadyInitialized => {
+                AppError::Conflict("initial setup has already been completed".to_string())
             }
             AuthError::NotFound => AppError::NotFound,
             AuthError::Internal(repo_err) => AppError::Internal(repo_err.to_string()),
