@@ -749,6 +749,50 @@ async fn a_deactivated_method_is_hidden_unless_requested(pool: PgPool) {
     assert_eq!(all[0]["is_active"], false);
 }
 
+/// A method can stay active while the wallet it pays into is deactivated, and
+/// the selector must follow the wallet: money cannot be offered a door into a
+/// closed account. The inactive listing still resolves it for history.
+#[sqlx::test]
+async fn a_method_on_a_deactivated_wallet_is_hidden_unless_requested(pool: PgPool) {
+    let cookie = login(&pool).await;
+    let wallet = create_wallet(&pool, &cookie, "Caja").await;
+    let method = create_method(&pool, &cookie, "Cash", wallet).await;
+
+    let (_, before) = call(&pool, &cookie, "GET", "/api/v1/payment-methods", None).await;
+    assert_eq!(before.as_array().unwrap().len(), 1);
+    assert_eq!(before[0]["wallet_is_active"], true);
+
+    let (status, _) = call(
+        &pool,
+        &cookie,
+        "PATCH",
+        &format!("/api/v1/wallets/{wallet}"),
+        Some(json!({ "is_active": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (_, active) = call(&pool, &cookie, "GET", "/api/v1/payment-methods", None).await;
+    assert_eq!(
+        active.as_array().unwrap().len(),
+        0,
+        "inactive wallet leaked into the selector: {active}"
+    );
+
+    let (_, all) = call(
+        &pool,
+        &cookie,
+        "GET",
+        "/api/v1/payment-methods?include_inactive=true",
+        None,
+    )
+    .await;
+    assert_eq!(all.as_array().unwrap().len(), 1, "history: {all}");
+    assert_eq!(all[0]["id"], method.to_string());
+    assert_eq!(all[0]["wallet_is_active"], false);
+    assert_eq!(all[0]["is_active"], true);
+}
+
 // --- The ledger is history ----------------------------------------------
 
 /// Enforced by the database, not by the absence of an endpoint: a mistake is

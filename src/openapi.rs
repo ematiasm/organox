@@ -52,7 +52,8 @@ pub struct Problem {
         version = env!("CARGO_PKG_VERSION"),
         description = "Business administration for a small or medium enterprise (stock and supplies). \
                        Single-tenant.\n\n\
-                       **Authentication**: except `POST /api/v1/auth/login`, every route \
+                       **Authentication**: except `POST /api/v1/auth/login`, \
+                       `GET /api/v1/setup/status`, and `POST /api/v1/setup`, every route \
                        requires the `session` cookie (HttpOnly, SameSite=Strict). \
                        Without it, routes return `401`.\n\n\
                        **Errors**: all error responses use \
@@ -62,6 +63,8 @@ pub struct Problem {
                        `\"12.5\"`), never numbers, to avoid losing precision."
     ),
     paths(
+        crate::auth::handlers::setup_status,
+        crate::auth::handlers::setup,
         crate::auth::handlers::login,
         crate::auth::handlers::logout,
         crate::auth::handlers::me,
@@ -83,6 +86,7 @@ pub struct Problem {
         crate::customers::handlers::deactivate_customer,
         crate::customer_accounts::handlers::get_account_statement,
         crate::customer_accounts::handlers::list_receipts,
+        crate::customer_accounts::handlers::get_receipt,
         crate::customer_accounts::handlers::collect_receipt,
         crate::customer_accounts::handlers::refund_credit,
         crate::customer_accounts::handlers::list_receivables,
@@ -113,6 +117,7 @@ pub struct Problem {
         crate::suppliers::handlers::deactivate_supplier,
         crate::supplier_accounts::handlers::get_account_statement,
         crate::supplier_accounts::handlers::list_payments,
+        crate::supplier_accounts::handlers::get_payment,
         crate::supplier_accounts::handlers::record_payment,
         crate::supplier_accounts::handlers::refund_credit,
         crate::supplier_accounts::handlers::list_payables,
@@ -130,6 +135,9 @@ pub struct Problem {
     ),
     components(schemas(
         Problem,
+        crate::paging::StatementOrder,
+        crate::auth::handlers::SetupStatusResponse,
+        crate::auth::handlers::SetupRequest,
         crate::auth::handlers::LoginRequest,
         crate::auth::handlers::UserResponse,
         crate::auth::handlers::LoginResponse,
@@ -319,6 +327,8 @@ mod tests {
 
         // Every registered backend route.
         for expected in [
+            "/api/v1/setup/status",
+            "/api/v1/setup",
             "/api/v1/auth/login",
             "/api/v1/auth/logout",
             "/api/v1/auth/password",

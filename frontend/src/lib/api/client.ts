@@ -38,6 +38,8 @@ export type CreatePurchaseReturnRequest = components['schemas']['CreatePurchaseR
 export type SurplusMode = components['schemas']['SurplusMode'];
 export type CreditNoteSurplusMode = components['schemas']['CreditNoteSurplusMode'];
 export type CustomerAccount = components['schemas']['CustomerAccountResponse'];
+/// Which end of an account statement a page starts from.
+export type StatementOrder = components['schemas']['StatementOrder'];
 export type AccountStatementEntry = components['schemas']['AccountStatementEntryResponse'];
 export type AccountEntryKind = components['schemas']['CustomerAccountEntryKind'];
 export type OutstandingSale = components['schemas']['OutstandingSaleResponse'];
@@ -91,6 +93,11 @@ export type WalletMovementKind = components['schemas']['WalletMovementKind'];
 export type SalePayment = components['schemas']['SalePaymentRequest'];
 export type ChangePasswordRequest = components['schemas']['ChangePasswordRequest'];
 export type ResetPasswordRequest = components['schemas']['ResetPasswordRequest'];
+export type SetupStatusResponse = components['schemas']['SetupStatusResponse'];
+export type SetupRequest = components['schemas']['SetupRequest'];
+export type LoginResponse = components['schemas']['LoginResponse'];
+export type CreateUserRequest = components['schemas']['CreateUserRequest'];
+export type CreateUserResponse = components['schemas']['CreateUserResponse'];
 
 /** Normalized API error. */
 export class ApiError extends Error {
@@ -171,12 +178,27 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 // ---------- Endpoints ----------
 
 export const api = {
+	setupStatus: () => request<SetupStatusResponse>('/api/v1/setup/status', { skipAuthRedirect: true }),
+
+	setup: (body: SetupRequest) =>
+		request<LoginResponse>('/api/v1/setup', {
+			method: 'POST',
+			body,
+			skipAuthRedirect: true
+		}),
+
 	me: () => request<SessionUser>('/api/v1/auth/me', { skipAuthRedirect: true }),
 
 	listUsers: () => request<User[]>('/api/v1/users'),
 
+	createUser: (body: CreateUserRequest) =>
+		request<CreateUserResponse>('/api/v1/users', {
+			method: 'POST',
+			body
+		}),
+
 	login: (email: string, password: string) =>
-		request<components['schemas']['LoginResponse']>('/api/v1/auth/login', {
+		request<LoginResponse>('/api/v1/auth/login', {
 			method: 'POST',
 			body: { email, password },
 			skipAuthRedirect: true
@@ -436,15 +458,24 @@ export const api = {
 	// Debt ledger, receipts, credit refunds, and receivables.
 	// Amounts travel as decimal strings; the server owns every invariant.
 
-	getCustomerAccount: (customerId: string, params?: { limit?: number; offset?: number }) =>
+	getCustomerAccount: (
+		customerId: string,
+		params?: { limit?: number; offset?: number; order?: StatementOrder }
+	) =>
 		request<CustomerAccount>(`/api/v1/customers/${encodeURIComponent(customerId)}/account`, {
-			query: { limit: params?.limit, offset: params?.offset }
+			query: { limit: params?.limit, offset: params?.offset, order: params?.order }
 		}),
 
 	listCustomerReceipts: (customerId: string, limit?: number) =>
 		request<ReceiptLog[]>(`/api/v1/customers/${encodeURIComponent(customerId)}/receipts`, {
 			query: { limit }
 		}),
+
+	/// One collection by ledger entry id, however old it is.
+	getCustomerReceipt: (customerId: string, receiptId: string) =>
+		request<ReceiptLog>(
+			`/api/v1/customers/${encodeURIComponent(customerId)}/receipts/${encodeURIComponent(receiptId)}`
+		),
 
 	collectCustomerReceipt: (customerId: string, body: CollectReceiptRequest) =>
 		request<Receipt>(`/api/v1/customers/${encodeURIComponent(customerId)}/receipts`, {
@@ -458,9 +489,9 @@ export const api = {
 			body
 		}),
 
-	getReceivables: (params?: { limit?: number; offset?: number }) =>
+	getReceivables: (params?: { limit?: number; offset?: number; search?: string }) =>
 		request<Receivables>('/api/v1/accounts/receivables', {
-			query: { limit: params?.limit, offset: params?.offset }
+			query: { limit: params?.limit, offset: params?.offset, search: params?.search }
 		}),
 
 	// --- Supplier accounts ---
@@ -468,15 +499,24 @@ export const api = {
 	// Payables ledger, supplier payments, credit refunds, and aging report.
 	// Amounts travel as decimal strings; the server owns every invariant.
 
-	getSupplierAccount: (supplierId: string, params?: { limit?: number; offset?: number }) =>
+	getSupplierAccount: (
+		supplierId: string,
+		params?: { limit?: number; offset?: number; order?: StatementOrder }
+	) =>
 		request<SupplierAccount>(`/api/v1/suppliers/${encodeURIComponent(supplierId)}/account`, {
-			query: { limit: params?.limit, offset: params?.offset }
+			query: { limit: params?.limit, offset: params?.offset, order: params?.order }
 		}),
 
 	listSupplierPayments: (supplierId: string, limit?: number) =>
 		request<SupplierPaymentLog[]>(`/api/v1/suppliers/${encodeURIComponent(supplierId)}/payments`, {
 			query: { limit }
 		}),
+
+	/// One supplier payment by ledger entry id, however old it is.
+	getSupplierPayment: (supplierId: string, paymentId: string) =>
+		request<SupplierPaymentLog>(
+			`/api/v1/suppliers/${encodeURIComponent(supplierId)}/payments/${encodeURIComponent(paymentId)}`
+		),
 
 	recordSupplierPayment: (supplierId: string, body: RecordSupplierPaymentRequest) =>
 		request<SupplierPayment>(`/api/v1/suppliers/${encodeURIComponent(supplierId)}/payments`, {
@@ -493,9 +533,9 @@ export const api = {
 			}
 		),
 
-	getPayables: (params?: { limit?: number; offset?: number }) =>
+	getPayables: (params?: { limit?: number; offset?: number; search?: string }) =>
 		request<Payables>('/api/v1/accounts/payables', {
-			query: { limit: params?.limit, offset: params?.offset }
+			query: { limit: params?.limit, offset: params?.offset, search: params?.search }
 		}),
 
 	// --- Wallets and payment methods ---

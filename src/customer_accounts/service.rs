@@ -10,17 +10,17 @@ use rust_decimal::Decimal;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::accounts::{AmountError, IdempotencyKeyError, LIST_MAX_LIMIT, STATEMENT_MAX_LIMIT};
 use crate::customer_accounts::model::{
-    AccountStatement, AccountStatementEntry, ReceiptLogItem, ReceivablesSummary,
+    AccountStatement, AccountStatementEntry, ReceiptLogItem, ReceivablesSummary, StatementOrder,
 };
 use crate::customer_accounts::repository::{self, RepoError};
-use crate::money::MAX_AMOUNT;
 use crate::payments::model::WalletMovementKind;
 use crate::payments::repository as wallets;
 
-/// Maximum accepted length of an optional idempotency key in characters
-/// (measured after trimming surrounding whitespace).
-pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 100;
+/// Longest accepted idempotency key, in characters after trimming. Re-exported
+/// from [`crate::accounts`], which both account ledgers share.
+pub use crate::accounts::MAX_IDEMPOTENCY_KEY_LEN;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReceiptsError {
@@ -75,7 +75,6 @@ impl From<RepoError> for ReceiptsError {
             RepoError::SaleNotFound => ReceiptsError::SaleNotFound,
             RepoError::CustomerBusy => ReceiptsError::CustomerBusy,
             RepoError::AlreadyRecorded => ReceiptsError::AlreadyRecorded,
-            RepoError::IdempotencyConflict => ReceiptsError::IdempotencyConflict,
             RepoError::AmountTooLarge { max } => ReceiptsError::AmountTooLarge { max },
             RepoError::NonPositiveAmount
             | RepoError::TooManyDecimals { .. }
@@ -115,25 +114,23 @@ impl From<wallets::RepoError> for ReceiptsError {
 }
 
 /// Shared money validation at the boundary, in published precedence order:
-/// sign, then precision, then column magnitude.
+/// sign, then precision, then column magnitude. The rule lives in
+/// [`crate::accounts`]; only the mapping onto this endpoint's error type is
+/// here, so every message and status stays exactly what it was.
 fn validate_amount(amount: Decimal) -> Result<(), ReceiptsError> {
-    if amount <= Decimal::ZERO {
-        return Err(ReceiptsError::Validation(RepoError::NonPositiveAmount));
-    }
-    if amount.round_dp(2) != amount {
-        return Err(ReceiptsError::Validation(RepoError::TooManyDecimals {
-            amount,
-        }));
-    }
-    if amount > MAX_AMOUNT {
-        return Err(ReceiptsError::AmountTooLarge { max: MAX_AMOUNT });
-    }
-    Ok(())
+    crate::accounts::validate_amount(amount).map_err(|err| match err {
+        AmountError::NonPositive => ReceiptsError::Validation(RepoError::NonPositiveAmount),
+        AmountError::TooManyDecimals { amount } => {
+            ReceiptsError::Validation(RepoError::TooManyDecimals { amount })
+        }
+        AmountError::TooLarge { max } => ReceiptsError::AmountTooLarge { max },
+    })
 }
 
-/// One collection as the operator decided it. The allocations are theirs, not
-/// something the server invents; the remainder of `amount` carries no row
-/// anywhere and that is exactly what an available credit is.
+/// One collection as the operator decided it. The explicit allocations are
+/// theirs; whatever they leave over is allocated oldest-first across the open
+/// sales inside the same transaction, and only the remainder after that pass
+/// — money carrying no row anywhere — is what an available credit is.
 pub struct CollectInput<'a> {
     pub payment_method_id: Uuid,
     pub amount: Decimal,
@@ -159,19 +156,21 @@ pub struct CollectedReceipt {
 /// The balance, the usable credit and what each allocated sale still owes,
 /// read inside the transaction that answered the request, so the response
 /// reports one consistent snapshot rather than two reads that could straddle
-/// a commit.
+/// a commit. Only the two balances are needed here — the response never
+/// carries what the other sales owe — so the lightweight read serves it
+/// instead of the full position scan.
 async fn position_with_outstanding(
     conn: &mut PgConnection,
     customer_id: Uuid,
     sale_ids: impl Iterator<Item = Uuid>,
 ) -> Result<(Decimal, Decimal, Vec<(Uuid, Decimal)>), RepoError> {
-    let position = repository::account_position_in(conn, customer_id).await?;
+    let balances = repository::account_balances_in(conn, customer_id).await?;
     let mut outstanding = Vec::new();
     for sale_id in sale_ids {
         let owed = repository::outstanding_for_sale_in(conn, sale_id).await?;
         outstanding.push((sale_id, owed));
     }
-    Ok((position.balance, position.available_credit, outstanding))
+    Ok((balances.balance, balances.available_credit, outstanding))
 }
 
 /// Collect money against a customer's account.
@@ -183,25 +182,20 @@ async fn position_with_outstanding(
 /// race-free: two copies of one request serialize, and the second sees the
 /// first.
 ///
-/// `record_receipt` re-locks and re-validates inside the same transaction:
-/// harmless (an xact-scoped advisory lock is free the second time) and
-/// deliberate — the ledger owns its own rules, and this endpoint never
-/// trusts its own read of them.
+/// `record_receipt` re-validates inside the same transaction, under the
+/// proof this service passes down — deliberate: the ledger owns its own
+/// rules, and this endpoint never trusts its own read of them. The lock
+/// itself is taken once, right here, and carried instead of re-taken.
 /// Validate and trim an optional idempotency key, matching `credit_notes` and
 /// `purchase_returns`: whitespace is not an identity, blank strings are
 /// rejected with `422`, and the 100-character cap counts trimmed characters.
+/// The rule lives in [`crate::accounts`]; only the mapping onto this
+/// endpoint's error type is here.
 pub fn normalize_idempotency_key(raw: Option<&str>) -> Result<Option<&str>, ReceiptsError> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(ReceiptsError::IdempotencyKeyMissing);
-    }
-    if trimmed.chars().count() > MAX_IDEMPOTENCY_KEY_LEN {
-        return Err(ReceiptsError::IdempotencyKeyTooLong);
-    }
-    Ok(Some(trimmed))
+    crate::accounts::normalize_idempotency_key(raw).map_err(|err| match err {
+        IdempotencyKeyError::Missing => ReceiptsError::IdempotencyKeyMissing,
+        IdempotencyKeyError::TooLong => ReceiptsError::IdempotencyKeyTooLong,
+    })
 }
 
 pub async fn collect(
@@ -230,8 +224,9 @@ pub async fn collect(
     // One lock, taken first: every balance-changing writer starts here, so a
     // collection cannot race a completion or another collection. The same
     // read answers the 404: an unknown customer is refused before any method
-    // or money is even looked at.
-    repository::lock_customer(&mut tx, customer_id).await?;
+    // or money is even looked at. The proof it returns carries every account
+    // write below, so this transaction takes the lock exactly once.
+    let lock = repository::lock_customer(&mut tx, customer_id).await?;
 
     // A replay is answered before anything is written, and the lookup runs
     // under the lock taken above: two copies of one request serialize here,
@@ -300,8 +295,8 @@ pub async fn collect(
 
     let recorded = repository::record_receipt(
         &mut tx,
+        &lock,
         repository::NewReceipt {
-            customer_id,
             wallet_movement_id: movement_id,
             amount: input.amount,
             allocations: input.allocations,
@@ -328,7 +323,9 @@ pub async fn collect(
         balance,
         available_credit,
         allocations,
-        replayed: recorded.replayed,
+        // A replay was answered above, before anything was written; a
+        // receipt that reached the repository is always fresh.
+        replayed: false,
     })
 }
 
@@ -372,7 +369,7 @@ pub async fn refund_credit(
     });
 
     let mut tx = pool.begin().await?;
-    repository::lock_customer(&mut tx, customer_id).await?;
+    let lock = repository::lock_customer(&mut tx, customer_id).await?;
 
     if let Some(key) = idempotency_key
         && let Some(existing) =
@@ -381,13 +378,13 @@ pub async fn refund_credit(
         if existing.idempotency_hash.as_deref() != idempotency_hash.as_deref() {
             return Err(ReceiptsError::IdempotencyConflict);
         }
-        let position = repository::account_position_in(&mut tx, customer_id).await?;
+        let balances = repository::account_balances_in(&mut tx, customer_id).await?;
         tx.commit().await?;
         return Ok(RefundedCredit {
             entry_id: existing.entry_id,
             wallet_movement_id: existing.wallet_movement_id,
-            balance: position.balance,
-            available_credit: position.available_credit,
+            balance: balances.balance,
+            available_credit: balances.available_credit,
             replayed: true,
         });
     }
@@ -418,10 +415,10 @@ pub async fn refund_credit(
     )
     .await?;
 
-    let entry_id = repository::record_credit_refund_with_key(
+    let (entry_id, balances) = repository::record_credit_refund_with_key(
         &mut tx,
+        &lock,
         repository::NewCreditRefund {
-            customer_id,
             wallet_movement_id: movement_id,
             amount: input.amount,
             idempotency_key,
@@ -432,14 +429,16 @@ pub async fn refund_credit(
     )
     .await?;
 
-    let position = repository::account_position_in(&mut tx, customer_id).await?;
+    // The refund write returns the post-refund balances it derived from its
+    // own affordability reading, so the response needs no second scan of the
+    // ledger: the whole transaction reads the balances exactly once.
     tx.commit().await?;
 
     Ok(RefundedCredit {
         entry_id,
         wallet_movement_id: movement_id,
-        balance: position.balance,
-        available_credit: position.available_credit,
+        balance: balances.balance,
+        available_credit: balances.available_credit,
         replayed: false,
     })
 }
@@ -448,25 +447,26 @@ pub async fn refund_credit(
 
 /// Open a read-only repeatable-read transaction so multi-query read surfaces
 /// observe one consistent ledger snapshot without blocking concurrent writers.
+/// The transaction setup lives in [`crate::accounts`]; only the mapping onto
+/// this endpoint's error type is here.
 async fn begin_read_snapshot(
     pool: &PgPool,
 ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, ReceiptsError> {
-    let mut tx = pool.begin().await?;
-    sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
+    crate::accounts::begin_read_snapshot(pool)
+        .await
+        .map_err(|err| ReceiptsError::Internal(RepoError::Database(err)))
 }
 
-/// Complete statement for one customer: ledger entries oldest first with a
-/// running balance, current position, and every sale with open debt.
+/// Complete statement for one customer: ledger entries in the requested order
+/// with a running balance, current position, and every sale with open debt.
 pub async fn account_statement(
     pool: &PgPool,
     customer_id: Uuid,
+    order: StatementOrder,
     limit: i64,
     offset: i64,
 ) -> Result<AccountStatement, ReceiptsError> {
-    let limit = limit.clamp(1, 500);
+    let limit = limit.clamp(1, STATEMENT_MAX_LIMIT);
     let offset = offset.max(0);
     let mut tx = begin_read_snapshot(pool).await?;
 
@@ -474,9 +474,12 @@ pub async fn account_statement(
         return Err(ReceiptsError::CustomerNotFound);
     }
 
+    // One query, one row: `balance`, `available_credit` and `outstanding_total`
+    // come from the same statement, so the position is internally consistent
+    // whether or not this transaction is repeatable read.
     let position = repository::account_position_in(&mut tx, customer_id).await?;
     let (rows, entries_total) =
-        repository::list_entries_in(&mut tx, customer_id, limit, offset).await?;
+        repository::list_entries_in(&mut tx, customer_id, order, limit, offset).await?;
     // A window past the end carries no count; only re-count when offset > 0,
     // since an empty first page already proves the ledger has zero entries.
     let entries_total = if entries_total < 0 && offset > 0 {
@@ -511,7 +514,7 @@ pub async fn list_receipts(
     limit: i64,
     before_id: Option<Uuid>,
 ) -> Result<Vec<ReceiptLogItem>, ReceiptsError> {
-    let limit = limit.clamp(1, 200);
+    let limit = limit.clamp(1, LIST_MAX_LIMIT);
     let mut tx = begin_read_snapshot(pool).await?;
 
     if !repository::customer_exists_in(&mut tx, customer_id).await? {
@@ -523,21 +526,51 @@ pub async fn list_receipts(
     Ok(receipts)
 }
 
+/// One collection by id, however old it is.
+///
+/// The bounded log answers "what happened recently"; this answers "what is this
+/// document", which is what the detail dialog needs once the entry is older
+/// than the newest page.
+pub async fn get_receipt(
+    pool: &PgPool,
+    customer_id: Uuid,
+    receipt_id: Uuid,
+) -> Result<Option<ReceiptLogItem>, ReceiptsError> {
+    let mut tx = begin_read_snapshot(pool).await?;
+
+    if !repository::customer_exists_in(&mut tx, customer_id).await? {
+        return Err(ReceiptsError::CustomerNotFound);
+    }
+
+    let receipt = repository::find_receipt_in(&mut tx, customer_id, receipt_id).await?;
+    tx.commit().await?;
+    Ok(receipt)
+}
+
 /// Portfolio receivables report: customers with `balance != 0` or
 /// `available_credit != 0`, aging buckets from open sales, and totals summed
-/// across all listed customers.
+/// across every customer the search matches.
 pub async fn receivables(
     pool: &PgPool,
+    search: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<ReceivablesSummary, ReceiptsError> {
-    let limit = limit.clamp(1, 200);
+    let limit = limit.clamp(1, LIST_MAX_LIMIT);
     let offset = offset.max(0);
 
+    // Trimmed, bounded and escaped here, once, so the SQL binds a finished
+    // pattern and `%` typed in the report box is text, not a wildcard.
+    let pattern = search
+        .and_then(crate::search::normalize)
+        .map(|term| crate::search::contains(&term));
+
     let mut tx = begin_read_snapshot(pool).await?;
-    // The repository already reports totals over the whole report, so paging
-    // never changes what the portfolio owes — only which customers come back.
-    let (items, totals) = repository::list_receivables_in(&mut tx, limit, offset).await?;
+    // The repository reports totals over the matching report, so paging never
+    // changes what the filtered portfolio owes — only which customers come
+    // back.
+    let (items, totals) =
+        repository::list_receivables_in(&mut tx, pattern.as_deref(), limit, offset).await?;
     tx.commit().await?;
 
     Ok(ReceivablesSummary {

@@ -61,7 +61,7 @@ export async function load({ url }: { url: URL }) {
 		lastPage: Math.max(1, Math.ceil(total / (history.limit ?? PAGE_SIZE))),
 		suppliers: suppliersList.items ?? [],
 		products: productsList.items ?? [],
-		methods
+		methods: methods.filter((method) => method.is_active && method.wallet_is_active)
 	} satisfies {
 		draft: Purchase;
 		selectedSupplier: Supplier | null;

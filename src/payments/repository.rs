@@ -275,6 +275,11 @@ pub async fn update_method(
     Ok(())
 }
 
+/// Every method, ordered by name. `include_inactive` is the history switch:
+/// with it off, a method is offered only when the method and the wallet it pays
+/// into are both active, so a deactivated wallet cannot appear as a destination
+/// and fail only on submit. Existing documents keep resolving their method
+/// through [`find_method`], which never filters.
 pub async fn list_methods(
     pool: &PgPool,
     include_inactive: bool,
@@ -291,7 +296,7 @@ pub async fn list_methods(
                pm.updated_at
         FROM payment_methods pm
         JOIN wallets w ON w.id = pm.wallet_id
-        WHERE $1 OR pm.is_active
+        WHERE $1 OR (pm.is_active AND w.is_active)
         ORDER BY lower(pm.name)
         "#,
         include_inactive

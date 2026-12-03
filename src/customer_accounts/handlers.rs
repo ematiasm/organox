@@ -24,7 +24,7 @@ use crate::AppState;
 use crate::auth::AuthUser;
 use crate::customer_accounts::model::{
     AccountStatement, AccountStatementEntry, AgingBuckets, CustomerAccountEntryKind,
-    ReceiptLogItem, ReceivableCustomer, ReceivablesSummary, SaleOutstanding,
+    ReceiptLogItem, ReceivableCustomer, ReceivablesSummary, SaleOutstanding, StatementOrder,
 };
 use crate::customer_accounts::service::{self, CollectedReceipt, ReceiptsError, RefundedCredit};
 use crate::error::AppError;
@@ -37,6 +37,7 @@ pub fn router() -> Router<AppState> {
             "/customers/{id}/receipts",
             get(list_receipts).post(collect_receipt),
         )
+        .route("/customers/{id}/receipts/{receipt_id}", get(get_receipt))
         .route("/customers/{id}/credit-refunds", post(refund_credit))
         .route("/accounts/receivables", get(list_receivables))
 }
@@ -53,9 +54,10 @@ pub struct ReceiptAllocationRequest {
 
 /// A collection: money that arrived, and the sales it pays.
 ///
-/// The allocations are the operator's decision; the server never invents one
-/// and never applies the remainder — that remainder becomes the customer's
-/// usable credit exactly by carrying no row.
+/// The allocations are the operator's decision and are applied first; any
+/// remainder is then allocated automatically oldest-first across the
+/// customer's open sales, and only the surplus left after that pass becomes
+/// the customer's usable credit.
 #[derive(Deserialize, ToSchema)]
 pub struct CollectReceiptRequest {
     /// Optional retry key. A repeated collection with the same key returns
@@ -140,8 +142,8 @@ pub struct ListAccountLogQuery {
 
 /// Window over a portfolio report (`/accounts/receivables`).
 ///
-/// The totals and aging describe the whole report either way; only the `items`
-/// array is windowed (default 50, clamped to 1..=200).
+/// The totals and aging describe the whole matching report, search included;
+/// only the `items` array is windowed (default 50, clamped to 1..=200).
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListReportQuery {
@@ -149,19 +151,24 @@ pub struct ListReportQuery {
     pub limit: Option<i64>,
     /// Customers to skip from the first (default 0).
     pub offset: Option<i64>,
+    /// Matches the customer name or their tax id, case-insensitively.
+    pub search: Option<String>,
 }
 
 /// Window over the ledger entries of an account statement.
 ///
 /// Entries are paginated by default (default 100, clamped to 1..=500);
-/// `entries_total` still reports the whole ledger.
+/// `entries_total` still reports the whole ledger. `order` chooses the end the
+/// window starts from, so a screen opens on the newest entry in one request.
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListStatementQuery {
     /// Maximum number of entries to return (default 100, clamped to 1..=500).
     pub limit: Option<i64>,
-    /// Entries to skip from the oldest (default 0).
+    /// Entries to skip from the start of the chosen order (default 0).
     pub offset: Option<i64>,
+    /// `oldest_first` (default) or `newest_first`.
+    pub order: Option<StatementOrder>,
 }
 
 /// One ledger line in a customer's account statement, with the balance right
@@ -199,8 +206,8 @@ pub struct OutstandingSaleResponse {
     pub outstanding: String,
 }
 
-/// Complete account statement for one customer: entries oldest first with a
-/// running balance, current position, and every sale with debt.
+/// Complete account statement for one customer: entries in the requested
+/// order with a running balance, current position, and every sale with debt.
 #[derive(Serialize, ToSchema)]
 pub struct CustomerAccountResponse {
     pub customer_id: Uuid,
@@ -213,9 +220,10 @@ pub struct CustomerAccountResponse {
     /// Sum of what every open sale still owes.
     #[schema(value_type = String, example = "100.00")]
     pub outstanding_total: String,
-    /// Ledger entries oldest first, each carrying the running balance after it
-    /// (default 100 per page, clamped to 1..=500). `entries_total` is the whole
-    /// ledger either way.
+    /// Ledger entries in the requested order (`oldest_first` by default,
+    /// `newest_first` for recent activity first), each carrying the running
+    /// balance after it (default 100 per page, clamped to 1..=500).
+    /// `entries_total` is the whole ledger either way.
     pub entries: Vec<AccountStatementEntryResponse>,
     /// Ledger entries in the whole statement, not just this page.
     pub entries_total: i64,
@@ -295,7 +303,8 @@ pub struct ReceivablesResponse {
     pub aging: AgingBucketsResponse,
     /// Customers on this page.
     pub items: Vec<ReceivableCustomerResponse>,
-    /// Customers in the whole report, not just this page.
+    /// Customers matching the current search in the whole report, not just
+    /// this page.
     pub items_total: i64,
 }
 
@@ -305,11 +314,11 @@ pub struct ReceivablesResponse {
 ///
 /// One request, one transaction: the money enters a wallet as a single
 /// `account_payment` movement carrying the customer and the method, and the
-/// customer's ledger records one receipt linked to it. The allocations are the
-/// operator's — the server never invents or applies them — and the money no
-/// allocation consumes becomes the customer's usable credit. An optional
-/// idempotency key makes a retry return the first receipt with `200` instead
-/// of collecting twice.
+/// customer's ledger records one receipt linked to it. The operator's
+/// allocations are applied first, any remainder is allocated automatically
+/// oldest-first across the open sales, and only the surplus after that
+/// becomes the customer's usable credit. An optional idempotency key makes a
+/// retry return the first receipt with `200` instead of collecting twice.
 #[utoipa::path(
     post,
     operation_id = "customer_accounts_collect_receipt",
@@ -326,7 +335,7 @@ pub struct ReceivablesResponse {
          content_type = "application/problem+json"),
         (status = 404, description = "Unknown customer, or an allocation names an unknown sale", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "The customer account is busy, retry", body = crate::openapi::Problem,
+        (status = 409, description = "Busy customer account, or a reused idempotency key (different payload or another entry kind)", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 422, description = "Unknown or inactive payment method, a non-positive, too precise or too large amount, or allocations beyond what the sales owe", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -398,7 +407,7 @@ async fn collect_receipt(
          content_type = "application/problem+json"),
         (status = 404, description = "Unknown customer", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "Busy customer account, or idempotency key already used by another entry kind", body = crate::openapi::Problem,
+        (status = 409, description = "Busy customer account, or a reused idempotency key (different payload or another entry kind)", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 422, description = "Unknown or inactive payment method, blank note, invalid amount, or amount exceeding available credit", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -433,11 +442,13 @@ async fn refund_credit(
 
 /// Customer account statement.
 ///
-/// Returns ledger entries oldest first with their running balance, the
-/// customer's current balance and unapplied credit (`U`), and every sale that
-/// still owes money — all read from one consistent snapshot. Entries are
-/// bounded with `limit` (default 100, clamped to 1..=500) and `offset`
-/// (default 0), while `entries_total` always reports the whole ledger.
+/// Returns ledger entries with their running balance, the customer's current
+/// balance and unapplied credit (`U`), and every sale that still owes money —
+/// all read from one consistent snapshot. `order` picks the end the page
+/// starts from (`oldest_first` by default, `newest_first` for the other
+/// end). Entries are bounded with `limit` (default 100, clamped to 1..=500)
+/// and `offset` (default 0), while `entries_total` always reports the whole
+/// ledger.
 #[utoipa::path(
     get,
     operation_id = "customer_accounts_get_account_statement",
@@ -461,10 +472,14 @@ async fn get_account_statement(
     AppPath(id): AppPath<Uuid>,
     AppQuery(query): AppQuery<ListStatementQuery>,
 ) -> Result<Json<CustomerAccountResponse>, AppError> {
-    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let limit = query
+        .limit
+        .unwrap_or(crate::accounts::STATEMENT_DEFAULT_LIMIT)
+        .clamp(1, crate::accounts::STATEMENT_MAX_LIMIT);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let statement = service::account_statement(&state.pool, id, limit, offset).await?;
+    let order = query.order.unwrap_or_default();
+    let statement = service::account_statement(&state.pool, id, order, limit, offset).await?;
     Ok(Json(to_account_response(statement)))
 }
 
@@ -495,19 +510,52 @@ async fn list_receipts(
     AppPath(id): AppPath<Uuid>,
     AppQuery(query): AppQuery<ListAccountLogQuery>,
 ) -> Result<Json<Vec<ReceiptLogResponse>>, AppError> {
-    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let limit = query
+        .limit
+        .unwrap_or(crate::accounts::LIST_DEFAULT_LIMIT)
+        .clamp(1, crate::accounts::LIST_MAX_LIMIT);
     let receipts = service::list_receipts(&state.pool, id, limit, query.before_id).await?;
     Ok(Json(receipts.into_iter().map(to_receipt_log).collect()))
+}
+
+/// One collection by id, so a document older than the bounded log still opens
+/// with its wallet, method, allocations and positive amount.
+#[utoipa::path(
+    get,
+    operation_id = "customer_accounts_get_receipt",
+    path = "/api/v1/customers/{id}/receipts/{receipt_id}",
+    tag = "customer_accounts",
+    params(
+        ("id" = Uuid, Path, description = "Customer ID"),
+        ("receipt_id" = Uuid, Path, description = "Ledger entry id of the receipt"),
+    ),
+    responses(
+        (status = 200, description = "The collection with wallet, method and allocations", body = ReceiptLogResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Unknown customer or receipt", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_receipt(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath((id, receipt_id)): AppPath<(Uuid, Uuid)>,
+) -> Result<Json<ReceiptLogResponse>, AppError> {
+    let Some(receipt) = service::get_receipt(&state.pool, id, receipt_id).await? else {
+        return Err(AppError::NotFound);
+    };
+    Ok(Json(to_receipt_log(receipt)))
 }
 
 /// Accounts receivable report across customers with an open position.
 ///
 /// Lists customers whose `balance != 0` or `available_credit != 0`, ordered by
 /// highest balance first, with open-sale aging buckets computed from each
-/// sale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is
-/// bounded with `limit` (default 50, clamped to 1..=200) and `offset`
-/// (default 0), while totals, aging, and `items_total` always describe the
-/// whole report.
+/// sale's completion date (`0-30`, `31-60`, `61-90`, `90+`). `search` matches
+/// the customer name or tax id server-side. `items` is bounded with `limit`
+/// (default 50, clamped to 1..=200) and `offset` (default 0), while totals,
+/// aging, and `items_total` always describe the whole matching report.
 #[utoipa::path(
     get,
     operation_id = "customer_accounts_list_receivables",
@@ -525,10 +573,13 @@ async fn list_receivables(
     _user: AuthUser,
     AppQuery(query): AppQuery<ListReportQuery>,
 ) -> Result<Json<ReceivablesResponse>, AppError> {
-    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let limit = query
+        .limit
+        .unwrap_or(crate::accounts::LIST_DEFAULT_LIMIT)
+        .clamp(1, crate::accounts::LIST_MAX_LIMIT);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let summary = service::receivables(&state.pool, limit, offset).await?;
+    let summary = service::receivables(&state.pool, query.search.as_deref(), limit, offset).await?;
     Ok(Json(to_receivables_response(summary)))
 }
 

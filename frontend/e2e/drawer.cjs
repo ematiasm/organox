@@ -6,6 +6,11 @@
  * D3: "New product" opens the empty form; a create lands on the new id.
  * D4: Edit saves a PATCH and the drawer reflects the change.
  * D5: Deactivate confirms in two steps and the row leaves the list.
+ * D6: an inactive product's drawer offers no Deactivate action.
+ * D7: include-inactive reveals the deactivated row in the list.
+ * D8: Activate keeps the drawer open and restores Deactivate.
+ * G1-G3: the shared sheet panel keeps its 0.5rem inset inside the viewport,
+ *     its `rounded-lg` radius and the overlay's 2px backdrop blur.
  *
  * Usage: E2E_BASE=http://localhost:5173 node e2e/drawer.cjs
  * Requires a running dev server (or built app) and E2E_EMAIL/E2E_PASSWORD.
@@ -91,6 +96,80 @@ async function login(page) {
 			check('D1', 'row click opens the drawer', false, String(e).split('\n')[0]);
 		}
 		await page.screenshot({ path: '/tmp/e2e-drawer-view.png' });
+
+		// --- G1-G3: the sheet geometry every drawer shares --------------------
+		// PR #172 changed the panel (inset 0.5rem, rounded-lg) and the overlay
+		// (backdrop blur 2px) shared by the customer, supplier and product
+		// drawers. No other check reads those values, so a class or preset change
+		// used to need a human opening the drawer. Measure the rendered box and
+		// the computed styles; print the numbers so the failure explains itself.
+		try {
+			await page.waitForTimeout(300); // let the 200ms slide-in settle
+			const geometry = await page.evaluate(() => {
+				const panel = document.querySelector('[data-slot="sheet-content"]');
+				const overlay = document.querySelector('[data-slot="sheet-overlay"]');
+				if (!panel || !overlay) return null;
+				const rect = panel.getBoundingClientRect();
+				const style = getComputedStyle(panel);
+				const overlayStyle = getComputedStyle(overlay);
+				// Resolve the design-system token, not a hardcoded number: this theme
+				// sets `--radius: 0.625rem` (app.css), so `rounded-lg` is 10px here and
+				// not Tailwind's 8px default. A preset that remapped the class or a
+				// panel that lost it still shows up as a corner/token mismatch.
+				const token = document.createElement('div');
+				token.style.cssText =
+					'position:absolute;visibility:hidden;width:0;height:0;border-top-left-radius:var(--radius-lg)';
+				panel.appendChild(token);
+				const radiusLg = getComputedStyle(token).borderTopLeftRadius;
+				token.remove();
+				return {
+					inset: {
+						top: rect.top,
+						right: window.innerWidth - rect.right,
+						bottom: window.innerHeight - rect.bottom
+					},
+					corners: {
+						topLeft: style.borderTopLeftRadius,
+						topRight: style.borderTopRightRadius,
+						bottomRight: style.borderBottomRightRadius,
+						bottomLeft: style.borderBottomLeftRadius
+					},
+					radiusLg,
+					backdropFilter: overlayStyle.backdropFilter || 'none'
+				};
+			});
+			if (!geometry) {
+				check('G1', 'sheet panel geometry', false, 'no sheet-content / sheet-overlay in the DOM');
+			} else {
+				const { top, right, bottom } = geometry.inset;
+				const atInset = (gap) => Math.abs(gap - 8) <= 0.5;
+				check(
+					'G1',
+					'panel floats 8px inside the viewport',
+					atInset(top) && atInset(right) && atInset(bottom),
+					`top=${top.toFixed(1)} right=${right.toFixed(1)} bottom=${bottom.toFixed(1)} (want 8)`
+				);
+				const corners = Object.entries(geometry.corners);
+				const wantRadius = parseFloat(geometry.radiusLg);
+				const atRadius = (value) =>
+					wantRadius > 0 && Math.abs(parseFloat(value) - wantRadius) <= 0.01;
+				check(
+					'G2',
+					'panel keeps the rounded-lg radius',
+					corners.every(([, value]) => atRadius(value)),
+					`${corners.map(([corner, value]) => `${corner}=${value}`).join(' ')} (want --radius-lg=${geometry.radiusLg})`
+				);
+				const blur = geometry.backdropFilter.replace(/\s+/g, '');
+				check(
+					'G3',
+					'overlay blurs the page behind it',
+					blur === 'blur(2px)',
+					`backdrop-filter=${geometry.backdropFilter} (want blur(2px))`
+				);
+			}
+		} catch (e) {
+			check('G1', 'sheet panel geometry', false, String(e).split('\n')[0]);
+		}
 
 		// --- D2: Escape closes ----------------------------------------------
 		await page.keyboard.press('Escape');

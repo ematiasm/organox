@@ -13,6 +13,7 @@ use super::{ExistingCreditRefund, ExistingReceipt, RepoError};
 use crate::customer_accounts::model::{
     AccountPosition, AgingBuckets, CustomerAccountEntry, CustomerAccountEntryKind,
     ReceiptLogAllocation, ReceiptLogItem, ReceivableCustomer, ReceivablesTotals, SaleOutstanding,
+    StatementOrder,
 };
 
 /// The customer's account as of now: balance, usable credit, what is owed.
@@ -32,6 +33,11 @@ pub async fn account_position(
 /// total from the next. The scalar subquery repeats the definition
 /// [`outstanding_by_sale_in`] lists — per sale, charge minus cancelled minus
 /// allocated, positive rows only — so the two surfaces cannot disagree.
+///
+/// Write guards never need the debt list: they read
+/// [`account_balances_in`] instead, and this full scan stays for the
+/// surfaces that actually report `outstanding_total` — and as the oracle
+/// the lightweight read is pinned against.
 pub async fn account_position_in(
     conn: &mut PgConnection,
     customer_id: Uuid,
@@ -95,6 +101,60 @@ pub async fn account_position_in(
         balance: row.balance,
         available_credit: row.available_credit,
         outstanding_total: row.outstanding_total,
+    })
+}
+
+/// The customer's two balances as of now: the signed balance and the usable
+/// credit, without the per-sale debt scan the full position pays for.
+pub async fn account_balances(
+    pool: &PgPool,
+    customer_id: Uuid,
+) -> Result<crate::accounts::AccountBalances, RepoError> {
+    let mut conn = pool.acquire().await?;
+    account_balances_in(&mut conn, customer_id).await
+}
+
+/// [`account_balances`] inside an open transaction.
+///
+/// The two sums every write guard gates on, and nothing else: no `GROUP BY`
+/// per sale, no debt join — a guard never pays for the `outstanding_total`
+/// it never reads. The columns are the first two of [`account_position_in`]
+/// over the same rows, and `tests/customer_accounts.rs` pins the agreement
+/// against that full query.
+pub async fn account_balances_in(
+    conn: &mut PgConnection,
+    customer_id: Uuid,
+) -> Result<crate::accounts::AccountBalances, RepoError> {
+    let row = sqlx::query!(
+        r#"
+        WITH entries AS (
+            SELECT COALESCE(SUM(amount), 0) AS balance,
+                   COALESCE(SUM(CASE WHEN kind IN ('receipt', 'credit_note_credit') THEN -amount ELSE 0 END), 0)
+                       AS received,
+                   COALESCE(SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END), 0)
+                       AS refunded
+            FROM customer_account_entries
+            WHERE customer_id = $1
+        ),
+        allocated AS (
+            SELECT COALESCE(SUM(a.amount), 0) AS total
+            FROM customer_account_allocations a
+            JOIN customer_account_entries e ON e.id = a.entry_id
+            WHERE e.customer_id = $1
+        )
+        SELECT balance::numeric(14, 2)                       AS "balance!: Decimal",
+               (received - refunded - allocated.total)::numeric(14, 2)
+                                                             AS "available_credit!: Decimal"
+        FROM entries, allocated
+        "#,
+        customer_id
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+
+    Ok(crate::accounts::AccountBalances {
+        balance: row.balance,
+        available_credit: row.available_credit,
     })
 }
 
@@ -182,24 +242,33 @@ pub async fn customer_exists_in(
     Ok(found.is_some())
 }
 
-/// A bounded window of ledger entries for a customer, oldest first
-/// (`created_at ASC, id ASC`), each carrying the running balance after it.
+/// A bounded window of ledger entries for a customer, each carrying the running
+/// balance after it.
 ///
-/// The running balance is a window over the whole ledger, not over the page:
-/// `limit`/`offset` only choose which entries come back, so a later page still
-/// reports the balance the account really had at that entry instead of
-/// restarting from zero.
+/// `order` chooses which end of the ledger the window starts from:
+/// `oldest_first` counts up from the first entry, `newest_first` counts down
+/// from the last one, so a screen opens on the latest activity in one request.
+/// The descending order matches `customer_account_entries_customer_created_id_idx`
+/// and the ascending order the account index, so both directions stay an index
+/// range instead of a sort of the whole ledger.
+///
+/// The running balance is a window over the whole ledger, not over the page and
+/// never over the requested order: `limit`/`offset` only choose which entries
+/// come back, so a later page still reports the balance the account really had
+/// at that entry instead of restarting from zero.
 ///
 /// The `id` tie-breaker (UUIDv7) keeps the order deterministic when two entries
 /// share the same database timestamp.
 pub async fn list_entries_in(
     conn: &mut PgConnection,
     customer_id: Uuid,
+    order: StatementOrder,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<(CustomerAccountEntry, Decimal)>, i64), RepoError> {
-    let rows = sqlx::query!(
-        r#"
+    let rows: Vec<EntryPageRow> = match order {
+        StatementOrder::OldestFirst => sqlx::query!(
+            r#"
         SELECT id,
                customer_id,
                kind AS "kind: CustomerAccountEntryKind",
@@ -220,37 +289,93 @@ pub async fn list_entries_in(
         ORDER BY created_at ASC, id ASC
         LIMIT $2 OFFSET $3
         "#,
-        customer_id,
-        limit,
-        offset
-    )
-    .fetch_all(&mut *conn)
-    .await?;
+            customer_id,
+            limit,
+            offset
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|row| EntryPageRow {
+            entry: CustomerAccountEntry {
+                id: row.id,
+                customer_id: row.customer_id,
+                kind: row.kind,
+                amount: row.amount,
+                sale_id: row.sale_id,
+                credit_note_id: row.credit_note_id,
+                wallet_movement_id: row.wallet_movement_id,
+                note: row.note,
+                created_by: row.created_by,
+                created_at: row.created_at,
+            },
+            running_balance: row.running_balance,
+            entries_total: row.entries_total,
+        })
+        .collect(),
+
+        StatementOrder::NewestFirst => sqlx::query!(
+            r#"
+        SELECT id,
+               customer_id,
+               kind AS "kind: CustomerAccountEntryKind",
+               amount,
+               sale_id,
+               credit_note_id,
+               wallet_movement_id,
+               note,
+               created_by,
+               created_at,
+               (SUM(amount) OVER (
+                   ORDER BY created_at ASC, id ASC
+                   ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+               ))::numeric AS "running_balance!: Decimal",
+               COUNT(*) OVER () AS "entries_total!"
+        FROM customer_account_entries
+        WHERE customer_id = $1
+        ORDER BY created_at DESC, id DESC
+        LIMIT $2 OFFSET $3
+        "#,
+            customer_id,
+            limit,
+            offset
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|row| EntryPageRow {
+            entry: CustomerAccountEntry {
+                id: row.id,
+                customer_id: row.customer_id,
+                kind: row.kind,
+                amount: row.amount,
+                sale_id: row.sale_id,
+                credit_note_id: row.credit_note_id,
+                wallet_movement_id: row.wallet_movement_id,
+                note: row.note,
+                created_by: row.created_by,
+                created_at: row.created_at,
+            },
+            running_balance: row.running_balance,
+            entries_total: row.entries_total,
+        })
+        .collect(),
+    };
 
     let entries_total = rows.first().map(|row| row.entries_total).unwrap_or(-1);
-
     let entries = rows
         .into_iter()
-        .map(|row| {
-            (
-                CustomerAccountEntry {
-                    id: row.id,
-                    customer_id: row.customer_id,
-                    kind: row.kind,
-                    amount: row.amount,
-                    sale_id: row.sale_id,
-                    credit_note_id: row.credit_note_id,
-                    wallet_movement_id: row.wallet_movement_id,
-                    note: row.note,
-                    created_by: row.created_by,
-                    created_at: row.created_at,
-                },
-                row.running_balance,
-            )
-        })
+        .map(|row| (row.entry, row.running_balance))
         .collect();
 
     Ok((entries, entries_total))
+}
+
+/// One statement page row, before the window count is split from the entry.
+struct EntryPageRow {
+    entry: CustomerAccountEntry,
+    running_balance: Decimal,
+    entries_total: i64,
 }
 
 /// Total number of ledger entries for a customer.
@@ -459,41 +584,116 @@ pub async fn list_receipts_in(
         .collect())
 }
 
+/// One receipt by ledger entry id, scoped by customer and kind.
+///
+/// The collection log is bounded, so a document older than the newest page is
+/// not there to be found; this answers it directly. A row of another customer,
+/// or of another kind of entry on this account, never resolves.
+pub async fn find_receipt_in(
+    conn: &mut PgConnection,
+    customer_id: Uuid,
+    receipt_id: Uuid,
+) -> Result<Option<ReceiptLogItem>, RepoError> {
+    let row = sqlx::query!(
+        r#"
+        SELECT e.id AS entry_id,
+               e.wallet_movement_id AS "wallet_movement_id!: Uuid",
+               wm.wallet_id,
+               wm.payment_method_id,
+               (-e.amount)::numeric(14, 2) AS "amount!: Decimal",
+               wm.note,
+               e.created_by,
+               e.created_at
+        FROM customer_account_entries e
+        JOIN wallet_movements wm ON wm.id = e.wallet_movement_id
+        WHERE e.customer_id = $1
+          AND e.id = $2
+          AND e.kind = 'receipt'
+        "#,
+        customer_id,
+        receipt_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    let allocations = sqlx::query!(
+        r#"
+        SELECT sale_id, amount, created_at
+        FROM customer_account_allocations
+        WHERE entry_id = $1
+        ORDER BY created_at ASC, id ASC
+        "#,
+        row.entry_id
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|alloc| ReceiptLogAllocation {
+        sale_id: alloc.sale_id,
+        amount: alloc.amount,
+        created_at: alloc.created_at,
+    })
+    .collect::<Vec<_>>();
+    let allocated_total = allocations.iter().map(|alloc| alloc.amount).sum();
+
+    Ok(Some(ReceiptLogItem {
+        entry_id: row.entry_id,
+        wallet_movement_id: row.wallet_movement_id,
+        wallet_id: row.wallet_id,
+        payment_method_id: row.payment_method_id,
+        amount: row.amount,
+        allocated_total,
+        allocations,
+        note: row.note,
+        created_by: row.created_by,
+        created_at: row.created_at,
+    }))
+}
+
 /// Portfolio-wide receivables report: one row per customer with an open
 /// position (`balance != 0` or `available_credit != 0`), plus totals over the
-/// whole report.
+/// whole matching report.
 ///
-/// `limit`/`offset` choose which customers come back; the totals are window
-/// aggregates over the filtered set, so they describe every customer with a
-/// balance no matter which page the caller asked for.
+/// `pattern` is a finished `LIKE` pattern built by [`crate::search::contains`]
+/// and matched against the customer name or tax id, so a search box reaches a
+/// customer who is not on the loaded page. `limit`/`offset` choose which
+/// customers come back; the totals are window aggregates over the filtered
+/// set, so they describe every matching customer no matter which page the
+/// caller asked for.
 ///
 /// Elapsed whole days `floor((now - completed_at) / 86400)` partition every
 /// open sale into exactly one bucket (`<= 30`, `31..=60`, `61..=90`, `> 90`),
 /// so the four buckets always sum to `outstanding_total`.
 pub async fn list_receivables(
     pool: &PgPool,
+    pattern: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<ReceivableCustomer>, ReceivablesTotals), RepoError> {
     let mut conn = pool.acquire().await?;
-    list_receivables_in(&mut conn, limit, offset).await
+    list_receivables_in(&mut conn, pattern, limit, offset).await
 }
 
 /// [`list_receivables`] inside an open transaction (such as a `REPEATABLE READ,
 /// READ ONLY` snapshot).
 pub async fn list_receivables_in(
     conn: &mut PgConnection,
+    pattern: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<ReceivableCustomer>, ReceivablesTotals), RepoError> {
-    let (items, totals) = receivables_page(conn, limit, offset).await?;
+    let (items, totals) = receivables_page(conn, pattern, limit, offset).await?;
 
     // A window past the end has no rows to carry the aggregates, and answering
     // zeroed totals for a report that has customers would be a lie. Only
     // re-read when `offset > 0` (an empty first page proves the report is empty)
     // and bound the fallback to `LIMIT 1` so window totals come back in one row.
     if items.is_empty() && offset > 0 {
-        let (_, totals) = receivables_page(conn, 1, 0).await?;
+        let (_, totals) = receivables_page(conn, pattern, 1, 0).await?;
         return Ok((Vec::new(), totals));
     }
 
@@ -502,6 +702,7 @@ pub async fn list_receivables_in(
 
 async fn receivables_page(
     conn: &mut PgConnection,
+    pattern: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<ReceivableCustomer>, ReceivablesTotals), RepoError> {
@@ -601,13 +802,22 @@ async fn receivables_page(
         JOIN customers c ON c.id = et.customer_id
         LEFT JOIN customer_allocated ca ON ca.customer_id = et.customer_id
         LEFT JOIN aging_by_customer ag ON ag.customer_id = et.customer_id
-        WHERE et.balance <> 0
-           OR (et.received - et.refunded - COALESCE(ca.total, 0)) <> 0
+        WHERE (
+                et.balance <> 0
+                OR (et.received - et.refunded - COALESCE(ca.total, 0)) <> 0
+              )
+          -- One box at the counter: a name or a document fragment both count.
+          AND (
+                $3::text IS NULL
+                OR c.name ILIKE $3::text ESCAPE E'\\'
+                OR c.tax_id ILIKE $3::text ESCAPE E'\\'
+              )
         ORDER BY et.balance DESC, lower(c.name) ASC, c.id ASC
         LIMIT $1 OFFSET $2
         "#,
         limit,
-        offset
+        offset,
+        pattern
     )
     .fetch_all(&mut *conn)
     .await?;

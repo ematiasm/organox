@@ -95,9 +95,6 @@ pub enum RepoError {
     #[error("that document is already recorded in the ledger")]
     AlreadyRecorded,
 
-    #[error("this idempotency key was already used with a different request payload")]
-    IdempotencyConflict,
-
     #[error("the charge of {requested} exceeds the {available} the sale leaves unpaid")]
     ChargeExceedsSaleTotal {
         requested: Decimal,
@@ -147,12 +144,14 @@ pub enum RepoError {
 }
 
 /// A collection: the movement that carried the money, and the sales it pays.
+/// The customer comes from the [`CustomerLock`](super::CustomerLock) the
+/// writer is invoked under, never from the request twice.
 ///
-/// `allocations` is what the operator decided, never something the server
-/// invents; the remainder of `amount` carries no row anywhere and that is
-/// exactly what an available credit is.
+/// `allocations` is what the operator decided; whatever it leaves over is
+/// allocated oldest-first across the open sales inside the same write, and
+/// only the remainder after that pass — money carrying no row anywhere — is
+/// what an available credit is.
 pub struct NewReceipt<'a> {
-    pub customer_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub amount: Decimal,
     pub allocations: &'a [(Uuid, Decimal)],
@@ -162,11 +161,11 @@ pub struct NewReceipt<'a> {
     pub created_by: Uuid,
 }
 
-/// The receipt as recorded, or as it already was: a replay answers the first
-/// entry so a retried collection never collects twice.
+/// The receipt as recorded. A replay never reaches the repository: the
+/// service answers it under the same lock, before the write, so what comes
+/// back is always a fresh entry plus every sale its allocations paid.
 pub struct RecordedReceipt {
     pub entry_id: Uuid,
-    pub replayed: bool,
     /// Every sale the receipt paid, explicit and oldest-first alike.
     pub allocated_sale_ids: Vec<Uuid>,
 }
@@ -189,9 +188,10 @@ pub struct ExistingCreditRefund {
     pub idempotency_hash: Option<String>,
 }
 
-/// Input for recording a credit refund with an optional idempotency key.
+/// Input for recording a credit refund with an optional idempotency key. The
+/// customer comes from the [`CustomerLock`](super::CustomerLock) the writer is
+/// invoked under.
 pub struct NewCreditRefund<'a> {
-    pub customer_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub amount: Decimal,
     pub idempotency_key: Option<&'a str>,

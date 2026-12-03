@@ -405,6 +405,7 @@ async fn account_read_routes_reject_unknown_customer_and_missing_session(pool: P
     for path in [
         format!("/api/v1/customers/{missing}/account"),
         format!("/api/v1/customers/{missing}/receipts"),
+        format!("/api/v1/customers/{missing}/receipts/{}", Uuid::now_v7()),
     ] {
         let (status, _) = send(&app, "GET", &path, None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "unauth {path}");
@@ -489,6 +490,177 @@ async fn account_statement_windows_entries_and_keeps_the_running_balance(pool: P
     assert_eq!(beyond["balance"], "-60.00");
 }
 
+/// The screen opens on the newest line with one request: `order=newest_first`
+/// pages the same ledger from the end, and every entry keeps the balance the
+/// account really had at that point.
+#[sqlx::test(migrations = "./migrations")]
+async fn account_statement_newest_first_pages_from_the_end(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool).await;
+    let app = app(pool);
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let customer_id = create_customer(&app, &cookie, "Newest Co", None, None).await;
+
+    for (amount, note) in [("10.00", "one"), ("20.00", "two"), ("30.00", "three")] {
+        let (status, body) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/customers/{customer_id}/receipts"),
+            Some(&cookie),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": note,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "receipt: {body}");
+    }
+
+    let (status, latest) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account?limit=2&order=newest_first"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "newest first: {latest}");
+    let entries = latest["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(latest["entries_total"], 3);
+    assert_eq!(entries[0]["running_balance"], "-60.00");
+    assert_eq!(entries[1]["running_balance"], "-30.00");
+    assert_eq!(latest["balance"], "-60.00");
+
+    // The window moves towards the oldest entry, not back to the newest.
+    let (status, older) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account?limit=2&offset=2&order=newest_first"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "older page: {older}");
+    let entries = older["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["running_balance"], "-10.00");
+    assert_eq!(older["entries_total"], 3);
+
+    // A newest-first window past the end still reports the real total.
+    let (status, past) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account?limit=2&offset=10&order=newest_first"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "past the end: {past}");
+    assert_eq!(past["entries"].as_array().unwrap().len(), 0);
+    assert_eq!(past["entries_total"], 3);
+    assert_eq!(past["balance"], "-60.00");
+
+    // Nobody asked, so the default window still starts at the first entry.
+    let (_, defaulted) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account?limit=2"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(defaulted["entries"][0]["running_balance"], "-10.00");
+
+    // An unknown direction is a client mistake, not a silently ignored one.
+    let (status, rejected) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account?order=sideways"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown order: {rejected}");
+}
+
+/// The detail dialog must open any receipt, not only the newest 200: one lookup
+/// by id returns the wallet, method, allocations and positive amount.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_single_receipt_lookup_returns_wallet_method_allocations_and_note(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (wallet_id, method_id) = seed_method(&pool).await;
+    let app = app(pool);
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let customer_id = create_customer(&app, &cookie, "Dialog Co", None, None).await;
+    let product_id = create_product_with_stock(&app, &cookie, "D-1", "100.00", "5").await;
+    let (sale_id, _) =
+        complete_on_account_sale(&app, &cookie, customer_id, product_id, "1", "100.00", None).await;
+
+    let (status, receipt) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/customers/{customer_id}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method_id,
+            "amount": "40.00",
+            "allocations": [{ "sale_id": sale_id, "amount": "40.00" }],
+            "note": "partial collection",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "receipt: {receipt}");
+    let receipt_id = receipt["receipt_id"].as_str().expect("receipt id");
+
+    let (status, found) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/receipts/{receipt_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "receipt lookup: {found}");
+    assert_eq!(found["receipt_id"], receipt_id);
+    assert_eq!(found["amount"], "40.00");
+    assert_eq!(found["allocated_total"], "40.00");
+    assert_eq!(found["wallet_id"], wallet_id.to_string());
+    assert_eq!(found["payment_method_id"], method_id.to_string());
+    assert_eq!(found["note"], "partial collection");
+    let allocations = found["allocations"].as_array().unwrap();
+    assert_eq!(allocations.len(), 1);
+    assert_eq!(allocations[0]["sale_id"], sale_id.to_string());
+    assert_eq!(allocations[0]["amount"], "40.00");
+
+    // A receipt of another customer never resolves through this customer.
+    let other_id = create_customer(&app, &cookie, "Other Co", None, None).await;
+    let (status, _) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{other_id}/receipts/{receipt_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "foreign receipt");
+
+    let (status, _) = send(
+        &app,
+        "GET",
+        &format!(
+            "/api/v1/customers/{customer_id}/receipts/{}",
+            Uuid::now_v7()
+        ),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "unknown receipt");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn account_statement_service_clamps_limit_and_offset(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
@@ -498,9 +670,15 @@ async fn account_statement_service_clamps_limit_and_offset(pool: PgPool) {
     let customer_id = create_customer(&app, &cookie, "Clamp Co", None, None).await;
 
     // Empty account at offset 0 returns 0 entries without failing.
-    let empty = organox::customer_accounts::service::account_statement(&pool, customer_id, 10, 0)
-        .await
-        .expect("empty statement");
+    let empty = organox::customer_accounts::service::account_statement(
+        &pool,
+        customer_id,
+        organox::customer_accounts::model::StatementOrder::OldestFirst,
+        10,
+        0,
+    )
+    .await
+    .expect("empty statement");
     assert!(empty.entries.is_empty());
     assert_eq!(empty.entries_total, 0);
 
@@ -523,9 +701,15 @@ async fn account_statement_service_clamps_limit_and_offset(pool: PgPool) {
 
     // Service must clamp limit to 1..=500 and negative offset to 0 even when
     // called directly without going through the HTTP handler.
-    let clamped = organox::customer_accounts::service::account_statement(&pool, customer_id, 0, -5)
-        .await
-        .expect("service clamps limit and negative offset");
+    let clamped = organox::customer_accounts::service::account_statement(
+        &pool,
+        customer_id,
+        organox::customer_accounts::model::StatementOrder::OldestFirst,
+        0,
+        -5,
+    )
+    .await
+    .expect("service clamps limit and negative offset");
     assert_eq!(clamped.entries.len(), 1);
     assert_eq!(clamped.entries_total, 3);
     assert_eq!(clamped.entries[0].running_balance, dec!(-10.00));
@@ -1134,6 +1318,179 @@ async fn receivables_windows_items_and_keeps_the_portfolio_totals(pool: PgPool) 
     assert_eq!(beyond["total_balance"], full["total_balance"]);
 }
 
+/// The report box searches the whole portfolio on the server: a name or a
+/// document fragment typed at the counter must find a customer who is not on
+/// the loaded page, and the totals must describe what was found.
+#[sqlx::test(migrations = "./migrations")]
+async fn receivables_search_matches_name_or_tax_id_case_insensitively(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool).await;
+    let app = app(pool);
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+
+    for (name, tax_id, amount) in [
+        ("South Depot", Some("30-11111111-1"), "10.00"),
+        ("North Depot", Some("30-22222222-2"), "20.00"),
+        ("Bakery", None, "40.00"),
+    ] {
+        let customer_id = create_customer(&app, &cookie, name, tax_id, None).await;
+        let (status, body) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/customers/{customer_id}/receipts"),
+            Some(&cookie),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": "advance",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "receipt {name}: {body}");
+    }
+
+    let (status, named) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=depot",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "search by name: {named}");
+    assert_eq!(named["items"].as_array().unwrap().len(), 2);
+    assert_eq!(named["items_total"], 2);
+    assert_eq!(named["total_balance"], "-30.00");
+
+    let (status, shouted) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=DEPOT",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "case-insensitive: {shouted}");
+    assert_eq!(shouted["items_total"], 2);
+
+    let (status, by_document) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=22222222",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "search by tax id: {by_document}");
+    assert_eq!(by_document["items_total"], 1);
+    assert_eq!(by_document["items"][0]["customer_name"], "North Depot");
+    assert_eq!(by_document["total_balance"], "-20.00");
+
+    // The window slides inside the matching set, never inside the portfolio.
+    let (status, second) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=depot&limit=1&offset=1",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "windowed search: {second}");
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert_eq!(second["items"][0]["customer_name"], "North Depot");
+    assert_eq!(second["items_total"], 2);
+    assert_eq!(second["total_balance"], "-30.00");
+
+    // A blank box is no search at all.
+    let (status, blank) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=%20%20",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "blank search: {blank}");
+    assert_eq!(blank["items_total"], 3);
+    assert_eq!(blank["total_balance"], "-70.00");
+
+    // Nothing matches: no rows and zeroed totals, never the portfolio sums.
+    for query in ["", "&offset=5"] {
+        let (status, empty) = send(
+            &app,
+            "GET",
+            &format!("/api/v1/accounts/receivables?search=nowhere{query}"),
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "empty search ({query}): {empty}");
+        assert_eq!(empty["items"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["items_total"], 0);
+        assert_eq!(empty["total_balance"], "0.00");
+        assert_eq!(empty["total_outstanding"], "0.00");
+    }
+}
+
+/// `%` and `_` typed into the report box are text, not LIKE wildcards: the
+/// escaping happens once, in the shared search helper.
+#[sqlx::test(migrations = "./migrations")]
+async fn receivables_search_escapes_like_metacharacters(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool).await;
+    let app = app(pool);
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+
+    for (name, amount) in [
+        ("Nortx Depot", "20.00"),
+        ("Half_Off Mill", "10.00"),
+        ("HalfxOff Mill", "40.00"),
+    ] {
+        let customer_id = create_customer(&app, &cookie, name, None, None).await;
+        let (status, body) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/customers/{customer_id}/receipts"),
+            Some(&cookie),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": "advance",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "receipt {name}: {body}");
+    }
+
+    // A raw `%` would match "Nortx Depot"; escaped, it matches nothing.
+    let (status, wildcard) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=Nort%25",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "percent search: {wildcard}");
+    assert_eq!(wildcard["items_total"], 0);
+    assert_eq!(wildcard["total_balance"], "0.00");
+
+    // A raw `_` would match both Mill rows; escaped, it matches the underscore.
+    let (status, underscore) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=Half_Off",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "underscore search: {underscore}");
+    assert_eq!(underscore["items_total"], 1);
+    assert_eq!(underscore["items"][0]["customer_name"], "Half_Off Mill");
+}
+
 /// Two equal balances: the name decides, and it must decide the way the
 /// counter reads it. Byte order would file `Banana` before `apple`.
 #[sqlx::test(migrations = "./migrations")]
@@ -1586,4 +1943,60 @@ async fn statement_and_receivables_cover_credit_refunds_partial_aging_empty_and_
     assert_eq!(items[0]["balance"], "120.00");
     assert_eq!(items[0]["outstanding_total"], "120.00");
     assert_eq!(items[0]["aging"]["days_61_90"], "120.00");
+}
+
+/// A search term is trimmed, bounded and stripped of control characters before
+/// it reaches SQL, so an over-long box or a percent-decoded NUL is an empty or
+/// short pattern instead of a failing bind.
+#[sqlx::test(migrations = "./migrations")]
+async fn receivables_search_normalizes_long_and_control_character_terms(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool).await;
+    let app = app(pool);
+    let cookie = login(&app, "owner@pyme.com", &pw).await;
+
+    for (name, amount) in [("Long Term Co", "10.00"), ("NulCo", "20.00")] {
+        let customer_id = create_customer(&app, &cookie, name, None, None).await;
+        let (status, body) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/customers/{customer_id}/receipts"),
+            Some(&cookie),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": "advance",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "receipt {name}: {body}");
+    }
+
+    // 500 characters is longer than any name; it is cut, not rejected.
+    let long = format!("{}LongTerm", "x".repeat(500));
+    let (status, bounded) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/accounts/receivables?search={long}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "long search: {bounded}");
+    assert_eq!(bounded["items_total"], 0);
+
+    // A percent-decoded NUL cannot be bound as text; dropping it keeps the
+    // request an answer instead of a 500.
+    let (status, nul) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=Nul%00Co",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "nul search: {nul}");
+    assert_eq!(nul["items_total"], 1);
+    assert_eq!(nul["items"][0]["customer_name"], "NulCo");
 }

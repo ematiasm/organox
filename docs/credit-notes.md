@@ -47,8 +47,9 @@ Why:
      refundable via `POST /api/v1/customers/{id}/credit-refunds`.
 4. **The total is the server's number.** The note copies the `unit_price`
    frozen on each `sale_items` line, computes the subtotals and the total, and
-   stores it. The client sends only a reason and `{product_id, quantity}`
-   lines: no price, no total, no way to decide what the customer is owed.
+   stores it. The client sends only a reason, `{product_id, quantity}` lines,
+   and the optional `surplus_mode` and `idempotency_key`: no price, no total,
+   no way to decide what the customer is owed.
 5. **Only a `completed` sale can be credited.** A draft or a cancelled sale is
    a `409` whose detail says the sale is not completed; an unknown sale is
    `404`. An empty line list, a product that is not on the sale, a

@@ -169,6 +169,8 @@
 			draft = nextDraft;
 			selectedSupplier = nextSupplier;
 			onAccountInput = '';
+			// The cash legs belonged to the previous supplier's draft; reset them.
+			resetPaymentRows();
 		} catch (err) {
 			error = failure(err, 'Could not update the supplier.');
 		} finally {
@@ -265,9 +267,20 @@
 		}
 	}
 
+	function resetPaymentRows() {
+		paymentRows = [{ key: nextPaymentKey++, paymentMethodId: '', amount: '' }];
+	}
+
 	function setFullOnAccount() {
 		onAccountInput = draft.total;
-		paymentRows = [{ key: nextPaymentKey++, paymentMethodId: '', amount: '' }];
+		resetPaymentRows();
+	}
+
+	/// The credit or the supplier moved the cash target, so legs typed against
+	/// the previous one are stale; start the payment section clean.
+	function applyAvailableCredit() {
+		onAccountInput = formatCents(minCents(totalCents, availableCreditCents));
+		resetPaymentRows();
 	}
 
 	async function completePurchase() {
@@ -571,8 +584,7 @@
 								variant="outline"
 								size="sm"
 								disabled={busy}
-								onclick={() =>
-									(onAccountInput = formatCents(minCents(totalCents, availableCreditCents)))}
+								onclick={applyAvailableCredit}
 							>
 								Use credit
 							</Button>
@@ -715,6 +727,7 @@
 						<Input
 							type="text"
 							inputmode="decimal"
+							aria-label="Payment amount"
 							placeholder="0.00"
 							bind:value={row.amount}
 							class="tabular-nums"

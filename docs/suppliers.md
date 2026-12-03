@@ -126,13 +126,15 @@ catalog and customers. Errors use `application/problem+json` (RFC 7807).
 | PUT | `/api/v1/purchases/{id}/supplier` | `204`; `404` unknown purchase or supplier; `409` closed purchase or inactive supplier; `422` `supplier_id` omitted |
 
 The payables account routes (`/suppliers/{id}/account`, `/payments`,
-`/credit-refunds`, `/adjustments`, and `/accounts/payables`) are documented in
+`/credit-refunds`, and `/accounts/payables`) are documented in
 `docs/supplier-accounts.md`.
 
 The list is ordered by `lower(name), id`, with `limit` defaulting to 50 and
 clamped to 1–200. `total` uses `COUNT(*) OVER ()` with a fallback count when
 `offset` is past the end of the result set, and `search` matches `name` or
-`tax_id` case-insensitively using the shared `src/search.rs` LIKE escaping.
+`tax_id` case-insensitively using the shared `src/search.rs` LIKE escaping,
+after the same trim, control-character strip and 100-character cut every list
+search applies.
 
 `SupplierResponse` fields: `id`, `name`, `tax_id`, `email`, `phone`,
 `is_active`, `credit_limit` (`null` = unlimited, `"0.00"` = cash only),

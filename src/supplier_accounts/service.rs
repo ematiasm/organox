@@ -11,18 +11,18 @@ use rust_decimal::Decimal;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::money::MAX_AMOUNT;
+use crate::accounts::{AmountError, IdempotencyKeyError, LIST_MAX_LIMIT, STATEMENT_MAX_LIMIT};
 use crate::payments::model::WalletMovementKind;
 use crate::payments::repository as wallets;
 use crate::supplier_accounts::model::{
-    PayablesSummary, SupplierAccountStatement, SupplierAccountStatementEntry,
+    PayablesSummary, StatementOrder, SupplierAccountStatement, SupplierAccountStatementEntry,
     SupplierPaymentLogItem,
 };
 use crate::supplier_accounts::repository::{self, RepoError};
 
-/// Maximum accepted length of an optional idempotency key in characters
-/// (measured after trimming surrounding whitespace).
-pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 100;
+/// Longest accepted idempotency key, in characters after trimming. Re-exported
+/// from [`crate::accounts`], which both account ledgers share.
+pub use crate::accounts::MAX_IDEMPOTENCY_KEY_LEN;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SupplierAccountError {
@@ -71,7 +71,6 @@ impl From<RepoError> for SupplierAccountError {
             RepoError::PurchaseNotFound => SupplierAccountError::PurchaseNotFound,
             RepoError::SupplierBusy => SupplierAccountError::SupplierBusy,
             RepoError::AlreadyRecorded => SupplierAccountError::AlreadyRecorded,
-            RepoError::IdempotencyConflict => SupplierAccountError::IdempotencyConflict,
             RepoError::AmountTooLarge { max } => SupplierAccountError::AmountTooLarge { max },
             RepoError::NonPositiveAmount
             | RepoError::TooManyDecimals { .. }
@@ -106,29 +105,26 @@ impl From<wallets::RepoError> for SupplierAccountError {
     }
 }
 
-/// Boundary money validation in precedence order: sign, precision, magnitude.
+/// Boundary money validation in precedence order: sign, precision,
+/// magnitude. The rule lives in [`crate::accounts`]; only the mapping onto
+/// this endpoint's error type is here, so every message and status stays
+/// exactly what it was.
 fn validate_amount(amount: Decimal) -> Result<(), SupplierAccountError> {
-    if amount <= Decimal::ZERO {
-        return Err(SupplierAccountError::Validation(
-            RepoError::NonPositiveAmount,
-        ));
-    }
-    if amount.round_dp(2) != amount {
-        return Err(SupplierAccountError::Validation(
-            RepoError::TooManyDecimals { amount },
-        ));
-    }
-    if amount > MAX_AMOUNT {
-        return Err(SupplierAccountError::AmountTooLarge { max: MAX_AMOUNT });
-    }
-    Ok(())
+    crate::accounts::validate_amount(amount).map_err(|err| match err {
+        AmountError::NonPositive => SupplierAccountError::Validation(RepoError::NonPositiveAmount),
+        AmountError::TooManyDecimals { amount } => {
+            SupplierAccountError::Validation(RepoError::TooManyDecimals { amount })
+        }
+        AmountError::TooLarge { max } => SupplierAccountError::AmountTooLarge { max },
+    })
 }
 
 // --- Supplier payments --------------------------------------------------
 
-/// One payment against a supplier's account. Allocations are explicit and
-/// never invented by the server; any unallocated remainder becomes unapplied
-/// advance credit.
+/// One payment against a supplier's account. The explicit allocations are the
+/// operator's; whatever they leave over is allocated oldest-first across the
+/// open purchases inside the same transaction, and only the remainder after
+/// that pass becomes unapplied advance credit.
 pub struct RecordPaymentInput<'a> {
     pub payment_method_id: Uuid,
     pub amount: Decimal,
@@ -150,36 +146,35 @@ pub struct RecordedPayment {
     pub replayed: bool,
 }
 
+/// The balance, the usable credit and what each allocated purchase still
+/// owes, read inside the transaction that answered the request. Only the two
+/// balances are needed here — the response never carries what the other
+/// purchases owe — so the lightweight read serves it instead of the full
+/// position scan.
 async fn position_with_outstanding(
     conn: &mut PgConnection,
     supplier_id: Uuid,
     purchase_ids: impl Iterator<Item = Uuid>,
 ) -> Result<(Decimal, Decimal, Vec<(Uuid, Decimal)>), RepoError> {
-    let position = repository::account_position_in(conn, supplier_id).await?;
+    let balances = repository::account_balances_in(conn, supplier_id).await?;
     let mut outstanding = Vec::new();
     for purchase_id in purchase_ids {
         let owed = repository::outstanding_for_purchase_in(conn, purchase_id).await?;
         outstanding.push((purchase_id, owed));
     }
-    Ok((position.balance, position.available_credit, outstanding))
+    Ok((balances.balance, balances.available_credit, outstanding))
 }
 
 /// Validate and trim an optional idempotency key, matching `credit_notes`,
 /// `purchase_returns`, and `customer_accounts`: whitespace is not an identity,
 /// blank strings are rejected with `422`, and the 100-character cap counts
-/// trimmed characters.
+/// trimmed characters. The rule lives in [`crate::accounts`]; only the
+/// mapping onto this endpoint's error type is here.
 pub fn normalize_idempotency_key(raw: Option<&str>) -> Result<Option<&str>, SupplierAccountError> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(SupplierAccountError::IdempotencyKeyMissing);
-    }
-    if trimmed.chars().count() > MAX_IDEMPOTENCY_KEY_LEN {
-        return Err(SupplierAccountError::IdempotencyKeyTooLong);
-    }
-    Ok(Some(trimmed))
+    crate::accounts::normalize_idempotency_key(raw).map_err(|err| match err {
+        IdempotencyKeyError::Missing => SupplierAccountError::IdempotencyKeyMissing,
+        IdempotencyKeyError::TooLong => SupplierAccountError::IdempotencyKeyTooLong,
+    })
 }
 
 /// Pay money against a supplier's account (`supplier_account_payment` wallet
@@ -202,7 +197,7 @@ pub async fn record_payment(
     });
 
     let mut tx = pool.begin().await?;
-    repository::lock_supplier(&mut tx, supplier_id).await?;
+    let lock = repository::lock_supplier(&mut tx, supplier_id).await?;
 
     if let Some(key) = idempotency_key
         && let Some(existing) = repository::payment_by_key_in(&mut tx, supplier_id, key).await?
@@ -253,8 +248,8 @@ pub async fn record_payment(
 
     let recorded = repository::record_payment(
         &mut tx,
+        &lock,
         repository::NewSupplierPayment {
-            supplier_id,
             wallet_movement_id: movement_id,
             amount: input.amount,
             allocations: input.allocations,
@@ -281,7 +276,9 @@ pub async fn record_payment(
         balance,
         available_credit,
         allocations,
-        replayed: recorded.replayed,
+        // A replay was answered above, before anything was written; a
+        // payment that reached the repository is always fresh.
+        replayed: false,
     })
 }
 
@@ -322,7 +319,7 @@ pub async fn refund_credit(
     });
 
     let mut tx = pool.begin().await?;
-    repository::lock_supplier(&mut tx, supplier_id).await?;
+    let lock = repository::lock_supplier(&mut tx, supplier_id).await?;
 
     if let Some(key) = idempotency_key
         && let Some(existing) =
@@ -331,13 +328,13 @@ pub async fn refund_credit(
         if existing.idempotency_hash.as_deref() != idempotency_hash.as_deref() {
             return Err(SupplierAccountError::IdempotencyConflict);
         }
-        let position = repository::account_position_in(&mut tx, supplier_id).await?;
+        let balances = repository::account_balances_in(&mut tx, supplier_id).await?;
         tx.commit().await?;
         return Ok(RefundedCredit {
             entry_id: existing.entry_id,
             wallet_movement_id: existing.wallet_movement_id,
-            balance: position.balance,
-            available_credit: position.available_credit,
+            balance: balances.balance,
+            available_credit: balances.available_credit,
             replayed: true,
         });
     }
@@ -368,10 +365,10 @@ pub async fn refund_credit(
     )
     .await?;
 
-    let entry_id = repository::record_credit_refund(
+    let (entry_id, balances) = repository::record_credit_refund(
         &mut tx,
+        &lock,
         repository::NewSupplierCreditRefund {
-            supplier_id,
             wallet_movement_id: movement_id,
             amount: input.amount,
             idempotency_key,
@@ -382,14 +379,16 @@ pub async fn refund_credit(
     )
     .await?;
 
-    let position = repository::account_position_in(&mut tx, supplier_id).await?;
+    // The refund write returns the post-refund balances it derived from its
+    // own affordability reading, so the response needs no second scan of the
+    // ledger: the whole transaction reads the balances exactly once.
     tx.commit().await?;
 
     Ok(RefundedCredit {
         entry_id,
         wallet_movement_id: movement_id,
-        balance: position.balance,
-        available_credit: position.available_credit,
+        balance: balances.balance,
+        available_credit: balances.available_credit,
         replayed: false,
     })
 }
@@ -398,25 +397,27 @@ pub async fn refund_credit(
 
 /// Open a read-only repeatable-read transaction so multi-query read surfaces
 /// observe one consistent ledger snapshot without blocking concurrent writers.
+/// The transaction setup lives in [`crate::accounts`]; only the mapping onto
+/// this endpoint's error type is here.
 async fn begin_read_snapshot(
     pool: &PgPool,
 ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, SupplierAccountError> {
-    let mut tx = pool.begin().await?;
-    sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
+    crate::accounts::begin_read_snapshot(pool)
+        .await
+        .map_err(|err| SupplierAccountError::Internal(RepoError::Database(err)))
 }
 
-/// Complete statement for one supplier: ledger entries oldest first with a
-/// running balance, current position, and every purchase with open payable.
+/// Complete statement for one supplier: ledger entries in the requested order
+/// with a running balance, current position, and every purchase with open
+/// payable.
 pub async fn account_statement(
     pool: &PgPool,
     supplier_id: Uuid,
+    order: StatementOrder,
     limit: i64,
     offset: i64,
 ) -> Result<SupplierAccountStatement, SupplierAccountError> {
-    let limit = limit.clamp(1, 500);
+    let limit = limit.clamp(1, STATEMENT_MAX_LIMIT);
     let offset = offset.max(0);
     let mut tx = begin_read_snapshot(pool).await?;
 
@@ -424,9 +425,12 @@ pub async fn account_statement(
         return Err(SupplierAccountError::SupplierNotFound);
     }
 
+    // One query, one row: `balance`, `available_credit` and `outstanding_total`
+    // come from the same statement, so the position is internally consistent
+    // whether or not this transaction is repeatable read.
     let position = repository::account_position_in(&mut tx, supplier_id).await?;
     let (rows, entries_total) =
-        repository::list_entries_in(&mut tx, supplier_id, limit, offset).await?;
+        repository::list_entries_in(&mut tx, supplier_id, order, limit, offset).await?;
     // A window past the end carries no count; only re-count when offset > 0,
     // since an empty first page already proves the ledger has zero entries.
     let entries_total = if entries_total < 0 && offset > 0 {
@@ -462,7 +466,7 @@ pub async fn list_payments(
     limit: i64,
     before_id: Option<Uuid>,
 ) -> Result<Vec<SupplierPaymentLogItem>, SupplierAccountError> {
-    let limit = limit.clamp(1, 200);
+    let limit = limit.clamp(1, LIST_MAX_LIMIT);
     let mut tx = begin_read_snapshot(pool).await?;
 
     if !repository::supplier_exists_in(&mut tx, supplier_id).await? {
@@ -474,21 +478,52 @@ pub async fn list_payments(
     Ok(payments)
 }
 
+/// One supplier payment by id, however old it is.
+///
+/// The bounded log answers "what happened recently"; this answers "what is this
+/// document", which is what the detail dialog needs once the entry is older
+/// than the newest page.
+pub async fn get_payment(
+    pool: &PgPool,
+    supplier_id: Uuid,
+    payment_id: Uuid,
+) -> Result<Option<SupplierPaymentLogItem>, SupplierAccountError> {
+    let mut tx = begin_read_snapshot(pool).await?;
+
+    if !repository::supplier_exists_in(&mut tx, supplier_id).await? {
+        return Err(SupplierAccountError::SupplierNotFound);
+    }
+
+    let payment = repository::find_payment_in(&mut tx, supplier_id, payment_id).await?;
+    tx.commit().await?;
+    Ok(payment)
+}
+
 /// Portfolio payables report: suppliers with `balance != 0` or
 /// `available_credit != 0`, aging buckets from open purchases, and totals
-/// summed across all listed suppliers in one consistent read-only snapshot.
+/// summed across every supplier the search matches in one consistent
+/// read-only snapshot.
 pub async fn payables(
     pool: &PgPool,
+    search: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<PayablesSummary, SupplierAccountError> {
-    let limit = limit.clamp(1, 200);
+    let limit = limit.clamp(1, LIST_MAX_LIMIT);
     let offset = offset.max(0);
 
+    // Trimmed, bounded and escaped here, once, so the SQL binds a finished
+    // pattern and `%` typed in the report box is text, not a wildcard.
+    let pattern = search
+        .and_then(crate::search::normalize)
+        .map(|term| crate::search::contains(&term));
+
     let mut tx = begin_read_snapshot(pool).await?;
-    // The repository already reports totals over the whole report, so paging
-    // never changes what the portfolio owes — only which suppliers come back.
-    let (items, totals) = repository::list_payables_in(&mut tx, limit, offset).await?;
+    // The repository reports totals over the matching report, so paging never
+    // changes what the filtered portfolio owes — only which suppliers come
+    // back.
+    let (items, totals) =
+        repository::list_payables_in(&mut tx, pattern.as_deref(), limit, offset).await?;
     tx.commit().await?;
 
     Ok(PayablesSummary {
@@ -508,8 +543,9 @@ mod tests {
 
     #[test]
     fn validate_amount_enforces_sign_precision_and_magnitude() {
+        let max = crate::money::MAX_AMOUNT;
         assert!(validate_amount(dec!(0.01)).is_ok());
-        assert!(validate_amount(MAX_AMOUNT).is_ok());
+        assert!(validate_amount(max).is_ok());
         assert!(matches!(
             validate_amount(dec!(0.00)),
             Err(SupplierAccountError::Validation(
@@ -529,7 +565,7 @@ mod tests {
             ))
         ));
         assert!(matches!(
-            validate_amount(MAX_AMOUNT + dec!(0.01)),
+            validate_amount(max + dec!(0.01)),
             Err(SupplierAccountError::AmountTooLarge { .. })
         ));
     }
