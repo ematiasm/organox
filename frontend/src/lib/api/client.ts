@@ -93,6 +93,11 @@ export type WalletMovementKind = components['schemas']['WalletMovementKind'];
 export type SalePayment = components['schemas']['SalePaymentRequest'];
 export type ChangePasswordRequest = components['schemas']['ChangePasswordRequest'];
 export type ResetPasswordRequest = components['schemas']['ResetPasswordRequest'];
+export type SetupStatusResponse = components['schemas']['SetupStatusResponse'];
+export type SetupRequest = components['schemas']['SetupRequest'];
+export type LoginResponse = components['schemas']['LoginResponse'];
+export type CreateUserRequest = components['schemas']['CreateUserRequest'];
+export type CreateUserResponse = components['schemas']['CreateUserResponse'];
 
 /** Normalized API error. */
 export class ApiError extends Error {
@@ -173,12 +178,27 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 // ---------- Endpoints ----------
 
 export const api = {
+	setupStatus: () => request<SetupStatusResponse>('/api/v1/setup/status', { skipAuthRedirect: true }),
+
+	setup: (body: SetupRequest) =>
+		request<LoginResponse>('/api/v1/setup', {
+			method: 'POST',
+			body,
+			skipAuthRedirect: true
+		}),
+
 	me: () => request<SessionUser>('/api/v1/auth/me', { skipAuthRedirect: true }),
 
 	listUsers: () => request<User[]>('/api/v1/users'),
 
+	createUser: (body: CreateUserRequest) =>
+		request<CreateUserResponse>('/api/v1/users', {
+			method: 'POST',
+			body
+		}),
+
 	login: (email: string, password: string) =>
-		request<components['schemas']['LoginResponse']>('/api/v1/auth/login', {
+		request<LoginResponse>('/api/v1/auth/login', {
 			method: 'POST',
 			body: { email, password },
 			skipAuthRedirect: true
