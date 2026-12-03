@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO customer_account_entries\n            (id, customer_id, kind, amount, wallet_movement_id, idempotency_key, idempotency_hash, note, created_by)\n        VALUES ($1, $2, 'credit_refund', $3, $4, $5, $6, $7, $8)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Numeric",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b027cc053457bd255631c703005ab2bfb837769780e60711ef068866d1ec98bf"
+}

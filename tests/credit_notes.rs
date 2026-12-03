@@ -2285,12 +2285,12 @@ async fn a_note_refuses_cash_no_tender_collected(pool: PgPool) {
     let cookie = login_cookie(&pool, &password).await;
     let (status, _) = note_http(&pool, &cookie, sale, product, dec!(10)).await;
 
-    // Refused whole, not silently short: cash no tender ever collected
-    // cannot leave any wallet.
+    // Refused whole with 409 Conflict (never 500): cash no tender ever
+    // collected cannot leave any wallet.
     assert_eq!(
         status,
-        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-        "a note owing cash with no tender was accepted"
+        axum::http::StatusCode::CONFLICT,
+        "a note owing cash with no tender must return 409 Conflict"
     );
     assert_eq!(note_count(&pool, sale).await, 0);
     assert_eq!(refund_count(&pool, sale).await, 0);
@@ -2367,7 +2367,7 @@ async fn concurrent_credit_note_and_receipt_allocation_do_not_deadlock(pool: PgP
         .await
         .expect("position");
     assert_eq!(position.balance, dec!(20.00));
-    assert_eq!(position.unapplied_credit, dec!(0.00));
+    assert_eq!(position.available_credit, dec!(0.00));
     assert_eq!(position.outstanding_total, dec!(20.00));
     assert!(position.is_consistent());
 }
@@ -2761,4 +2761,236 @@ async fn credit_notes_match_per_line_half_away_from_zero_rounding_across_two_mid
     assert_eq!(body["items"][1]["subtotal"], "0.51");
     assert_eq!(body["total"], "1.02");
     assert_eq!(balance(&pool, wallet).await, Decimal::ZERO);
+}
+
+#[sqlx::test]
+async fn customer_credit_surplus_allocates_fifo_blocks_wallet_refund_with_409_and_allows_inactive_return(
+    pool: PgPool,
+) {
+    use organox::customer_accounts::repository as customer_accounts;
+    use organox::customers::repository as customers;
+    use tower::ServiceExt;
+
+    let (actor, password) = seed_user_with_password(&pool, "cashier@pyme.com", Role::Owner).await;
+    let customer = seed_customer(&pool, "Elena Symmetry").await;
+
+    let product = seed_product(&pool, "Olive Oil", dec!(50.00)).await;
+    stock(&pool, actor, product, dec!(20)).await;
+    let method = cash(&pool).await;
+    let wallet = wallet_of(&pool, method).await;
+    let cookie = login_cookie(&pool, &password).await;
+
+    // Sale 1: $100 on account (open debt = $100).
+    let (s1, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::set_customer(&pool, s1, Some(customer))
+        .await
+        .unwrap();
+    sales::add_item(&pool, s1, product, dec!(2)).await.unwrap();
+    sales::complete_with_on_account(&pool, s1, actor, &[], dec!(100.00))
+        .await
+        .unwrap();
+
+    // Sale 2: $150 paid in cash (wallet balance = $150, s2 outstanding = $0).
+    let (s2, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::set_customer(&pool, s2, Some(customer))
+        .await
+        .unwrap();
+    sales::add_item(&pool, s2, product, dec!(3)).await.unwrap();
+    sales::complete_with_on_account(
+        &pool,
+        s2,
+        actor,
+        &[SalePaymentInput {
+            payment_method_id: method,
+            amount: dec!(150.00),
+        }],
+        Decimal::ZERO,
+    )
+    .await
+    .unwrap();
+
+    // GET summary for S2 exposes full symmetry fields.
+    let res = app(pool.clone())
+        .oneshot(
+            with_session("GET", &format!("/api/v1/sales/{s2}/credit-notes"), &cookie)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), axum::http::StatusCode::OK);
+    let summary: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(summary["sale_status"], "completed");
+    assert_eq!(summary["customer_id"], customer.to_string());
+    assert_eq!(summary["customer_name"], "Elena Symmetry");
+    assert_eq!(summary["sale_outstanding"], "0.00");
+    assert_eq!(summary["wallet_refundable_capacity"], "150.00");
+
+    // Return S2 ($150) with surplus_mode = customer_credit:
+    // - wallet untouched ($150)
+    // - $100 auto-allocated FIFO to S1 (S1 outstanding -> $0)
+    // - $50 remains as available_credit (balance = -$50)
+    let res = app(pool.clone())
+        .oneshot(
+            with_session("POST", &format!("/api/v1/sales/{s2}/credit-notes"), &cookie)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({
+                        "reason": "Keep as store credit",
+                        "surplus_mode": "customer_credit",
+                        "items": [{ "product_id": product, "quantity": "3" }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), axum::http::StatusCode::CREATED);
+    let cn: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cn["surplus_mode"], "customer_credit");
+    assert_eq!(cn["debt_cancelled"], "0.00");
+    assert_eq!(cn["credit_granted"], "150.00");
+    assert!(cn["refunds"].as_array().unwrap().is_empty());
+    assert_eq!(balance(&pool, wallet).await, dec!(150.00));
+
+    let pos = customer_accounts::account_position(&pool, customer)
+        .await
+        .unwrap();
+    assert_eq!(pos.balance, dec!(-50.00));
+    assert_eq!(pos.available_credit, dec!(50.00));
+    assert!(pos.is_consistent());
+
+    // Sale 3: $50 on account — auto-consumes the $50 credit_note_credit.
+    let (s3, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::set_customer(&pool, s3, Some(customer))
+        .await
+        .unwrap();
+    sales::add_item(&pool, s3, product, dec!(1)).await.unwrap();
+    sales::complete_with_on_account(&pool, s3, actor, &[], dec!(50.00))
+        .await
+        .unwrap();
+
+    // Returning S3 with wallet_refund MUST answer 409 Conflict (never 500)
+    // because S3 was paid via credit_note_credit (zero wallet refund capacity).
+    let stock_before = current_stock(&pool, product).await;
+    let res = app(pool.clone())
+        .oneshot(
+            with_session("POST", &format!("/api/v1/sales/{s3}/credit-notes"), &cookie)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({
+                        "reason": "Try cash refund on credit-paid sale",
+                        "surplus_mode": "wallet_refund",
+                        "items": [{ "product_id": product, "quantity": "1" }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), axum::http::StatusCode::CONFLICT);
+    assert_eq!(note_count(&pool, s3).await, 0);
+    assert_eq!(current_stock(&pool, product).await, stock_before);
+
+    // Deactivate the customer: returning S3 under customer_credit MUST still
+    // succeed so the $50 can be refunded via POST /customers/{id}/credit-refunds.
+    customers::deactivate_customer(&pool, customer)
+        .await
+        .unwrap();
+
+    let res = app(pool.clone())
+        .oneshot(
+            with_session("POST", &format!("/api/v1/sales/{s3}/credit-notes"), &cookie)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({
+                        "reason": "Inactive customer credit-paid return",
+                        "surplus_mode": "customer_credit",
+                        "items": [{ "product_id": product, "quantity": "1" }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), axum::http::StatusCode::CREATED);
+
+    let res = app(pool.clone())
+        .oneshot(
+            with_session(
+                "POST",
+                &format!("/api/v1/customers/{customer}/credit-refunds"),
+                &cookie,
+            )
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::json!({
+                    "payment_method_id": method,
+                    "amount": "50.00",
+                    "note": "Close out deactivated customer credit"
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), axum::http::StatusCode::CREATED);
+    assert_eq!(balance(&pool, wallet).await, dec!(100.00));
+
+    let pos = customer_accounts::account_position(&pool, customer)
+        .await
+        .unwrap();
+    assert_eq!(pos.balance, Decimal::ZERO);
+    assert_eq!(pos.available_credit, Decimal::ZERO);
+    assert!(pos.is_consistent());
+}
+
+#[sqlx::test]
+async fn walk_in_sale_rejects_customer_credit_with_422(pool: PgPool) {
+    use tower::ServiceExt;
+
+    let (actor, password) = seed_user_with_password(&pool, "cashier@pyme.com", Role::Owner).await;
+    let product = seed_product(&pool, "Salt", dec!(20.00)).await;
+    stock(&pool, actor, product, dec!(5)).await;
+    let (sale, method, _) = charged_sale(&pool, actor, product, dec!(1)).await;
+    let wallet = wallet_of(&pool, method).await;
+    let cookie = login_cookie(&pool, &password).await;
+
+    let res = app(pool.clone())
+        .oneshot(
+            with_session(
+                "POST",
+                &format!("/api/v1/sales/{sale}/credit-notes"),
+                &cookie,
+            )
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::json!({
+                    "reason": "Walk-in cannot hold credit",
+                    "surplus_mode": "customer_credit",
+                    "items": [{ "product_id": product, "quantity": "1" }]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(note_count(&pool, sale).await, 0);
+    assert_eq!(balance(&pool, wallet).await, dec!(20.00));
 }

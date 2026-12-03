@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "RESET lock_timeout",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "0716835f9e447efe1570d3aaa8a0070b1d6bcad107a6793300641d15a54147e0"
+}

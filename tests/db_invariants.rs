@@ -926,3 +926,245 @@ async fn account_unapplied_credit_cannot_go_negative_at_db_level(pool: PgPool) {
         "unexpected error: {err}"
     );
 }
+
+#[sqlx::test]
+async fn account_ledgers_reject_manual_adjustment_kinds_at_db_level(pool: PgPool) {
+    let actor = Uuid::now_v7();
+    let customer = seed_customer(&pool, "Adj Guard Customer").await;
+    let supplier = seed_supplier(&pool, "Adj Guard Supplier").await;
+
+    for (kind, amount) in [("adjustment_in", "10.00"), ("adjustment_out", "-10.00")] {
+        let err = sqlx::query(
+            "INSERT INTO customer_account_entries (id, customer_id, kind, amount, note, created_by)
+             VALUES ($1, $2, $3::text::customer_account_entry_kind, $4::numeric, 'note', $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(customer)
+        .bind(kind)
+        .bind(amount)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect_err("customer account must reject adjustment enum kinds");
+        assert!(
+            err.to_string().contains("invalid input value for enum"),
+            "unexpected customer error: {err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, note, created_by)
+             VALUES ($1, $2, $3::text::supplier_account_entry_kind, $4::numeric, 'note', $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(supplier)
+        .bind(kind)
+        .bind(amount)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect_err("supplier account must reject adjustment enum kinds");
+        assert!(
+            err.to_string().contains("invalid input value for enum"),
+            "unexpected supplier error: {err}"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn credit_note_split_unique_indexes_and_idempotency_hash_check_hold(pool: PgPool) {
+    let actor = Uuid::now_v7();
+    let customer = seed_customer(&pool, "Split Note Customer").await;
+    let supplier = seed_supplier(&pool, "Split Note Supplier").await;
+    let sale = seed_completed_sale(&pool, actor, customer).await;
+
+    // Charge 100.00 to the customer's account for this sale.
+    sqlx::query(
+        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, sale_id, created_by)
+         VALUES ($1, $2, 'sale_charge', 100.00, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(customer)
+    .bind(sale)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed sale_charge");
+
+    let note_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO credit_notes (id, sale_id, total, surplus_mode, reason, created_by)
+         VALUES ($1, $2, 100.00, 'customer_credit', 'Partial debt + credit', $3)",
+    )
+    .bind(note_id)
+    .bind(sale)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed credit_note");
+
+    // One credit note may carry BOTH one `credit_note` (debt cancel) AND one
+    // `credit_note_credit` (surplus credit) entry.
+    sqlx::query(
+        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, sale_id, credit_note_id, created_by)
+         VALUES ($1, $2, 'credit_note', -40.00, $3, $4, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(customer)
+    .bind(sale)
+    .bind(note_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("insert credit_note entry");
+
+    sqlx::query(
+        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, credit_note_id, created_by)
+         VALUES ($1, $2, 'credit_note_credit', -60.00, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(customer)
+    .bind(note_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("insert credit_note_credit entry alongside credit_note");
+
+    // Duplicate `credit_note` on the same note is rejected.
+    let dup_cancel = sqlx::query(
+        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, sale_id, credit_note_id, created_by)
+         VALUES ($1, $2, 'credit_note', -10.00, $3, $4, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(customer)
+    .bind(sale)
+    .bind(note_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("duplicate credit_note entry must fail unique index");
+    assert_eq!(db_error_code(&dup_cancel).as_deref(), Some("23505"));
+
+    // Duplicate `credit_note_credit` on the same note is rejected.
+    let dup_credit = sqlx::query(
+        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, credit_note_id, created_by)
+         VALUES ($1, $2, 'credit_note_credit', -10.00, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(customer)
+    .bind(note_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("duplicate credit_note_credit entry must fail unique index");
+    assert_eq!(db_error_code(&dup_credit).as_deref(), Some("23505"));
+
+    // `idempotency_hash` without `idempotency_key` is rejected on both ledgers.
+    let (wallet, method) = seed_wallet_and_method(&pool, "Hash Wallet", "Hash Method").await;
+    let c_wm = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, customer_id, created_by)
+         VALUES ($1, $2, $3, 'account_payment', 10.00, $4, $5)",
+    )
+    .bind(c_wm)
+    .bind(wallet)
+    .bind(method)
+    .bind(customer)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed customer wm");
+    let err = sqlx::query(
+        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, wallet_movement_id, idempotency_hash, created_by)
+         VALUES ($1, $2, 'receipt', -10.00, $3, 'deadbeef', $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(customer)
+    .bind(c_wm)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("customer idempotency_hash without key must fail CHECK");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    let s_wm = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, supplier_id, created_by)
+         VALUES ($1, $2, $3, 'supplier_account_payment', 10.00, $4, $5)",
+    )
+    .bind(s_wm)
+    .bind(wallet)
+    .bind(method)
+    .bind(supplier)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed supplier wm");
+    let err = sqlx::query(
+        "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, wallet_movement_id, idempotency_hash, created_by)
+         VALUES ($1, $2, 'payment', -10.00, $3, 'deadbeef', $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(supplier)
+    .bind(s_wm)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("supplier idempotency_hash without key must fail CHECK");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+}
+
+// `0043_account_and_sales_indexes.sql` drops five redundant indexes and adds
+// three missing ones (#165). Reading `pg_indexes` pins the cleanup: a dropped
+// index that comes back or an added index that disappears fails the suite.
+#[sqlx::test]
+async fn account_and_sales_index_cleanup_holds(pool: PgPool) {
+    // The five redundant indexes are gone from every table that had them.
+    let dropped: Vec<String> = sqlx::query_scalar(
+        "SELECT indexname FROM pg_indexes WHERE indexname IN (
+            'sale_items_sale_id_idx',
+            'purchase_items_purchase_id_idx',
+            'purchase_return_items_return_idx',
+            'customer_account_entries_customer_idx',
+            'supplier_account_entries_supplier_idx'
+        )",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("query surviving dropped indexes");
+    assert!(
+        dropped.is_empty(),
+        "indexes dropped by 0043 must not survive: {dropped:?}"
+    );
+
+    // The three added indexes exist with the expected shape. The sales index
+    // is partial: its definition must carry the completed-only predicate.
+    let expected: [(&str, &str); 3] = [
+        (
+            "sales_completed_at_id_idx",
+            "sales USING btree (completed_at DESC, id DESC) \
+             WHERE (status = 'completed'::sale_status)",
+        ),
+        (
+            "customer_account_entries_customer_kind_created_id_idx",
+            "customer_account_entries USING btree \
+             (customer_id, kind, created_at DESC, id DESC)",
+        ),
+        (
+            "supplier_account_entries_supplier_kind_created_id_idx",
+            "supplier_account_entries USING btree \
+             (supplier_id, kind, created_at DESC, id DESC)",
+        ),
+    ];
+    for (name, fragment) in expected {
+        let indexdef: String =
+            sqlx::query_scalar("SELECT indexdef FROM pg_indexes WHERE indexname = $1")
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+                .unwrap_or_else(|_| panic!("index {name} must exist"));
+        assert!(
+            indexdef.contains(fragment),
+            "index {name} must match `{fragment}`, got: {indexdef}"
+        );
+    }
+}

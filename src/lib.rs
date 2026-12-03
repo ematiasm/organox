@@ -1,5 +1,6 @@
 //! Application logic. The binary (`main.rs`) only assembles and starts it.
 
+pub mod accounts;
 pub mod auth;
 pub mod catalog;
 pub mod config;
@@ -12,6 +13,7 @@ pub mod extract;
 pub mod http;
 pub mod money;
 pub mod openapi;
+pub mod paging;
 pub mod payments;
 pub mod purchase_returns;
 pub mod purchases;

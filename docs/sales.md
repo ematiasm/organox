@@ -143,8 +143,8 @@ is never asked for cash again for the same goods, and what the credit did
 not need stays usable for the next sale.
 
 Wallets, payment methods and their ledger have their own document:
-`docs/payments.md`. The debt ledger, collections, credit refunds, adjustments,
-statements and receivables aging are documented in `docs/customer-accounts.md`.
+`docs/payments.md`. The debt ledger, collections, credit refunds, statements
+and receivables aging are documented in `docs/customer-accounts.md`.
 
 ## Why a charged sale cannot be corrected
 

@@ -405,7 +405,7 @@ async fn supplier_credit_surplus_applies_to_next_purchase_and_blocks_wallet_refu
         .await
         .unwrap();
     assert_eq!(pos.balance, dec!(-80.00));
-    assert_eq!(pos.unapplied_credit, dec!(80.00));
+    assert_eq!(pos.available_credit, dec!(80.00));
     assert_eq!(pos.outstanding_total, dec!(0.00));
     assert!(pos.is_consistent());
 
@@ -424,7 +424,7 @@ async fn supplier_credit_surplus_applies_to_next_purchase_and_blocks_wallet_refu
         .await
         .unwrap();
     assert_eq!(pos2.balance, dec!(0.00));
-    assert_eq!(pos2.unapplied_credit, dec!(0.00));
+    assert_eq!(pos2.available_credit, dec!(0.00));
     assert_eq!(pos2.outstanding_total, dec!(0.00));
     assert!(pos2.is_consistent());
 
@@ -485,7 +485,7 @@ async fn supplier_credit_surplus_applies_to_next_purchase_and_blocks_wallet_refu
     .await;
     assert_eq!(status_cf, StatusCode::CREATED);
     assert_eq!(cf["balance"], "0.00");
-    assert_eq!(cf["unapplied_credit"], "0.00");
+    assert_eq!(cf["available_credit"], "0.00");
     assert_eq!(
         payments::get_wallet(&pool, wallet).await.unwrap().balance,
         dec!(-160.00)
@@ -584,7 +584,7 @@ async fn mixed_on_account_purchase_cancels_debt_first_then_settles_surplus_by_mo
         .await
         .unwrap();
     assert_eq!(pos.balance, dec!(-20.00));
-    assert_eq!(pos.unapplied_credit, dec!(20.00));
+    assert_eq!(pos.available_credit, dec!(20.00));
     assert_eq!(pos.outstanding_total, dec!(0.00));
     assert!(pos.is_consistent());
 }
@@ -725,14 +725,14 @@ async fn stock_check_zero_cost_lines_inactive_supplier_and_validation_guards_hol
         Some(dec!(3))
     );
 
-    // Deactivate supplier (balance == 0 && U == 0 -> allowed).
-    // Leaving supplier_credit on inactive supplier is rejected with 409,
-    // while wallet_refund on the historical cash purchase still succeeds.
+    // Deactivate supplier (balance == 0 && available_credit == 0 -> allowed).
+    // Both supplier_credit and wallet_refund succeed on historical purchases
+    // even after supplier deactivation (avoiding the credit-paid return dead-end).
     suppliers::deactivate_supplier(&pool, supplier)
         .await
         .unwrap();
 
-    let (st_inact, _) = call_json(
+    let (st_inact, ret_inact) = call_json(
         &app,
         Some(&cookie),
         "POST",
@@ -744,7 +744,12 @@ async fn stock_check_zero_cost_lines_inactive_supplier_and_validation_guards_hol
         })),
     )
     .await;
-    assert_eq!(st_inact, StatusCode::CONFLICT);
+    assert_eq!(
+        st_inact,
+        StatusCode::CREATED,
+        "inactive credit return: {ret_inact}"
+    );
+    assert_eq!(ret_inact["credit_granted"], "10.00");
 
     let (st_wal, _) = call_json(
         &app,
@@ -989,7 +994,7 @@ async fn concurrent_purchase_return_and_supplier_payment_allocation_do_not_deadl
         .await
         .unwrap();
     assert_eq!(pos.balance, dec!(10.00));
-    assert_eq!(pos.unapplied_credit, dec!(0.00));
+    assert_eq!(pos.available_credit, dec!(0.00));
     assert_eq!(pos.outstanding_total, dec!(10.00));
     assert!(pos.is_consistent());
 }
@@ -1341,4 +1346,191 @@ async fn purchase_returns_match_per_line_half_away_from_zero_rounding_across_two
     assert_eq!(s2, StatusCode::CREATED, "return 2: {b2}");
     assert_eq!(b2["items"][0]["subtotal"], "0.51");
     assert_eq!(b2["total"], "0.51");
+}
+
+#[sqlx::test]
+async fn supplier_credit_return_auto_allocates_fifo_against_other_open_purchases(pool: PgPool) {
+    let (actor, pw) = seed_user(&pool, "ret-fifo@example.com", Role::Manager).await;
+    let app = app(pool.clone());
+    let cookie = login_cookie(&app, "ret-fifo@example.com", &pw).await;
+
+    let supplier = seed_supplier(&pool, "FIFO Credit Supplier").await;
+    let product = seed_product(&pool, "Tea Box").await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Main Cash", "Cash").await;
+
+    // Older open on-account purchase p_open: 2 @ 30.00 = 60.00 on account.
+    let p_open = complete_purchase(
+        &pool,
+        actor,
+        supplier,
+        &[(product, dec!(2), dec!(30.00))],
+        &[],
+        dec!(60.00),
+    )
+    .await;
+    let mut tx = pool.begin().await.expect("begin backdate tx");
+    sqlx::query("ALTER TABLE purchases DISABLE TRIGGER purchases_prevent_closed_mutation")
+        .execute(&mut *tx)
+        .await
+        .expect("disable immutability trigger");
+    sqlx::query("UPDATE purchases SET completed_at = now() - interval '2 hours' WHERE id = $1")
+        .bind(p_open)
+        .execute(&mut *tx)
+        .await
+        .expect("backdate p_open");
+    sqlx::query("ALTER TABLE purchases ENABLE TRIGGER purchases_prevent_closed_mutation")
+        .execute(&mut *tx)
+        .await
+        .expect("enable immutability trigger");
+    tx.commit().await.expect("commit backdate tx");
+
+    // Paid purchase p_paid: 5 @ 20.00 = 100.00 paid cash (plus remaining open p_open = 60.00).
+    let p_paid = complete_purchase(
+        &pool,
+        actor,
+        supplier,
+        &[(product, dec!(5), dec!(20.00))],
+        &[(method, dec!(100.00))],
+        dec!(0.00),
+    )
+    .await;
+
+    // Return 2 units (40.00) on p_paid as supplier_credit -> FIFO applies 40.00 to p_open (60 -> 20).
+    let (st1, ret1) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/purchases/{p_paid}/returns"),
+        Some(json!({
+            "reason": "Partial return applies to open debt",
+            "surplus_mode": "supplier_credit",
+            "items": [{ "product_id": product, "quantity": "2" }]
+        })),
+    )
+    .await;
+    assert_eq!(st1, StatusCode::CREATED, "ret1: {ret1}");
+    assert_eq!(ret1["credit_granted"], "40.00");
+
+    let pos1 = supplier_accounts::account_position(&pool, supplier)
+        .await
+        .unwrap();
+    assert_eq!(pos1.balance, dec!(20.00));
+    assert_eq!(pos1.outstanding_total, dec!(20.00));
+    assert_eq!(pos1.available_credit, Decimal::ZERO);
+    assert!(pos1.is_consistent());
+
+    // Return 2 more units (40.00) on p_paid -> 20.00 closes p_open, remaining 20.00 becomes available_credit.
+    let (st2, ret2) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/purchases/{p_paid}/returns"),
+        Some(json!({
+            "reason": "Second return closes debt and leaves surplus",
+            "surplus_mode": "supplier_credit",
+            "items": [{ "product_id": product, "quantity": "2" }]
+        })),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::CREATED, "ret2: {ret2}");
+    assert_eq!(ret2["credit_granted"], "40.00");
+
+    let pos2 = supplier_accounts::account_position(&pool, supplier)
+        .await
+        .unwrap();
+    assert_eq!(pos2.balance, dec!(-20.00));
+    assert_eq!(pos2.outstanding_total, Decimal::ZERO);
+    assert_eq!(pos2.available_credit, dec!(20.00));
+    assert!(pos2.is_consistent());
+}
+
+#[sqlx::test]
+async fn credit_paid_purchase_can_be_returned_after_supplier_deactivation_and_refunded(
+    pool: PgPool,
+) {
+    let (actor, pw) = seed_user(&pool, "ret-deadend@example.com", Role::Manager).await;
+    let app = app(pool.clone());
+    let cookie = login_cookie(&app, "ret-deadend@example.com", &pw).await;
+
+    let supplier = seed_supplier(&pool, "Deactivated Credit Supplier").await;
+    let product = seed_product(&pool, "Cocoa").await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Cash Box", "Cash").await;
+
+    // 1. Purchase 1 paid cash ($100), return 2 units ($40) as supplier_credit.
+    let p1 = complete_purchase(
+        &pool,
+        actor,
+        supplier,
+        &[(product, dec!(5), dec!(20.00))],
+        &[(method, dec!(100.00))],
+        dec!(0.00),
+    )
+    .await;
+    let (st, _) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/purchases/{p1}/returns"),
+        Some(json!({
+            "reason": "Keep as credit",
+            "surplus_mode": "supplier_credit",
+            "items": [{ "product_id": product, "quantity": "2" }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    // 2. Purchase 2 ($40 on account) is 100% settled by that purchase_return_credit -> balance 0, credit 0.
+    let p2 = complete_purchase(
+        &pool,
+        actor,
+        supplier,
+        &[(product, dec!(2), dec!(20.00))],
+        &[],
+        dec!(40.00),
+    )
+    .await;
+    let pos_zero = supplier_accounts::account_position(&pool, supplier)
+        .await
+        .unwrap();
+    assert_eq!(pos_zero.balance, Decimal::ZERO);
+    assert_eq!(pos_zero.available_credit, Decimal::ZERO);
+
+    // 3. Deactivate supplier (settled account -> allowed).
+    suppliers::deactivate_supplier(&pool, supplier)
+        .await
+        .unwrap();
+
+    // 4. Returning p2 under supplier_credit MUST succeed (avoiding the inactive dead-end).
+    let (st_ret, ret_body) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/purchases/{p2}/returns"),
+        Some(json!({
+            "reason": "Defective credit-paid batch after deactivation",
+            "surplus_mode": "supplier_credit",
+            "items": [{ "product_id": product, "quantity": "1" }]
+        })),
+    )
+    .await;
+    assert_eq!(st_ret, StatusCode::CREATED, "return p2: {ret_body}");
+    assert_eq!(ret_body["credit_granted"], "20.00");
+
+    // 5. The resulting available_credit can be refunded back to wallet even while inactive.
+    let (st_ref, ref_body) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/suppliers/{supplier}/credit-refunds"),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "20.00",
+            "note": "Supplier refunded credit after deactivation"
+        })),
+    )
+    .await;
+    assert_eq!(st_ref, StatusCode::CREATED, "refund: {ref_body}");
+    assert_eq!(ref_body["balance"], "0.00");
+    assert_eq!(ref_body["available_credit"], "0.00");
 }
