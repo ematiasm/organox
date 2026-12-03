@@ -32,16 +32,19 @@ x-app-env: &app-env
 
 services:
   db:
-    image: postgres:18-alpine
+    image: postgres:19-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: organox
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       POSTGRES_DB: organox
     volumes:
-      # Postgres 18 stores PGDATA in /var/lib/postgresql/18/docker and declares
-      # /var/lib/postgresql as its VOLUME. Mounting the pre-18 path makes the
-      # container refuse to start.
+      # Postgres 18 moved PGDATA to a major-version subdirectory
+      # (/var/lib/postgresql/<major>/docker) and declares /var/lib/postgresql as
+      # its VOLUME. Mounting the pre-18 path makes the container refuse to
+      # start, and so does finding a previous major's data after an image bump:
+      # the cluster is never re-initialised next to real data. Follow
+      # docs/backup.md "Upgrading across a Postgres major version".
       - db_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U organox -d organox"]
