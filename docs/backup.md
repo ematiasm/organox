@@ -89,6 +89,78 @@ work over a database the migrations already created.
 After restoring, **log in and look at the data**. A restore that "succeeded" and
 an empty screen is the failure this document exists to prevent.
 
+## Upgrading across a Postgres major version
+
+Postgres keeps its data in a directory named after the major version, and both
+compose files mount the **parent** (`db_data:/var/lib/postgresql`). A new image
+tag migrates nothing: it looks in its own major's directory. Observed on the real
+images with a seeded 18 volume:
+
+- `postgres:19-alpine` finds `18/docker` and exits 1 with `there appears to be
+  PostgreSQL data in /var/lib/postgresql/18/docker`.
+- The 18 cluster is untouched. Re-pinning `postgres:18-alpine` on the same volume
+  serves the old data again, so a failed attempt is a rollback, not a loss.
+
+An upgrade is one dump on the old major and one restore into a fresh cluster of
+the new one. Keep a copy of the old volume until the restored deployment has been
+looked at.
+
+```bash
+# 1. Still on the old major and healthy: dump, then prove the dump restores.
+make backup
+make backup-check
+
+# 2. Stop the deployment. The data volume keeps the old cluster.
+docker compose -f compose.prod.yaml --env-file .env down
+
+# 3. Copy the volume before anything deletes it. compose.prod.yaml sets the
+#    project name `organox-prod`, so the volume is `organox-prod_db_data`.
+docker volume create organox-prod_db_data_18
+docker run --rm \
+  -v organox-prod_db_data:/from \
+  -v organox-prod_db_data_18:/to \
+  alpine:3 sh -c 'cd /from && cp -a . /to'
+
+# 4. Delete the old volume and rebuild an empty schema on the new major.
+#    `down -v` is why step 3 comes first. Only `db` and the one-shot `migrate`
+#    service run, so the app never comes up against a migrated-but-not-restored
+#    schema where a write would be lost by step 5.
+docker compose -f compose.prod.yaml --env-file .env down -v
+docker compose -f compose.prod.yaml --env-file .env up -d db
+docker compose -f compose.prod.yaml --env-file .env run --rm -T migrate
+
+# 5. Restore the dump over the migrated database.
+docker compose -f compose.prod.yaml --env-file .env exec -T db \
+  pg_restore -U organox -d organox --no-owner --clean --if-exists \
+  < ~/organox-backups/organox-YYYY-MM-DD.dump
+
+# 6. Bring the whole deployment up and look at the data (see "Restoring").
+docker compose -f compose.prod.yaml --env-file .env up -d
+
+# 7. Only once the deployment looks right, drop the rollback copy.
+docker volume rm organox-prod_db_data_18
+```
+
+Rolling back between step 4 and step 7 loses whatever was written since step 6, which
+is what a rollback means. Re-pin the previous image tag first (revert the commit
+that bumped it), then swap the volumes back:
+
+```bash
+docker compose -f compose.prod.yaml --env-file .env down -v
+docker volume create organox-prod_db_data
+docker run --rm \
+  -v organox-prod_db_data_18:/from \
+  -v organox-prod_db_data:/to \
+  alpine:3 sh -c 'cd /from && cp -a . /to'
+docker compose -f compose.prod.yaml --env-file .env up -d
+```
+
+Development data is disposable and needs no dump: `docker compose down -v`,
+`docker compose up -d`, `make migrate`.
+
+The same tag lives in `.github/workflows/ci.yml`: bump it in the same change, or
+the suite keeps testing the previous major while the deployment runs the new one.
+
 ## Proving a backup is real
 
 An archive nobody restored is a hope. `scripts/restore-check.sh` restores the

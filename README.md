@@ -562,6 +562,13 @@ is the part that matters: an archive nobody restored is not a backup. Full
 reasoning, what it does **not** cover, and how to restore in a real emergency:
 `docs/backup.md`.
 
+The database image tag is not a version bump: Postgres keeps its data in a
+directory named after the major version, and `postgres:19` will not start on a
+volume that still holds an 18 cluster — it refuses loudly instead of
+re-initialising over real data. Upgrade with the dump/restore procedure in
+`docs/backup.md` ("Upgrading across a Postgres major version") before moving the
+tag.
+
 **Not covered yet:** an offsite copy. A dead disk loses the backups with the
 data. `docs/backup.md` says so explicitly, and also carries the emergency
 restore procedure and how to change the destination.

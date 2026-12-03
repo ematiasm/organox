@@ -1,7 +1,7 @@
 # Development Postgres. A single service: enough until there is a domain.
 services:
   db:
-    image: postgres:18-alpine
+    image: postgres:19-alpine
     container_name: organox_db
     restart: unless-stopped
     environment:
@@ -11,9 +11,16 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      # Postgres 18 moved PGDATA to /var/lib/postgresql/18/docker and the image
-      # VOLUME to /var/lib/postgresql. Mounting the old /var/lib/postgresql/data
-      # makes the container refuse to start. See L21.
+      # Postgres 18 moved PGDATA to a major-version subdirectory
+      # (/var/lib/postgresql/<major>/docker) and the image VOLUME to
+      # /var/lib/postgresql. Mounting the pre-18 /var/lib/postgresql/data makes
+      # the container refuse to start. See L21.
+      #
+      # Because that subdirectory carries the major version, a bump across majors
+      # leaves the old cluster in the previous major's subdirectory, and the
+      # entrypoint refuses to start instead of silently initialising an empty
+      # database next to real data. Follow docs/backup.md "Upgrading across a
+      # Postgres major version" before touching the tag.
       - db_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U organox -d organox"]
