@@ -5,9 +5,8 @@
 //! part of it minus the receipts allocated to it. Neither is stored, so neither
 //! can drift.
 //!
-//! `unapplied_credit` is the third: money collected, not allocated to a sale and
-//! not handed back. It is what an operator can still apply, and the reason a
-//! customer can owe on one sale while holding money for the next.
+//! `available_credit` is the third: money collected, not allocated to a sale and
+//! not handed back. It is what an operator can still apply or refund.
 //!
 //! The reads live in `reads`, the writers in `writes`; both halves are
 //! re-exported below, so every caller keeps the `repository::` path it
@@ -93,15 +92,6 @@ pub enum RepoError {
         available: Decimal,
     },
 
-    #[error("an adjustment cannot cross zero: the balance is {balance}")]
-    AdjustmentCrossesZero { balance: Decimal },
-
-    #[error("that kind is not an adjustment")]
-    NotAnAdjustment,
-
-    #[error("an adjustment needs a reason")]
-    AdjustmentNoteRequired,
-
     #[error("that document is already recorded in the ledger")]
     AlreadyRecorded,
 
@@ -154,25 +144,30 @@ pub enum RepoError {
 }
 
 /// A collection: the movement that carried the money, and the sales it pays.
+/// The customer comes from the [`CustomerLock`](super::CustomerLock) the
+/// writer is invoked under, never from the request twice.
 ///
-/// `allocations` is what the operator decided, never something the server
-/// invents; the remainder of `amount` carries no row anywhere and that is
-/// exactly what an available credit is.
+/// `allocations` is what the operator decided; whatever it leaves over is
+/// allocated oldest-first across the open sales inside the same write, and
+/// only the remainder after that pass — money carrying no row anywhere — is
+/// what an available credit is.
 pub struct NewReceipt<'a> {
-    pub customer_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub amount: Decimal,
     pub allocations: &'a [(Uuid, Decimal)],
     pub idempotency_key: Option<&'a str>,
+    pub idempotency_hash: Option<&'a str>,
     pub note: Option<&'a str>,
     pub created_by: Uuid,
 }
 
-/// The receipt as recorded, or as it already was: a replay answers the first
-/// entry so a retried collection never collects twice.
+/// The receipt as recorded. A replay never reaches the repository: the
+/// service answers it under the same lock, before the write, so what comes
+/// back is always a fresh entry plus every sale its allocations paid.
 pub struct RecordedReceipt {
     pub entry_id: Uuid,
-    pub replayed: bool,
+    /// Every sale the receipt paid, explicit and oldest-first alike.
+    pub allocated_sale_ids: Vec<Uuid>,
 }
 
 /// The receipt a replay must answer with: the entry as it already was, the
@@ -182,6 +177,7 @@ pub struct RecordedReceipt {
 pub struct ExistingReceipt {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
+    pub idempotency_hash: Option<String>,
     pub sale_ids: Vec<Uuid>,
 }
 
@@ -189,14 +185,17 @@ pub struct ExistingReceipt {
 pub struct ExistingCreditRefund {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
+    pub idempotency_hash: Option<String>,
 }
 
-/// Input for recording a credit refund with an optional idempotency key.
+/// Input for recording a credit refund with an optional idempotency key. The
+/// customer comes from the [`CustomerLock`](super::CustomerLock) the writer is
+/// invoked under.
 pub struct NewCreditRefund<'a> {
-    pub customer_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub amount: Decimal,
     pub idempotency_key: Option<&'a str>,
+    pub idempotency_hash: Option<&'a str>,
     pub note: Option<&'a str>,
     pub created_by: Uuid,
 }

@@ -209,20 +209,21 @@ money without deciding yet which sale it pays is a normal state, not an error.
 One transaction, in one order: the customer's advisory lock first, then the
 replay lookup, the payment method, one `account_payment` wallet movement
 (`docs/payments.md`) carrying the customer, and the ledger's `receipt` entry
-linked to that movement. The allocations are the operator's decision, the
-server never invents or auto-applies them, and every rule the ledger enforces
-per sale — a completed sale of this customer, nothing more than it still
-owes, together no more than was collected — rejects the whole request before
-anything is written.
+linked to that movement. The operator's allocations are applied first, any
+remainder is then allocated automatically oldest-first across the customer's
+open sales, and every rule the ledger enforces per sale — a completed sale
+of this customer, nothing more than it still owes, together no more than
+was collected — rejects the whole request before anything is written.
 
 What it does to the numbers:
 
 - the **balance** drops by the full amount collected, the moment the money
   arrives — allocating is saying which sale it pays, not moving the money;
 - each allocation lowers that sale's **outstanding**;
-- whatever no allocation consumed stays as **unapplied credit**: money the
-  shop holds for the customer, and never a second entry or a second table.
-  The next sale that goes on account spends it automatically at completion —
+- whatever remains after the explicit allocations and the oldest-first pass
+  stays as **unapplied credit**: money the shop holds for the customer, and
+  never a second entry or a second table. The next sale that goes on account
+  spends it automatically at completion —
   oldest receipt first, up to the part charged — so a customer holding money
   is never asked for cash again for the same goods.
 
@@ -230,8 +231,9 @@ The answer is `201` with the receipt id, the movement id, the balance, the
 usable credit and each allocated sale's outstanding amount. A repeated
 `idempotency_key` matches by key alone and answers `200` with the first receipt
 (paired with the account's **current** balance, usable credit and sale
-outstandings at replay time, regardless of request payload differences) and
-writes nothing — money that was already collected cannot be collected twice.
+outstandings at replay time) and writes nothing — money that was already
+collected cannot be collected twice. A key reused with a different request
+payload answers `409` (`IdempotencyConflict`) instead of a replay.
 The key is trimmed before validation and storage: blank keys (`""` or
 whitespace-only) and keys exceeding 100 trimmed characters are rejected with
 `422`, matching `credit_notes` and `purchase_returns` (and enforced by a
@@ -241,11 +243,10 @@ with a sentence the operator can act on; an unknown customer or sale answers
 `404`; an account busy under another writer's lock answers `409`.
 
 The full debt ledger, invariants, read endpoints (`GET /customers/{id}/account`,
-`GET /customers/{id}/receipts`, `GET /customers/{id}/adjustments`) and
-receivables aging (`GET /accounts/receivables`) are documented in
-`docs/customer-accounts.md`.
+`GET /customers/{id}/receipts`) and receivables aging
+(`GET /accounts/receivables`) are documented in `docs/customer-accounts.md`.
 
-## Credit refunds, adjustments and deactivation
+## Credit refunds and deactivation
 
 - **`POST /api/v1/customers/{id}/credit-refunds`** hands collected credit back
   to the customer: one `account_payment_refund` wallet movement (`docs/payments.md`)
@@ -256,11 +257,6 @@ receivables aging (`GET /accounts/receivables`) are documented in
   held in the customer's favour. Requires a non-blank `note`; accepts an
   optional `idempotency_key` (`201` fresh, `200` replay, `409` if the key
   belongs to another entry kind).
-- **`POST /api/v1/customers/{id}/adjustments`** records a manual
-  `adjustment_in` (`direction: "in"`) or `adjustment_out` (`direction: "out"`)
-  with a required non-blank `note`, touching no wallet. Both directions
-  require the balance to stay `>= 0`: an adjustment may load an opening
-  balance or correct a debt, never create or consume available credit.
 - **`POST /api/v1/customers/{id}/deactivate`** (and `PATCH /api/v1/customers/{id}`
   with `is_active: false`) takes the customer's advisory lock first and
   answers `409` naming the balance while `balance != 0` or
@@ -282,7 +278,6 @@ with the `detail` a client can show as-is.
 | POST | `/api/v1/customers/{id}/deactivate` | `204`, idempotent; `404` unknown id; `409` open balance or unapplied credit, or busy account |
 | POST | `/api/v1/customers/{id}/receipts` | `201` fresh, `200` replay of the same idempotency key; `404` unknown customer or sale; `409` busy account; `422` invalid method, amount or allocation |
 | POST | `/api/v1/customers/{id}/credit-refunds` | `201` fresh, `200` replay of the same idempotency key; `404` unknown customer; `409` busy account or key collision; `422` invalid method, note, amount or insufficient credit |
-| POST | `/api/v1/customers/{id}/adjustments` | `201`; `404` unknown customer; `409` busy account; `422` blank note, invalid amount or adjustment crossing zero |
 | PUT | `/api/v1/sales/{id}/customer` | `204`; `404` unknown sale or customer; `409` closed sale or deactivated customer; `422` `customer_id` omitted |
 
 `PUT /sales/{id}/customer` is served by the sales module; it is documented
@@ -298,7 +293,10 @@ size instead of claiming it is empty. `search` is trimmed and matches the name
 or the document, case-insensitively, in one box — the operator types either
 and must not have to say which. `%`, `_` and `\` are escaped before the pattern
 reaches SQL, so a document or a name that contains one is searchable as text
-rather than as a wildcard: `src/search.rs` holds that escape and both searches in
+rather than as a wildcard. The shared helper also trims the term, drops control
+characters (a `%00` cannot be bound as text) and cuts it at 100 characters, so an
+over-long box is a shorter pattern rather than an error: `src/search.rs` holds
+that normalization and every list search in
 the tree use it, which is the only way the two cannot drift.
 
 `CustomerResponse` fields: `id`, `name`, `tax_id`, `email`, `phone`,
@@ -327,7 +325,7 @@ duplicate document) are enforced by the database as well.
 - **Mandatory customer**: the link is optional by decision; there is no mode
   that refuses an anonymous sale.
 - **Per-customer cash-sale history**: debt, collections, credit notes against
-  debt, adjustments and open sales live on `GET /customers/{id}/account`
+  debt and open sales live on `GET /customers/{id}/account`
   (`docs/customer-accounts.md`), but there is still no per-customer listing of
   cash-only sales and cash-only returns that never touched the account ledger.
 - **Merge / deduplicate**: the same person registered twice under two

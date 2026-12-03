@@ -187,7 +187,7 @@ movement at all. The note reports the refunds it produced; see
 | PATCH | `/api/v1/wallets/{id}` | Rename or (de)activate |
 | GET | `/api/v1/wallets/{id}/movements?limit=&before_id=` | Recent movements, newest first (`limit` 1..=200, default 50) |
 | POST | `/api/v1/wallets/{id}/movements` | Record an expense or an adjustment |
-| GET | `/api/v1/payment-methods` | Methods with the wallet each one pays into |
+| GET | `/api/v1/payment-methods?include_inactive=` | Methods with the wallet each one pays into, and whether that wallet is still active. Default lists only methods whose wallet is active too |
 | POST | `/api/v1/payment-methods` | Create a method |
 | PATCH | `/api/v1/payment-methods/{id}` | Rename, re-point or (de)activate |
 

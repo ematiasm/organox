@@ -34,6 +34,8 @@ export async function load() {
 		saleId: draft.id,
 		sale,
 		selectedCustomer,
-		methods: methods.filter((method) => method.is_active)
+		// A method whose wallet was deactivated cannot take money, even while the
+		// method itself is still active.
+		methods: methods.filter((method) => method.is_active && method.wallet_is_active)
 	};
 }

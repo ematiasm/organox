@@ -2,22 +2,22 @@
  * UI verification for customer and supplier drawer layout and account actions:
  * no-tabs header details box, 2 KPI cards + inline action toolbar, and unified
  * balance ledger (sales/purchases with nested credit notes/returns, payments,
- * credit refunds, and manual adjustments).
+ * and credit refunds).
  *
  * Covers:
  * - L1: Drawer scales on desktop (>= 600px), has zero tabs, and action bar fits
  *       cleanly on desktop (1440px) and mobile (390px).
- * - C1: Customer inline Manual adjustment records (+), surfaces 422 when
- *       crossing below zero, and settles (−).
+ * - C1: Customer Collect payment auto-prefills oldest-first allocations on open
+ *       sales and settles cleanly without manual adjustments.
  * - C2: Customer inline Refund credit shows refundable credit, rejects excess
  *       with 422 detail, records partial refund, and settles via "Use full credit".
  * - C3: Customer unified Balance ledger shows an open on-account sale with its
- *       nested credit note, plus adjustments and refunds persisted across reload.
- * - S1: Supplier inline Manual adjustment records (+), rejects crossing below
- *       zero (422), and settles (−).
+ *       nested credit note, receipts, and refunds persisted across reload.
+ * - S1: Supplier Pay supplier auto-prefills oldest-first allocations on open
+ *       purchases without manual adjustments.
  * - S2: Supplier inline Refund credit records partial and full-credit refunds.
  * - S3: Supplier unified Balance ledger shows an open on-account purchase with
- *       its nested purchase return, plus adjustments and refunds after reload.
+ *       its nested purchase return, payments, and refunds after reload.
  *
  * Usage:
  *   E2E_BASE=http://localhost:3000 E2E_EMAIL=owner@pyme.com \
@@ -195,44 +195,15 @@ async function selectOption(page, triggerId, optionText) {
 			}
 		);
 
-		await attempt('C1', 'customer adjustment (+), 422 guard, and (−) settle', async () => {
-			await sheet.getByRole('button', { name: 'Manual adjustment' }).click();
-			await page.locator('#customer-adjustment-amount').fill('100.00');
-			await page.locator('#customer-adjustment-note').fill(`Opening debt ${stamp}`);
-			await sheet.getByRole('button', { name: 'Record adjustment' }).click();
-
-			const status = sheet.locator('[role="status"]');
-			await status.waitFor({ state: 'visible', timeout: 10000 });
-			const inText = await status.innerText();
-			if (!inText.includes('Adjustment recorded.') || !inText.includes('100.00')) {
-				return { ok: false, detail: `unexpected status after in: ${inText}` };
-			}
-
-			// Try decreasing beyond zero -> expect 422 alert.
-			await selectOption(page, 'customer-adjustment-direction', 'Decrease debt (−)');
-			await page.locator('#customer-adjustment-amount').fill('150.00');
-			await page.locator('#customer-adjustment-note').fill(`Too large ${stamp}`);
-			await sheet.getByRole('button', { name: 'Record adjustment' }).click();
-			const alert = sheet.locator('[role="alert"]');
-			await alert.waitFor({ state: 'visible', timeout: 10000 });
-			const alertText = await alert.innerText();
-			if (!alertText.trim()) {
-				return { ok: false, detail: 'expected 422 alert text' };
-			}
-
-			// Settle exact 100.00.
-			await page.locator('#customer-adjustment-amount').fill('100.00');
-			await page.locator('#customer-adjustment-note').fill(`Write-off ${stamp}`);
-			await sheet.getByRole('button', { name: 'Record adjustment' }).click();
-			await status.waitFor({ state: 'visible', timeout: 10000 });
-			const outText = await status.innerText();
+		await attempt('C1', 'manual adjustment button is removed from customer drawer', async () => {
+			const count = await sheet.getByRole('button', { name: 'Manual adjustment' }).count();
 			return {
-				ok: outText.includes('Balance: 0.00'),
-				detail: outText
+				ok: count === 0,
+				detail: count === 0 ? '' : `expected 0 Manual adjustment buttons, found ${count}`
 			};
 		});
 
-		// Seed unapplied customer credit ($60.00) via API, reload drawer.
+		// Seed advance customer credit ($60.00) via API, reload drawer.
 		await api(page, `/api/v1/customers/${customerId}/receipts`, {
 			method: 'POST',
 			body: {
@@ -328,7 +299,7 @@ async function selectOption(page, triggerId, optionText) {
 
 		await attempt(
 			'C3',
-			'customer unified ledger shows open sale + nested credit note + adjustments + refunds',
+			'customer unified ledger shows open sale + nested credit note + receipts + refunds',
 			async () => {
 				await page.reload({ waitUntil: 'networkidle' });
 				await sheet.waitFor({ state: 'visible', timeout: 10000 });
@@ -338,8 +309,6 @@ async function selectOption(page, triggerId, optionText) {
 					ledgerText.includes('Partially paid') &&
 					ledgerText.includes('Credit note') &&
 					ledgerText.includes('-50.00') &&
-					ledgerText.includes(`Opening debt ${stamp}`) &&
-					ledgerText.includes(`Write-off ${stamp}`) &&
 					ledgerText.includes('Credit refund');
 				return { ok, detail: ok ? '' : ledgerText.slice(0, 800) };
 			}
@@ -347,7 +316,7 @@ async function selectOption(page, triggerId, optionText) {
 
 		await attempt(
 			'C4',
-			'clicking customer ledger items opens sale, credit note, receipt, and adjustment documents',
+			'clicking customer ledger items opens sale, credit note, and receipt documents',
 			async () => {
 				const ledger = sheet.locator('[data-slot="balance-ledger"]');
 				const dialog = page.locator('[data-slot="account-document-dialog"]');
@@ -397,62 +366,30 @@ async function selectOption(page, triggerId, optionText) {
 				await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
 				await dialog.waitFor({ state: 'hidden', timeout: 5000 });
 
-				// 4. Open Adjustment document
-				await ledger.locator('button', { hasText: `Opening debt ${stamp}` }).first().click();
-				await dialog.waitFor({ state: 'visible', timeout: 10000 });
-				const adjText = await dialog.innerText();
-				await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
-				await dialog.waitFor({ state: 'hidden', timeout: 5000 });
-
 				const ok =
 					saleText.includes('200.00') &&
 					saleText.includes(PRODUCT) &&
 					cnText.includes(`Damaged item ${stamp}`) &&
 					cnText.includes('50.00') &&
 					receiptText.includes(METHOD) &&
-					receiptText.includes(WALLET) &&
-					adjText.includes(`Opening debt ${stamp}`);
-				return { ok, detail: ok ? '' : `${saleText} | ${cnText} | ${receiptText} | ${adjText}` };
+					receiptText.includes(WALLET);
+				return { ok, detail: ok ? '' : `${saleText} | ${cnText} | ${receiptText}` };
 			}
 		);
 
-		// --- Supplier drawer: manual adjustments, credit refunds, unified ledger ---
+		// --- Supplier drawer: credit refunds, unified ledger ---
 		await page.goto(`${BASE}/suppliers?id=${supplierId}`, { waitUntil: 'networkidle' });
 		await sheet.waitFor({ state: 'visible', timeout: 10000 });
 
-		await attempt('S1', 'supplier adjustment (+), 422 guard, and (−) settle', async () => {
-			await sheet.getByRole('button', { name: 'Manual adjustment' }).click();
-			await page.locator('#supplier-adjustment-amount').fill('120.00');
-			await page.locator('#supplier-adjustment-note').fill(`Opening payable ${stamp}`);
-			await sheet.getByRole('button', { name: 'Record adjustment' }).click();
-
-			const status = sheet.locator('[role="status"]');
-			await status.waitFor({ state: 'visible', timeout: 10000 });
-			const inText = await status.innerText();
-			if (!inText.includes('Adjustment recorded.') || !inText.includes('120.00')) {
-				return { ok: false, detail: `unexpected status after in: ${inText}` };
-			}
-
-			// Crossing below zero -> 422 alert.
-			await selectOption(page, 'supplier-adjustment-direction', 'Decrease payable (−)');
-			await page.locator('#supplier-adjustment-amount').fill('200.00');
-			await page.locator('#supplier-adjustment-note').fill(`Excess payable adj ${stamp}`);
-			await sheet.getByRole('button', { name: 'Record adjustment' }).click();
-			await sheet.locator('[role="alert"]').waitFor({ state: 'visible', timeout: 10000 });
-
-			// Settle exact 120.00.
-			await page.locator('#supplier-adjustment-amount').fill('120.00');
-			await page.locator('#supplier-adjustment-note').fill(`Payable correction ${stamp}`);
-			await sheet.getByRole('button', { name: 'Record adjustment' }).click();
-			await status.waitFor({ state: 'visible', timeout: 10000 });
-			const outText = await status.innerText();
+		await attempt('S1', 'manual adjustment button is removed from supplier drawer', async () => {
+			const count = await sheet.getByRole('button', { name: 'Manual adjustment' }).count();
 			return {
-				ok: outText.includes('Balance: 0.00'),
-				detail: outText
+				ok: count === 0,
+				detail: count === 0 ? '' : `expected 0 Manual adjustment buttons, found ${count}`
 			};
 		});
 
-		// Seed unapplied supplier advance credit ($80.00) via API, reload drawer.
+		// Seed advance supplier credit ($80.00) via API, reload drawer.
 		await api(page, `/api/v1/suppliers/${supplierId}/payments`, {
 			method: 'POST',
 			body: {
@@ -527,7 +464,7 @@ async function selectOption(page, triggerId, optionText) {
 
 		await attempt(
 			'S3',
-			'supplier unified ledger shows open purchase + nested return + adjustments + refunds',
+			'supplier unified ledger shows open purchase + nested return + payments + refunds',
 			async () => {
 				await page.reload({ waitUntil: 'networkidle' });
 				await sheet.waitFor({ state: 'visible', timeout: 10000 });
@@ -537,8 +474,6 @@ async function selectOption(page, triggerId, optionText) {
 					ledgerText.includes('Partially paid') &&
 					ledgerText.includes('Purchase return') &&
 					ledgerText.includes('-25.00') &&
-					ledgerText.includes(`Opening payable ${stamp}`) &&
-					ledgerText.includes(`Payable correction ${stamp}`) &&
 					ledgerText.includes(`Partial supplier refund ${stamp}`) &&
 					ledgerText.includes(`Final supplier refund ${stamp}`);
 				return { ok, detail: ok ? '' : ledgerText.slice(0, 800) };

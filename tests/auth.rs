@@ -2148,3 +2148,216 @@ async fn cleanup_spawn_runs_initial_pass_and_stops_on_shutdown(pool: sqlx::PgPoo
         .expect("cleanup task must terminate promptly on shutdown")
         .expect("cleanup task must exit without panicking");
 }
+
+// --- First-run initial owner setup ---------------------------------------
+
+fn setup_request(email: &str, password: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri("/api/v1/setup")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "email": email, "password": password }).to_string(),
+        ))
+        .unwrap()
+}
+
+#[sqlx::test]
+async fn setup_status_reports_true_when_empty_and_false_once_a_user_exists(pool: PgPool) {
+    let response = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/setup/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await, json!({ "needs_setup": true }));
+
+    seed_user(&pool, "existing@pyme.com", Role::Manager).await;
+
+    let response = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/setup/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await, json!({ "needs_setup": false }));
+}
+
+#[sqlx::test]
+async fn setup_creates_initial_owner_and_starts_an_authenticated_session(pool: PgPool) {
+    let password = test_password();
+    let response = app(pool.clone())
+        .oneshot(setup_request("Owner@Pyme.com", &password))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let token = session_cookie(&response);
+    let body = body_json(response).await;
+    assert_eq!(body["user"]["email"], "owner@pyme.com");
+    assert_eq!(body["user"]["role"], "owner");
+    assert!(body["expires_at"].as_str().is_some());
+
+    // The issued session cookie must authenticate immediately as owner.
+    let me = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/auth/me")
+                .header("cookie", format!("session={token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(me.status(), StatusCode::OK);
+    let me_body = body_json(me).await;
+    assert_eq!(me_body["email"], "owner@pyme.com");
+    assert_eq!(me_body["role"], "owner");
+}
+
+#[sqlx::test]
+async fn setup_rejects_with_409_once_any_user_exists(pool: PgPool) {
+    seed_user(&pool, "first@pyme.com", Role::Owner).await;
+
+    let password = test_password();
+    let response = app(pool.clone())
+        .oneshot(setup_request("second@pyme.com", &password))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        response.headers().get("content-type").unwrap(),
+        "application/problem+json"
+    );
+    assert!(
+        response.headers().get("set-cookie").is_none(),
+        "rejected setup must not emit a session cookie"
+    );
+    let body = body_json(response).await;
+    assert_eq!(body["detail"], "initial setup has already been completed");
+    assert_eq!(count_rows(&pool, "users").await, 1);
+}
+
+#[sqlx::test]
+async fn concurrent_setup_burst_creates_exactly_one_owner(pool: PgPool) {
+    let mut handles = Vec::new();
+    for i in 0..5 {
+        let pool = pool.clone();
+        handles.push(tokio::spawn(async move {
+            let password = test_password();
+            let response = app(pool)
+                .oneshot(setup_request(&format!("owner-{i}@pyme.com"), &password))
+                .await
+                .unwrap();
+            response.status()
+        }));
+    }
+
+    let mut statuses = Vec::new();
+    for handle in handles {
+        statuses.push(handle.await.unwrap());
+    }
+
+    let created = statuses
+        .iter()
+        .filter(|&&s| s == StatusCode::CREATED)
+        .count();
+    let conflicts = statuses
+        .iter()
+        .filter(|&&s| s == StatusCode::CONFLICT)
+        .count();
+    assert_eq!(created, 1, "exactly one setup must win: {statuses:?}");
+    assert_eq!(
+        conflicts, 4,
+        "all losing attempts must get 409: {statuses:?}"
+    );
+    assert_eq!(count_rows(&pool, "users").await, 1);
+    assert_eq!(count_rows(&pool, "sessions").await, 1);
+}
+
+#[sqlx::test]
+async fn setup_validation_errors_return_422_and_leave_setup_open(pool: PgPool) {
+    let valid_pw = test_password();
+    let short_pw = short_password();
+
+    for (email, password) in [
+        ("not-an-email", valid_pw.as_str()),
+        ("ok@pyme.com", short_pw.as_str()),
+    ] {
+        let response = app(pool.clone())
+            .oneshot(setup_request(email, password))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    let status = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/setup/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_json(status).await, json!({ "needs_setup": true }));
+}
+
+#[sqlx::test]
+async fn setup_post_is_ip_rate_limited_while_status_is_not(pool: PgPool) {
+    use axum::extract::ConnectInfo;
+    use organox::AppState;
+    use organox::ratelimit::IpPolicy;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    let state = AppState::with_policies(
+        pool.clone(),
+        false,
+        AccountPolicy::default(),
+        IpPolicy {
+            max_requests: 2,
+            window: Duration::from_secs(60),
+            burst: 0,
+        },
+    );
+    let router = organox::routes::router(state);
+    let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7)), 4000);
+
+    // Status checks never consume IP quota.
+    for _ in 0..5 {
+        let mut req = Request::builder()
+            .method("GET")
+            .uri("/api/v1/setup/status")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(peer));
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    // Two invalid POST /setup requests consume the 2-request IP budget; the third gets 429.
+    let short_pw = short_password();
+    for expected in [
+        StatusCode::UNPROCESSABLE_ENTITY,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        StatusCode::TOO_MANY_REQUESTS,
+    ] {
+        let mut req = setup_request("owner@pyme.com", &short_pw);
+        req.extensions_mut().insert(ConnectInfo(peer));
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), expected);
+    }
+}

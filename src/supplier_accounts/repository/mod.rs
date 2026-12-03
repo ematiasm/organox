@@ -4,12 +4,13 @@
 //! - `balance` is `SUM(amount)` over `supplier_account_entries` (positive = we
 //!   owe the supplier, negative = advance credit in our favour);
 //! - `outstanding(purchase)` is `purchase_charge - purchase_return - SUM(allocations)`;
-//! - `unapplied_credit` is `(payment + purchase_return_credit) - refunded - allocated >= 0`.
+//! - `available_credit` is `(payment + purchase_return_credit) - refunded - allocated >= 0`.
 //!
-//! Concurrency: every balance-changing writer calls [`lock_supplier`] first,
-//! acquiring `pg_advisory_xact_lock(hashtextextended(supplier_id, 1))` with a
-//! 5-second local lock timeout before locking any `suppliers` row `FOR UPDATE`.
-//! Using seed `1` keeps the advisory lock namespace disjoint from
+//! Concurrency: whoever owns a transaction calls [`lock_supplier`] first and
+//! passes the returned proof to every balance-changing writer, acquiring
+//! `pg_advisory_xact_lock(hashtextextended(supplier_id, 1))` with a
+//! 5-second local lock timeout before any `suppliers` row is locked `FOR
+//! UPDATE`. Using seed `1` keeps the advisory lock namespace disjoint from
 //! `customer_accounts` (which uses seed `0`).
 //!
 //! The reads live in `reads`, the writers in `writes`; both halves are
@@ -90,15 +91,6 @@ pub enum RepoError {
         available: Decimal,
     },
 
-    #[error("an adjustment cannot cross zero: the balance is {balance}")]
-    AdjustmentCrossesZero { balance: Decimal },
-
-    #[error("that kind is not an adjustment")]
-    NotAnAdjustment,
-
-    #[error("an adjustment needs a reason")]
-    AdjustmentNoteRequired,
-
     #[error("that document is already recorded in the ledger")]
     AlreadyRecorded,
 
@@ -135,37 +127,38 @@ pub enum RepoError {
     #[error("the supplier is deactivated")]
     SupplierInactive,
 
-    #[error("the account would reach {requested} and only {available} is available")]
-    CreditLimitExceeded {
-        requested: Decimal,
-        available: Decimal,
-    },
-
     #[error("the credit application disagreed with the ledger's own guards")]
     CreditApplicationBroken,
 }
 
 /// A supplier payment: the wallet outflow that moved the money, and the
-/// completed purchases the operator chose to allocate it to.
+/// completed purchases the operator chose to allocate it to. The supplier
+/// comes from the [`SupplierLock`](super::SupplierLock) the writer is invoked
+/// under, never from the request twice.
 pub struct NewSupplierPayment<'a> {
-    pub supplier_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub amount: Decimal,
     pub allocations: &'a [(Uuid, Decimal)],
     pub idempotency_key: Option<&'a str>,
+    pub idempotency_hash: Option<&'a str>,
     pub note: Option<&'a str>,
     pub created_by: Uuid,
 }
 
+/// The payment as recorded. A replay never reaches the repository: the
+/// service answers it under the same lock, before the write, so what comes
+/// back is always a fresh entry plus every purchase its allocations paid.
 pub struct RecordedSupplierPayment {
     pub entry_id: Uuid,
-    pub replayed: bool,
+    /// Every purchase the payment paid, explicit and oldest-first alike.
+    pub allocated_purchase_ids: Vec<Uuid>,
 }
 
 /// An already-recorded supplier payment for idempotent replay.
 pub struct ExistingSupplierPayment {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
+    pub idempotency_hash: Option<String>,
     pub purchase_ids: Vec<Uuid>,
 }
 
@@ -173,13 +166,16 @@ pub struct ExistingSupplierPayment {
 pub struct ExistingSupplierCreditRefund {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
+    pub idempotency_hash: Option<String>,
 }
 
+/// A supplier credit refund. The supplier comes from the
+/// [`SupplierLock`](super::SupplierLock) the writer is invoked under.
 pub struct NewSupplierCreditRefund<'a> {
-    pub supplier_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub amount: Decimal,
     pub idempotency_key: Option<&'a str>,
+    pub idempotency_hash: Option<&'a str>,
     pub note: Option<&'a str>,
     pub created_by: Uuid,
 }
