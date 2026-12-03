@@ -118,8 +118,10 @@ function allocateByOldest<T extends { outstanding: string; completed_at: string 
 }
 
 /**
- * Convenience oldest-first prefill for the receipt form (S6). The server never
- * invents allocations; this only populates the editable inputs in the browser.
+ * Convenience oldest-first prefill for the receipt form (S6). The server
+ * validates the allocations the operator sends and then allocates any
+ * remainder oldest-first itself; this only pre-populates the editable inputs
+ * in the browser.
  */
 export function allocateOldestFirst(
 	amountCents: bigint,
@@ -130,7 +132,9 @@ export function allocateOldestFirst(
 
 /**
  * Convenience oldest-first prefill for the supplier payment form (S8). The
- * server never invents allocations; this only populates editable browser inputs.
+ * server validates the allocations the operator sends and then allocates any
+ * remainder oldest-first itself; this only pre-populates editable browser
+ * inputs.
  */
 export function allocatePurchasesOldestFirst(
 	amountCents: bigint,

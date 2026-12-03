@@ -1,0 +1,110 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT cn.id,\n                   cn.sale_id,\n                   cn.surplus_mode AS \"surplus_mode: CreditNoteSurplusMode\",\n                   cn.reason,\n                   cn.total,\n                   cn.created_by,\n                   cn.created_at AS \"created_at!\"\n            FROM credit_notes cn\n            WHERE cn.sale_id = $1\n            ORDER BY cn.created_at, cn.id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "credit_notes",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sale_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "credit_notes",
+            "name": "sale_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "surplus_mode: CreditNoteSurplusMode",
+        "type_info": {
+          "Custom": {
+            "name": "credit_note_surplus_mode",
+            "kind": {
+              "Enum": [
+                "wallet_refund",
+                "customer_credit"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "credit_notes",
+            "name": "surplus_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "credit_notes",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "total",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "credit_notes",
+            "name": "total"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "created_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "credit_notes",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "created_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "credit_notes",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "1c634038ac3fa18172b070c007814da766a86b2d48615b505e2929ef9ca2cf08"
+}

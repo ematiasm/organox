@@ -1,9 +1,12 @@
 <script lang="ts">
+	import { invalidateAll } from '$app/navigation';
 	import type { User } from '$lib/api/client';
+	import UserCreateDialog from '$lib/components/user-create-dialog.svelte';
 	import UserPasswordResetDialog from '$lib/components/user-password-reset-dialog.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import KeyRoundIcon from '@lucide/svelte/icons/key-round';
+	import UserPlusIcon from '@lucide/svelte/icons/user-plus';
 	import {
 		Table,
 		TableBody,
@@ -20,6 +23,7 @@
 		return `${count} ${count === 1 ? 'user' : 'users'}`;
 	});
 
+	let createOpen = $state(false);
 	let resetTarget = $state<User | null>(null);
 	let resetOpen = $state(false);
 
@@ -29,7 +33,15 @@
 	}
 </script>
 
-<h1>Users</h1>
+<div class="mb-4 flex items-center justify-between gap-4">
+	<h1>Users</h1>
+	{#if data.canManage}
+		<Button size="sm" onclick={() => (createOpen = true)}>
+			<UserPlusIcon />
+			New user
+		</Button>
+	{/if}
+</div>
 
 {#if !data.canManage}
 	<p class="error" role="alert">
@@ -79,5 +91,10 @@
 
 	<div class="mt-3 text-sm text-muted-foreground">{counter}</div>
 
+	<UserCreateDialog
+		open={createOpen}
+		onClose={() => (createOpen = false)}
+		onSaved={() => invalidateAll()}
+	/>
 	<UserPasswordResetDialog open={resetOpen} user={resetTarget} onClose={() => (resetOpen = false)} />
 {/if}

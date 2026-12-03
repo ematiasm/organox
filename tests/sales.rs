@@ -2422,7 +2422,7 @@ async fn usable_credit(pool: &PgPool, customer: Uuid) -> Decimal {
     organox::customer_accounts::repository::account_position(pool, customer)
         .await
         .expect("account position")
-        .unapplied_credit
+        .available_credit
 }
 
 /// The allocations one sale received: which receipt paid, and how much.

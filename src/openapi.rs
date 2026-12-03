@@ -52,7 +52,8 @@ pub struct Problem {
         version = env!("CARGO_PKG_VERSION"),
         description = "Business administration for a small or medium enterprise (stock and supplies). \
                        Single-tenant.\n\n\
-                       **Authentication**: except `POST /api/v1/auth/login`, every route \
+                       **Authentication**: except `POST /api/v1/auth/login`, \
+                       `GET /api/v1/setup/status`, and `POST /api/v1/setup`, every route \
                        requires the `session` cookie (HttpOnly, SameSite=Strict). \
                        Without it, routes return `401`.\n\n\
                        **Errors**: all error responses use \
@@ -62,6 +63,8 @@ pub struct Problem {
                        `\"12.5\"`), never numbers, to avoid losing precision."
     ),
     paths(
+        crate::auth::handlers::setup_status,
+        crate::auth::handlers::setup,
         crate::auth::handlers::login,
         crate::auth::handlers::logout,
         crate::auth::handlers::me,
@@ -83,10 +86,9 @@ pub struct Problem {
         crate::customers::handlers::deactivate_customer,
         crate::customer_accounts::handlers::get_account_statement,
         crate::customer_accounts::handlers::list_receipts,
+        crate::customer_accounts::handlers::get_receipt,
         crate::customer_accounts::handlers::collect_receipt,
         crate::customer_accounts::handlers::refund_credit,
-        crate::customer_accounts::handlers::list_adjustments,
-        crate::customer_accounts::handlers::record_adjustment,
         crate::customer_accounts::handlers::list_receivables,
         crate::sales::handlers::open_draft,
         crate::sales::handlers::get_sale,
@@ -115,10 +117,9 @@ pub struct Problem {
         crate::suppliers::handlers::deactivate_supplier,
         crate::supplier_accounts::handlers::get_account_statement,
         crate::supplier_accounts::handlers::list_payments,
+        crate::supplier_accounts::handlers::get_payment,
         crate::supplier_accounts::handlers::record_payment,
         crate::supplier_accounts::handlers::refund_credit,
-        crate::supplier_accounts::handlers::list_adjustments,
-        crate::supplier_accounts::handlers::record_adjustment,
         crate::supplier_accounts::handlers::list_payables,
         crate::purchases::handlers::open_draft,
         crate::purchases::handlers::list_purchases,
@@ -134,6 +135,9 @@ pub struct Problem {
     ),
     components(schemas(
         Problem,
+        crate::paging::StatementOrder,
+        crate::auth::handlers::SetupStatusResponse,
+        crate::auth::handlers::SetupRequest,
         crate::auth::handlers::LoginRequest,
         crate::auth::handlers::UserResponse,
         crate::auth::handlers::LoginResponse,
@@ -162,15 +166,11 @@ pub struct Problem {
         crate::customer_accounts::handlers::ReceiptAllocationResponse,
         crate::customer_accounts::handlers::RefundCreditRequest,
         crate::customer_accounts::handlers::CreditRefundResponse,
-        crate::customer_accounts::handlers::AdjustmentDirection,
-        crate::customer_accounts::handlers::RecordAdjustmentRequest,
-        crate::customer_accounts::handlers::AdjustmentResponse,
         crate::customer_accounts::handlers::AccountStatementEntryResponse,
         crate::customer_accounts::handlers::OutstandingSaleResponse,
         crate::customer_accounts::handlers::CustomerAccountResponse,
         crate::customer_accounts::handlers::ReceiptLogAllocationResponse,
         crate::customer_accounts::handlers::ReceiptLogResponse,
-        crate::customer_accounts::handlers::AdjustmentLogResponse,
         crate::customer_accounts::handlers::AgingBucketsResponse,
         crate::customer_accounts::handlers::ReceivableCustomerResponse,
         crate::customer_accounts::handlers::ReceivablesResponse,
@@ -195,6 +195,7 @@ pub struct Problem {
         crate::payments::handlers::UpdatePaymentMethodRequest,
         crate::payments::handlers::ManualMovementRequest,
         crate::payments::model::WalletMovementKind,
+        crate::credit_notes::model::CreditNoteSurplusMode,
         crate::credit_notes::handlers::CreateCreditNoteRequest,
         crate::credit_notes::handlers::CreditNoteLineRequest,
         crate::credit_notes::handlers::CreditNoteResponse,
@@ -213,15 +214,11 @@ pub struct Problem {
         crate::supplier_accounts::handlers::SupplierPaymentAllocationResponse,
         crate::supplier_accounts::handlers::RefundSupplierCreditRequest,
         crate::supplier_accounts::handlers::SupplierCreditRefundResponse,
-        crate::supplier_accounts::handlers::SupplierAdjustmentDirection,
-        crate::supplier_accounts::handlers::RecordSupplierAdjustmentRequest,
-        crate::supplier_accounts::handlers::SupplierAdjustmentResponse,
         crate::supplier_accounts::handlers::SupplierAccountStatementEntryResponse,
         crate::supplier_accounts::handlers::OutstandingPurchaseResponse,
         crate::supplier_accounts::handlers::SupplierAccountResponse,
         crate::supplier_accounts::handlers::SupplierPaymentLogAllocationResponse,
         crate::supplier_accounts::handlers::SupplierPaymentLogResponse,
-        crate::supplier_accounts::handlers::SupplierAdjustmentLogResponse,
         crate::supplier_accounts::handlers::PayablesAgingBucketsResponse,
         crate::supplier_accounts::handlers::PayableSupplierResponse,
         crate::supplier_accounts::handlers::PayablesResponse,
@@ -330,6 +327,8 @@ mod tests {
 
         // Every registered backend route.
         for expected in [
+            "/api/v1/setup/status",
+            "/api/v1/setup",
             "/api/v1/auth/login",
             "/api/v1/auth/logout",
             "/api/v1/auth/password",
@@ -345,7 +344,6 @@ mod tests {
             "/api/v1/customers/{id}/account",
             "/api/v1/customers/{id}/receipts",
             "/api/v1/customers/{id}/credit-refunds",
-            "/api/v1/customers/{id}/adjustments",
             "/api/v1/accounts/receivables",
             "/api/v1/suppliers",
             "/api/v1/suppliers/{id}",
@@ -353,7 +351,6 @@ mod tests {
             "/api/v1/suppliers/{id}/account",
             "/api/v1/suppliers/{id}/payments",
             "/api/v1/suppliers/{id}/credit-refunds",
-            "/api/v1/suppliers/{id}/adjustments",
             "/api/v1/accounts/payables",
             "/api/v1/purchases/draft",
             "/api/v1/purchases",
@@ -408,7 +405,7 @@ mod tests {
             ),
             (
                 "CustomerAccountResponse",
-                &["balance", "unapplied_credit", "outstanding_total"],
+                &["balance", "available_credit", "outstanding_total"],
             ),
             (
                 "AccountStatementEntryResponse",
@@ -420,27 +417,20 @@ mod tests {
             ),
             ("ReceiptLogResponse", &["amount", "allocated_total"]),
             ("ReceiptLogAllocationResponse", &["amount"]),
-            ("AdjustmentLogResponse", &["amount"]),
             (
                 "AgingBucketsResponse",
                 &["days_0_30", "days_31_60", "days_61_90", "days_90_plus"],
             ),
             (
                 "ReceivableCustomerResponse",
-                &[
-                    "balance",
-                    "unapplied_credit",
-                    "outstanding_total",
-                    "adjustments",
-                ],
+                &["balance", "available_credit", "outstanding_total"],
             ),
             (
                 "ReceivablesResponse",
                 &[
                     "total_balance",
-                    "total_unapplied_credit",
+                    "total_available_credit",
                     "total_outstanding",
-                    "total_adjustments",
                 ],
             ),
             (
@@ -451,7 +441,7 @@ mod tests {
             ("UpdateSupplierRequest", &["credit_limit"]),
             (
                 "SupplierAccountResponse",
-                &["balance", "unapplied_credit", "outstanding_total"],
+                &["balance", "available_credit", "outstanding_total"],
             ),
             (
                 "SupplierAccountStatementEntryResponse",
@@ -463,21 +453,15 @@ mod tests {
             ),
             ("RecordSupplierPaymentRequest", &["amount"]),
             ("SupplierPaymentAllocationRequest", &["amount"]),
-            ("SupplierPaymentResponse", &["balance", "unapplied_credit"]),
+            ("SupplierPaymentResponse", &["balance", "available_credit"]),
             ("SupplierPaymentAllocationResponse", &["outstanding"]),
             ("SupplierPaymentLogResponse", &["amount", "allocated_total"]),
             ("SupplierPaymentLogAllocationResponse", &["amount"]),
             ("RefundSupplierCreditRequest", &["amount"]),
             (
                 "SupplierCreditRefundResponse",
-                &["balance", "unapplied_credit"],
+                &["balance", "available_credit"],
             ),
-            ("RecordSupplierAdjustmentRequest", &["amount"]),
-            (
-                "SupplierAdjustmentResponse",
-                &["balance", "unapplied_credit"],
-            ),
-            ("SupplierAdjustmentLogResponse", &["amount"]),
             (
                 "PayablesAgingBucketsResponse",
                 &["days_0_30", "days_31_60", "days_61_90", "days_90_plus"],
@@ -513,20 +497,14 @@ mod tests {
             ),
             (
                 "PayableSupplierResponse",
-                &[
-                    "balance",
-                    "unapplied_credit",
-                    "outstanding_total",
-                    "adjustments",
-                ],
+                &["balance", "available_credit", "outstanding_total"],
             ),
             (
                 "PayablesResponse",
                 &[
                     "total_balance",
-                    "total_unapplied_credit",
+                    "total_available_credit",
                     "total_outstanding",
-                    "total_adjustments",
                 ],
             ),
             ("PurchaseResponse", &["total"]),

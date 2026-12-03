@@ -158,7 +158,8 @@ async fn list_suppliers(
 /// Register a supplier.
 ///
 /// `tax_id` is optional and unique when present; a duplicate returns 409.
-/// `credit_limit` is optional: absent or `null` means unlimited, `0` means cash only.
+/// `credit_limit` is optional and informational: a reference cap displayed in
+/// the UI rather than a hard block on recording received purchases.
 #[utoipa::path(
     post,
     operation_id = "suppliers_create_supplier",

@@ -16,7 +16,6 @@ fn supplier_accounts_paths_and_tag_are_documented() {
         ("/api/v1/suppliers/{id}/account", &["get"][..]),
         ("/api/v1/suppliers/{id}/payments", &["get", "post"][..]),
         ("/api/v1/suppliers/{id}/credit-refunds", &["post"][..]),
-        ("/api/v1/suppliers/{id}/adjustments", &["get", "post"][..]),
         ("/api/v1/accounts/payables", &["get"][..]),
         ("/api/v1/purchases/{id}/returns", &["get", "post"][..]),
     ] {
@@ -95,7 +94,7 @@ fn supplier_accounts_suppliers_purchases_and_wallet_schemas_are_complete() {
     const DECIMAL_FIELDS: &[(&str, &[&str])] = &[
         (
             "SupplierAccountResponse",
-            &["balance", "unapplied_credit", "outstanding_total"],
+            &["balance", "available_credit", "outstanding_total"],
         ),
         (
             "SupplierAccountStatementEntryResponse",
@@ -107,41 +106,29 @@ fn supplier_accounts_suppliers_purchases_and_wallet_schemas_are_complete() {
         ),
         ("RecordSupplierPaymentRequest", &["amount"]),
         ("SupplierPaymentAllocationRequest", &["amount"]),
-        ("SupplierPaymentResponse", &["balance", "unapplied_credit"]),
+        ("SupplierPaymentResponse", &["balance", "available_credit"]),
         ("SupplierPaymentAllocationResponse", &["outstanding"]),
         ("SupplierPaymentLogResponse", &["amount", "allocated_total"]),
         ("SupplierPaymentLogAllocationResponse", &["amount"]),
         ("RefundSupplierCreditRequest", &["amount"]),
         (
             "SupplierCreditRefundResponse",
-            &["balance", "unapplied_credit"],
+            &["balance", "available_credit"],
         ),
-        ("RecordSupplierAdjustmentRequest", &["amount"]),
-        (
-            "SupplierAdjustmentResponse",
-            &["balance", "unapplied_credit"],
-        ),
-        ("SupplierAdjustmentLogResponse", &["amount"]),
         (
             "PayablesAgingBucketsResponse",
             &["days_0_30", "days_31_60", "days_61_90", "days_90_plus"],
         ),
         (
             "PayableSupplierResponse",
-            &[
-                "balance",
-                "unapplied_credit",
-                "outstanding_total",
-                "adjustments",
-            ],
+            &["balance", "available_credit", "outstanding_total"],
         ),
         (
             "PayablesResponse",
             &[
                 "total_balance",
-                "total_unapplied_credit",
+                "total_available_credit",
                 "total_outstanding",
-                "total_adjustments",
             ],
         ),
     ];

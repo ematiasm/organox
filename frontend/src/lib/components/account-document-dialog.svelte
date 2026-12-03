@@ -120,6 +120,11 @@
 						title: `Credit note #${(e.credit_note_id ?? e.id).slice(0, 8)}`,
 						subtitle: `Customer return · ${when(e.created_at)}`
 					};
+				case 'credit_note_credit':
+					return {
+						title: `Credit note credit #${(e.credit_note_id ?? e.id).slice(0, 8)}`,
+						subtitle: `Customer return credit · ${when(e.created_at)}`
+					};
 				case 'receipt':
 					return {
 						title: `Receipt #${e.id.slice(0, 8)}`,
@@ -129,16 +134,6 @@
 					return {
 						title: `Credit refund #${e.id.slice(0, 8)}`,
 						subtitle: `Credit handed back to customer · ${when(e.created_at)}`
-					};
-				case 'adjustment_in':
-					return {
-						title: `Manual adjustment (+)`,
-						subtitle: `Debt increase · ${when(e.created_at)}`
-					};
-				case 'adjustment_out':
-					return {
-						title: `Manual adjustment (−)`,
-						subtitle: `Debt decrease · ${when(e.created_at)}`
 					};
 			}
 		} else {
@@ -157,7 +152,7 @@
 				case 'purchase_return_credit':
 					return {
 						title: `Return credit #${(e.purchase_return_id ?? e.id).slice(0, 8)}`,
-						subtitle: `Unapplied supplier credit · ${when(e.created_at)}`
+						subtitle: `Supplier return credit · ${when(e.created_at)}`
 					};
 				case 'payment':
 					return {
@@ -168,16 +163,6 @@
 					return {
 						title: `Credit refund #${e.id.slice(0, 8)}`,
 						subtitle: `Advance credit refunded by supplier · ${when(e.created_at)}`
-					};
-				case 'adjustment_in':
-					return {
-						title: `Manual adjustment (+)`,
-						subtitle: `Payable increase · ${when(e.created_at)}`
-					};
-				case 'adjustment_out':
-					return {
-						title: `Manual adjustment (−)`,
-						subtitle: `Payable decrease · ${when(e.created_at)}`
 					};
 			}
 		}
@@ -202,15 +187,18 @@
 					const note = summary.credit_notes.find((n) => n.id === e.credit_note_id) ?? null;
 					loaded = { kind: 'credit_note', note, saleId: e.sale_id };
 				} else if (e.kind === 'receipt') {
-					const [receipts, methods] = await Promise.all([
-						api.listCustomerReceipts(current.customerId, 200),
+					// One lookup by id: the log is bounded, so a receipt older than the
+					// newest page is not in the collection at all.
+					const [receipt, methods] = await Promise.all([
+						api.getCustomerReceipt(current.customerId, e.id),
 						api.listPaymentMethods(true)
 					]);
 					if (seq !== loadSeq) return;
-					const receipt = receipts.find((r) => r.receipt_id === e.id) ?? null;
-					const resolved = receipt
-						? resolveMethodAndWallet(methods, receipt.payment_method_id, receipt.wallet_id)
-						: { methodName: null, walletName: null };
+					const resolved = resolveMethodAndWallet(
+						methods,
+						receipt.payment_method_id,
+						receipt.wallet_id
+					);
 					loaded = { kind: 'receipt', receipt, ...resolved };
 				} else {
 					loaded = { kind: 'entry_only' };
@@ -227,15 +215,17 @@
 					const ret = summary.returns.find((r) => r.id === e.purchase_return_id) ?? null;
 					loaded = { kind: 'purchase_return', ret, purchaseId: e.purchase_id };
 				} else if (e.kind === 'payment') {
-					const [payments, methods] = await Promise.all([
-						api.listSupplierPayments(current.supplierId, 200),
+					// One lookup by id, for the same reason the receipt uses one.
+					const [payment, methods] = await Promise.all([
+						api.getSupplierPayment(current.supplierId, e.id),
 						api.listPaymentMethods(true)
 					]);
 					if (seq !== loadSeq) return;
-					const payment = payments.find((p) => p.payment_id === e.id) ?? null;
-					const resolved = payment
-						? resolveMethodAndWallet(methods, payment.payment_method_id, payment.wallet_id)
-						: { methodName: null, walletName: null };
+					const resolved = resolveMethodAndWallet(
+						methods,
+						payment.payment_method_id,
+						payment.wallet_id
+					);
 					loaded = { kind: 'supplier_payment', payment, ...resolved };
 				} else {
 					loaded = { kind: 'entry_only' };

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { api, ApiError, type Customer } from '$lib/api/client';
-	import CustomerAccountPanel from '$lib/components/customer-account-panel.svelte';
+	import AccountPanel from '$lib/components/account-panel.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -335,8 +335,9 @@
 				</div>
 			</SheetHeader>
 
-			<CustomerAccountPanel
-				customerId={customer.id}
+			<AccountPanel
+				party="customer"
+				entityId={customer.id}
 				balance={customer.balance}
 				availableCredit={customer.available_credit}
 				onMutated={onSaved}

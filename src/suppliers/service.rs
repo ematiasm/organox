@@ -2,7 +2,7 @@
 //!
 //! Business rules:
 //!  * a supplier is deactivated, never deleted, because purchases reference it;
-//!  * a supplier with a non-zero account balance or unapplied credit cannot be
+//!  * a supplier with a non-zero account balance or available credit cannot be
 //!    deactivated (checked under the supplier advisory lock);
 //!  * `tax_id` is unique when present, compared without case;
 //!  * `credit_limit` is `None` (unlimited), `0` (cash only), or a positive cap;
@@ -27,11 +27,11 @@ pub enum SupplierError {
     TaxIdTaken,
 
     #[error(
-        "the supplier still has an open account position (balance {balance:.2}, unapplied credit {unapplied_credit:.2}) and cannot be deactivated"
+        "the supplier still has an open account position (balance {balance:.2}, available credit {available_credit:.2}) and cannot be deactivated"
     )]
     OpenAccountPosition {
         balance: Decimal,
-        unapplied_credit: Decimal,
+        available_credit: Decimal,
     },
 
     #[error("the supplier account is busy, retry")]
@@ -91,8 +91,11 @@ pub async fn list_suppliers(
     let limit = limit.clamp(1, 200);
     let offset = offset.max(0);
 
-    let search = search.map(str::trim).filter(|value| !value.is_empty());
-    let pattern = search.map(crate::search::contains);
+    // Trimmed, bounded and escaped here, once, so the SQL binds a finished
+    // pattern: `%` and `_` typed by an operator are text, not wildcards.
+    let pattern = search
+        .and_then(crate::search::normalize)
+        .map(|term| crate::search::contains(&term));
 
     let (items, total) =
         repository::list_suppliers(pool, include_inactive, pattern.as_deref(), limit, offset)
@@ -189,19 +192,23 @@ pub async fn deactivate_supplier(pool: &PgPool, id: Uuid) -> Result<(), Supplier
 }
 
 /// Acquire the supplier advisory lock first — matching `authorize_credit` —
-/// and verify the account holds neither a balance nor unapplied credit before
-/// deactivating.
+/// and verify the account holds neither a balance nor available credit before
+/// deactivating. The proof is deliberately not passed on: deactivation writes
+/// no account entry, the lock only guards this read against a racing
+/// balance-changing writer. Only the two balances decide, so the lightweight
+/// read serves the gate without the per-purchase debt scan the full position
+/// pays for.
 async fn ensure_zero_position_in(conn: &mut PgConnection, id: Uuid) -> Result<(), SupplierError> {
-    accounts::lock_supplier(conn, id)
+    let _lock = accounts::lock_supplier(conn, id)
         .await
         .map_err(map_account_error)?;
-    let position = accounts::account_position_in(conn, id)
+    let balances = accounts::account_balances_in(conn, id)
         .await
         .map_err(map_account_error)?;
-    if !position.balance.is_zero() || !position.unapplied_credit.is_zero() {
+    if !balances.balance.is_zero() || !balances.available_credit.is_zero() {
         return Err(SupplierError::OpenAccountPosition {
-            balance: position.balance,
-            unapplied_credit: position.unapplied_credit,
+            balance: balances.balance,
+            available_credit: balances.available_credit,
         });
     }
     Ok(())

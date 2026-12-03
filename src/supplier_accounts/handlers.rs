@@ -20,12 +20,12 @@ use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::extract::{AppJson, AppPath, AppQuery};
 use crate::supplier_accounts::model::{
-    AgingBuckets, PayableSupplier, PayablesSummary, PurchaseOutstanding, SupplierAccountEntryKind,
-    SupplierAccountStatement, SupplierAccountStatementEntry, SupplierAdjustmentLogItem,
+    AgingBuckets, PayableSupplier, PayablesSummary, PurchaseOutstanding, StatementOrder,
+    SupplierAccountEntryKind, SupplierAccountStatement, SupplierAccountStatementEntry,
     SupplierPaymentLogItem,
 };
 use crate::supplier_accounts::service::{
-    self, RecordedAdjustment, RecordedPayment, RefundedCredit, SupplierAccountError,
+    self, RecordedPayment, RefundedCredit, SupplierAccountError,
 };
 
 pub fn router() -> Router<AppState> {
@@ -35,11 +35,8 @@ pub fn router() -> Router<AppState> {
             "/suppliers/{id}/payments",
             get(list_payments).post(record_payment),
         )
+        .route("/suppliers/{id}/payments/{payment_id}", get(get_payment))
         .route("/suppliers/{id}/credit-refunds", post(refund_credit))
-        .route(
-            "/suppliers/{id}/adjustments",
-            get(list_adjustments).post(record_adjustment),
-        )
         .route("/accounts/payables", get(list_payables))
 }
 
@@ -56,8 +53,10 @@ pub struct SupplierPaymentAllocationRequest {
 /// A payment to a supplier: money leaving a wallet, and the completed
 /// purchases it pays.
 ///
-/// Allocations are explicit and never invented by the server; any unallocated
-/// remainder becomes unapplied advance credit with the supplier.
+/// The allocations are the operator's decision and are applied first; any
+/// remainder is then allocated automatically oldest-first across the
+/// supplier's open purchases, and only the surplus left after that pass
+/// becomes unapplied advance credit with the supplier.
 #[derive(Deserialize, ToSchema)]
 pub struct RecordSupplierPaymentRequest {
     /// Optional retry key. A repeated payment with the same key returns the
@@ -67,6 +66,7 @@ pub struct RecordSupplierPaymentRequest {
     pub payment_method_id: Uuid,
     #[schema(value_type = String, example = "150.00")]
     pub amount: Decimal,
+    #[serde(default)]
     pub allocations: Vec<SupplierPaymentAllocationRequest>,
     pub note: Option<String>,
 }
@@ -93,7 +93,7 @@ pub struct SupplierPaymentResponse {
     pub balance: String,
     /// Money paid to the supplier not yet allocated to a purchase or refunded.
     #[schema(value_type = String, example = "90.00")]
-    pub unapplied_credit: String,
+    pub available_credit: String,
     pub allocations: Vec<SupplierPaymentAllocationResponse>,
 }
 
@@ -122,50 +122,9 @@ pub struct SupplierCreditRefundResponse {
     /// The supplier's balance after the refund. Never positive after a refund.
     #[schema(value_type = String, example = "-20.00")]
     pub balance: String,
-    /// Unapplied advance credit remaining after the refund.
+    /// Advance credit remaining after the refund.
     #[schema(value_type = String, example = "20.00")]
-    pub unapplied_credit: String,
-}
-
-/// Direction of a manual payable adjustment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SupplierAdjustmentDirection {
-    /// Increase what we owe the supplier (for example, an opening balance).
-    In,
-    /// Decrease what we owe the supplier without crossing below zero.
-    Out,
-}
-
-impl SupplierAdjustmentDirection {
-    fn into_kind(self) -> SupplierAccountEntryKind {
-        match self {
-            SupplierAdjustmentDirection::In => SupplierAccountEntryKind::AdjustmentIn,
-            SupplierAdjustmentDirection::Out => SupplierAccountEntryKind::AdjustmentOut,
-        }
-    }
-}
-
-/// A manual adjustment against a supplier's payables ledger. Touches no wallet.
-#[derive(Deserialize, ToSchema)]
-pub struct RecordSupplierAdjustmentRequest {
-    pub direction: SupplierAdjustmentDirection,
-    #[schema(value_type = String, example = "250.00")]
-    pub amount: Decimal,
-    /// Why the balance was adjusted. Required and non-blank.
-    pub note: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct SupplierAdjustmentResponse {
-    /// The ledger entry that recorded the adjustment.
-    pub adjustment_id: Uuid,
-    pub kind: SupplierAccountEntryKind,
-    /// The supplier's balance after the adjustment. Always `>= 0.00`.
-    #[schema(value_type = String, example = "250.00")]
-    pub balance: String,
-    #[schema(value_type = String, example = "0.00")]
-    pub unapplied_credit: String,
+    pub available_credit: String,
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -183,8 +142,8 @@ pub struct ListSupplierAccountLogQuery {
 
 /// Window over a portfolio report (`/accounts/payables`).
 ///
-/// The totals and aging describe the whole report either way; only the `items`
-/// array is windowed (default 50, clamped to 1..=200).
+/// The totals and aging describe the whole matching report, search included;
+/// only the `items` array is windowed (default 50, clamped to 1..=200).
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListReportQuery {
@@ -192,19 +151,24 @@ pub struct ListReportQuery {
     pub limit: Option<i64>,
     /// Suppliers to skip from the first (default 0).
     pub offset: Option<i64>,
+    /// Matches the supplier name or their tax id, case-insensitively.
+    pub search: Option<String>,
 }
 
 /// Window over the ledger entries of a supplier account statement.
 ///
 /// Entries are paginated by default (default 100, clamped to 1..=500);
-/// `entries_total` still reports the whole ledger.
+/// `entries_total` still reports the whole ledger. `order` chooses the end the
+/// window starts from, so a screen opens on the newest entry in one request.
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListStatementQuery {
     /// Maximum number of entries to return (default 100, clamped to 1..=500).
     pub limit: Option<i64>,
-    /// Entries to skip from the oldest (default 0).
+    /// Entries to skip from the start of the chosen order (default 0).
     pub offset: Option<i64>,
+    /// `oldest_first` (default) or `newest_first`.
+    pub order: Option<StatementOrder>,
 }
 
 /// One ledger line in a supplier's account statement, with the running balance
@@ -244,8 +208,9 @@ pub struct OutstandingPurchaseResponse {
     pub outstanding: String,
 }
 
-/// Complete account statement for one supplier: entries oldest first with a
-/// running balance, current position, and every purchase with open payable.
+/// Complete account statement for one supplier: entries in the requested
+/// order with a running balance, current position, and every purchase with
+/// open payable.
 #[derive(Serialize, ToSchema)]
 pub struct SupplierAccountResponse {
     pub supplier_id: Uuid,
@@ -255,13 +220,14 @@ pub struct SupplierAccountResponse {
     pub balance: String,
     /// Paid money not yet allocated to a purchase or refunded.
     #[schema(value_type = String, example = "0.00")]
-    pub unapplied_credit: String,
+    pub available_credit: String,
     /// Sum of what every open purchase still owes.
     #[schema(value_type = String, example = "100.00")]
     pub outstanding_total: String,
-    /// Ledger entries oldest first, each carrying the running balance after it
-    /// (default 100 per page, clamped to 1..=500). `entries_total` is the whole
-    /// ledger either way.
+    /// Ledger entries in the requested order (`oldest_first` by default,
+    /// `newest_first` for recent activity first), each carrying the running
+    /// balance after it (default 100 per page, clamped to 1..=500).
+    /// `entries_total` is the whole ledger either way.
     pub entries: Vec<SupplierAccountStatementEntryResponse>,
     /// Ledger entries in the whole statement, not just this page.
     pub entries_total: i64,
@@ -297,20 +263,6 @@ pub struct SupplierPaymentLogResponse {
     pub created_at: DateTime<Utc>,
 }
 
-/// One manual adjustment returned by `GET /suppliers/{id}/adjustments`.
-#[derive(Serialize, ToSchema)]
-pub struct SupplierAdjustmentLogResponse {
-    pub adjustment_id: Uuid,
-    pub kind: SupplierAccountEntryKind,
-    /// Signed effect on the balance: positive for `adjustment_in`, negative
-    /// for `adjustment_out`.
-    #[schema(value_type = String, example = "250.00")]
-    pub amount: String,
-    pub note: String,
-    pub created_by: Uuid,
-    pub created_at: DateTime<Utc>,
-}
-
 /// Open purchase payables split into aging buckets from each purchase's
 /// `completed_at` timestamp (`0-30`, `31-60`, `61-90`, `90+`).
 #[derive(Serialize, ToSchema)]
@@ -326,7 +278,7 @@ pub struct PayablesAgingBucketsResponse {
 }
 
 /// One supplier with an open account position (`balance != 0` or
-/// `unapplied_credit != 0`).
+/// `available_credit != 0`).
 #[derive(Serialize, ToSchema)]
 pub struct PayableSupplierResponse {
     pub supplier_id: Uuid,
@@ -336,11 +288,9 @@ pub struct PayableSupplierResponse {
     #[schema(value_type = String, example = "175.00")]
     pub balance: String,
     #[schema(value_type = String, example = "0.00")]
-    pub unapplied_credit: String,
+    pub available_credit: String,
     #[schema(value_type = String, example = "175.00")]
     pub outstanding_total: String,
-    #[schema(value_type = String, example = "0.00")]
-    pub adjustments: String,
     pub aging: PayablesAgingBucketsResponse,
 }
 
@@ -351,15 +301,14 @@ pub struct PayablesResponse {
     #[schema(value_type = String, example = "175.00")]
     pub total_balance: String,
     #[schema(value_type = String, example = "0.00")]
-    pub total_unapplied_credit: String,
+    pub total_available_credit: String,
     #[schema(value_type = String, example = "175.00")]
     pub total_outstanding: String,
-    #[schema(value_type = String, example = "0.00")]
-    pub total_adjustments: String,
     pub aging: PayablesAgingBucketsResponse,
     /// Suppliers on this page.
     pub items: Vec<PayableSupplierResponse>,
-    /// Suppliers in the whole report, not just this page.
+    /// Suppliers matching the current search in the whole report, not just
+    /// this page.
     pub items_total: i64,
 }
 
@@ -370,10 +319,11 @@ pub struct PayablesResponse {
 /// One request, one transaction: money leaves the payment method's wallet as a
 /// `supplier_account_payment` movement carrying the supplier and the method,
 /// and the supplier's ledger records one `payment` entry linked to it.
-/// Allocations are explicit — the server never invents them — and any
-/// unallocated remainder becomes unapplied advance credit with the supplier.
-/// An optional idempotency key makes a retry return the first payment with
-/// `200` instead of paying twice.
+/// The operator's allocations are applied first, any remainder is allocated
+/// automatically oldest-first across the open purchases, and only the surplus
+/// after that becomes unapplied advance credit with the supplier. An optional
+/// idempotency key makes a retry return the first payment with `200` instead
+/// of paying twice.
 #[utoipa::path(
     post,
     operation_id = "supplier_accounts_record_payment",
@@ -390,7 +340,7 @@ pub struct PayablesResponse {
          content_type = "application/problem+json"),
         (status = 404, description = "Unknown supplier, or an allocation names an unknown purchase", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "Busy supplier account, or idempotency key already used by another entry kind", body = crate::openapi::Problem,
+        (status = 409, description = "Busy supplier account, or a reused idempotency key (different payload or another entry kind)", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 422, description = "Unknown or inactive payment method, invalid amount, overlong idempotency key, or invalid allocations", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -440,7 +390,7 @@ async fn record_payment(
 ///
 /// One request, one transaction: a `supplier_account_refund` inflow enters the
 /// payment method's wallet and a `credit_refund` entry moves the supplier's
-/// balance toward zero. Refused unless `amount <= min(unapplied_credit, -balance)`.
+/// balance toward zero. Refused unless `amount <= min(available_credit, -balance)`.
 /// An optional idempotency key returns the first refund with `200` instead of
 /// booking the inflow twice.
 #[utoipa::path(
@@ -459,7 +409,7 @@ async fn record_payment(
          content_type = "application/problem+json"),
         (status = 404, description = "Unknown supplier", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "Busy supplier account, or idempotency key already used by another entry kind", body = crate::openapi::Problem,
+        (status = 409, description = "Busy supplier account, or a reused idempotency key (different payload or another entry kind)", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 422, description = "Unknown or inactive payment method, blank note, invalid amount, or amount exceeding refundable credit", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -492,59 +442,15 @@ async fn refund_credit(
     Ok((status, Json(to_refund_response(refunded))))
 }
 
-/// Record a manual payable adjustment on a supplier's account.
-///
-/// Writes `adjustment_in` or `adjustment_out` without touching any wallet.
-/// Both directions require the balance to stay `>= 0`: an adjustment may load
-/// an opening payable or correct a balance, never create or consume advance
-/// credit.
-#[utoipa::path(
-    post,
-    operation_id = "supplier_accounts_record_adjustment",
-    path = "/api/v1/suppliers/{id}/adjustments",
-    tag = "supplier_accounts",
-    params(("id" = Uuid, Path, description = "Supplier ID")),
-    request_body = RecordSupplierAdjustmentRequest,
-    responses(
-        (status = 201, description = "Adjustment recorded", body = SupplierAdjustmentResponse),
-        (status = 401, description = "No session", body = crate::openapi::Problem,
-         content_type = "application/problem+json"),
-        (status = 404, description = "Unknown supplier", body = crate::openapi::Problem,
-         content_type = "application/problem+json"),
-        (status = 409, description = "The supplier account is busy, retry", body = crate::openapi::Problem,
-         content_type = "application/problem+json"),
-        (status = 422, description = "Blank note, invalid amount, or adjustment crossing zero", body = crate::openapi::Problem,
-         content_type = "application/problem+json"),
-    )
-)]
-async fn record_adjustment(
-    State(state): State<AppState>,
-    user: AuthUser,
-    AppPath(id): AppPath<Uuid>,
-    AppJson(body): AppJson<RecordSupplierAdjustmentRequest>,
-) -> Result<(StatusCode, Json<SupplierAdjustmentResponse>), AppError> {
-    let recorded = service::adjust(
-        &state.pool,
-        id,
-        service::AdjustInput {
-            kind: body.direction.into_kind(),
-            amount: body.amount,
-            note: &body.note,
-            actor: user.id(),
-        },
-    )
-    .await?;
-
-    Ok((StatusCode::CREATED, Json(to_adjustment_response(recorded))))
-}
-
 /// Supplier account statement.
 ///
-/// Returns ledger entries oldest first with their running balance, the
-/// supplier's current balance and unapplied credit, and every completed
-/// purchase with an open payable — all read from one consistent snapshot.
-/// Entries are bounded with `limit` (default 100, clamped to 1..=500) and
-/// `offset` (default 0), while `entries_total` always reports the whole ledger.
+/// Returns ledger entries with their running balance, the supplier's current
+/// balance and unapplied credit, and every completed purchase with an open
+/// payable — all read from one consistent snapshot. `order` picks the end the
+/// page starts from (`oldest_first` by default, `newest_first` for the other
+/// end). Entries are bounded with `limit` (default 100, clamped to 1..=500)
+/// and `offset` (default 0), while `entries_total` always reports the whole
+/// ledger.
 #[utoipa::path(
     get,
     operation_id = "supplier_accounts_get_account_statement",
@@ -568,10 +474,14 @@ async fn get_account_statement(
     AppPath(id): AppPath<Uuid>,
     AppQuery(query): AppQuery<ListStatementQuery>,
 ) -> Result<Json<SupplierAccountResponse>, AppError> {
-    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let limit = query
+        .limit
+        .unwrap_or(crate::accounts::STATEMENT_DEFAULT_LIMIT)
+        .clamp(1, crate::accounts::STATEMENT_MAX_LIMIT);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let statement = service::account_statement(&state.pool, id, limit, offset).await?;
+    let order = query.order.unwrap_or_default();
+    let statement = service::account_statement(&state.pool, id, order, limit, offset).await?;
     Ok(Json(to_account_response(statement)))
 }
 
@@ -602,53 +512,52 @@ async fn list_payments(
     AppPath(id): AppPath<Uuid>,
     AppQuery(query): AppQuery<ListSupplierAccountLogQuery>,
 ) -> Result<Json<Vec<SupplierPaymentLogResponse>>, AppError> {
-    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let limit = query
+        .limit
+        .unwrap_or(crate::accounts::LIST_DEFAULT_LIMIT)
+        .clamp(1, crate::accounts::LIST_MAX_LIMIT);
     let payments = service::list_payments(&state.pool, id, limit, query.before_id).await?;
     Ok(Json(payments.into_iter().map(to_payment_log).collect()))
 }
 
-/// Manual payable adjustment write log for one supplier, newest first.
-///
-/// Accepts `limit` (default 50, clamped to 1..=200) and `before_id`, the id
-/// of the last entry the caller saw, to page through the log by cursor.
+/// One supplier payment by id, so a document older than the bounded log still
+/// opens with its wallet, method, allocations and positive amount.
 #[utoipa::path(
     get,
-    operation_id = "supplier_accounts_list_adjustments",
-    path = "/api/v1/suppliers/{id}/adjustments",
+    operation_id = "supplier_accounts_get_payment",
+    path = "/api/v1/suppliers/{id}/payments/{payment_id}",
     tag = "supplier_accounts",
     params(
         ("id" = Uuid, Path, description = "Supplier ID"),
-        ListSupplierAccountLogQuery,
+        ("payment_id" = Uuid, Path, description = "Ledger entry id of the payment"),
     ),
     responses(
-        (status = 200, description = "Manual adjustments recorded for this supplier", body = [SupplierAdjustmentLogResponse]),
+        (status = 200, description = "The payment with wallet, method and allocations", body = SupplierPaymentLogResponse),
         (status = 401, description = "No session", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 404, description = "Unknown supplier", body = crate::openapi::Problem,
+        (status = 404, description = "Unknown supplier or payment", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
     )
 )]
-async fn list_adjustments(
+async fn get_payment(
     State(state): State<AppState>,
     _user: AuthUser,
-    AppPath(id): AppPath<Uuid>,
-    AppQuery(query): AppQuery<ListSupplierAccountLogQuery>,
-) -> Result<Json<Vec<SupplierAdjustmentLogResponse>>, AppError> {
-    let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    let adjustments = service::list_adjustments(&state.pool, id, limit, query.before_id).await?;
-    Ok(Json(
-        adjustments.into_iter().map(to_adjustment_log).collect(),
-    ))
+    AppPath((id, payment_id)): AppPath<(Uuid, Uuid)>,
+) -> Result<Json<SupplierPaymentLogResponse>, AppError> {
+    let Some(payment) = service::get_payment(&state.pool, id, payment_id).await? else {
+        return Err(AppError::NotFound);
+    };
+    Ok(Json(to_payment_log(payment)))
 }
 
 /// Accounts payable report across every supplier with an open position.
 ///
-/// Lists suppliers whose `balance != 0` or `unapplied_credit != 0`, ordered by
+/// Lists suppliers whose `balance != 0` or `available_credit != 0`, ordered by
 /// highest balance first, with open-purchase aging buckets computed from each
-/// purchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `items` is
-/// bounded with `limit` (default 50, clamped to 1..=200) and `offset`
-/// (default 0), while totals, aging, and `items_total` always describe the
-/// whole report.
+/// purchase's completion date (`0-30`, `31-60`, `61-90`, `90+`). `search`
+/// matches the supplier name or tax id server-side. `items` is bounded with
+/// `limit` (default 50, clamped to 1..=200) and `offset` (default 0), while
+/// totals, aging, and `items_total` always describe the whole matching report.
 #[utoipa::path(
     get,
     operation_id = "supplier_accounts_list_payables",
@@ -666,10 +575,13 @@ async fn list_payables(
     _user: AuthUser,
     AppQuery(query): AppQuery<ListReportQuery>,
 ) -> Result<Json<PayablesResponse>, AppError> {
-    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let limit = query
+        .limit
+        .unwrap_or(crate::accounts::LIST_DEFAULT_LIMIT)
+        .clamp(1, crate::accounts::LIST_MAX_LIMIT);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let summary = service::payables(&state.pool, limit, offset).await?;
+    let summary = service::payables(&state.pool, query.search.as_deref(), limit, offset).await?;
     Ok(Json(to_payables_response(summary)))
 }
 
@@ -682,7 +594,7 @@ fn to_payment_response(recorded: RecordedPayment) -> SupplierPaymentResponse {
         payment_id: recorded.entry_id,
         wallet_movement_id: recorded.wallet_movement_id,
         balance: format_money(recorded.balance),
-        unapplied_credit: format_money(recorded.unapplied_credit),
+        available_credit: format_money(recorded.available_credit),
         allocations: recorded
             .allocations
             .into_iter()
@@ -701,16 +613,7 @@ fn to_refund_response(refunded: RefundedCredit) -> SupplierCreditRefundResponse 
         refund_id: refunded.entry_id,
         wallet_movement_id: refunded.wallet_movement_id,
         balance: format_money(refunded.balance),
-        unapplied_credit: format_money(refunded.unapplied_credit),
-    }
-}
-
-fn to_adjustment_response(recorded: RecordedAdjustment) -> SupplierAdjustmentResponse {
-    SupplierAdjustmentResponse {
-        adjustment_id: recorded.entry_id,
-        kind: recorded.kind,
-        balance: format_money(recorded.balance),
-        unapplied_credit: format_money(recorded.unapplied_credit),
+        available_credit: format_money(refunded.available_credit),
     }
 }
 
@@ -746,7 +649,7 @@ fn to_account_response(statement: SupplierAccountStatement) -> SupplierAccountRe
     SupplierAccountResponse {
         supplier_id: statement.supplier_id,
         balance: format_money(statement.position.balance),
-        unapplied_credit: format_money(statement.position.unapplied_credit),
+        available_credit: format_money(statement.position.available_credit),
         outstanding_total: format_money(statement.position.outstanding_total),
         entries: statement
             .entries
@@ -785,17 +688,6 @@ fn to_payment_log(item: SupplierPaymentLogItem) -> SupplierPaymentLogResponse {
     }
 }
 
-fn to_adjustment_log(item: SupplierAdjustmentLogItem) -> SupplierAdjustmentLogResponse {
-    SupplierAdjustmentLogResponse {
-        adjustment_id: item.entry_id,
-        kind: item.kind,
-        amount: format_money(item.amount),
-        note: item.note,
-        created_by: item.created_by,
-        created_at: item.created_at,
-    }
-}
-
 fn to_aging_response(aging: AgingBuckets) -> PayablesAgingBucketsResponse {
     PayablesAgingBucketsResponse {
         days_0_30: format_money(aging.days_0_30),
@@ -812,9 +704,8 @@ fn to_payable_supplier(item: PayableSupplier) -> PayableSupplierResponse {
         tax_id: item.tax_id,
         is_active: item.is_active,
         balance: format_money(item.balance),
-        unapplied_credit: format_money(item.unapplied_credit),
+        available_credit: format_money(item.available_credit),
         outstanding_total: format_money(item.outstanding_total),
-        adjustments: format_money(item.adjustments),
         aging: to_aging_response(item.aging),
     }
 }
@@ -822,9 +713,8 @@ fn to_payable_supplier(item: PayableSupplier) -> PayableSupplierResponse {
 fn to_payables_response(summary: PayablesSummary) -> PayablesResponse {
     PayablesResponse {
         total_balance: format_money(summary.total_balance),
-        total_unapplied_credit: format_money(summary.total_unapplied_credit),
+        total_available_credit: format_money(summary.total_available_credit),
         total_outstanding: format_money(summary.total_outstanding),
-        total_adjustments: format_money(summary.total_adjustments),
         aging: to_aging_response(summary.aging),
         items: summary.items.into_iter().map(to_payable_supplier).collect(),
         items_total: summary.items_total,
@@ -839,9 +729,9 @@ impl From<SupplierAccountError> for AppError {
             SupplierAccountError::SupplierNotFound | SupplierAccountError::PurchaseNotFound => {
                 AppError::NotFound
             }
-            SupplierAccountError::SupplierBusy | SupplierAccountError::AlreadyRecorded => {
-                AppError::Conflict(err.to_string())
-            }
+            SupplierAccountError::SupplierBusy
+            | SupplierAccountError::AlreadyRecorded
+            | SupplierAccountError::IdempotencyConflict => AppError::Conflict(err.to_string()),
             SupplierAccountError::MethodUnavailable
             | SupplierAccountError::AmountTooLarge { .. }
             | SupplierAccountError::RefundNoteRequired

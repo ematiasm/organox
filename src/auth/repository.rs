@@ -62,7 +62,13 @@ pub struct ListedUser {
 }
 
 /// The id is a UUID v7 generated in the app: time-sortable and unpredictable.
-pub async fn create_user(pool: &PgPool, new: NewUser<'_>) -> Result<Uuid, RepoError> {
+///
+/// Accepts any Postgres executor so initial setup can create the first user
+/// and its session in a single transaction.
+pub async fn create_user<'e, E>(executor: E, new: NewUser<'_>) -> Result<Uuid, RepoError>
+where
+    E: Executor<'e, Database = sqlx::Postgres>,
+{
     let id = Uuid::now_v7();
 
     sqlx::query!(
@@ -75,7 +81,7 @@ pub async fn create_user(pool: &PgPool, new: NewUser<'_>) -> Result<Uuid, RepoEr
         new.password_hash.as_str(),
         new.role as Role,
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(|err| {
         if is_email_unique_violation(&err) {
@@ -86,6 +92,41 @@ pub async fn create_user(pool: &PgPool, new: NewUser<'_>) -> Result<Uuid, RepoEr
     })?;
 
     Ok(id)
+}
+
+/// Returns `true` when at least one user account exists.
+pub async fn has_any_user<'e, E>(executor: E) -> Result<bool, RepoError>
+where
+    E: Executor<'e, Database = sqlx::Postgres>,
+{
+    let row = sqlx::query!(
+        r#"
+        SELECT EXISTS (SELECT 1 FROM users) AS "exists!"
+        "#
+    )
+    .fetch_one(executor)
+    .await?;
+
+    Ok(row.exists)
+}
+
+/// Serialize concurrent first-run setup attempts until the enclosing
+/// transaction commits or rolls back.
+///
+/// Uses `hashtextextended` with seed `2` (following `customer_accounts` = 0
+/// and `supplier_accounts` = 1) so the advisory lock namespace stays disjoint.
+pub async fn lock_initial_setup(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<(), RepoError> {
+    sqlx::query!(
+        r#"
+        SELECT pg_advisory_xact_lock(hashtextextended('organox:setup', 2))
+        "#
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(())
 }
 
 pub async fn find_user_by_email(

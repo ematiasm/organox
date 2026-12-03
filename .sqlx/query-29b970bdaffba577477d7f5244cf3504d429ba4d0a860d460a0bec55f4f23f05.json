@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO customer_account_credit_refund_allocations\n            (id, refund_entry_id, receipt_entry_id, amount)\n        SELECT id, $2, receipt_entry_id, amount\n        FROM UNNEST($1::uuid[], $3::uuid[], $4::numeric(14, 2)[])\n            AS planned(id, receipt_entry_id, amount)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid",
+        "UuidArray",
+        "NumericArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "29b970bdaffba577477d7f5244cf3504d429ba4d0a860d460a0bec55f4f23f05"
+}
