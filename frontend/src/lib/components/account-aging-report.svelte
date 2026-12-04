@@ -11,6 +11,7 @@
 		TableHeader,
 		TableRow
 	} from '$lib/components/ui/table';
+	import { formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { cn } from '$lib/utils';
 	import type { AgingPageData, AgingPartyConfig, AgingRow } from './account-aging-report';
 
@@ -65,15 +66,30 @@
 	}
 
 	const counter = $derived.by(() => {
-		const noun = data.total === 1 ? 'account' : 'accounts';
-		if (data.total === 0) {
-			return data.search ? `0 ${noun} matching “${data.search}”` : `0 ${noun}`;
-		}
-		const from = data.offset + 1;
-		const to = data.offset + data.report.items.length;
-		const range = `${from}–${to} of ${data.total} ${noun}`;
-		return data.search ? `${range} matching “${data.search}”` : range;
+		const noun = tp('reports.aging.accountNoun', data.total);
+		const range =
+			data.total === 0
+				? `0 ${noun}`
+				: `${t('reports.aging.range', {
+						from: data.offset + 1,
+						to: data.offset + data.report.items.length,
+						total: data.total
+					})} ${noun}`;
+		return data.search ? `${range} ${t('reports.aging.matching', { search: data.search })}` : range;
 	});
+
+	/// The out-of-range page names the party, then counts accounts and pages in
+	/// two independent plural pairs, which is why it is three segments.
+	const outOfRange = $derived.by(() =>
+		[
+			t('reports.aging.noPartyOnPage', {
+				party: t(config.partyPlural),
+				page: data.page
+			}),
+			tp('reports.aging.totalAccounts', data.total),
+			tp('reports.aging.acrossPages', data.lastPage)
+		].join(' ')
+	);
 
 	async function refresh() {
 		refreshing = true;
@@ -91,54 +107,66 @@
 
 <div class="mb-4 flex items-center justify-between gap-4">
 	<div>
-		<h1 class="text-xl font-semibold tracking-tight">{config.title}</h1>
-		<p class="mt-1 text-sm text-muted-foreground">{config.subtitle}</p>
+		<h1 class="text-xl font-semibold tracking-tight">{t(config.title)}</h1>
+		<p class="mt-1 text-sm text-muted-foreground">{t(config.subtitle)}</p>
 	</div>
 	<Button variant="outline" size="sm" disabled={refreshing} onclick={refresh}>
-		{refreshing ? 'Refreshing…' : 'Refresh'}
+		{refreshing ? t('reports.aging.refreshing') : t('reports.aging.refresh')}
 	</Button>
 </div>
 
 <div class="mb-4 grid gap-3 sm:grid-cols-3">
 	<div class="rounded-lg border border-border p-3.5">
-		<div class="text-xs text-muted-foreground">Total balance</div>
-		<div class="mt-1 text-xl font-semibold tabular-nums">{data.report.total_balance}</div>
-	</div>
-	<div class="rounded-lg border border-border p-3.5">
-		<div class="text-xs text-muted-foreground">Total outstanding</div>
-		<div class="mt-1 text-xl font-semibold tabular-nums">{data.report.total_outstanding}</div>
-	</div>
-	<div class="rounded-lg border border-border p-3.5">
-		<div class="text-xs text-muted-foreground">Available credit</div>
+		<div class="text-xs text-muted-foreground">{t('reports.aging.totalBalance')}</div>
 		<div class="mt-1 text-xl font-semibold tabular-nums">
-			{data.report.total_available_credit}
+			{formatMoney(data.report.total_balance)}
+		</div>
+	</div>
+	<div class="rounded-lg border border-border p-3.5">
+		<div class="text-xs text-muted-foreground">{t('reports.aging.totalOutstanding')}</div>
+		<div class="mt-1 text-xl font-semibold tabular-nums">
+			{formatMoney(data.report.total_outstanding)}
+		</div>
+	</div>
+	<div class="rounded-lg border border-border p-3.5">
+		<div class="text-xs text-muted-foreground">{t('reports.aging.availableCredit')}</div>
+		<div class="mt-1 text-xl font-semibold tabular-nums">
+			{formatMoney(data.report.total_available_credit)}
 		</div>
 	</div>
 </div>
 
 <div class="mb-4 grid grid-cols-2 gap-3 rounded-lg border border-border bg-muted/30 p-3 sm:grid-cols-4">
 	<div>
-		<div class="text-xs text-muted-foreground">0–30 days</div>
-		<div class="mt-0.5 text-sm font-medium tabular-nums">{data.report.aging.days_0_30}</div>
+		<div class="text-xs text-muted-foreground">{t('reports.aging.days0to30')}</div>
+		<div class="mt-0.5 text-sm font-medium tabular-nums">
+			{formatMoney(data.report.aging.days_0_30)}
+		</div>
 	</div>
 	<div>
-		<div class="text-xs text-muted-foreground">31–60 days</div>
-		<div class="mt-0.5 text-sm font-medium tabular-nums">{data.report.aging.days_31_60}</div>
+		<div class="text-xs text-muted-foreground">{t('reports.aging.days31to60')}</div>
+		<div class="mt-0.5 text-sm font-medium tabular-nums">
+			{formatMoney(data.report.aging.days_31_60)}
+		</div>
 	</div>
 	<div>
-		<div class="text-xs text-muted-foreground">61–90 days</div>
-		<div class="mt-0.5 text-sm font-medium tabular-nums">{data.report.aging.days_61_90}</div>
+		<div class="text-xs text-muted-foreground">{t('reports.aging.days61to90')}</div>
+		<div class="mt-0.5 text-sm font-medium tabular-nums">
+			{formatMoney(data.report.aging.days_61_90)}
+		</div>
 	</div>
 	<div>
-		<div class="text-xs text-muted-foreground">90+ days</div>
-		<div class="mt-0.5 text-sm font-medium tabular-nums">{data.report.aging.days_90_plus}</div>
+		<div class="text-xs text-muted-foreground">{t('reports.aging.days90Plus')}</div>
+		<div class="mt-0.5 text-sm font-medium tabular-nums">
+			{formatMoney(data.report.aging.days_90_plus)}
+		</div>
 	</div>
 </div>
 
 <div class="mb-4 max-w-sm">
 	<Input
 		type="search"
-		placeholder={config.searchPlaceholder}
+		placeholder={t(config.searchPlaceholder)}
 		value={search}
 		oninput={(event) => onSearchInput(event.currentTarget.value)}
 	/>
@@ -146,23 +174,19 @@
 
 {#if data.total === 0 && !data.search}
 	<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
-		{config.empty}
+		{t(config.empty)}
 	</div>
 {:else if data.report.items.length === 0}
 	<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
 		{#if data.total > 0}
-			<p>
-				No {config.partyPlural} on page {data.page}. There are {data.total}
-				{data.total === 1 ? 'account' : 'accounts'} across {data.lastPage}
-				{data.lastPage === 1 ? 'page' : 'pages'}.
-			</p>
+			<p>{outOfRange}</p>
 			<Button variant="outline" size="sm" class="mt-4" onclick={() => goTo(data.lastPage)}>
-				Go to page {data.lastPage}
+				{t('reports.aging.goToPage', { page: data.lastPage })}
 			</Button>
 		{:else if data.search}
-			<p>No open accounts match “{data.search}”.</p>
+			<p>{t('reports.aging.noMatch', { search: data.search })}</p>
 		{:else}
-			<p>{config.empty}</p>
+			<p>{t(config.empty)}</p>
 		{/if}
 	</div>
 {:else}
@@ -170,15 +194,15 @@
 			<Table>
 				<TableHeader>
 					<TableRow>
-						<TableHead>{config.partyHead}</TableHead>
-						<TableHead>Document</TableHead>
-						<TableHead class="text-right">Balance</TableHead>
-						<TableHead class="text-right">Credit</TableHead>
-						<TableHead class="text-right">Outstanding</TableHead>
-						<TableHead class="text-right">0–30d</TableHead>
-						<TableHead class="text-right">31–60d</TableHead>
-						<TableHead class="text-right">61–90d</TableHead>
-						<TableHead class="text-right">90+d</TableHead>
+						<TableHead>{t(config.partyHead)}</TableHead>
+						<TableHead>{t('common.document')}</TableHead>
+						<TableHead class="text-right">{t('common.balance')}</TableHead>
+						<TableHead class="text-right">{t('reports.aging.credit')}</TableHead>
+						<TableHead class="text-right">{t('reports.aging.outstanding')}</TableHead>
+						<TableHead class="text-right">{t('reports.aging.days0to30Short')}</TableHead>
+						<TableHead class="text-right">{t('reports.aging.days31to60Short')}</TableHead>
+						<TableHead class="text-right">{t('reports.aging.days61to90Short')}</TableHead>
+						<TableHead class="text-right">{t('reports.aging.days90PlusShort')}</TableHead>
 					</TableRow>
 				</TableHeader>
 				<TableBody>
@@ -192,35 +216,39 @@
 									{config.entityName(row)}
 								</a>
 								{#if !row.is_active}
-									<Badge variant="secondary" class="ml-1.5 text-[11px]">Inactive</Badge>
+									<Badge variant="secondary" class="ml-1.5 text-[11px]">
+										{t('enums.inactive')}
+									</Badge>
 								{/if}
 							</TableCell>
-							<TableCell class="text-muted-foreground">{row.tax_id ?? '—'}</TableCell>
+							<TableCell class="text-muted-foreground">
+								{row.tax_id ?? t('common.none')}
+							</TableCell>
 							<TableCell
 								class={cn(
 									'text-right font-medium tabular-nums',
 									row.balance.startsWith('-') && 'text-primary'
 								)}
 							>
-								{row.balance}
+								{formatMoney(row.balance)}
 							</TableCell>
 							<TableCell class={bucketClass(row.available_credit)}>
-								{row.available_credit}
+								{formatMoney(row.available_credit)}
 							</TableCell>
 							<TableCell class={bucketClass(row.outstanding_total)}>
-								{row.outstanding_total}
+								{formatMoney(row.outstanding_total)}
 							</TableCell>
 							<TableCell class={bucketClass(row.aging.days_0_30)}>
-								{row.aging.days_0_30}
+								{formatMoney(row.aging.days_0_30)}
 							</TableCell>
 							<TableCell class={bucketClass(row.aging.days_31_60)}>
-								{row.aging.days_31_60}
+								{formatMoney(row.aging.days_31_60)}
 							</TableCell>
 							<TableCell class={bucketClass(row.aging.days_61_90)}>
-								{row.aging.days_61_90}
+								{formatMoney(row.aging.days_61_90)}
 							</TableCell>
 							<TableCell class={bucketClass(row.aging.days_90_plus)}>
-								{row.aging.days_90_plus}
+								{formatMoney(row.aging.days_90_plus)}
 							</TableCell>
 						</TableRow>
 					{/each}
@@ -237,14 +265,16 @@
 						variant="outline"
 						size="sm"
 						disabled={data.page <= 1}
-						onclick={() => goTo(data.page - 1)}>Previous</Button
+						onclick={() => goTo(data.page - 1)}>{t('common.previous')}</Button
 					>
-					<span class="tabular-nums">Page {data.page} of {data.lastPage}</span>
+					<span class="tabular-nums">
+						{t('common.pageOf', { page: data.page, total: data.lastPage })}
+					</span>
 					<Button
 						variant="outline"
 						size="sm"
 						disabled={data.page >= data.lastPage}
-						onclick={() => goTo(data.page + 1)}>Next</Button
+						onclick={() => goTo(data.page + 1)}>{t('common.next')}</Button
 					>
 				</div>
 			{/if}

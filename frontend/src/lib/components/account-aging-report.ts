@@ -1,8 +1,11 @@
 // Shared query parsing, page math and types for the receivables and payables
 // aging reports: both routes clamp the same `page`/`search` URL parameters
 // against the same page size and answer with the same page envelope. The party
-// copy itself is not shared; each route passes its own config to
-// `account-aging-report.svelte`.
+// copy itself is not shared; each route passes its own config of catalog keys
+// to `account-aging-report.svelte`.
+
+import type { MessagesKey } from '$lib/i18n/en.ts';
+
 export const PAGE_SIZE = 50;
 
 export type AgingTotals = {
@@ -45,22 +48,26 @@ export type AgingPageData<Row extends AgingRow = AgingRow> = {
 
 export type AgingKind = 'receivables' | 'payables';
 
-// Party-specific copy, routes and row accessors the report renders.
+// Party-specific routes, row accessors and catalog keys the report renders.
+// Every `MessagesKey` field is a key, never copy: this module stays free of
+// user-visible strings and of the reactive i18n facade, so `node --test` can
+// still import it.
 export type AgingPartyConfig<Row extends AgingRow = AgingRow> = {
 	kind: AgingKind;
 	// Route of this report; pager and search URLs are built on it.
 	route: string;
-	// The page <h1>.
-	title: string;
-	// Line under the <h1>.
-	subtitle: string;
-	searchPlaceholder: string;
-	// Copy when the report has nothing to show.
-	empty: string;
-	// Plural party noun for the out-of-range page message.
-	partyPlural: string;
-	// First table column header.
-	partyHead: string;
+	// Catalog key for the page <h1>.
+	title: MessagesKey;
+	// Catalog key for the line under the <h1>.
+	subtitle: MessagesKey;
+	// Catalog key for the search box placeholder.
+	searchPlaceholder: MessagesKey;
+	// Catalog key for the copy when the report has nothing to show.
+	empty: MessagesKey;
+	// Catalog key for the plural party noun in the out-of-range page message.
+	partyPlural: MessagesKey;
+	// Catalog key for the first table column header.
+	partyHead: MessagesKey;
 	// Route of the party's detail page.
 	detailRoute: string;
 	entityId: (row: Row) => string;

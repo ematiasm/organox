@@ -2,14 +2,12 @@
 	import {
 		api,
 		ApiError,
-		type AccountEntryKind,
 		type AccountStatementEntry,
 		type CustomerAccount,
 		type OutstandingPurchase,
 		type OutstandingSale,
 		type PaymentMethod,
 		type SupplierAccount,
-		type SupplierAccountEntryKind,
 		type SupplierAccountStatementEntry
 	} from '$lib/api/client';
 	import {
@@ -17,8 +15,12 @@
 		allocatePurchasesOldestFirst,
 		formatCents,
 		maxRefundableCents,
+		normalizeDecimalInput,
 		parseCents
 	} from '$lib/money';
+	import { CUSTOMER_ENTRY_LABEL, SUPPLIER_ENTRY_LABEL, labelKey } from '$lib/i18n/enums.ts';
+	import type { MessagesKey, MessagesPluralKey } from '$lib/i18n/en.ts';
+	import { formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import AccountDocumentDialog, {
 		type AccountDocumentTarget
 	} from '$lib/components/account-document-dialog.svelte';
@@ -51,7 +53,7 @@
 	type ActiveForm = 'primary' | 'refund' | null;
 
 	type ActionOutcome = {
-		heading: string;
+		heading: MessagesKey;
 		balance: string;
 		available_credit: string;
 	};
@@ -148,31 +150,33 @@
 	 * the oldest-first money helper. Nothing party-specific lives elsewhere.
 	 */
 	type PartyAdapter = {
-		/** Heading noun for a charged document (`Sale` / `Purchase`). */
-		chargeLabel: string;
-		/** Word for the cancelled amount on an open document (`Credited` / `Returned`). */
-		cancelledLabel: string;
-		/** Badge for a nested reversing document (`Credit note` / `Purchase return`). */
-		nestedLabel: string;
-		/** Singular open-document noun (`sale` / `purchase`); plural adds `s`. */
-		openNoun: string;
-		/** Balance hint when the account is in the party's favor. */
-		negativeHint: string;
-		/** Balance hint when the party owes the business. */
-		positiveHint: string;
-		loadErrorFallback: string;
+		/** Catalog key for a charged document reference (`Sale #{id}` / `Purchase #{id}`). */
+		chargeRef: MessagesKey;
+		/** Catalog key for the cancelled amount on an open document (`Credited` / `Returned`). */
+		cancelledLabel: MessagesKey;
+		/** Catalog key for the badge of a nested reversing document. */
+		nestedLabel: MessagesKey;
+		/** Catalog plural pair for the open documents (`{count} open sale` / `… sales`). */
+		openDocs: MessagesPluralKey;
+		/** Catalog key for one open document's allocation input label. */
+		allocationFor: MessagesKey;
+		/** Catalog key for the balance hint when the account is in the party's favor. */
+		negativeHint: MessagesKey;
+		/** Catalog key for the balance hint when the party owes the business. */
+		positiveHint: MessagesKey;
+		loadErrorFallback: MessagesKey;
 		primary: {
-			action: string;
-			submit: string;
+			action: MessagesKey;
+			submit: MessagesKey;
 			methodId: string;
 			amountId: string;
 			noteId: string;
-			notePlaceholder: string;
-			allocateHeading: string;
-			emptyOpenDocs: string;
-			successHeading: string;
-			errorFallback: string;
-			refreshFallback: string;
+			notePlaceholder: MessagesKey;
+			allocateHeading: MessagesKey;
+			emptyOpenDocs: MessagesKey;
+			successHeading: MessagesKey;
+			errorFallback: MessagesKey;
+			refreshFallback: MessagesKey;
 			/** Wallet flow arrow on the primary method select. */
 			walletArrow: string;
 		};
@@ -180,7 +184,7 @@
 			methodId: string;
 			amountId: string;
 			noteId: string;
-			notePlaceholder: string;
+			notePlaceholder: MessagesKey;
 			/** Wallet flow arrow on the refund method select. */
 			walletArrow: string;
 		};
@@ -190,26 +194,12 @@
 		recordRefund: (id: string, body: RefundSubmitBody) => Promise<RecordedOutcome>;
 	};
 
-	/** Ledger badge labels for each customer entry kind. */
-	const CUSTOMER_ENTRY_LABELS: Record<AccountEntryKind, string> = {
-		sale_charge: 'Sale',
-		receipt: 'Receipt',
-		credit_note: 'Credit note',
-		credit_note_credit: 'Return credit',
-		credit_refund: 'Credit refund'
-	};
-
-	/** Ledger badge labels for each supplier entry kind. */
-	const SUPPLIER_ENTRY_LABELS: Record<SupplierAccountEntryKind, string> = {
-		purchase_charge: 'Purchase',
-		payment: 'Payment',
-		purchase_return: 'Purchase return',
-		purchase_return_credit: 'Return credit',
-		credit_refund: 'Credit refund'
-	};
-
 	const CUSTOMER_ENTRY: EntryAdapter<AccountStatementEntry, OutstandingSale> = {
-		label: (entry) => CUSTOMER_ENTRY_LABELS[entry.kind],
+		// The wire value picks the catalog key; the catalog owns the visible word.
+		label: (entry) => {
+			const key = labelKey(CUSTOMER_ENTRY_LABEL, entry.kind);
+			return key ? t(key) : entry.kind;
+		},
 		chargeDocId: (entry) => entry.sale_id ?? null,
 		nestedRefId: (entry) => entry.credit_note_id ?? null,
 		isCharge: (entry) => entry.kind === 'sale_charge',
@@ -223,7 +213,11 @@
 	};
 
 	const SUPPLIER_ENTRY: EntryAdapter<SupplierAccountStatementEntry, OutstandingPurchase> = {
-		label: (entry) => SUPPLIER_ENTRY_LABELS[entry.kind],
+		// The wire value picks the catalog key; the catalog owns the visible word.
+		label: (entry) => {
+			const key = labelKey(SUPPLIER_ENTRY_LABEL, entry.kind);
+			return key ? t(key) : entry.kind;
+		},
 		chargeDocId: (entry) => entry.purchase_id ?? null,
 		nestedRefId: (entry) => entry.purchase_return_id ?? null,
 		isCharge: (entry) => entry.kind === 'purchase_charge',
@@ -359,32 +353,33 @@
 	}
 
 	const CUSTOMER_ADAPTER: PartyAdapter = {
-		chargeLabel: 'Sale',
-		cancelledLabel: 'Credited',
-		nestedLabel: 'Credit note',
-		openNoun: 'sale',
-		negativeHint: 'In customer favor',
-		positiveHint: 'Customer owes',
-		loadErrorFallback: 'Could not load the customer account.',
+		chargeRef: 'account.saleRef',
+		cancelledLabel: 'account.credited',
+		nestedLabel: 'account.creditNote',
+		openDocs: 'account.customer.openDocs',
+		allocationFor: 'account.customer.allocationFor',
+		negativeHint: 'account.customer.negativeHint',
+		positiveHint: 'account.customer.positiveHint',
+		loadErrorFallback: 'account.customer.loadFailed',
 		primary: {
-			action: 'Collect payment',
-			submit: 'Record receipt',
+			action: 'account.customer.action',
+			submit: 'account.customer.submit',
 			methodId: 'receipt-method',
 			amountId: 'receipt-amount',
 			noteId: 'receipt-note',
-			notePlaceholder: 'Optional reference or receipt note',
-			allocateHeading: 'Allocate to open sales (optional)',
-			emptyOpenDocs: 'No open sales. The full receipt amount will remain as available credit.',
-			successHeading: 'Receipt recorded.',
-			errorFallback: 'Could not record the receipt.',
-			refreshFallback: 'Receipt recorded, but the screen could not refresh.',
+			notePlaceholder: 'account.customer.notePlaceholder',
+			allocateHeading: 'account.customer.allocateHeading',
+			emptyOpenDocs: 'account.customer.emptyOpenDocs',
+			successHeading: 'account.customer.successHeading',
+			errorFallback: 'account.customer.errorFallback',
+			refreshFallback: 'account.customer.refreshFallback',
 			walletArrow: '→'
 		},
 		refund: {
 			methodId: 'customer-refund-method',
 			amountId: 'customer-refund-amount',
 			noteId: 'customer-refund-note',
-			notePlaceholder: 'Reason for refunding credit',
+			notePlaceholder: 'account.customer.refundNotePlaceholder',
 			walletArrow: '←'
 		},
 		loadAccount: async (id, limit, offset) =>
@@ -416,33 +411,33 @@
 	};
 
 	const SUPPLIER_ADAPTER: PartyAdapter = {
-		chargeLabel: 'Purchase',
-		cancelledLabel: 'Returned',
-		nestedLabel: 'Purchase return',
-		openNoun: 'purchase',
-		negativeHint: 'Credit with supplier',
-		positiveHint: 'We owe supplier',
-		loadErrorFallback: 'Could not load the supplier account.',
+		chargeRef: 'account.purchaseRef',
+		cancelledLabel: 'account.returned',
+		nestedLabel: 'account.purchaseReturn',
+		openDocs: 'account.supplier.openDocs',
+		allocationFor: 'account.supplier.allocationFor',
+		negativeHint: 'account.supplier.negativeHint',
+		positiveHint: 'account.supplier.positiveHint',
+		loadErrorFallback: 'account.supplier.loadFailed',
 		primary: {
-			action: 'Pay supplier',
-			submit: 'Record payment',
+			action: 'account.supplier.action',
+			submit: 'account.supplier.submit',
 			methodId: 'supplier-payment-method',
 			amountId: 'supplier-payment-amount',
 			noteId: 'supplier-payment-note',
-			notePlaceholder: 'Optional reference or payment note',
-			allocateHeading: 'Allocate to open purchases (optional)',
-			emptyOpenDocs:
-				'No open purchases. The full payment amount will remain as available credit.',
-			successHeading: 'Payment recorded.',
-			errorFallback: 'Could not record the payment.',
-			refreshFallback: 'Payment recorded, but the screen could not refresh.',
+			notePlaceholder: 'account.supplier.notePlaceholder',
+			allocateHeading: 'account.supplier.allocateHeading',
+			emptyOpenDocs: 'account.supplier.emptyOpenDocs',
+			successHeading: 'account.supplier.successHeading',
+			errorFallback: 'account.supplier.errorFallback',
+			refreshFallback: 'account.supplier.refreshFallback',
 			walletArrow: '←'
 		},
 		refund: {
 			methodId: 'supplier-refund-method',
 			amountId: 'supplier-refund-amount',
 			noteId: 'supplier-refund-note',
-			notePlaceholder: 'Reason for supplier credit refund',
+			notePlaceholder: 'account.supplier.refundNotePlaceholder',
 			walletArrow: '→'
 		},
 		loadAccount: async (id, limit, offset) =>
@@ -565,9 +560,9 @@
 	});
 
 	function balanceHint(value: string): string {
-		if (value.startsWith('-')) return adapter.negativeHint;
-		if (value === '0.00' || value === '0') return 'Settled';
-		return adapter.positiveHint;
+		if (value.startsWith('-')) return t(adapter.negativeHint);
+		if (value === '0.00' || value === '0') return t('account.settled');
+		return t(adapter.positiveHint);
 	}
 
 	function isPartiallyPaid(doc: OpenDocument): boolean {
@@ -581,22 +576,17 @@
 		return cents !== null && cents !== 0n;
 	}
 
-	function formatSigned(value: string): string {
-		return value.startsWith('-') || value.startsWith('+') ? value : `+${value}`;
+	/** The ledger's sign rule on screen: a movement keeps its sign, money is grouped. */
+	function signedMoney(value: string): string {
+		const formatted = formatMoney(value);
+		return formatted.startsWith('-') || formatted.startsWith('+') ? formatted : `+${formatted}`;
 	}
 
-	function failure(error: unknown, fallback: string): string {
+	function failure(error: unknown, fallback: MessagesKey): string {
 		if (error instanceof ApiError) {
-			return error.problem?.detail ?? `The server rejected the request (HTTP ${error.status}).`;
+			return error.problem?.detail ?? t('account.serverRejected', { status: error.status });
 		}
-		return fallback;
-	}
-
-	function when(iso: string): string {
-		const date = new Date(iso);
-		return Number.isNaN(date.getTime())
-			? iso
-			: date.toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short' });
+		return t(fallback);
 	}
 
 	/** Plain-HTTP-safe idempotency key (LAN/tailnet may lack `crypto.randomUUID`). */
@@ -642,7 +632,7 @@
 		if (!account || account.entries_total === 0) return '';
 		const from = (statementPage - 1) * STATEMENT_PAGE_SIZE + 1;
 		const to = (statementPage - 1) * STATEMENT_PAGE_SIZE + account.pageEntries;
-		return `${from}–${to} of ${account.entries_total}`;
+		return t('account.range', { from, to, total: account.entries_total });
 	});
 
 	async function loadAccount(id: string, requestedPage?: number) {
@@ -734,23 +724,37 @@
 
 		primaryError = null;
 		lastOutcome = null;
-		submitting = true;
 
+		// A comma is a decimal separator in `es` (S8): the amount and every manual
+		// allocation are canonicalized before the request, and a value that breaks
+		// the rule states it instead of reaching the server as a 422.
+		const normalizedAmount = normalizeDecimalInput(amount, 2);
+		if (normalizedAmount === null) {
+			primaryError = t('validation.decimal', { decimals: 2 });
+			return;
+		}
 		const openDocIds = new Set(account?.outstanding.map((doc) => doc.id) ?? []);
-		const allocationList = Object.entries(allocations)
-			.map(([docId, raw]) => ({ docId, amount: raw.trim() }))
-			.filter((item) => {
-				if (!openDocIds.has(item.docId) || !item.amount) return false;
-				const parsed = parseCents(item.amount);
-				return parsed === null || parsed !== 0n;
-			});
+		const allocationList: { docId: string; amount: string }[] = [];
+		for (const [docId, raw] of Object.entries(allocations)) {
+			const trimmed = raw.trim();
+			if (!openDocIds.has(docId) || !trimmed) continue;
+			const normalized = normalizeDecimalInput(trimmed, 2);
+			if (normalized === null) {
+				primaryError = t('validation.decimal', { decimals: 2 });
+				return;
+			}
+			const parsed = parseCents(normalized);
+			if (parsed !== null && parsed === 0n) continue;
+			allocationList.push({ docId, amount: normalized });
+		}
 
+		submitting = true;
 		let recorded: RecordedOutcome;
 		try {
 			idempotencyKey ??= newIdempotencyKey();
 			recorded = await adapter.recordPrimary(entityId, {
 				payment_method_id: selectedMethod.id,
-				amount: amount.trim(),
+				amount: normalizedAmount,
 				allocations: allocationList,
 				note: note.trim() || undefined,
 				idempotency_key: idempotencyKey
@@ -785,20 +789,27 @@
 
 		refundError = null;
 		lastOutcome = null;
-		submitting = true;
 
+		// The same decimal rule as the receipt amount: the wire value is canonical.
+		const normalizedAmount = normalizeDecimalInput(refundAmount, 2);
+		if (normalizedAmount === null) {
+			refundError = t('validation.decimal', { decimals: 2 });
+			return;
+		}
+
+		submitting = true;
 		let recorded: RecordedOutcome;
 		try {
 			refundIdempotencyKey ??= newIdempotencyKey();
 			recorded = await adapter.recordRefund(entityId, {
 				payment_method_id: selectedRefundMethod.id,
-				amount: refundAmount.trim(),
+				amount: normalizedAmount,
 				note: refundNote.trim(),
 				idempotency_key: refundIdempotencyKey
 			});
 		} catch (error) {
 			// Keep the idempotency key so a retry replays this intended refund.
-			refundError = failure(error, 'Could not record the credit refund.');
+			refundError = failure(error, 'account.refundFailed');
 			submitting = false;
 			return;
 		}
@@ -806,7 +817,7 @@
 		// Clear the key and form before refreshing so a refresh failure cannot
 		// invite a second POST for a refund that already landed.
 		lastOutcome = {
-			heading: 'Credit refund recorded.',
+			heading: 'account.refundRecorded',
 			balance: recorded.balance,
 			available_credit: recorded.available_credit
 		};
@@ -814,7 +825,7 @@
 		try {
 			await Promise.all([loadAccount(entityId), onMutated()]);
 		} catch (error) {
-			refundError = failure(error, 'Credit refund recorded, but the screen could not refresh.');
+			refundError = failure(error, 'account.refundRefreshFailed');
 		} finally {
 			submitting = false;
 		}
@@ -825,14 +836,18 @@
 <section class="grid gap-3 border-b border-border px-4 pb-4">
 	<div class="grid grid-cols-2 gap-3">
 		<div class="rounded-lg border border-border bg-muted/30 p-3">
-			<div class="text-xs text-muted-foreground">Balance</div>
-			<div class="mt-0.5 text-xl font-semibold tracking-tight tabular-nums">{displayBalance}</div>
+			<div class="text-xs text-muted-foreground">{t('common.balance')}</div>
+			<div class="mt-0.5 text-xl font-semibold tracking-tight tabular-nums">
+				{formatMoney(displayBalance)}
+			</div>
 			<div class="text-[11px] text-muted-foreground">{balanceHint(displayBalance)}</div>
 		</div>
 		<div class="rounded-lg border border-border bg-muted/30 p-3">
-			<div class="text-xs text-muted-foreground">Available credit</div>
-			<div class="mt-0.5 text-xl font-semibold tracking-tight tabular-nums">{displayCredit}</div>
-			<div class="text-[11px] text-muted-foreground">Advance credit</div>
+			<div class="text-xs text-muted-foreground">{t('account.availableCredit')}</div>
+			<div class="mt-0.5 text-xl font-semibold tracking-tight tabular-nums">
+				{formatMoney(displayCredit)}
+			</div>
+			<div class="text-[11px] text-muted-foreground">{t('account.advanceCredit')}</div>
 		</div>
 	</div>
 
@@ -845,7 +860,7 @@
 			class={cn(activeForm === 'primary' && 'ring-2 ring-ring')}
 			onclick={() => toggleForm('primary')}
 		>
-			{adapter.primary.action}
+			{t(adapter.primary.action)}
 		</Button>
 		<Button
 			type="button"
@@ -855,7 +870,7 @@
 			class={cn(activeForm === 'refund' && 'border-primary')}
 			onclick={() => toggleForm('refund')}
 		>
-			Refund credit
+			{t('account.refundCredit')}
 		</Button>
 	</div>
 
@@ -868,10 +883,12 @@
 			class="rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-xs"
 			role="status"
 		>
-			<strong>{lastOutcome.heading}</strong>
-			Balance: <span class="tabular-nums font-medium">{lastOutcome.balance}</span>
-			· Available credit:
-			<span class="tabular-nums font-medium">{lastOutcome.available_credit}</span>.
+			<strong>{t(lastOutcome.heading)}</strong>
+			{t('common.balance')}: <span class="tabular-nums font-medium"
+				>{formatMoney(lastOutcome.balance)}</span
+			>
+			· {t('account.availableCredit')}:
+			<span class="tabular-nums font-medium">{formatMoney(lastOutcome.available_credit)}</span>.
 		</div>
 	{/if}
 
@@ -881,7 +898,7 @@
 			onsubmit={submitPrimary}
 		>
 			<div class="flex items-center justify-between gap-2">
-				<h3 class="text-sm font-semibold">{adapter.primary.action}</h3>
+				<h3 class="text-sm font-semibold">{t(adapter.primary.action)}</h3>
 				<Button
 					type="button"
 					variant="ghost"
@@ -889,23 +906,25 @@
 					disabled={submitting}
 					onclick={() => (activeForm = null)}
 				>
-					Close
+					{t('common.close')}
 				</Button>
 			</div>
 
 			<div class="grid gap-3 sm:grid-cols-2">
 				<div class="grid gap-1.5">
-					<Label for={adapter.primary.methodId}>Payment method</Label>
+					<Label for={adapter.primary.methodId}>{t('account.paymentMethod')}</Label>
 					{#if methods.length === 0}
 						<p class="text-xs text-destructive">
-							No active payment methods.
-							<a href="/settings/payments" class="text-primary underline">Add one in settings</a>
-							first.
+							{t('account.noMethods')}
+							<a href="/settings/payments" class="text-primary underline"
+								>{t('account.noMethodsLink')}</a
+							>
+							{t('account.noMethodsAfter')}
 						</p>
 					{:else}
 						<Select.Root type="single" bind:value={paymentMethodId}>
 							<Select.Trigger id={adapter.primary.methodId} class="w-full" disabled={submitting}>
-								{selectedMethod?.name ?? 'Choose a payment method'}
+								{selectedMethod?.name ?? t('account.chooseMethod')}
 							</Select.Trigger>
 							<Select.Content>
 								{#each methods as method (method.id)}
@@ -922,7 +941,7 @@
 				</div>
 
 				<div class="grid gap-1.5">
-					<Label for={adapter.primary.amountId}>Amount</Label>
+					<Label for={adapter.primary.amountId}>{t('account.amount')}</Label>
 					<Input
 						id={adapter.primary.amountId}
 						type="text"
@@ -937,7 +956,7 @@
 			</div>
 
 			<div class="grid gap-1.5">
-				<Label for={adapter.primary.noteId}>Note</Label>
+				<Label for={adapter.primary.noteId}>{t('common.note')}</Label>
 				<Input
 					id={adapter.primary.noteId}
 					type="text"
@@ -952,7 +971,7 @@
 				<div class="grid gap-2">
 					<div class="flex items-center justify-between gap-2">
 						<span class="text-xs font-medium text-muted-foreground">
-							{adapter.primary.allocateHeading}
+							{t(adapter.primary.allocateHeading)}
 						</span>
 						<div class="flex gap-1.5">
 							<Button
@@ -962,7 +981,7 @@
 								disabled={submitting || amountCents === null || amountCents <= 0n}
 								onclick={prefillOldestFirst}
 							>
-								Oldest first
+								{t('account.oldestFirst')}
 							</Button>
 							<Button
 								type="button"
@@ -971,7 +990,7 @@
 								disabled={submitting}
 								onclick={clearAllocations}
 							>
-								Clear
+								{t('common.clear')}
 							</Button>
 						</div>
 					</div>
@@ -984,15 +1003,15 @@
 										{doc.id.slice(0, 8)}
 									</div>
 									<div class="text-muted-foreground">
-										{when(doc.completed_at)} · Due
-										<span class="tabular-nums font-medium">{doc.outstanding}</span>
+										{formatDateTime(doc.completed_at)} · {t('account.due')}
+										<span class="tabular-nums font-medium">{formatMoney(doc.outstanding)}</span>
 									</div>
 								</div>
 								<Input
 									type="text"
 									inputmode="decimal"
 									placeholder="0.00"
-									aria-label={`Allocation for ${adapter.openNoun} ${doc.id.slice(0, 8)}`}
+									aria-label={t(adapter.allocationFor, { id: doc.id.slice(0, 8) })}
 									class="h-8 w-28 text-right text-xs tabular-nums"
 									disabled={submitting}
 									value={allocations[doc.id] ?? ''}
@@ -1009,28 +1028,38 @@
 						class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums"
 					>
 						<span>
-							Allocated: {formatCents(allocationSummary.total)}
+							{t('account.allocated', { amount: formatMoney(allocationSummary.total) })}
 							{#if allocationSummary.autoFifo > 0n}
-								· Auto oldest-first: {formatCents(allocationSummary.autoFifo)}
+								· {t('account.autoOldestFirst', {
+									amount: formatMoney(allocationSummary.autoFifo)
+								})}
 							{/if}
 						</span>
 						{#if amountCents !== null && !allocationSummary.invalid}
 							{#if allocationSummary.overflow > 0n}
 								<span class="text-destructive">
-									Exceeds amount by {formatCents(allocationSummary.overflow)}
+									{t('account.exceedsAmount', {
+										amount: formatMoney(allocationSummary.overflow)
+									})}
 								</span>
 							{:else if allocationSummary.creditSurplus > 0n}
-								<span>Available credit: {formatCents(allocationSummary.creditSurplus)}</span>
+								<span>
+									{t('account.availableCreditLine', {
+										amount: formatMoney(allocationSummary.creditSurplus)
+									})}
+								</span>
 							{:else if allocationSummary.autoFifo > 0n}
-								<span>Remaining auto-allocated oldest-first</span>
+								<span>{t('account.remainingAutoAllocated')}</span>
 							{:else}
-								<span>Available credit: 0.00</span>
+								<span>
+									{t('account.availableCreditLine', { amount: formatMoney(0n) })}
+								</span>
 							{/if}
 						{/if}
 					</div>
 				</div>
 			{:else if account}
-				<p class="text-xs text-muted-foreground">{adapter.primary.emptyOpenDocs}</p>
+				<p class="text-xs text-muted-foreground">{t(adapter.primary.emptyOpenDocs)}</p>
 			{/if}
 
 			{#if primaryError}
@@ -1039,7 +1068,7 @@
 
 			<div class="flex justify-end">
 				<Button type="submit" size="sm" disabled={submitting || !selectedMethod || !amount.trim()}>
-					{submitting ? 'Recording…' : adapter.primary.submit}
+					{submitting ? t('account.recording') : t(adapter.primary.submit)}
 				</Button>
 			</div>
 		</form>
@@ -1049,7 +1078,7 @@
 			onsubmit={submitCreditRefund}
 		>
 			<div class="flex items-center justify-between gap-2">
-				<h3 class="text-sm font-semibold">Refund credit</h3>
+				<h3 class="text-sm font-semibold">{t('account.refundCredit')}</h3>
 				<Button
 					type="button"
 					variant="ghost"
@@ -1057,7 +1086,7 @@
 					disabled={submitting}
 					onclick={() => (activeForm = null)}
 				>
-					Close
+					{t('common.close')}
 				</Button>
 			</div>
 
@@ -1066,8 +1095,8 @@
 					class="flex items-center justify-between gap-2 rounded-md border border-border bg-background/40 px-3 py-2 text-xs"
 				>
 					<div>
-						<span class="text-muted-foreground">Refundable credit:</span>
-						<span class="ml-1 font-medium tabular-nums">{formatCents(refundableCents)}</span>
+						<span class="text-muted-foreground">{t('account.refundableCredit')}</span>
+						<span class="ml-1 font-medium tabular-nums">{formatMoney(refundableCents)}</span>
 					</div>
 					{#if refundableCents > 0n}
 						<Button
@@ -1077,31 +1106,32 @@
 							disabled={submitting}
 							onclick={fillMaxRefund}
 						>
-							Use full credit
+							{t('account.useFullCredit')}
 						</Button>
 					{/if}
 				</div>
 				{#if refundableCents === 0n}
 					<p class="text-xs text-muted-foreground">
-						No refundable credit available right now. Refunds require available credit and a
-						negative balance.
+						{t('account.noRefundableCredit')}
 					</p>
 				{/if}
 			{/if}
 
 			<div class="grid gap-3 sm:grid-cols-2">
 				<div class="grid gap-1.5">
-					<Label for={adapter.refund.methodId}>Payment method</Label>
+					<Label for={adapter.refund.methodId}>{t('account.paymentMethod')}</Label>
 					{#if methods.length === 0}
 						<p class="text-xs text-destructive">
-							No active payment methods.
-							<a href="/settings/payments" class="text-primary underline">Add one in settings</a>
-							first.
+							{t('account.noMethods')}
+							<a href="/settings/payments" class="text-primary underline"
+								>{t('account.noMethodsLink')}</a
+							>
+							{t('account.noMethodsAfter')}
 						</p>
 					{:else}
 						<Select.Root type="single" bind:value={refundPaymentMethodId}>
 							<Select.Trigger id={adapter.refund.methodId} class="w-full" disabled={submitting}>
-								{selectedRefundMethod?.name ?? 'Choose a payment method'}
+								{selectedRefundMethod?.name ?? t('account.chooseMethod')}
 							</Select.Trigger>
 							<Select.Content>
 								{#each methods as method (method.id)}
@@ -1118,7 +1148,7 @@
 				</div>
 
 				<div class="grid gap-1.5">
-					<Label for={adapter.refund.amountId}>Amount</Label>
+					<Label for={adapter.refund.amountId}>{t('account.amount')}</Label>
 					<Input
 						id={adapter.refund.amountId}
 						type="text"
@@ -1131,14 +1161,14 @@
 					/>
 					{#if account && refundAmountCents !== null && refundAmountCents > refundableCents}
 						<p class="text-xs text-destructive tabular-nums">
-							Exceeds refundable credit ({formatCents(refundableCents)}).
+							{t('account.exceedsRefundable', { amount: formatMoney(refundableCents) })}
 						</p>
 					{/if}
 				</div>
 			</div>
 
 			<div class="grid gap-1.5">
-				<Label for={adapter.refund.noteId}>Note</Label>
+				<Label for={adapter.refund.noteId}>{t('common.note')}</Label>
 				<Input
 					id={adapter.refund.noteId}
 					type="text"
@@ -1163,7 +1193,7 @@
 						!refundAmount.trim() ||
 						!refundNote.trim()}
 				>
-					{submitting ? 'Recording…' : 'Record credit refund'}
+					{submitting ? t('account.recording') : t('account.recordRefund')}
 				</Button>
 			</div>
 		</form>
@@ -1174,25 +1204,25 @@
 <section class="grid gap-3 px-4 pb-6" data-slot="balance-ledger">
 	<div class="flex flex-wrap items-center justify-between gap-2">
 		<h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-			Balance ledger
+			{t('account.ledger')}
 			{#if account}
 				({account.entries_total})
 			{/if}
 		</h3>
 		{#if account && account.outstanding.length > 0}
 			<span class="text-xs text-muted-foreground tabular-nums">
-				{account.outstanding.length} open
-				{account.outstanding.length === 1 ? adapter.openNoun : `${adapter.openNoun}s`} ·
-				<strong class="font-medium text-foreground">{account.outstanding_total}</strong> due
+				{tp(adapter.openDocs, account.outstanding.length)} ·
+				<strong class="font-medium text-foreground">{formatMoney(account.outstanding_total)}</strong>
+				{t('account.dueSuffix')}
 			</span>
 		{/if}
 	</div>
 
 	{#if loading && !account}
-		<p class="py-4 text-center text-sm text-muted-foreground">Loading account…</p>
+		<p class="py-4 text-center text-sm text-muted-foreground">{t('account.loading')}</p>
 	{:else if account && account.items.length === 0}
 		<div class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
-			No account movements yet.
+			{t('account.empty')}
 		</div>
 	{:else if account}
 		<div class="grid gap-2">
@@ -1209,7 +1239,7 @@
 							{#if item.entry.isCharge && item.entry.refId}
 								<div class="flex flex-wrap items-center gap-1.5">
 									<span class="font-mono text-xs font-medium" title={item.entry.refId}>
-										{adapter.chargeLabel} #{item.entry.refId.slice(0, 8)}
+										{t(adapter.chargeRef, { id: item.entry.refId.slice(0, 8) })}
 									</span>
 									{#if item.openDoc}
 										{#if isPartiallyPaid(item.openDoc)}
@@ -1217,27 +1247,29 @@
 												variant="outline"
 												class="border-warn/40 bg-warn/10 text-[11px] text-warn"
 											>
-												Partially paid
+												{t('account.partiallyPaid')}
 											</Badge>
 										{:else}
-											<Badge variant="secondary" class="text-[11px]">Unpaid</Badge>
+											<Badge variant="secondary" class="text-[11px]">{t('account.unpaid')}</Badge>
 										{/if}
 									{:else}
 										<Badge variant="outline" class="text-[11px] text-muted-foreground">
-											Settled
+											{t('account.settled')}
 										</Badge>
 									{/if}
 								</div>
 								<div class="text-xs text-muted-foreground tabular-nums">
-									{when(item.entry.created_at)}
+									{formatDateTime(item.entry.created_at)}
 									{#if item.openDoc}
-										· Due
-										<span class="font-medium text-foreground">{item.openDoc.outstanding}</span>
+										· {t('account.due')}
+										<span class="font-medium text-foreground">
+											{formatMoney(item.openDoc.outstanding)}
+										</span>
 										{#if isNonZero(item.openDoc.allocated)}
-											· Paid {item.openDoc.allocated}
+											· {t('account.paid')} {formatMoney(item.openDoc.allocated)}
 										{/if}
 										{#if isNonZero(item.openDoc.cancelled)}
-											· {adapter.cancelledLabel} {item.openDoc.cancelled}
+											· {t(adapter.cancelledLabel)} {formatMoney(item.openDoc.cancelled)}
 										{/if}
 									{/if}
 								</div>
@@ -1247,7 +1279,7 @@
 										{item.entry.label}
 									</Badge>
 									<span class="text-xs text-muted-foreground">
-										{when(item.entry.created_at)}
+										{formatDateTime(item.entry.created_at)}
 									</span>
 								</div>
 								{#if item.entry.note}
@@ -1264,10 +1296,12 @@
 										item.entry.amount.startsWith('-') && 'text-primary'
 									)}
 								>
-									{formatSigned(item.entry.amount)}
+									{signedMoney(item.entry.amount)}
 								</div>
 								<div class="text-[11px] text-muted-foreground">
-									Bal {item.entry.running_balance}
+									{t('account.runningBalance', {
+										amount: formatMoney(item.entry.running_balance)
+									})}
 								</div>
 							</div>
 							<ChevronRightIcon class="size-4 text-muted-foreground/70" aria-hidden="true" />
@@ -1286,22 +1320,24 @@
 								>
 									<div class="flex min-w-0 flex-wrap items-center gap-1.5">
 										<span class="font-mono text-muted-foreground" aria-hidden="true">↳</span>
-										<Badge variant="outline" class="text-[10px]">{adapter.nestedLabel}</Badge>
+										<Badge variant="outline" class="text-[10px]">{t(adapter.nestedLabel)}</Badge>
 										{#if nested.refId}
 											<span class="font-mono text-muted-foreground" title={nested.refId}>
 												#{nested.refId.slice(0, 8)}
 											</span>
 										{/if}
-										<span class="text-muted-foreground">{when(nested.created_at)}</span>
+										<span class="text-muted-foreground">{formatDateTime(nested.created_at)}</span>
 										{#if nested.note}
 											<span class="truncate text-muted-foreground">· {nested.note}</span>
 										{/if}
 									</div>
 									<div class="flex shrink-0 items-center gap-1.5">
 										<div class="text-right tabular-nums">
-											<span class="font-medium text-primary">{nested.amount}</span>
+											<span class="font-medium text-primary">{formatMoney(nested.amount)}</span>
 											<span class="ml-1 text-[11px] text-muted-foreground">
-												· Bal {nested.running_balance}
+												· {t('account.runningBalance', {
+													amount: formatMoney(nested.running_balance)
+												})}
 											</span>
 										</div>
 										<ChevronRightIcon class="size-3.5 text-muted-foreground/70" aria-hidden="true" />
@@ -1322,14 +1358,18 @@
 						variant="outline"
 						size="sm"
 						disabled={loading || statementPage >= statementLastPage}
-						onclick={() => loadAccount(entityId, statementPage + 1)}>Older</Button
+						onclick={() => loadAccount(entityId, statementPage + 1)}
+						>{t('account.older')}</Button
 					>
-					<span class="tabular-nums">Page {statementPage} of {statementLastPage}</span>
+					<span class="tabular-nums">
+						{t('common.pageOf', { page: statementPage, total: statementLastPage })}
+					</span>
 					<Button
 						variant="outline"
 						size="sm"
 						disabled={loading || statementPage <= 1}
-						onclick={() => loadAccount(entityId, statementPage - 1)}>Newer</Button
+						onclick={() => loadAccount(entityId, statementPage - 1)}
+						>{t('account.newer')}</Button
 					>
 				</div>
 			</div>
