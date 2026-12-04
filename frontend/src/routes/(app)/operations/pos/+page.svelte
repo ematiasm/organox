@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { api, ApiError, type Customer, type Product, type Sale } from '$lib/api/client';
-	import { formatCents, minCents, parseCents } from '$lib/money';
+	import { formatCents, minCents, normalizeDecimalInput, parseCents } from '$lib/money';
+	import { formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import * as Select from '$lib/components/ui/select';
 
 	let { data } = $props();
@@ -65,16 +66,23 @@
 	// remains of the customer's limit (S7) before clicking Charge.
 	const totalCents = $derived(parseCents(sale.total) ?? 0n);
 	const onAccountTrimmed = $derived(onAccountInput.trim());
-	const onAccountCents = $derived(
+	// The input is canonicalized before it reaches the request: a comma decimal is
+	// accepted, a thousands separator is not, and the rule travels with the
+	// rejection instead of a client-side guess.
+	const onAccountNormalized = $derived(
 		!sale.customer_id || !selectedCustomer || onAccountTrimmed === ''
-			? 0n
-			: parseCents(onAccountTrimmed)
+			? null
+			: normalizeDecimalInput(onAccountTrimmed, 2)
+	);
+	const onAccountCents = $derived(
+		onAccountNormalized === null ? null : parseCents(onAccountNormalized)
 	);
 	const onAccountError = $derived.by(() => {
 		if (!sale.customer_id || !selectedCustomer || onAccountTrimmed === '') return null;
-		if (onAccountCents === null) return 'Enter an amount with up to two decimals.';
-		if (onAccountCents < 0n) return 'Amount cannot be negative.';
-		if (onAccountCents > totalCents) return 'Cannot exceed the sale total.';
+		if (onAccountNormalized === null) return t('validation.decimal', { decimals: 2 });
+		const cents = parseCents(onAccountNormalized) ?? 0n;
+		if (cents < 0n) return t('pos.amountNegative');
+		if (cents > totalCents) return t('pos.amountExceedsTotal');
 		return null;
 	});
 	const activeOnAccountCents = $derived(
@@ -82,7 +90,7 @@
 	);
 	const toChargeCents = $derived(totalCents - activeOnAccountCents);
 	const toChargeDisplay = $derived(
-		onAccountError === null ? formatCents(toChargeCents) : '—'
+		onAccountError === null ? formatMoney(toChargeCents) : t('common.none')
 	);
 	// A 0.00 sale moves no money at the till, and a total covered by the account
 	// does not need a method either: only a positive cash remainder does.
@@ -132,7 +140,7 @@
 		try {
 			apply(await action());
 		} catch (e) {
-			error = e instanceof ApiError ? e.message : 'Could not update the sale.';
+			error = e instanceof ApiError ? e.message : t('pos.updateFailed');
 		} finally {
 			busy = false;
 		}
@@ -157,7 +165,8 @@
 		busy = true;
 		try {
 			const hasOnAccount = activeOnAccountCents > 0n;
-			const onAccountParam = hasOnAccount ? formatCents(activeOnAccountCents) : undefined;
+			const onAccountParam =
+				hasOnAccount && onAccountNormalized !== null ? onAccountNormalized : undefined;
 			const payments =
 				needsPaymentMethod && selectedMethod
 					? [{ payment_method_id: selectedMethod.id, amount: formatCents(toChargeCents) }]
@@ -189,8 +198,8 @@
 			// `problem.detail` is displayed verbatim, never replaced by a client-side guess.
 			error =
 				e instanceof ApiError
-					? (e.problem?.detail ?? `The server rejected the charge (HTTP ${e.status}).`)
-					: 'Could not charge the sale.';
+					? (e.problem?.detail ?? t('pos.rejected', { status: e.status }))
+					: t('pos.chargeFailed');
 		} finally {
 			busy = false;
 		}
@@ -203,7 +212,7 @@
 			await api.cancelSale(sale.id);
 			window.location.href = '/operations/pos';
 		} catch (e) {
-			error = e instanceof ApiError ? e.message : 'Could not cancel.';
+			error = e instanceof ApiError ? e.message : t('pos.cancelFailed');
 		} finally {
 			busy = false;
 		}
@@ -238,7 +247,7 @@
 			customers = list.items;
 			pickerError = null;
 		} catch (e) {
-			pickerError = e instanceof ApiError ? e.message : 'Could not load customers.';
+			pickerError = e instanceof ApiError ? e.message : t('pos.customersLoadFailed');
 		}
 	}
 
@@ -273,7 +282,7 @@
 			onAccountInput = '';
 			pickerOpen = false;
 		} catch (e) {
-			error = e instanceof ApiError ? e.message : 'Could not set the customer.';
+			error = e instanceof ApiError ? e.message : t('pos.customerSetFailed');
 		} finally {
 			busy = false;
 		}
@@ -285,25 +294,34 @@
 <div class="pos">
 	<section class="main">
 		<header class="head">
-			<h1>New sale</h1>
-			<span class="pill">{sale.item_count} {sale.item_count === 1 ? 'item' : 'items'}</span>
+			<h1>{t('pos.title')}</h1>
+			<span class="pill">{tp('common.itemCount', sale.item_count)}</span>
 		</header>
 
 		{#if completed}
 			<div class="done" role="status">
-				<strong>Sale charged.</strong> Total {completed.total}.
+				<strong>{t('pos.charged')}</strong> {t('pos.chargedTotal', { total: formatMoney(completed.total) })}
 				{#if completed.paid && completed.method && completed.destination}
-					Paid{completed.onAccount ? ` ${completed.paid}` : ''} with {completed.method} into
-					{completed.destination}.
+					{#if completed.onAccount}
+						{t('pos.paidAmount', {
+							amount: formatMoney(completed.paid),
+							method: completed.method,
+							destination: completed.destination
+						})}
+					{:else}
+						{t('pos.paid', { method: completed.method, destination: completed.destination })}
+					{/if}
 				{/if}
 				{#if completed.onAccount}
-					On account: {completed.onAccount}.
+					{t('pos.onAccountLine', { amount: formatMoney(completed.onAccount) })}
 				{/if}
 				{#if completed.creditApplied}
-					Credit applied: {completed.creditApplied}.
+					{t('pos.creditAppliedLine', { amount: formatMoney(completed.creditApplied) })}
 				{/if}
-				Stock has been deducted.
-				<button type="button" onclick={() => (window.location.href = '/operations/pos')}>New sale</button>
+				{t('pos.stockDeducted')}
+				<button type="button" onclick={() => (window.location.href = '/operations/pos')}
+					>{t('pos.newSale')}</button
+				>
 			</div>
 		{/if}
 
@@ -317,15 +335,17 @@
 				bind:value={search}
 				onkeydown={onScanKey}
 				type="text"
-				placeholder="Scan a code or search by name…"
-				aria-label="Scan or search"
+				placeholder={t('pos.scanPlaceholder')}
+				aria-label={t('pos.scanLabel')}
 			/>
-			<span class="hint"><kbd>F2</kbd> focus · <kbd>Enter</kbd> add</span>
+			<span class="hint"
+				><kbd>F2</kbd> {t('pos.hintFocus')} · <kbd>Enter</kbd> {t('pos.hintAdd')}</span
+			>
 		</div>
 
 		{#if visible.length === 0}
 			<div class="empty">
-				{search ? `No results for “${search}”.` : 'No products have been added yet.'}
+				{search ? t('pos.noResults', { term: search }) : t('products.empty')}
 			</div>
 		{:else}
 			<div class="grid">
@@ -339,16 +359,20 @@
 						class:out
 						onclick={() => add(product)}
 						disabled={busy || out}
-						title={out ? 'Out of stock' : `Add ${product.name}`}
+						title={out ? t('pos.outOfStock') : t('pos.addProduct', { name: product.name })}
 					>
 						{#if inCart}
 							<span class="qty-badge">{inCart.quantity}</span>
 						{/if}
 						<span class="n">{product.name}</span>
-						<span class="p">{product.price ?? '—'}</span>
+						<span class="p">{formatMoney(product.price)}</span>
 						<span class="m">
-							<span class="s">{out ? 'out of stock' : `${product.stock} ${Number(product.stock) === 1 ? 'unit' : 'units'}`}</span>
-							<span>{product.sku ?? '—'}</span>
+							<span class="s"
+								>{out
+									? t('pos.outOfStockBadge')
+									: tp('common.unitCount', Number(product.stock))}</span
+							>
+							<span>{product.sku ?? t('common.none')}</span>
 						</span>
 					</button>
 				{/each}
@@ -357,15 +381,15 @@
 	</section>
 
 	<!-- The cart lives on the server; this panel only displays its response. -->
-	<aside class="cart" aria-label="Cart">
+	<aside class="cart" aria-label={t('pos.cart')}>
 		<div class="cart-head">
-			<span class="t">Cart</span>
-			<span class="n">{sale.item_count} {sale.item_count === 1 ? 'item' : 'items'}</span>
+			<span class="t">{t('pos.cart')}</span>
+			<span class="n">{tp('common.itemCount', sale.item_count)}</span>
 		</div>
 
 		{#if sale.items.length === 0}
 			<div class="empty-cart">
-				Scan a product or tap a card to start the sale.
+				{t('pos.emptyCart')}
 			</div>
 		{:else}
 			<div class="lines">
@@ -373,28 +397,28 @@
 					<div class="line">
 						<div>
 							<div class="n">{item.product_name}</div>
-							<div class="u">{item.unit_price} ×</div>
+							<div class="u">{formatMoney(item.unit_price)} ×</div>
 						</div>
 						<div class="qty">
 							<button
 								type="button"
-								aria-label="Remove one"
+								aria-label={t('pos.removeOne')}
 								disabled={busy}
 								onclick={() => changeQuantity(item.product_id, item.quantity, -1)}>−</button
 							>
 							<span class="v">{item.quantity}</span>
 							<button
 								type="button"
-								aria-label="Add one"
+								aria-label={t('pos.addOne')}
 								disabled={busy}
 								onclick={() => changeQuantity(item.product_id, item.quantity, 1)}>+</button
 							>
 						</div>
-						<div class="sub">{item.subtotal}</div>
+						<div class="sub">{formatMoney(item.subtotal)}</div>
 						<button
 							type="button"
 							class="rm"
-							aria-label={`Remove ${item.product_name}`}
+							aria-label={t('pos.removeProduct', { name: item.product_name })}
 							disabled={busy}
 							onclick={() => remove(item.product_id)}>×</button
 						>
@@ -405,7 +429,7 @@
 
 		<div class="totals">
 			<div class="customer">
-				<label class="pm-label" for="customer-trigger">Customer</label>
+				<label class="pm-label" for="customer-trigger">{t('common.customer')}</label>
 				<button
 					type="button"
 					id="customer-trigger"
@@ -415,17 +439,17 @@
 					aria-haspopup="dialog"
 					disabled={busy}
 				>
-					{sale.customer_name ?? 'No customer'}
+					{sale.customer_name ?? t('pos.noCustomer')}
 				</button>
 
 				{#if pickerOpen}
-					<div class="cust-panel" role="dialog" aria-label="Choose a customer">
+					<div class="cust-panel" role="dialog" aria-label={t('pos.chooseCustomer')}>
 						<input
 							type="search"
 							bind:value={customerSearch}
 							oninput={onCustomerInput}
-							placeholder="Search by name or document…"
-							aria-label="Search customers"
+							placeholder={t('customers.searchPlaceholder')}
+							aria-label={t('pos.searchCustomers')}
 						/>
 						<button
 							type="button"
@@ -433,7 +457,7 @@
 							disabled={busy}
 							onclick={() => chooseCustomer(null)}
 						>
-							No customer
+							{t('pos.noCustomer')}
 						</button>
 						{#each customers as customer (customer.id)}
 							<button
@@ -451,20 +475,22 @@
 						{:else if customers.length === 0}
 							<p class="cust-empty">
 								{customerSearch.trim()
-									? `No customers match “${customerSearch}”.`
-									: 'No customers have been added yet.'}
+									? t('customers.emptySearch', { term: customerSearch })
+									: t('customers.empty')}
 							</p>
 						{/if}
 					</div>
 				{/if}
 			</div>
 
-			<div class="trow big"><span>Total</span><span>{sale.total}</span></div>
+			<div class="trow big"
+				><span>{t('common.total')}</span><span>{formatMoney(sale.total)}</span></div
+			>
 
 			{#if sale.customer_id && selectedCustomer}
 				<div class="acct-box">
 					<div class="acct-head">
-						<label class="pm-label" for="on-account">On account</label>
+						<label class="pm-label" for="on-account">{t('pos.onAccount')}</label>
 						<div class="acct-quick">
 							{#if availableCreditCents > 0n && totalCents > 0n}
 								<button
@@ -474,7 +500,7 @@
 									onclick={() =>
 										(onAccountInput = formatCents(minCents(totalCents, availableCreditCents)))}
 								>
-									Use credit
+									{t('pos.useCredit')}
 								</button>
 							{/if}
 							{#if totalCents > 0n}
@@ -484,7 +510,7 @@
 									disabled={busy}
 									onclick={() => (onAccountInput = sale.total)}
 								>
-									Full
+									{t('pos.full')}
 								</button>
 							{/if}
 							{#if onAccountTrimmed !== ''}
@@ -494,7 +520,7 @@
 									disabled={busy}
 									onclick={() => (onAccountInput = '')}
 								>
-									Clear
+									{t('common.clear')}
 								</button>
 							{/if}
 						</div>
@@ -515,43 +541,46 @@
 					<div class="acct-meta">
 						{#if activeOnAccountCents > 0n}
 							<div class="trow acct-charge">
-								<span>To charge now</span>
+								<span>{t('pos.toChargeNow')}</span>
 								<span>{toChargeDisplay}</span>
 							</div>
 						{/if}
 						{#if availableCreditCents > 0n}
 							<div class="trow acct-credit">
 								<span>
-									{activeOnAccountCents > 0n ? 'Apply available credit' : 'Available credit'}
+									{t(activeOnAccountCents > 0n ? 'pos.applyCredit' : 'pos.availableCredit')}
 								</span>
 								<span>
 									{activeOnAccountCents > 0n
-										? `−${formatCents(creditAppliedPreviewCents)}`
-										: selectedCustomer.available_credit}
+										? `−${formatMoney(creditAppliedPreviewCents)}`
+										: formatMoney(selectedCustomer.available_credit)}
 								</span>
 							</div>
 							{#if activeOnAccountCents > 0n}
 								<p class="pm-hint">
 									{#if debtAddedPreviewCents > 0n}
-										Adds {formatCents(debtAddedPreviewCents)} to customer debt.
+										{t('pos.addsDebt', { amount: formatMoney(debtAddedPreviewCents) })}
 									{:else}
-										Fully covered by the customer's available credit.
+										{t('pos.coveredByCredit')}
 									{/if}
 								</p>
 							{/if}
 						{/if}
 						{#if limitPreview}
 							<div class="trow" class:acct-warn={!limitPreview.unlimited && limitPreview.exceedsByCents > 0n}>
-								<span>Remaining limit</span>
+								<span>{t('pos.remainingLimit')}</span>
 								<span>
 									{#if limitPreview.unlimited}
-										Unlimited
+										{t('common.unlimited')}
 									{:else if limitPreview.cashOnly && activeOnAccountCents === 0n}
-										0.00 (cash only)
+										{t('common.cashOnly', { amount: formatMoney('0.00') })}
 									{:else if limitPreview.exceedsByCents > 0n}
-										0.00 (exceeds by {formatCents(limitPreview.exceedsByCents)})
+										{t('pos.exceedsBy', {
+											amount: formatMoney('0.00'),
+											over: formatMoney(limitPreview.exceedsByCents)
+										})}
 									{:else}
-										{formatCents(limitPreview.remainingCents)}
+										{formatMoney(limitPreview.remainingCents)}
 									{/if}
 								</span>
 							</div>
@@ -561,22 +590,20 @@
 			{/if}
 
 			<div class="pay-method">
-				<label class="pm-label" for="payment-method">Payment method</label>
+				<label class="pm-label" for="payment-method">{t('pos.paymentMethod')}</label>
 				{#if !needsPaymentMethod}
 					<p class="pm-hint">
-						{totalCents === 0n
-							? 'No amount to charge.'
-							: 'Covered by the customer account — no till payment required.'}
+						{t(totalCents === 0n ? 'pos.noAmount' : 'pos.coveredByAccount')}
 					</p>
 				{:else if data.methods.length === 0}
 					<p class="pm-empty">
-						No active payment methods. <a href="/settings/payments">Add one in payment settings</a>
-						before charging a sale.
+						{t('pos.noMethods')} <a href="/settings/payments">{t('pos.noMethodsLink')}</a>
+						{t('pos.noMethodsAfter')}
 					</p>
 				{:else}
 					<Select.Root type="single" bind:value={paymentMethodId}>
 						<Select.Trigger id="payment-method" class="w-full" disabled={busy}>
-							{selectedMethod?.name ?? 'Choose a payment method'}
+							{selectedMethod?.name ?? t('pos.chooseMethod')}
 						</Select.Trigger>
 						<Select.Content>
 							{#each data.methods as method (method.id)}
@@ -589,26 +616,32 @@
 					</Select.Root>
 					{#if selectedMethod}
 						<p class="pm-hint">
-							Pays {activeOnAccountCents > 0n ? `${toChargeDisplay} ` : ''}into
-							{selectedMethod.wallet_name}
+							{activeOnAccountCents > 0n
+								? t('pos.paysAmountInto', {
+										amount: toChargeDisplay,
+										wallet: selectedMethod.wallet_name
+									})
+								: t('pos.paysInto', { wallet: selectedMethod.wallet_name })}
 						</p>
 					{/if}
 				{/if}
 			</div>
 
-			<p class="note">Calculated by the server. Stock is deducted when the sale is charged.</p>
+			<p class="note">{t('pos.serverCalculates')}</p>
 			<div class="pay">
 				<button type="button" onclick={cancel} disabled={busy || sale.item_count === 0}>
-					Cancel
+					{t('common.cancel')}
 				</button>
 				<button
 					type="button"
 					class="primary"
 					onclick={complete}
 					disabled={!canComplete}
-					title={needsPaymentMethod && !selectedMethod ? 'Choose a payment method first' : undefined}
+					title={needsPaymentMethod && !selectedMethod
+						? t('pos.chooseMethodFirst')
+						: undefined}
 				>
-					{busy ? 'Processing…' : 'Charge'}
+					{busy ? t('pos.processing') : t('pos.charge')}
 				</button>
 			</div>
 		</div>
