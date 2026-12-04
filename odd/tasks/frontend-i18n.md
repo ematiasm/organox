@@ -126,3 +126,9 @@ thousands breaks no existing E2E assertion.
 L6. Baseline: branch `main` at `fc6026a`, working tree clean, Node `v26.13.1`,
 `svelte-check` clean, no frontend test runner of any kind (no `test` script, no
 `vitest`, no `*.test.ts`).
+
+L7. Slice sizes, recorded so publishing can pick a shape: T1 landed as one
+commit of 697 authored changed lines, because this document and the `AGENTS.md`
+policy belong to it and it is the commit a reviewer must read first to
+understand every later slice. It is the only slice over the ~400 line target;
+T2 onward stay inside it.
