@@ -314,9 +314,11 @@
 					? []
 					: paymentRows
 							.filter((row) => row.paymentMethodId !== '' || row.amount.trim() !== '')
-							.map((row, index) => ({
+							.map((row) => ({
 								payment_method_id: row.paymentMethodId,
-								amount: paymentAmounts[index] ?? ''
+								// Normalized from the row itself. Indexing `paymentAmounts` here
+								// mismatched after the filter and dropped the typed amount.
+								amount: normalizeDecimalInput(row.amount, 2) ?? ''
 							}));
 
 			const result = await api.completePurchase(
