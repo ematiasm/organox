@@ -5,6 +5,7 @@
 	import MonitorIcon from '@lucide/svelte/icons/monitor';
 	import { Button } from '$lib/components/ui/button';
 	import { cn } from '$lib/utils';
+	import { t } from '$lib/i18n/index.svelte.ts';
 
 	/**
 	 * Toggle light and dark. It starts in `system` mode and the first click sets
@@ -12,6 +13,7 @@
 	 * of the current appearance.
 	 */
 	const isDark = $derived(mode.current === 'dark');
+	const label = $derived(t(isDark ? 'theme.toLight' : 'theme.toDark'));
 
 	// The mounting location controls width; only content is set here.
 	let { class: className = '' } = $props();
@@ -21,15 +23,15 @@
 	variant="ghost"
 	size="sm"
 	onclick={toggleMode}
-	title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-	aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+	title={label}
+	aria-label={label}
 	class={cn('justify-start gap-2 font-normal', className)}
 >
 	{#if isDark}
 		<SunIcon class="size-4" />
-		Light
+		{t('theme.light')}
 	{:else}
 		<MoonIcon class="size-4" />
-		Dark
+		{t('theme.dark')}
 	{/if}
 </Button>

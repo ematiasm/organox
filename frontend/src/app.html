@@ -5,6 +5,22 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="color-scheme" content="light dark" />
 		<link rel="icon" href="data:," />
+		<!--
+			Sets <html lang> before the bundle loads, so the first paint already
+			carries the announced language. Keep the storage key and the tag in
+			sync with LOCALE_STORAGE_KEY and LOCALE_TAG in src/lib/i18n/core.ts;
+			this file cannot import them because it runs first. The layout effect
+			re-applies the same value and covers a live change.
+		-->
+		<script>
+			try {
+				if (localStorage.getItem('organox-locale') === 'es') {
+					document.documentElement.lang = 'es-AR';
+				}
+			} catch (error) {
+				// Blocked storage keeps the default lang="en".
+			}
+		</script>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">

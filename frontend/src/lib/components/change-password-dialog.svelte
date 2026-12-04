@@ -4,6 +4,7 @@
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
+	import { t } from '$lib/i18n/index.svelte.ts';
 
 	let { open, onClose }: { open: boolean; onClose: () => void } = $props();
 
@@ -30,13 +31,13 @@
 	 */
 	function describeError(error: unknown): string {
 		if (!(error instanceof ApiError)) {
-			return 'Could not change the password. Check your connection and try again.';
+			return t('password.errorNetwork');
 		}
-		if (error.status === 401) return 'The current password is incorrect.';
+		if (error.status === 401) return t('password.errorUnauthorized');
 		if (error.status === 422) {
-			return error.problem?.detail ?? 'The new password does not meet the requirements.';
+			return error.problem?.detail ?? t('password.errorValidation');
 		}
-		return 'Could not change the password. Try again.';
+		return t('password.errorGeneric');
 	}
 
 	async function submit() {
@@ -61,18 +62,18 @@
 <Dialog.Root {open} onOpenChange={(o) => !o && onClose()}>
 	<Dialog.Content class="sm:max-w-md">
 		<Dialog.Header>
-			<Dialog.Title>Change password</Dialog.Title>
+			<Dialog.Title>{t('password.title')}</Dialog.Title>
 			<Dialog.Description>
-				Your current session stays signed in. Other sessions will be ended.
+				{t('password.description')}
 			</Dialog.Description>
 		</Dialog.Header>
 
 		{#if changed}
 			<div role="status" class="rounded-md border border-border p-3 text-sm">
-				Password changed. This session stays signed in; other sessions were ended.
+				{t('password.success')}
 			</div>
 			<Dialog.Footer>
-				<Button onclick={onClose}>Done</Button>
+				<Button onclick={onClose}>{t('password.done')}</Button>
 			</Dialog.Footer>
 		{:else}
 			<form
@@ -83,7 +84,7 @@
 				}}
 			>
 				<div class="grid gap-2">
-					<Label for="current-password">Current password</Label>
+					<Label for="current-password">{t('password.current')}</Label>
 					<Input
 						id="current-password"
 						type="password"
@@ -93,7 +94,7 @@
 					/>
 				</div>
 				<div class="grid gap-2">
-					<Label for="new-password">New password</Label>
+					<Label for="new-password">{t('password.next')}</Label>
 					<Input
 						id="new-password"
 						type="password"
@@ -106,9 +107,9 @@
 					<p role="alert" class="text-sm text-destructive">{formError}</p>
 				{/if}
 				<Dialog.Footer>
-					<Button type="button" variant="outline" onclick={onClose}>Cancel</Button>
+					<Button type="button" variant="outline" onclick={onClose}>{t('common.cancel')}</Button>
 					<Button type="submit" disabled={saving}>
-						{saving ? 'Changing…' : 'Change password'}
+						{saving ? t('password.saving') : t('password.submit')}
 					</Button>
 				</Dialog.Footer>
 			</form>

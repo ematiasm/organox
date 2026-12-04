@@ -30,6 +30,62 @@ export const en = {
 		actions: 'Actions',
 		yes: 'Yes',
 		no: 'No'
+	},
+	nav: {
+		main: 'Main navigation',
+		brand: 'Store',
+		brandSubtitle: 'Administration',
+		expand: 'Expand',
+		collapse: 'Collapse',
+		expandMenu: 'Expand menu',
+		collapseMenu: 'Collapse menu',
+		account: 'Account',
+		changePassword: 'Change password',
+		signOut: 'Sign out',
+		groups: {
+			operations: 'Operations',
+			catalog: 'Catalog',
+			settings: 'Settings',
+			system: 'System'
+		},
+		items: {
+			sale: 'Sale',
+			sales: 'Sales',
+			purchases: 'Purchases',
+			products: 'Products',
+			customers: 'Customers',
+			suppliers: 'Suppliers',
+			receivables: 'Receivables',
+			payables: 'Payables',
+			movements: 'Movements',
+			payments: 'Payments',
+			users: 'Users'
+		}
+	},
+	theme: {
+		light: 'Light',
+		dark: 'Dark',
+		toLight: 'Switch to light theme',
+		toDark: 'Switch to dark theme'
+	},
+	locale: {
+		en: 'English',
+		es: 'Spanish',
+		switchTo: 'Switch to {language}'
+	},
+	password: {
+		title: 'Change password',
+		description: 'Your current session stays signed in. Other sessions will be ended.',
+		current: 'Current password',
+		next: 'New password',
+		submit: 'Change password',
+		saving: 'Changing…',
+		done: 'Done',
+		success: 'Password changed. This session stays signed in; other sessions were ended.',
+		errorNetwork: 'Could not change the password. Check your connection and try again.',
+		errorUnauthorized: 'The current password is incorrect.',
+		errorValidation: 'The new password does not meet the requirements.',
+		errorGeneric: 'Could not change the password. Try again.'
 	}
 };
 
