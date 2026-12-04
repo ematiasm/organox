@@ -1,23 +1,53 @@
 /**
  * Exact integer-cent helpers for UI previews (amount to charge at the till,
  * remaining credit limit, oldest-first receipt and supplier payment allocation).
- * The server remains the only validator and source of truth; figures returned
- * by the API are rendered verbatim.
+ * The server remains the only validator and source of truth.
+ *
+ * Two formats live here and they are not interchangeable. `formatCents` and
+ * `formatPercent` produce the canonical wire form (`"1250.50"`, `"35.50"`) that
+ * inputs and the API exchange, and they never change with the locale; the
+ * localized display form is `formatMoney` in `i18n/core.ts`.
+ *
+ * Parsing accepts `.` or `,` as the single decimal separator, because an
+ * operator on a Spanish keyboard types `12,50`. Thousands separators are never
+ * accepted, so an amount is never ambiguous: money and percentages take two
+ * decimals, and a three-decimal quantity field reads `1.500` as one and a half
+ * units rather than as fifteen hundred.
  */
 
-const MONEY_PATTERN = /^(-)?(\d+)(?:\.(\d{1,2}))?$/;
+const MONEY_DECIMALS = 2;
+
+function decimalPattern(maxDecimals: number): RegExp {
+	return new RegExp(`^(-)?(\\d+)(?:[.,](\\d{1,${maxDecimals}}))?$`);
+}
+
+const MONEY_PATTERN = decimalPattern(MONEY_DECIMALS);
 
 /** Parse a decimal string with at most two fractional digits into integer cents. */
 export function parseCents(raw: string): bigint | null {
-	const trimmed = raw.trim();
-	if (!trimmed) return null;
-	const match = MONEY_PATTERN.exec(trimmed);
+	const match = MONEY_PATTERN.exec(raw.trim());
 	if (!match) return null;
 	const negative = match[1] === '-';
 	const whole = BigInt(match[2] ?? '0');
 	const frac = (match[3] ?? '').padEnd(2, '0');
 	const cents = whole * 100n + BigInt(frac);
 	return negative ? -cents : cents;
+}
+
+/**
+ * Canonicalize a decimal a human typed, or reject it: `"12,50"` -> `"12.50"`,
+ * `"1.500"` -> `null` at two decimals. Digits are kept as typed; only the
+ * separator is replaced, so the value the server receives is the value on
+ * screen. Rejection carries the rule to the caller: no thousands separator and
+ * at most `maxDecimals` decimals.
+ */
+export function normalizeDecimalInput(raw: string, maxDecimals = MONEY_DECIMALS): string | null {
+	const trimmed = raw.trim();
+	const match = decimalPattern(maxDecimals).exec(trimmed);
+	if (!match) return null;
+	const sign = match[1] ?? '';
+	const separator = match[3] === undefined ? '' : `.${match[3]}`;
+	return `${sign}${match[2]}${separator}`;
 }
 
 /** Format integer cents as a fixed two-decimal string (e.g. `1250n` -> `"12.50"`). */
@@ -37,13 +67,9 @@ export function maxCents(a: bigint, b: bigint): bigint {
 	return a > b ? a : b;
 }
 
-const PERCENT_PATTERN = /^(-)?(\d+)(?:\.(\d{1,2}))?$/;
-
 /** Parse a percentage with at most two decimals into hundredths (`"35.5"` -> 3550). */
 export function parsePercent(raw: string): number | null {
-	const trimmed = raw.trim();
-	if (!trimmed) return null;
-	const match = PERCENT_PATTERN.exec(trimmed);
+	const match = MONEY_PATTERN.exec(raw.trim());
 	if (!match) return null;
 	const negative = match[1] === '-';
 	const whole = Number(match[2] ?? '0');

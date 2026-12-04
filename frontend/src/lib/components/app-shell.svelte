@@ -2,6 +2,9 @@
 	import type { Snippet } from 'svelte';
 	import { page } from '$app/state';
 	import { api, type SessionUser } from '$lib/api/client';
+	import { t } from '$lib/i18n/index.svelte.ts';
+	import { ROLE_LABEL, labelKey } from '$lib/i18n/enums.ts';
+	import type { MessagesKey } from '$lib/i18n/en.ts';
 	import { Button } from '$lib/components/ui/button';
 	import {
 		DropdownMenu,
@@ -12,6 +15,7 @@
 		DropdownMenuTrigger
 	} from '$lib/components/ui/dropdown-menu';
 	import ThemeToggle from '$lib/components/theme-toggle.svelte';
+	import LocaleToggle from '$lib/components/locale-toggle.svelte';
 	import ChangePasswordDialog from './change-password-dialog.svelte';
 	import CartIcon from '@lucide/svelte/icons/shopping-cart';
 	import ReceiptIcon from '@lucide/svelte/icons/receipt';
@@ -38,7 +42,9 @@
 
 	type Item = {
 		href: string;
-		label: string;
+		// A key, not a translated string: the label must follow a live language
+		// change, so translation happens at render time in one place.
+		labelKey: MessagesKey;
 		icon: typeof CartIcon;
 		current?: (path: string) => boolean;
 		// Only `owner` sees Users. Hiding the link is cosmetic; the backend enforces
@@ -46,88 +52,88 @@
 		ownerOnly?: boolean;
 	};
 
-	type Group = { label: string; items: Item[] };
+	type Group = { labelKey: MessagesKey; items: Item[] };
 
 	// Starting a sale is the primary action, requested from the rail, not the page.
 	const groups: Group[] = [
 		{
-			label: 'Operations',
+			labelKey: 'nav.groups.operations',
 			items: [
-				{ href: '/operations/pos', label: 'Sale', icon: CartIcon },
+				{ href: '/operations/pos', labelKey: 'nav.items.sale', icon: CartIcon },
 				{
 					href: '/operations/sales',
-					label: 'Sales',
+					labelKey: 'nav.items.sales',
 					icon: ReceiptIcon,
 					current: (path) => path.startsWith('/operations/sales')
 				},
 				{
 					href: '/operations/purchases',
-					label: 'Purchases',
+					labelKey: 'nav.items.purchases',
 					icon: PackagePlusIcon,
 					current: (path) => path.startsWith('/operations/purchases')
 				}
 			]
 		},
 		{
-			label: 'Catalog',
+			labelKey: 'nav.groups.catalog',
 			items: [
 				// The `/products` prefix also matches future detail pages, which
 				// should mark Products as current.
 				{
 					href: '/products',
-					label: 'Products',
+					labelKey: 'nav.items.products',
 					icon: ListIcon,
 					current: (path) => path.startsWith('/products')
 				},
 				{
 					// Customers is registry work, like products: the sale points at it.
 					href: '/customers',
-					label: 'Customers',
+					labelKey: 'nav.items.customers',
 					icon: ContactIcon,
 					current: (path) => path.startsWith('/customers')
 				},
 				{
 					// Suppliers is registry work: purchases point at it.
 					href: '/suppliers',
-					label: 'Suppliers',
+					labelKey: 'nav.items.suppliers',
 					icon: TruckIcon,
 					current: (path) => path.startsWith('/suppliers')
 				},
 				{
 					href: '/receivables',
-					label: 'Receivables',
+					labelKey: 'nav.items.receivables',
 					icon: ScaleIcon,
 					current: (path) => path.startsWith('/receivables')
 				},
 				{
 					href: '/payables',
-					label: 'Payables',
+					labelKey: 'nav.items.payables',
 					icon: BanknoteArrowUpIcon,
 					current: (path) => path.startsWith('/payables')
 				},
 				{
 					href: '/operations/movements',
-					label: 'Movements',
+					labelKey: 'nav.items.movements',
 					icon: ArrowLeftRightIcon,
 					current: (path) => path.startsWith('/operations/movements')
 				}
 			]
 		},
 		{
-			label: 'Settings',
+			labelKey: 'nav.groups.settings',
 			items: [
 				{
 					href: '/settings/payments',
-					label: 'Payments',
+					labelKey: 'nav.items.payments',
 					icon: WalletIcon,
 					current: (path) => path.startsWith('/settings/payments')
 				}
 			]
 		},
 		{
-			label: 'System',
+			labelKey: 'nav.groups.system',
 			items: [
-				{ href: '/users', label: 'Users', icon: UsersIcon, ownerOnly: true }
+				{ href: '/users', labelKey: 'nav.items.users', icon: UsersIcon, ownerOnly: true }
 			]
 		}
 	];
@@ -137,7 +143,7 @@
 	const visibleGroups = $derived(
 		groups
 			.map((group) => ({
-				label: group.label,
+				labelKey: group.labelKey,
 				items: group.items.filter((item) => !item.ownerOnly || user.role === 'owner')
 			}))
 			.filter((group) => group.items.length > 0)
@@ -146,6 +152,10 @@
 	const isCurrent = (item: Item) => (item.current ? item.current(path) : path === item.href);
 
 	const initials = $derived((user.email.split('@')[0] ?? user.email).slice(0, 2).toUpperCase());
+
+	// `user.role` is a wire value. It is shown only until the catalog has a label
+	// for it, so a role added on the backend never renders as an empty span.
+	const roleKey = $derived(labelKey(ROLE_LABEL, user.role));
 
 	// Rail preference, not server data: read on mount and written on change.
 	// Without `localStorage` (SSR), the rail starts collapsed.
@@ -178,12 +188,12 @@
 </script>
 
 <div class="shell" class:rail-expanded={expanded}>
-	<aside class="rail" class:expanded aria-label="Main navigation">
+	<aside class="rail" class:expanded aria-label={t('nav.main')}>
 		<div class="rail-head">
 			<div class="logo" aria-hidden="true">A</div>
 			<div class="brand-text">
-				<span class="brand">Store</span>
-				<small>Administration</small>
+				<span class="brand">{t('nav.brand')}</span>
+				<small>{t('nav.brandSubtitle')}</small>
 			</div>
 		</div>
 
@@ -192,27 +202,27 @@
 			type="button"
 			aria-expanded={expanded}
 			aria-controls="sidenav"
-			aria-label={expanded ? 'Collapse menu' : 'Expand menu'}
+			aria-label={t(expanded ? 'nav.collapseMenu' : 'nav.expandMenu')}
 			onclick={toggleRail}
 		>
 			<ChevronLeftIcon class="chev" />
-			<span class="label t-closed">Expand</span>
-			<span class="label t-open">Collapse</span>
+			<span class="label t-closed">{t('nav.expand')}</span>
+			<span class="label t-open">{t('nav.collapse')}</span>
 		</button>
 
 		<nav id="sidenav">
-			{#each visibleGroups as group (group.label)}
-				<div class="group"><span class="glabel">{group.label}</span></div>
+			{#each visibleGroups as group (group.labelKey)}
+				<div class="group"><span class="glabel">{t(group.labelKey)}</span></div>
 				{#each group.items as item (item.href)}
 					{@const Icon = item.icon}
 					<a
 						href={item.href}
-						title={item.label}
+						title={t(item.labelKey)}
 						class:on={isCurrent(item)}
 						aria-current={isCurrent(item) ? 'page' : undefined}
 					>
 						<Icon />
-						<span class="label">{item.label}</span>
+						<span class="label">{t(item.labelKey)}</span>
 					</a>
 				{/each}
 			{/each}
@@ -222,11 +232,11 @@
 			<DropdownMenu>
 				<DropdownMenuTrigger>
 					{#snippet child({ props })}
-						<button {...props} class="user" title="Account">
+						<button {...props} class="user" title={t('nav.account')}>
 							<span class="avatar" aria-hidden="true">{initials}</span>
 							<span class="user-text">
 								<span class="u-email">{user.email}</span>
-								<span class="u-role">{user.role}</span>
+								<span class="u-role">{roleKey ? t(roleKey) : user.role}</span>
 							</span>
 							<ChevronUpIcon class="caret" />
 						</button>
@@ -236,19 +246,20 @@
 					<DropdownMenuLabel class="flex flex-col gap-0.5 py-2">
 						<span class="truncate text-xs font-normal" title={user.email}>{user.email}</span>
 						<span class="text-[11px] font-normal uppercase tracking-wider text-muted-foreground">
-							{user.role}
+							{roleKey ? t(roleKey) : user.role}
 						</span>
 					</DropdownMenuLabel>
 					<DropdownMenuSeparator />
 					<div class="py-1"><ThemeToggle class="justify-start" /></div>
+					<div class="py-1"><LocaleToggle class="justify-start" /></div>
 					<DropdownMenuSeparator />
 					<DropdownMenuItem onSelect={() => (changePasswordOpen = true)}>
 						<KeyRoundIcon />
-						Change password
+						{t('nav.changePassword')}
 					</DropdownMenuItem>
 					<DropdownMenuItem variant="destructive" onSelect={logout}>
 						<LogOutIcon />
-						Sign out
+						{t('nav.signOut')}
 					</DropdownMenuItem>
 				</DropdownMenuContent>
 			</DropdownMenu>

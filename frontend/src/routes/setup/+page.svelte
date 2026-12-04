@@ -3,6 +3,8 @@
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
+	import LocaleToggle from '$lib/components/locale-toggle.svelte';
+	import { t, tp } from '$lib/i18n/index.svelte.ts';
 
 	let email = $state('');
 	let password = $state('');
@@ -15,7 +17,7 @@
 		error = null;
 
 		if (password !== confirmPassword) {
-			error = 'Passwords do not match.';
+			error = t('setup.mismatch');
 			return;
 		}
 
@@ -32,13 +34,14 @@
 				if (err.isRateLimited) {
 					error =
 						err.retryAfter !== null
-							? `Too many attempts. Try again in ${err.retryAfter} ${err.retryAfter === 1 ? 'second' : 'seconds'}.`
-							: 'Too many attempts. Wait a few minutes.';
+							? tp('errors.rateLimitedWithWait', err.retryAfter)
+							: t('errors.rateLimited');
 					return;
 				}
-				error = err.problem?.detail ?? 'Could not complete initial setup.';
+				// The backend's `detail` stays in English by design (S10).
+				error = err.problem?.detail ?? t('setup.failed');
 			} else {
-				error = 'Could not connect to the server.';
+				error = t('errors.network');
 			}
 		} finally {
 			loading = false;
@@ -48,9 +51,12 @@
 
 <main class="flex min-h-screen items-center justify-center p-4">
 	<div class="w-full max-w-sm rounded-lg border border-border bg-card p-8">
-		<h1 class="text-lg font-semibold tracking-tight">Initial setup</h1>
+		<div class="mb-1 flex items-start justify-between gap-2">
+			<h1 class="text-lg font-semibold tracking-tight">{t('setup.title')}</h1>
+			<LocaleToggle class="justify-start" />
+		</div>
 		<p class="mb-6 text-sm text-muted-foreground">
-			Create the first owner account to start using the app.
+			{t('setup.subtitle')}
 		</p>
 
 		{#if error}
@@ -64,7 +70,7 @@
 
 		<form onsubmit={submit} class="flex flex-col gap-4">
 			<div class="flex flex-col gap-1.5">
-				<Label for="setup-email">Email</Label>
+				<Label for="setup-email">{t('setup.email')}</Label>
 				<Input
 					id="setup-email"
 					type="email"
@@ -75,7 +81,7 @@
 			</div>
 
 			<div class="flex flex-col gap-1.5">
-				<Label for="setup-password">Password</Label>
+				<Label for="setup-password">{t('setup.password')}</Label>
 				<Input
 					id="setup-password"
 					type="password"
@@ -84,11 +90,11 @@
 					minlength={12}
 					required
 				/>
-				<p class="text-xs text-muted-foreground">Minimum 12 characters.</p>
+				<p class="text-xs text-muted-foreground">{t('setup.minLength')}</p>
 			</div>
 
 			<div class="flex flex-col gap-1.5">
-				<Label for="setup-confirm-password">Confirm password</Label>
+				<Label for="setup-confirm-password">{t('setup.confirm')}</Label>
 				<Input
 					id="setup-confirm-password"
 					type="password"
@@ -100,7 +106,7 @@
 			</div>
 
 			<Button type="submit" disabled={loading} class="mt-2">
-				{loading ? 'Creating account…' : 'Create owner account'}
+				{loading ? t('setup.submitting') : t('setup.submit')}
 			</Button>
 		</form>
 	</div>
