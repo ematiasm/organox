@@ -770,6 +770,54 @@ export const es = {
 			entryId: 'ID del asiento'
 		}
 	},
+	reports: {
+		aging: {
+			refresh: 'Actualizar',
+			refreshing: 'Actualizando…',
+			totalBalance: 'Saldo total',
+			totalOutstanding: 'Total pendiente',
+			availableCredit: 'Crédito disponible',
+			days0to30: '0–30 días',
+			days31to60: '31–60 días',
+			days61to90: '61–90 días',
+			days90Plus: 'Más de 90 días',
+			credit: 'Crédito',
+			outstanding: 'Pendiente',
+			days0to30Short: '0–30 d',
+			days31to60Short: '31–60 d',
+			days61to90Short: '61–90 d',
+			days90PlusShort: '90+ d',
+			accountNoun_one: 'cuenta',
+			accountNoun_other: 'cuentas',
+			range: '{from}–{to} de {total}',
+			matching: 'que coinciden con «{search}»',
+			noMatch: 'Ninguna cuenta abierta coincide con «{search}».',
+			noPartyOnPage: 'No hay {party} en la página {page}.',
+			totalAccounts_one: 'Hay {count} cuenta',
+			totalAccounts_other: 'Hay {count} cuentas',
+			acrossPages_one: 'en {count} página.',
+			acrossPages_other: 'en {count} páginas.',
+			goToPage: 'Ir a la página {page}'
+		},
+		receivables: {
+			title: 'Cuentas por cobrar',
+			subtitle:
+				'Clientes con saldo abierto o crédito sin aplicar. La antigüedad se mide desde la fecha de finalización de cada venta.',
+			searchPlaceholder: 'Buscar por cliente o documento…',
+			empty: 'No hay clientes con saldo abierto ni crédito disponible.',
+			partyPlural: 'clientes',
+			partyHead: 'Cliente'
+		},
+		payables: {
+			title: 'Cuentas por pagar',
+			subtitle:
+				'Proveedores con saldo abierto o crédito sin aplicar. La antigüedad se mide desde la fecha de finalización de cada compra.',
+			searchPlaceholder: 'Buscar por proveedor o documento…',
+			empty: 'No hay proveedores con saldo abierto ni crédito disponible.',
+			partyPlural: 'proveedores',
+			partyHead: 'Proveedor'
+		}
+	},
 	movements: {
 		title: 'Movimientos',
 		acrossAll_one: 'Actividad reciente en el único producto del catálogo.',

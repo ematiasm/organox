@@ -12,13 +12,12 @@
 	const config: AgingPartyConfig<ReceivableRow> = {
 		kind: 'receivables',
 		route: '/receivables',
-		title: 'Receivables',
-		subtitle:
-			"Customers with an open balance or unapplied credit. Aging is measured from each sale's completion date.",
-		searchPlaceholder: 'Search by customer or document…',
-		empty: 'No customers with an open balance or available credit.',
-		partyPlural: 'customers',
-		partyHead: 'Customer',
+		title: 'reports.receivables.title',
+		subtitle: 'reports.receivables.subtitle',
+		searchPlaceholder: 'reports.receivables.searchPlaceholder',
+		empty: 'reports.receivables.empty',
+		partyPlural: 'reports.receivables.partyPlural',
+		partyHead: 'reports.receivables.partyHead',
 		detailRoute: '/customers',
 		entityId: (row) => row.customer_id,
 		entityName: (row) => row.customer_name

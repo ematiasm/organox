@@ -767,6 +767,56 @@ export const en = {
 			entryId: 'Entry ID'
 		}
 	},
+	reports: {
+		aging: {
+			refresh: 'Refresh',
+			refreshing: 'Refreshing…',
+			totalBalance: 'Total balance',
+			totalOutstanding: 'Total outstanding',
+			availableCredit: 'Available credit',
+			days0to30: '0–30 days',
+			days31to60: '31–60 days',
+			days61to90: '61–90 days',
+			days90Plus: '90+ days',
+			credit: 'Credit',
+			outstanding: 'Outstanding',
+			days0to30Short: '0–30d',
+			days31to60Short: '31–60d',
+			days61to90Short: '61–90d',
+			days90PlusShort: '90+d',
+			/** Counter noun; `0` takes the plural form in both locales. */
+			accountNoun_one: 'account',
+			accountNoun_other: 'accounts',
+			range: '{from}–{to} of {total}',
+			matching: 'matching “{search}”',
+			noMatch: 'No open accounts match “{search}”.',
+			/** Two independent plural slots, so the sentence is two segments. */
+			noPartyOnPage: 'No {party} on page {page}.',
+			totalAccounts_one: 'There are {count} account',
+			totalAccounts_other: 'There are {count} accounts',
+			acrossPages_one: 'across {count} page.',
+			acrossPages_other: 'across {count} pages.',
+			goToPage: 'Go to page {page}'
+		},
+		receivables: {
+			title: 'Receivables',
+			subtitle:
+				"Customers with an open balance or unapplied credit. Aging is measured from each sale's completion date.",
+			searchPlaceholder: 'Search by customer or document…',
+			empty: 'No customers with an open balance or available credit.',
+			partyPlural: 'customers',
+			partyHead: 'Customer'
+		},
+		payables: {
+			title: 'Payables',
+			subtitle:
+				"Suppliers with an open balance or unapplied credit. Aging is measured from each purchase's completion date.",
+			searchPlaceholder: 'Search by supplier or document…',
+			empty: 'No suppliers with an open balance or available credit.',
+			partyPlural: 'suppliers',
+			partyHead: 'Supplier'
+		}
+	},
 	movements: {
 		title: 'Movements',
 		acrossAll_one: 'Recent activity across all {count} product.',

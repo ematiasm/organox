@@ -12,13 +12,12 @@
 	const config: AgingPartyConfig<PayableRow> = {
 		kind: 'payables',
 		route: '/payables',
-		title: 'Payables',
-		subtitle:
-			"Suppliers with an open balance or unapplied credit. Aging is measured from each purchase's completion date.",
-		searchPlaceholder: 'Search by supplier or document…',
-		empty: 'No suppliers with an open balance or available credit.',
-		partyPlural: 'suppliers',
-		partyHead: 'Supplier',
+		title: 'reports.payables.title',
+		subtitle: 'reports.payables.subtitle',
+		searchPlaceholder: 'reports.payables.searchPlaceholder',
+		empty: 'reports.payables.empty',
+		partyPlural: 'reports.payables.partyPlural',
+		partyHead: 'reports.payables.partyHead',
 		detailRoute: '/suppliers',
 		entityId: (row) => row.supplier_id,
 		entityName: (row) => row.supplier_name
