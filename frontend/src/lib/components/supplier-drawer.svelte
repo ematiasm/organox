@@ -12,6 +12,9 @@
 		SheetHeader,
 		SheetTitle
 	} from '$lib/components/ui/sheet';
+	import { activeLabelKey } from '$lib/i18n/enums.ts';
+	import { formatDateTime, formatMoney, t } from '$lib/i18n/index.svelte.ts';
+	import { normalizeDecimalInput } from '$lib/money';
 
 	let {
 		open,
@@ -82,24 +85,42 @@
 		editing = false;
 	}
 
-	function failure(error: unknown, fallback: string): string {
+	/** The server is the only validator; its `problem.detail` is the message. */
+	function failure(error: unknown): string {
 		if (error instanceof ApiError) {
-			return error.problem?.detail ?? `The server rejected the change (HTTP ${error.status}).`;
+			return error.problem?.detail ?? t('common.serverRejected', { status: error.status });
 		}
-		return fallback;
+		return t('common.serverUnreachable');
+	}
+
+	/**
+	 * The credit limit the operator typed, canonicalized to a dot decimal (S8).
+	 * `undefined` is an empty input, which means "unchanged"; `null` means the
+	 * input broke the decimal rule and the rule is now on screen.
+	 */
+	function typedCreditLimit(): string | undefined | null {
+		const trimmed = form.credit_limit.trim();
+		if (trimmed === '') return undefined;
+		const normalized = normalizeDecimalInput(trimmed, 2);
+		if (normalized === null) {
+			formError = t('validation.decimal', { decimals: 2 });
+			return null;
+		}
+		return normalized;
 	}
 
 	async function saveEdit() {
 		if (!supplier) return;
-		saving = true;
 		formError = null;
+		const typed = typedCreditLimit();
+		if (typed === null) return;
+		saving = true;
 		try {
-			const trimmedLimit = form.credit_limit.trim();
 			// Tri-state PATCH contract (S4): explicit `null` clears an existing
 			// limit back to unlimited; omitting keeps it unchanged; a value sets it.
 			let creditLimit: string | null | undefined;
-			if (trimmedLimit !== '') {
-				creditLimit = trimmedLimit;
+			if (typed !== undefined) {
+				creditLimit = typed;
 			} else if (supplier.credit_limit !== null && supplier.credit_limit !== undefined) {
 				creditLimit = null;
 			}
@@ -114,27 +135,28 @@
 			editing = false;
 			await onSaved();
 		} catch (error) {
-			formError = failure(error, 'Could not reach the server. Try again.');
+			formError = failure(error);
 		} finally {
 			saving = false;
 		}
 	}
 
 	async function saveCreate() {
-		saving = true;
 		formError = null;
+		const typed = typedCreditLimit();
+		if (typed === null) return;
+		saving = true;
 		try {
-			const trimmedLimit = form.credit_limit.trim();
 			const { id } = await api.createSupplier({
 				name: form.name,
 				tax_id: form.tax_id || undefined,
 				email: form.email || undefined,
 				phone: form.phone || undefined,
-				credit_limit: trimmedLimit || undefined
+				credit_limit: typed
 			});
 			onCreated(id);
 		} catch (error) {
-			formError = failure(error, 'Could not reach the server. Try again.');
+			formError = failure(error);
 		} finally {
 			saving = false;
 		}
@@ -149,28 +171,23 @@
 			await onSaved();
 			onClose();
 		} catch (error) {
-			formError = failure(error, 'Could not reach the server. Try again.');
+			formError = failure(error);
 		} finally {
 			deactivating = false;
 			confirmDeactivate = false;
 		}
 	}
 
-	function when(iso: string): string {
-		const date = new Date(iso);
-		return Number.isNaN(date.getTime())
-			? iso
-			: date.toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short' });
-	}
-
 	function optionalPlaceholder(): string {
-		return creating ? 'Optional' : 'Unchanged when empty';
+		return creating ? t('common.optional') : t('common.unchangedWhenEmpty');
 	}
 
 	function creditLimitLabel(limit: string | null | undefined): string {
-		if (limit === null || limit === undefined) return 'Unlimited';
-		if (limit === '0.00' || limit === '0') return '0.00 (cash only)';
-		return limit;
+		if (limit === null || limit === undefined) return t('common.unlimited');
+		if (limit === '0.00' || limit === '0') {
+			return t('common.cashOnly', { amount: formatMoney('0.00') });
+		}
+		return formatMoney(limit);
 	}
 </script>
 
@@ -178,11 +195,9 @@
 	<SheetContent side="right" class="overflow-y-auto sm:max-w-xl lg:max-w-2xl">
 		{#if creating || (supplier && editing)}
 			<SheetHeader>
-				<SheetTitle>{creating ? 'New supplier' : 'Edit supplier'}</SheetTitle>
+				<SheetTitle>{creating ? t('suppliers.new') : t('suppliers.edit')}</SheetTitle>
 				<SheetDescription>
-					{creating
-						? 'The server validates every field; its answer is the error message.'
-						: supplier?.name}
+					{creating ? t('common.serverValidates') : supplier?.name}
 				</SheetDescription>
 			</SheetHeader>
 
@@ -194,12 +209,12 @@
 				}}
 			>
 				<div class="grid gap-2">
-					<Label for="supplier-name">Name</Label>
+					<Label for="supplier-name">{t('common.name')}</Label>
 					<Input id="supplier-name" bind:value={form.name} required maxlength={200} />
 				</div>
 
 				<div class="grid gap-2">
-					<Label for="supplier-tax-id">Document</Label>
+					<Label for="supplier-tax-id">{t('common.document')}</Label>
 					<Input
 						id="supplier-tax-id"
 						bind:value={form.tax_id}
@@ -209,7 +224,7 @@
 				</div>
 
 				<div class="grid gap-2">
-					<Label for="supplier-email">Email</Label>
+					<Label for="supplier-email">{t('common.email')}</Label>
 					<Input
 						id="supplier-email"
 						bind:value={form.email}
@@ -219,7 +234,7 @@
 				</div>
 
 				<div class="grid gap-2">
-					<Label for="supplier-phone">Phone</Label>
+					<Label for="supplier-phone">{t('common.phone')}</Label>
 					<Input
 						id="supplier-phone"
 						bind:value={form.phone}
@@ -229,17 +244,17 @@
 				</div>
 
 				<div class="grid gap-2">
-					<Label for="supplier-credit-limit">Credit limit</Label>
+					<Label for="supplier-credit-limit">{t('common.creditLimit')}</Label>
 					<Input
 						id="supplier-credit-limit"
 						type="text"
 						inputmode="decimal"
 						bind:value={form.credit_limit}
-						placeholder="Unlimited (leave empty)"
+						placeholder={t('suppliers.creditLimitPlaceholder')}
 						class="tabular-nums"
 					/>
 					<p class="text-xs text-muted-foreground">
-						Leave empty for no limit; enter 0 for cash only.
+						{t('suppliers.creditLimitHint')}
 					</p>
 				</div>
 
@@ -251,10 +266,10 @@
 					<Button
 						type="button"
 						variant="outline"
-						onclick={() => (creating ? onClose() : cancelEdit())}>Cancel</Button
+						onclick={() => (creating ? onClose() : cancelEdit())}>{t('common.cancel')}</Button
 					>
 					<Button type="submit" disabled={saving}>
-						{saving ? 'Saving…' : creating ? 'Create supplier' : 'Save changes'}
+						{saving ? t('common.saving') : creating ? t('suppliers.create') : t('common.save')}
 					</Button>
 				</div>
 			</form>
@@ -263,17 +278,17 @@
 				<div class="flex items-center gap-2 pr-8">
 					<SheetTitle>{supplier.name}</SheetTitle>
 					<Badge variant={supplier.is_active ? 'outline' : 'secondary'}>
-						{supplier.is_active ? 'Active' : 'Inactive'}
+						{t(activeLabelKey(supplier.is_active))}
 					</Badge>
 				</div>
 
 				<div class="rounded-lg border border-border bg-muted/30 p-3">
 					<div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
 						<span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-							Supplier details
+							{t('suppliers.details')}
 						</span>
 						<div class="flex items-center gap-1.5">
-							<Button variant="outline" size="xs" onclick={startEdit}>Edit</Button>
+							<Button variant="outline" size="xs" onclick={startEdit}>{t('common.edit')}</Button>
 							{#if supplier.is_active}
 								{#if confirmDeactivate}
 									<Button
@@ -282,16 +297,16 @@
 										disabled={deactivating}
 										onclick={deactivate}
 									>
-										{deactivating ? 'Deactivating…' : 'Confirm deactivation'}
+										{deactivating ? t('common.deactivating') : t('common.confirmDeactivation')}
 									</Button>
 									<Button variant="ghost" size="xs" onclick={() => (confirmDeactivate = false)}>
-										Cancel
+										{t('common.cancel')}
 									</Button>
 								{:else}
 									<Button
 										variant="destructive"
 										size="xs"
-										onclick={() => (confirmDeactivate = true)}>Deactivate</Button
+										onclick={() => (confirmDeactivate = true)}>{t('common.deactivate')}</Button
 									>
 								{/if}
 							{/if}
@@ -304,30 +319,30 @@
 
 					<dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-3">
 						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">Document</dt>
-							<dd class="truncate font-medium">{supplier.tax_id ?? '—'}</dd>
+							<dt class="text-[11px] text-muted-foreground">{t('common.document')}</dt>
+							<dd class="truncate font-medium">{supplier.tax_id ?? t('common.none')}</dd>
 						</div>
 						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">Email</dt>
-							<dd class="truncate">{supplier.email ?? '—'}</dd>
+							<dt class="text-[11px] text-muted-foreground">{t('common.email')}</dt>
+							<dd class="truncate">{supplier.email ?? t('common.none')}</dd>
 						</div>
 						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">Phone</dt>
-							<dd class="truncate">{supplier.phone ?? '—'}</dd>
+							<dt class="text-[11px] text-muted-foreground">{t('common.phone')}</dt>
+							<dd class="truncate">{supplier.phone ?? t('common.none')}</dd>
 						</div>
 						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">Credit limit</dt>
+							<dt class="text-[11px] text-muted-foreground">{t('common.creditLimit')}</dt>
 							<dd class="truncate tabular-nums font-medium">
 								{creditLimitLabel(supplier.credit_limit)}
 							</dd>
 						</div>
 						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">Created</dt>
-							<dd class="truncate text-muted-foreground">{when(supplier.created_at)}</dd>
+							<dt class="text-[11px] text-muted-foreground">{t('common.created')}</dt>
+							<dd class="truncate text-muted-foreground">{formatDateTime(supplier.created_at)}</dd>
 						</div>
 						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">Updated</dt>
-							<dd class="truncate text-muted-foreground">{when(supplier.updated_at)}</dd>
+							<dt class="text-[11px] text-muted-foreground">{t('common.updated')}</dt>
+							<dd class="truncate text-muted-foreground">{formatDateTime(supplier.updated_at)}</dd>
 						</div>
 					</dl>
 				</div>
@@ -342,8 +357,8 @@
 			/>
 		{:else}
 			<SheetHeader>
-				<SheetTitle>Supplier not found</SheetTitle>
-				<SheetDescription>This supplier does not exist. The link may be stale.</SheetDescription>
+				<SheetTitle>{t('suppliers.notFound')}</SheetTitle>
+				<SheetDescription>{t('suppliers.notFoundDescription')}</SheetDescription>
 			</SheetHeader>
 		{/if}
 	</SheetContent>

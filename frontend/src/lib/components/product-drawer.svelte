@@ -16,11 +16,14 @@
 		formatCents,
 		formatPercent,
 		markupFromPrice,
+		normalizeDecimalInput,
 		parseCents,
 		parsePercent,
 		priceFromMarkup,
 		scalePrice
 	} from '$lib/money';
+	import { MOVEMENT_REASON_LABEL, PRODUCT_KIND_LABEL, activeLabelKey, labelKey } from '$lib/i18n/enums.ts';
+	import { formatDateTime, formatMoney, t } from '$lib/i18n/index.svelte.ts';
 
 	let {
 		open,
@@ -45,37 +48,22 @@
 		onCreated: (id: string) => void;
 	} = $props();
 
-	/** Map API reason values to display labels (same copy as the movements screen). */
-	const REASONS: Record<Movement['reason'], string> = {
-		purchase: 'Purchase',
-		sale: 'Sale',
-		return: 'Return',
-		purchase_return: 'Purchase return',
-		adjustment: 'Adjustment',
-		loss: 'Loss'
-	};
-
+	/** A wire value becomes a label key, so the catalog owns every visible word. */
 	function kindLabel(kind: ProductKind): string {
-		return kind === 'service' ? 'Service' : 'Product';
+		const key = labelKey(PRODUCT_KIND_LABEL, kind);
+		return key ? t(key) : kind;
 	}
 
-	/** Decimals arrive as strings and are displayed unchanged (ui-admin S10). */
-	function decimal(value: string | null | undefined): string {
-		return value ?? '—';
+	/** The movement reasons the stock history shows; the movements screen shares them. */
+	function reasonLabel(reason: Movement['reason']): string {
+		const key = labelKey(MOVEMENT_REASON_LABEL, reason);
+		return key ? t(key) : reason;
 	}
 
 	/** `null` stock on a service means "not applicable", not zero. */
 	function stockOf(product: Product): string {
-		if (product.kind === 'service') return '—';
+		if (product.kind === 'service') return t('common.none');
 		return product.stock ?? '0';
-	}
-
-	/** `en-US` per the repo language convention; same format as the movements screen. */
-	function when(iso: string): string {
-		const date = new Date(iso);
-		return Number.isNaN(date.getTime())
-			? iso
-			: date.toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short' });
 	}
 
 	/** The server applies the sign rule; the client only colors it. */
@@ -177,11 +165,17 @@
 	}
 
 	/** The server is the only validator; its `problem.detail` is the message. */
-	function failure(error: unknown, fallback: string): string {
+	function failure(error: unknown): string {
 		if (error instanceof ApiError) {
-			return error.problem?.detail ?? `The server rejected the change (HTTP ${error.status}).`;
+			return error.problem?.detail ?? t('common.serverRejected', { status: error.status });
 		}
-		return fallback;
+		return t('common.serverUnreachable');
+	}
+
+	/** Reject a decimal input in place, stating the rule it broke (S8). */
+	function rejectDecimal(decimals: number): null {
+		formError = t('validation.decimal', { decimals });
+		return null;
 	}
 
 	/**
@@ -189,14 +183,37 @@
 	 *
 	 * Nothing touched means nothing sent, so renaming a product cannot move its
 	 * price. Cost and one side of the sale price travel together; the pair is 422
-	 * when both sides are sent, and each one determines the other.
+	 * when both sides are sent, and each one determines the other. Each value is
+	 * canonicalized before it leaves the browser (S8), and `null` means one of
+	 * them broke the input rule, so nothing is sent.
 	 */
-	function pricing(): { cost?: string; price?: string; markup_percent?: string } {
+	function pricing(): { cost?: string; price?: string; markup_percent?: string } | null {
 		const payload: { cost?: string; price?: string; markup_percent?: string } = {};
-		if (costTouched && form.cost) payload.cost = form.cost;
-		if (priceSide === 'price' && form.price) payload.price = form.price;
-		else if (priceSide === 'markup' && form.markup) payload.markup_percent = form.markup;
+		if (costTouched && form.cost) {
+			const cost = normalizeDecimalInput(form.cost, 2);
+			if (cost === null) return rejectDecimal(2);
+			payload.cost = cost;
+		}
+		if (priceSide === 'price' && form.price) {
+			const price = normalizeDecimalInput(form.price, 2);
+			if (price === null) return rejectDecimal(2);
+			payload.price = price;
+		} else if (priceSide === 'markup' && form.markup) {
+			const markup = normalizeDecimalInput(form.markup, 2);
+			if (markup === null) return rejectDecimal(2);
+			payload.markup_percent = markup;
+		}
 		return payload;
+	}
+
+	/**
+	 * The minimum stock the request names, canonicalized to a dot decimal. A
+	 * service tracks none and an empty input leaves the row unchanged; `null`
+	 * means the operator typed something that is not a three-decimal quantity.
+	 */
+	function minStock(kind: ProductKind): string | undefined | null {
+		if (kind === 'service' || !form.min_stock) return undefined;
+		return normalizeDecimalInput(form.min_stock, 3) ?? rejectDecimal(3);
 	}
 
 	/**
@@ -255,8 +272,12 @@
 
 	async function saveEdit() {
 		if (!product) return;
-		saving = true;
 		formError = null;
+		const prices = pricing();
+		if (prices === null) return;
+		const minStockValue = minStock(product.kind);
+		if (minStockValue === null) return;
+		saving = true;
 		try {
 			await api.updateProduct(product.id, {
 				name: form.name,
@@ -265,33 +286,37 @@
 				// The API cannot clear a price, a cost or a min stock (COALESCE on
 				// PATCH): an empty input leaves them unchanged instead of pretending
 				// to clear.
-				...pricing(),
-				min_stock: product.kind === 'service' ? undefined : form.min_stock || undefined
+				...prices,
+				min_stock: minStockValue
 			});
 			editing = false;
 			await onSaved();
 		} catch (error) {
-			formError = failure(error, 'Could not reach the server. Try again.');
+			formError = failure(error);
 		} finally {
 			saving = false;
 		}
 	}
 
 	async function saveCreate() {
-		saving = true;
 		formError = null;
+		const prices = pricing();
+		if (prices === null) return;
+		const minStockValue = minStock(form.kind);
+		if (minStockValue === null) return;
+		saving = true;
 		try {
 			const { id } = await api.createProduct({
 				kind: form.kind,
 				name: form.name,
 				sku: form.sku || undefined,
 				description: form.description || undefined,
-				...pricing(),
-				min_stock: form.kind === 'service' ? undefined : form.min_stock || undefined
+				...prices,
+				min_stock: minStockValue
 			});
 			onCreated(id);
 		} catch (error) {
-			formError = failure(error, 'Could not reach the server. Try again.');
+			formError = failure(error);
 		} finally {
 			saving = false;
 		}
@@ -307,7 +332,7 @@
 			// in the list, so the operator can see Active and Deactivate immediately.
 			await onSaved();
 		} catch (error) {
-			formError = failure(error, 'Could not reach the server. Try again.');
+			formError = failure(error);
 		} finally {
 			activating = false;
 		}
@@ -324,7 +349,7 @@
 			await onSaved();
 			onClose();
 		} catch (error) {
-			formError = failure(error, 'Could not reach the server. Try again.');
+			formError = failure(error);
 		} finally {
 			deactivating = false;
 			confirmDeactivate = false;
@@ -344,9 +369,7 @@
 
 	/** The one thing the fields cannot show: a markup with nothing to price from. */
 	let pricingWarning = $derived(
-		form.markup.trim() !== '' && !(Number(form.cost) > 0)
-			? 'A cost is required: a percentage of nothing is not a price.'
-			: null
+		form.markup.trim() !== '' && !(Number(form.cost) > 0) ? t('products.costRequired') : null
 	);
 </script>
 
@@ -354,11 +377,9 @@
 	<SheetContent side="right" class="overflow-y-auto sm:max-w-xl lg:max-w-2xl">
 		{#if creating || (product && editing)}
 			<SheetHeader class="border-b border-border">
-				<SheetTitle>{creating ? 'New product' : 'Edit product'}</SheetTitle>
+				<SheetTitle>{creating ? t('products.new') : t('products.edit')}</SheetTitle>
 				<SheetDescription>
-					{creating
-						? 'The server validates every field; its answer is the error message.'
-						: product?.name}
+					{creating ? t('common.serverValidates') : product?.name}
 				</SheetDescription>
 			</SheetHeader>
 
@@ -371,78 +392,82 @@
 			>
 				<section class="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5">
 					<h3 class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-						Identification
+						{t('common.identification')}
 					</h3>
 
 					{#if creating}
 						<div class="grid gap-2">
-							<Label for="kind">Type</Label>
+							<Label for="kind">{t('common.type')}</Label>
 							<Select.Root type="single" bind:value={form.kind}>
 								<Select.Trigger id="kind" class="w-full">
 									{kindLabel(form.kind)}
 								</Select.Trigger>
 								<Select.Content>
-									<Select.Item value="product" label="Product" />
-									<Select.Item value="service" label="Service" />
+									<Select.Item value="product" label={t('enums.productKind.product')} />
+									<Select.Item value="service" label={t('enums.productKind.service')} />
 								</Select.Content>
 							</Select.Root>
 						</div>
 					{/if}
 
 					<div class="grid gap-2">
-						<Label for="name">Name</Label>
+						<Label for="name">{t('common.name')}</Label>
 						<Input id="name" bind:value={form.name} required maxlength={120} />
 					</div>
 
 					<div class="grid gap-2">
-						<Label for="sku">SKU</Label>
+						<Label for="sku">{t('products.sku')}</Label>
 						<!-- Empty keeps the current SKU on edit (the API cannot clear it) and
 						     omits it on create. The server trims and enforces uniqueness. -->
-						<Input id="sku" bind:value={form.sku} maxlength={40} placeholder="Optional" />
+						<Input
+							id="sku"
+							bind:value={form.sku}
+							maxlength={40}
+							placeholder={t('common.optional')}
+						/>
 					</div>
 				</section>
 
 				<section class="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5">
 					<h3 class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-						Pricing
+						{t('common.pricing')}
 					</h3>
 
 					<div class="grid grid-cols-3 gap-3">
 						<div class="grid gap-2">
-							<Label for="cost">Cost</Label>
+							<Label for="cost">{t('products.cost')}</Label>
 							<Input
 								id="cost"
 								bind:value={form.cost}
 								oninput={(e) => editCost(e.currentTarget.value)}
 								inputmode="decimal"
-								placeholder={creating ? 'Optional' : 'Unchanged when empty'}
+								placeholder={creating ? t('common.optional') : t('common.unchangedWhenEmpty')}
 							/>
 						</div>
 						<div class="grid gap-2">
-							<Label for="price">Sale price</Label>
+							<Label for="price">{t('products.salePrice')}</Label>
 							<Input
 								id="price"
 								bind:value={form.price}
 								oninput={(e) => editPrice(e.currentTarget.value)}
 								inputmode="decimal"
-								placeholder={creating ? 'Optional' : 'Unchanged when empty'}
+								placeholder={creating ? t('common.optional') : t('common.unchangedWhenEmpty')}
 							/>
 						</div>
 						<div class="grid gap-2">
-							<Label for="markup">Markup %</Label>
+							<Label for="markup">{t('products.markupPercent')}</Label>
 							<Input
 								id="markup"
 								bind:value={form.markup}
 								oninput={(e) => editMarkup(e.currentTarget.value)}
 								inputmode="decimal"
-								placeholder={creating ? 'Optional' : 'Unchanged when empty'}
+								placeholder={creating ? t('common.optional') : t('common.unchangedWhenEmpty')}
 							/>
 						</div>
 					</div>
 
 					<p class="text-xs text-muted-foreground">
-						Cost, sale price and markup stay in sync: type in any of them and the other two
-						follow.
+						{t('products.pricingHint')}
 					</p>
 
 					{#if pricingWarning}
@@ -452,31 +477,33 @@
 
 				<section class="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5">
 					<h3 class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-						Stock
+						{t('common.stock')}
 					</h3>
 
 					{#if tracksStock}
 						<div class="grid gap-2">
-							<Label for="min_stock">Min stock</Label>
+							<Label for="min_stock">{t('products.minStock')}</Label>
 							<Input
 								id="min_stock"
 								bind:value={form.min_stock}
 								inputmode="decimal"
-								placeholder={creating ? 'Optional low-stock threshold' : 'Unchanged when empty'}
+								placeholder={creating
+									? t('products.optionalMinStock')
+									: t('common.unchangedWhenEmpty')}
 							/>
 						</div>
 					{:else}
-						<p class="text-xs text-muted-foreground">Services do not track stock.</p>
+						<p class="text-xs text-muted-foreground">{t('products.servicesNoStock')}</p>
 					{/if}
 				</section>
 
 				<section class="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5">
 					<h3 class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-						Description
+						{t('common.description')}
 					</h3>
 					<textarea
 						id="description"
-						aria-label="Description"
+						aria-label={t('common.description')}
 						bind:value={form.description}
 						rows="3"
 						class="flex min-h-20 w-full rounded-md border border-input bg-transparent px-3 py-2
@@ -493,10 +520,10 @@
 					<Button
 						type="button"
 						variant="outline"
-						onclick={() => (creating ? onClose() : cancelEdit())}>Cancel</Button
+						onclick={() => (creating ? onClose() : cancelEdit())}>{t('common.cancel')}</Button
 					>
 					<Button type="submit" disabled={saving}>
-						{saving ? 'Saving…' : creating ? 'Create product' : 'Save changes'}
+						{saving ? t('common.saving') : creating ? t('products.create') : t('common.save')}
 					</Button>
 				</div>
 			</form>
@@ -505,17 +532,17 @@
 				<div class="flex items-center gap-2 pr-8">
 					<SheetTitle>{product.name}</SheetTitle>
 					<Badge variant={product.is_active ? 'outline' : 'secondary'}>
-						{product.is_active ? 'Active' : 'Inactive'}
+						{t(activeLabelKey(product.is_active))}
 					</Badge>
 				</div>
 
 				<div class="rounded-lg border border-border bg-muted/30 p-3">
 					<div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
 						<span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-							Product details
+							{t('products.details')}
 						</span>
 						<div class="flex items-center gap-1.5">
-							<Button variant="outline" size="xs" onclick={startEdit}>Edit</Button>
+							<Button variant="outline" size="xs" onclick={startEdit}>{t('common.edit')}</Button>
 							<!-- Deactivate is offered only while the product is active. The call is
 							     idempotent (200 on an already-inactive row), so the button would not
 							     fail — it would just promise an action that changes nothing. Same
@@ -528,10 +555,10 @@
 										disabled={deactivating}
 										onclick={deactivate}
 									>
-										{deactivating ? 'Deactivating…' : 'Confirm deactivation'}
+										{deactivating ? t('common.deactivating') : t('common.confirmDeactivation')}
 									</Button>
 									<Button variant="ghost" size="xs" onclick={() => (confirmDeactivate = false)}>
-										Cancel
+										{t('common.cancel')}
 									</Button>
 								{:else}
 									<!-- Two steps instead of a dialog: one extra click, no new component,
@@ -539,7 +566,7 @@
 									<Button
 										variant="destructive"
 										size="xs"
-										onclick={() => (confirmDeactivate = true)}>Deactivate</Button
+										onclick={() => (confirmDeactivate = true)}>{t('common.deactivate')}</Button
 									>
 								{/if}
 							{:else}
@@ -551,7 +578,7 @@
 									disabled={activating}
 									onclick={activate}
 								>
-									{activating ? 'Activating…' : 'Activate'}
+									{activating ? t('common.activating') : t('common.activate')}
 								</Button>
 							{/if}
 						</div>
@@ -564,45 +591,47 @@
 					<div class="grid gap-2.5">
 						<div>
 							<h3 class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-								Identification
+								{t('common.identification')}
 							</h3>
 							<dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
 								<div class="min-w-0">
-									<dt class="text-[11px] text-muted-foreground">Type</dt>
+									<dt class="text-[11px] text-muted-foreground">{t('common.type')}</dt>
 									<dd class="truncate font-medium">{kindLabel(product.kind)}</dd>
 								</div>
 								<div class="min-w-0">
-									<dt class="text-[11px] text-muted-foreground">SKU</dt>
-									<dd class="truncate">{product.sku ?? '—'}</dd>
+									<dt class="text-[11px] text-muted-foreground">{t('products.sku')}</dt>
+									<dd class="truncate">{product.sku ?? t('common.none')}</dd>
 								</div>
 							</dl>
 						</div>
 
 						<div class="border-t border-border pt-2.5">
 							<h3 class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-								Pricing
+								{t('common.pricing')}
 							</h3>
 							<dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-4">
 								<div class="min-w-0">
-									<dt class="text-[11px] text-muted-foreground">Cost</dt>
-									<dd class="truncate tabular-nums font-medium">{decimal(product.cost)}</dd>
+									<dt class="text-[11px] text-muted-foreground">{t('products.cost')}</dt>
+									<dd class="truncate tabular-nums font-medium">{formatMoney(product.cost)}</dd>
 								</div>
 								<div class="min-w-0">
-									<dt class="text-[11px] text-muted-foreground">Sale price</dt>
-									<dd class="truncate tabular-nums font-medium">{decimal(product.price)}</dd>
+									<dt class="text-[11px] text-muted-foreground">{t('products.salePrice')}</dt>
+									<dd class="truncate tabular-nums font-medium">{formatMoney(product.price)}</dd>
 								</div>
 								<div class="min-w-0">
-									<dt class="text-[11px] text-muted-foreground">Markup</dt>
+									<dt class="text-[11px] text-muted-foreground">{t('products.markup')}</dt>
 									<dd class="truncate tabular-nums">
-										{product.markup_percent ? `${product.markup_percent}%` : '—'}
+										{product.markup_percent ? `${product.markup_percent}%` : t('common.none')}
 									</dd>
 								</div>
 								<div class="min-w-0">
-									<dt class="text-[11px] text-muted-foreground">Last purchase</dt>
+									<dt class="text-[11px] text-muted-foreground">{t('products.lastPurchase')}</dt>
 									<dd class="truncate tabular-nums">
-										{decimal(product.last_purchase_unit_cost)}
+										{formatMoney(product.last_purchase_unit_cost)}
 										{#if costDiffersFromPurchase}
-											<Badge variant="outline" class="ml-1.5 text-[10px] uppercase">differs</Badge>
+											<Badge variant="outline" class="ml-1.5 text-[10px] uppercase"
+												>{t('products.differs')}</Badge
+											>
 										{/if}
 									</dd>
 								</div>
@@ -611,21 +640,23 @@
 
 						<div class="border-t border-border pt-2.5">
 							<h3 class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-								Stock
+								{t('common.stock')}
 							</h3>
 							<dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-4">
 								<div class="min-w-0">
-									<dt class="text-[11px] text-muted-foreground">On hand</dt>
+									<dt class="text-[11px] text-muted-foreground">{t('products.onHand')}</dt>
 									<dd class="truncate">
 										<span class="tabular-nums font-medium">{stockOf(product)}</span>
 										{#if product.low_stock}
-											<Badge variant="outline" class="ml-1.5 text-[10px] uppercase">low</Badge>
+											<Badge variant="outline" class="ml-1.5 text-[10px] uppercase"
+												>{t('products.low')}</Badge
+											>
 										{/if}
 									</dd>
 								</div>
 								<div class="min-w-0">
-									<dt class="text-[11px] text-muted-foreground">Min stock</dt>
-									<dd class="truncate tabular-nums">{decimal(product.min_stock)}</dd>
+									<dt class="text-[11px] text-muted-foreground">{t('products.minStock')}</dt>
+									<dd class="truncate tabular-nums">{product.min_stock ?? t('common.none')}</dd>
 								</div>
 							</dl>
 						</div>
@@ -633,7 +664,7 @@
 						{#if product.description}
 							<div class="border-t border-border pt-2.5">
 								<h3 class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-									Description
+									{t('common.description')}
 								</h3>
 								<p class="whitespace-pre-wrap text-xs">{product.description}</p>
 							</div>
@@ -641,18 +672,21 @@
 					</div>
 
 					<p class="mt-2.5 border-t border-border pt-2 text-[11px] text-muted-foreground">
-						Created {when(product.created_at)} · Updated {when(product.updated_at)}
+						{t('products.createdUpdated', {
+							created: formatDateTime(product.created_at),
+							updated: formatDateTime(product.updated_at)
+						})}
 					</p>
 				</div>
 			</SheetHeader>
 
 			<section class="grid gap-3 px-4 pb-6">
 				<h2 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-					Stock movements
+					{t('products.movements')}
 				</h2>
 				{#if movements.length === 0}
 					<div class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
-						No movements recorded yet.
+						{t('products.noMovements')}
 					</div>
 				{:else}
 					<ul class="divide-y divide-border overflow-hidden rounded-lg border border-border bg-muted/20">
@@ -660,10 +694,10 @@
 							<li class="flex items-start justify-between gap-2 px-3 py-2">
 								<div class="min-w-0">
 									<Badge variant="outline" class="text-[10px] uppercase">
-										{REASONS[movement.reason]}
+										{reasonLabel(movement.reason)}
 									</Badge>
 									<p class="mt-1 truncate text-xs text-muted-foreground">
-										{movement.note ?? '—'}
+										{movement.note ?? t('common.none')}
 									</p>
 								</div>
 								<div class="shrink-0 text-right">
@@ -673,7 +707,7 @@
 									>
 										{movement.signed_quantity}
 									</p>
-									<p class="text-[10px] text-muted-foreground">{when(movement.created_at)}</p>
+									<p class="text-[10px] text-muted-foreground">{formatDateTime(movement.created_at)}</p>
 								</div>
 							</li>
 						{/each}
@@ -683,15 +717,15 @@
 						     total, so a full page may be hiding older rows. Learned from the
 						     movements screen review: never imply completeness. -->
 						<p class="text-xs text-muted-foreground">
-							Newest first. The endpoint returns up to 50; older movements may exist.
+							{t('products.movementsTruncated')}
 						</p>
 					{/if}
 				{/if}
 			</section>
 		{:else}
 			<SheetHeader>
-				<SheetTitle>Product not found</SheetTitle>
-				<SheetDescription>This product does not exist. The link may be stale.</SheetDescription>
+				<SheetTitle>{t('products.notFound')}</SheetTitle>
+				<SheetDescription>{t('products.notFoundDescription')}</SheetDescription>
 			</SheetHeader>
 		{/if}
 	</SheetContent>

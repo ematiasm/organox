@@ -11,7 +11,40 @@ export const ROLE_LABEL = {
 	manager: 'enums.role.manager'
 } as const satisfies Record<string, MessagesKey>;
 
+/** Product kind, read from the products list and the product drawer. */
+export const PRODUCT_KIND_LABEL = {
+	product: 'enums.productKind.product',
+	service: 'enums.productKind.service'
+} as const satisfies Record<string, MessagesKey>;
+
+/** Stock movement reasons, read from the product drawer history. */
+export const MOVEMENT_REASON_LABEL = {
+	purchase: 'enums.movementReason.purchase',
+	sale: 'enums.movementReason.sale',
+	return: 'enums.movementReason.return',
+	purchase_return: 'enums.movementReason.purchaseReturn',
+	adjustment: 'enums.movementReason.adjustment',
+	loss: 'enums.movementReason.loss'
+} as const satisfies Record<string, MessagesKey>;
+
+/**
+ * Active and inactive cover products, customers and suppliers with one pair:
+ * all three are masculine nouns in Spanish, so no adjective inflects for gender.
+ */
+export const ACTIVE_LABEL = {
+	true: 'enums.active',
+	false: 'enums.inactive'
+} as const satisfies Record<string, MessagesKey>;
+
 /** The label key for a wire value, or `null` when the catalog has none. */
 export function labelKey(map: Record<string, MessagesKey>, value: string): MessagesKey | null {
 	return map[value] ?? null;
+}
+
+/**
+ * The status label key for an `is_active` flag. `ACTIVE_LABEL` holds both
+ * states, so the fallback never fires; it only keeps the result non-null.
+ */
+export function activeLabelKey(active: boolean): MessagesKey {
+	return labelKey(ACTIVE_LABEL, String(active)) ?? 'enums.inactive';
 }

@@ -12,6 +12,8 @@
 		TableHeader,
 		TableRow
 	} from '$lib/components/ui/table';
+	import { activeLabelKey } from '$lib/i18n/enums.ts';
+	import { formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { cn } from '$lib/utils';
 
 	let { data } = $props();
@@ -67,24 +69,23 @@
 	}
 
 	let counter = $derived.by(() => {
-		if (data.total === 0) return '0 suppliers';
+		if (data.total === 0) return tp('suppliers.total', 0);
 		const from = data.offset + 1;
 		const to = data.offset + data.items.length;
-		const noun = data.total === 1 ? 'supplier' : 'suppliers';
-		return `${from}–${to} of ${data.total} ${noun}`;
+		return tp('suppliers.range', data.total, { from, to });
 	});
 </script>
 
 <div class="mb-4 flex items-center justify-between gap-4">
-	<h1 class="text-xl font-semibold tracking-tight">Suppliers</h1>
-	<Button size="sm" onclick={startCreate}>New supplier</Button>
+	<h1 class="text-xl font-semibold tracking-tight">{t('suppliers.title')}</h1>
+	<Button size="sm" onclick={startCreate}>{t('suppliers.new')}</Button>
 </div>
 
 <div class="mb-4 flex items-center gap-4">
 	<div class="max-w-sm grow">
 		<Input
 			type="search"
-			placeholder="Search by name or document…"
+			placeholder={t('suppliers.searchPlaceholder')}
 			value={search}
 			oninput={onInput}
 		/>
@@ -104,16 +105,16 @@
 					{ reset: false }
 				)}
 		/>
-		Include deactivated
+		{t('common.includeInactive')}
 	</label>
 </div>
 
 {#if data.items.length === 0}
 	<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
 		{#if data.search}
-			No suppliers match “{data.search}”.
+			{t('suppliers.emptySearch', { term: data.search })}
 		{:else}
-			No suppliers have been added yet.
+			{t('suppliers.empty')}
 		{/if}
 	</div>
 {:else}
@@ -121,13 +122,13 @@
 		<Table>
 			<TableHeader>
 				<TableRow>
-					<TableHead>Name</TableHead>
-					<TableHead>Document</TableHead>
-					<TableHead>Email</TableHead>
-					<TableHead>Phone</TableHead>
-					<TableHead class="text-right">Balance</TableHead>
-					<TableHead class="text-right">Credit limit</TableHead>
-					<TableHead>Status</TableHead>
+					<TableHead>{t('common.name')}</TableHead>
+					<TableHead>{t('common.document')}</TableHead>
+					<TableHead>{t('common.email')}</TableHead>
+					<TableHead>{t('common.phone')}</TableHead>
+					<TableHead class="text-right">{t('common.balance')}</TableHead>
+					<TableHead class="text-right">{t('common.creditLimit')}</TableHead>
+					<TableHead>{t('common.status')}</TableHead>
 				</TableRow>
 			</TableHeader>
 			<TableBody>
@@ -136,9 +137,9 @@
 						<TableCell class="font-medium">
 							<button type="button" class="text-left">{supplier.name}</button>
 						</TableCell>
-						<TableCell class="text-muted-foreground">{supplier.tax_id ?? '—'}</TableCell>
-						<TableCell class="text-muted-foreground">{supplier.email ?? '—'}</TableCell>
-						<TableCell class="text-muted-foreground">{supplier.phone ?? '—'}</TableCell>
+						<TableCell class="text-muted-foreground">{supplier.tax_id ?? t('common.none')}</TableCell>
+						<TableCell class="text-muted-foreground">{supplier.email ?? t('common.none')}</TableCell>
+						<TableCell class="text-muted-foreground">{supplier.phone ?? t('common.none')}</TableCell>
 						<TableCell
 							class={cn(
 								'text-right tabular-nums',
@@ -149,7 +150,7 @@
 										: 'font-medium'
 							)}
 						>
-							{supplier.balance}
+							{formatMoney(supplier.balance)}
 						</TableCell>
 						<TableCell
 							class={cn(
@@ -157,11 +158,13 @@
 								supplier.credit_limit == null && 'text-muted-foreground'
 							)}
 						>
-							{supplier.credit_limit ?? 'Unlimited'}
+							{supplier.credit_limit == null
+								? t('common.unlimited')
+								: formatMoney(supplier.credit_limit)}
 						</TableCell>
 						<TableCell>
 							<Badge variant={supplier.is_active ? 'outline' : 'secondary'}>
-								{supplier.is_active ? 'Active' : 'Inactive'}
+								{t(activeLabelKey(supplier.is_active))}
 							</Badge>
 						</TableCell>
 					</TableRow>
@@ -179,14 +182,16 @@
 					variant="outline"
 					size="sm"
 					disabled={data.page <= 1}
-					onclick={() => goTo(data.page - 1)}>Previous</Button
+					onclick={() => goTo(data.page - 1)}>{t('common.previous')}</Button
 				>
-				<span class="tabular-nums">Page {data.page} of {data.lastPage}</span>
+				<span class="tabular-nums"
+					>{t('common.pageOf', { page: data.page, total: data.lastPage })}</span
+				>
 				<Button
 					variant="outline"
 					size="sm"
 					disabled={data.page >= data.lastPage}
-					onclick={() => goTo(data.page + 1)}>Next</Button
+					onclick={() => goTo(data.page + 1)}>{t('common.next')}</Button
 				>
 			</div>
 		{/if}

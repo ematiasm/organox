@@ -6,8 +6,8 @@
  *
  * Keys are dotted paths in the domain groups. A plural pair is `key_one` /
  * `key_other` and is read through `tp()`, never by concatenating an `'s'`.
- * Status words that inflect for gender in Spanish belong to their domain group
- * (`products.active`), not here.
+ * A status word that inflects for gender in Spanish belongs to its domain
+ * group (`products.active`); `enums.active` covers masculine nouns only.
  */
 
 import type { MessageKey, PluralKey } from './core.ts';
@@ -29,7 +29,36 @@ export const en = {
 		loading: 'Loading…',
 		actions: 'Actions',
 		yes: 'Yes',
-		no: 'No'
+		no: 'No',
+		name: 'Name',
+		type: 'Type',
+		document: 'Document',
+		email: 'Email',
+		phone: 'Phone',
+		balance: 'Balance',
+		creditLimit: 'Credit limit',
+		status: 'Status',
+		identification: 'Identification',
+		pricing: 'Pricing',
+		stock: 'Stock',
+		description: 'Description',
+		includeInactive: 'Include deactivated',
+		previous: 'Previous',
+		next: 'Next',
+		pageOf: 'Page {page} of {total}',
+		activate: 'Activate',
+		deactivate: 'Deactivate',
+		confirmDeactivation: 'Confirm deactivation',
+		activating: 'Activating…',
+		deactivating: 'Deactivating…',
+		saving: 'Saving…',
+		unlimited: 'Unlimited',
+		cashOnly: '{amount} (cash only)',
+		created: 'Created',
+		updated: 'Updated',
+		serverValidates: 'The server validates every field; its answer is the error message.',
+		serverRejected: 'The server rejected the change (HTTP {status}).',
+		serverUnreachable: 'Could not reach the server. Try again.'
 	},
 	nav: {
 		main: 'Main navigation',
@@ -106,10 +135,101 @@ export const en = {
 		failed: 'Could not complete initial setup.'
 	},
 	enums: {
+		active: 'Active',
+		inactive: 'Inactive',
 		role: {
 			owner: 'Owner',
 			manager: 'Manager'
+		},
+		productKind: {
+			product: 'Product',
+			service: 'Service'
+		},
+		movementReason: {
+			purchase: 'Purchase',
+			sale: 'Sale',
+			return: 'Return',
+			purchaseReturn: 'Purchase return',
+			adjustment: 'Adjustment',
+			loss: 'Loss'
 		}
+	},
+	validation: {
+		decimal:
+			'Enter digits only, with one "." or "," as the decimal separator, no thousands separator, and at most {decimals} decimals.'
+	},
+	products: {
+		title: 'Products',
+		new: 'New product',
+		create: 'Create product',
+		edit: 'Edit product',
+		searchPlaceholder: 'Search by name…',
+		emptySearch: 'No products match “{term}”.',
+		empty: 'No products have been added yet.',
+		total_one: '{count} product',
+		total_other: '{count} products',
+		range_one: '{from}–{to} of {count} product',
+		range_other: '{from}–{to} of {count} products',
+		sku: 'SKU',
+		cost: 'Cost',
+		price: 'Price',
+		salePrice: 'Sale price',
+		markup: 'Markup',
+		markupPercent: 'Markup %',
+		minStock: 'Min stock',
+		optionalMinStock: 'Optional low-stock threshold',
+		low: 'low',
+		pricingHint:
+			'Cost, sale price and markup stay in sync: type in any of them and the other two follow.',
+		costRequired: 'A cost is required: a percentage of nothing is not a price.',
+		servicesNoStock: 'Services do not track stock.',
+		details: 'Product details',
+		lastPurchase: 'Last purchase',
+		differs: 'differs',
+		onHand: 'On hand',
+		createdUpdated: 'Created {created} · Updated {updated}',
+		movements: 'Stock movements',
+		noMovements: 'No movements recorded yet.',
+		movementsTruncated:
+			'Newest first. The endpoint returns up to 50; older movements may exist.',
+		notFound: 'Product not found',
+		notFoundDescription: 'This product does not exist. The link may be stale.'
+	},
+	customers: {
+		title: 'Customers',
+		new: 'New customer',
+		create: 'Create customer',
+		edit: 'Edit customer',
+		searchPlaceholder: 'Search by name or document…',
+		emptySearch: 'No customers match “{term}”.',
+		empty: 'No customers have been added yet.',
+		total_one: '{count} customer',
+		total_other: '{count} customers',
+		range_one: '{from}–{to} of {count} customer',
+		range_other: '{from}–{to} of {count} customers',
+		details: 'Customer details',
+		creditLimitHint: 'Leave empty for no limit; enter 0 for cash only.',
+		creditLimitPlaceholder: 'Unlimited (leave empty)',
+		notFound: 'Customer not found',
+		notFoundDescription: 'This customer does not exist. The link may be stale.'
+	},
+	suppliers: {
+		title: 'Suppliers',
+		new: 'New supplier',
+		create: 'Create supplier',
+		edit: 'Edit supplier',
+		searchPlaceholder: 'Search by name or document…',
+		emptySearch: 'No suppliers match “{term}”.',
+		empty: 'No suppliers have been added yet.',
+		total_one: '{count} supplier',
+		total_other: '{count} suppliers',
+		range_one: '{from}–{to} of {count} supplier',
+		range_other: '{from}–{to} of {count} suppliers',
+		details: 'Supplier details',
+		creditLimitHint: 'Leave empty for no limit; enter 0 for cash only.',
+		creditLimitPlaceholder: 'Unlimited (leave empty)',
+		notFound: 'Supplier not found',
+		notFoundDescription: 'This supplier does not exist. The link may be stale.'
 	},
 	password: {
 		title: 'Change password',
