@@ -122,3 +122,20 @@ test('formatNumber uses the locale separators and keeps the fraction cap', () =>
 	);
 	assert.equal(formatNumber(2.5, 'es', { maximumFractionDigits: 3 }), '2,5');
 });
+
+test('resolve refuses a key with segments left after a leaf', () => {
+	assert.throws(
+		() => translate(en, 'common.save.extra' as never),
+		/Missing i18n message: common\.save\.extra/
+	);
+});
+
+test('a plural call cannot override the count it is deciding on', () => {
+	const catalog = { item_one: '{count} item', item_other: '{count} items' };
+	assert.equal(translatePlural(catalog, 'en', 'item', 2, { count: 1 }), '2 items');
+});
+
+// The plural key type must refuse a pair that is missing a variant, so the
+// mistake surfaces in `svelte-check` instead of as a runtime throw.
+// @ts-expect-error - `halfpair` has `_one` only, so it is not a PluralKey.
+translatePlural({ halfpair_one: 'one only' }, 'en', 'halfpair', 1);

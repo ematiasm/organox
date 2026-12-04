@@ -248,3 +248,22 @@ script gets `429` with `Retry-After: 139`. Each script passes when the account i
 not locked. That is suite ordering against a rate limiter, and this change
 touches no auth path: the failures reproduce as a login timeout on a page whose
 only change is copy.
+
+L17. The core slice's review returned five non-blocking findings. All five were
+actable, and all five are fixed. They land as their own commit on top of the
+chain instead of inside the slice that owns the code: rewriting ten published
+branches would force a rebase of every child and invalidate the commit each PR
+was reviewed at. Every PR keeps the diff it was reviewed with; this one carries
+the corrections, and the file each fix touches is the one named below.
+
+| Finding | What it said | Fix |
+|---|---|---|
+| R2-001 | The sync comment obliged a file outside the candidate to stay in sync | `core.ts` states the invariant (a pre-hydration reader duplicates the map) and points at S9; the file-specific note stays in `app.html`, where the duplicate actually lives |
+| R2-002 | A caller's `params.count` silently overrode the count that selects the plural variant | `interpolate(..., { ...params, count })`: `count` is last and authoritative, pinned by a test |
+| R2-003 | `PluralKey` stripped only `_one`, so a pair missing `_other` still compiled | `PluralKey` requires both variants; a `@ts-expect-error` case pins it through `svelte-check` |
+| R3-001 | Locale default and persistence had no assertions, because the facade needs the Svelte compiler | The preference moved to a pure `storage.ts` (parse, read, write over a `Storage` slice) with its own test file; the facade only reads and writes through it |
+| R3-002 | A key with segments after a leaf returned the leaf message instead of throwing | `resolve` consumes every segment and throws on a leaf with parts left, pinned by a test |
+
+Unit tests went from 16 to 21, `svelte-check` stayed at 0 errors / 0 warnings,
+`make fe-build` still writes the site, and the i18n E2E stays at 13/13 against
+the real API, including the reload that exercises the moved storage code.
