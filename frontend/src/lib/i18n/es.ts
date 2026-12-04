@@ -148,6 +148,19 @@ export const es = {
 			purchaseReturn: 'Devolución de compra',
 			adjustment: 'Ajuste',
 			loss: 'Pérdida'
+		},
+		walletMovementKind: {
+			salePayment: 'Pago de venta',
+			saleRefund: 'Devolución de venta',
+			accountPayment: 'Pago de cuenta',
+			creditRefund: 'Devolución de crédito',
+			purchasePayment: 'Pago de compra',
+			purchaseRefund: 'Devolución de compra',
+			supplierAccountPayment: 'Pago de cuenta de proveedor',
+			supplierCreditRefund: 'Devolución de crédito de proveedor',
+			expense: 'Gasto',
+			adjustmentIn: 'Ajuste de entrada',
+			adjustmentOut: 'Ajuste de salida'
 		}
 	},
 	validation: {
@@ -226,6 +239,85 @@ export const es = {
 		creditLimitPlaceholder: 'Sin límite (dejar vacío)',
 		notFound: 'Proveedor no encontrado',
 		notFoundDescription: 'Este proveedor no existe. El enlace puede estar desactualizado.'
+	},
+	payments: {
+		title: 'Cobros y pagos',
+		description:
+			'Las billeteras guardan el dinero; el método de pago indica a qué billetera entra un cobro. Las filas se desactivan, nunca se eliminan, para que el libro siga siendo legible.',
+		wallets: 'Billeteras',
+		walletTotal_one: '{count} billetera',
+		walletTotal_other: '{count} billeteras',
+		newWallet: 'Billetera nueva',
+		walletPlaceholder: 'ej. Caja',
+		walletName: 'Nombre de la billetera',
+		saveName: 'Guardar nombre',
+		createWallet: 'Crear billetera',
+		walletsEmpty:
+			'Aún no hay billeteras. Crea una arriba y luego agrega un método de pago que entre en ella.',
+		inactiveWallet: '{name} (inactiva)',
+		rename: 'Cambiar nombre',
+		movements: 'Movimientos',
+		hideMovements: 'Ocultar movimientos',
+		recentMovements: 'Movimientos recientes',
+		newestFirstUpTo: 'Del más nuevo al más antiguo · hasta {limit}',
+		loadingMovements: 'Cargando movimientos…',
+		noMovements: 'Todavía no hay movimientos registrados.',
+		movementsTruncated:
+			'Del más nuevo al más antiguo. El endpoint devuelve hasta {limit}; pueden existir movimientos anteriores.',
+		kind: 'Tipo',
+		amount: 'Monto',
+		noteOptional: 'Nota (opcional)',
+		recordMovement: 'Registrar movimiento',
+		saleOnly: 'Los cobros de ventas entran a una billetera al cobrar una venta, no a mano.',
+		methods: 'Métodos de pago',
+		methodTotal_one: '{count} método de pago',
+		methodTotal_other: '{count} métodos de pago',
+		newMethod: 'Método nuevo',
+		methodPlaceholder: 'ej. Tarjeta',
+		paysInto: 'Entra en',
+		selectWallet: 'Elige una billetera',
+		createMethod: 'Crear método',
+		methodsEmpty:
+			'Aún no hay métodos de pago. Crea uno arriba; necesita una billetera donde entrar.',
+		methodName: 'Nombre del método',
+		methodsNote:
+			'Los métodos se desactivan en vez de eliminarse; desactivar solo detiene los cobros nuevos. Los movimientos anteriores conservan la billetera en la que entraron.',
+		walletCreateFailed: 'No se pudo crear la billetera.',
+		walletRenameFailed: 'No se pudo cambiar el nombre de la billetera.',
+		walletStatusFailed: 'No se pudo cambiar el estado de la billetera.',
+		movementsLoadFailed: 'No se pudieron cargar los movimientos de la billetera.',
+		movementRecordFailed: 'No se pudo registrar el movimiento.',
+		methodCreateFailed: 'No se pudo crear el método de pago.',
+		methodUpdateFailed: 'No se pudo actualizar el método de pago.',
+		methodStatusFailed: 'No se pudo cambiar el estado del método de pago.'
+	},
+	users: {
+		title: 'Usuarios',
+		new: 'Usuario nuevo',
+		create: 'Crear usuario',
+		creating: 'Creando…',
+		empty: 'Aún no hay usuarios.',
+		ownerOnly: 'Solo el rol de propietario puede administrar usuarios.',
+		role: 'Rol',
+		password: 'Contraseña',
+		confirmPassword: 'Confirmar contraseña',
+		newPassword: 'Contraseña nueva',
+		mismatch: 'Las contraseñas no coinciden.',
+		createDescription:
+			'Crea una cuenta de propietario o de encargado. Las contraseñas necesitan al menos 12 caracteres.',
+		createFailed: 'No se pudo crear el usuario. Revisa la conexión e intenta de nuevo.',
+		resetPassword: 'Restablecer contraseña',
+		resetPasswordFor: 'Restablecer la contraseña de {email}',
+		resetDescription:
+			'Define una contraseña nueva para {email}. El propietario no necesita la contraseña actual.',
+		thisUser: 'este usuario',
+		resetDone:
+			'Contraseña restablecida para {email}. Se cerraron todas las sesiones de ese usuario; si era tu propia cuenta, esta sesión sigue abierta.',
+		resetting: 'Restableciendo…',
+		resetFailed: 'No se pudo restablecer la contraseña. Revisa la conexión e intenta de nuevo.',
+		done: 'Listo',
+		total_one: '{count} usuario',
+		total_other: '{count} usuarios'
 	},
 	password: {
 		title: 'Cambiar contraseña',
