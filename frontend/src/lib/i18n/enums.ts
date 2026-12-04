@@ -27,6 +27,24 @@ export const MOVEMENT_REASON_LABEL = {
 	loss: 'enums.movementReason.loss'
 } as const satisfies Record<string, MessagesKey>;
 
+/** Ledger badges for the customer account statement entry kinds. */
+export const CUSTOMER_ENTRY_LABEL = {
+	sale_charge: 'enums.customerEntry.saleCharge',
+	receipt: 'enums.customerEntry.receipt',
+	credit_note: 'enums.customerEntry.creditNote',
+	credit_note_credit: 'enums.customerEntry.creditNoteCredit',
+	credit_refund: 'enums.customerEntry.creditRefund'
+} as const satisfies Record<string, MessagesKey>;
+
+/** Ledger badges for the supplier account statement entry kinds. */
+export const SUPPLIER_ENTRY_LABEL = {
+	purchase_charge: 'enums.supplierEntry.purchaseCharge',
+	payment: 'enums.supplierEntry.payment',
+	purchase_return: 'enums.supplierEntry.purchaseReturn',
+	purchase_return_credit: 'enums.supplierEntry.purchaseReturnCredit',
+	credit_refund: 'enums.supplierEntry.creditRefund'
+} as const satisfies Record<string, MessagesKey>;
+
 /**
  * Active and inactive cover products, customers and suppliers with one pair:
  * all three are masculine nouns in Spanish, so no adjective inflects for gender.
