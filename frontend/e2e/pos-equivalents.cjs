@@ -166,7 +166,7 @@ async function stockUp(page, productId, quantity, unitCost) {
 		saleId = draft.body?.id ?? null;
 
 		const scan = page.locator('.scan input');
-		const groupRow = page.locator('.group');
+		const groupRow = page.locator('.catalog-group');
 
 		// --- PE1: a group name surfaces every equivalent ---------------------
 		await attempt('PE1', 'searching the group name shows its equivalents', async () => {
@@ -188,7 +188,7 @@ async function stockUp(page, productId, quantity, unitCost) {
 			await scan.fill(MATCHED_SKU);
 			await page.waitForFunction(
 				(name) => {
-					const matched = document.querySelector('.group button.member.matched');
+					const matched = document.querySelector('.catalog-group button.member.matched');
 					return matched?.textContent?.includes(name) === true;
 				},
 				MATCHED,
@@ -203,7 +203,7 @@ async function stockUp(page, productId, quantity, unitCost) {
 		});
 
 		// --- PE3: out of stock is unavailable, in stock is one click --------
-		await attempt('PE3', 'out-of-stock equivalents are visibly unavailable', async () => {
+		await attempt('PE3', 'out-of-stock equivalents are unavailable, in-stock ones enabled', async () => {
 			const matchedButton = groupRow.locator('button.member.matched').first();
 			const otherButton = groupRow.locator('button.member', { hasText: OTHER }).first();
 			const alternativeButton = groupRow
@@ -216,7 +216,7 @@ async function stockUp(page, productId, quantity, unitCost) {
 			];
 			const matchedBadge = await matchedButton.getByText('out of stock', { exact: true }).count();
 			return {
-				ok: matchedDisabled && otherDisabled && !alternativeDisabled && matchedBadge > 0,
+				ok: matchedDisabled && !otherDisabled && !alternativeDisabled && matchedBadge > 0,
 				detail: `matched=${matchedDisabled} other=${otherDisabled} alternative=${alternativeDisabled} badge=${matchedBadge}`
 			};
 		});

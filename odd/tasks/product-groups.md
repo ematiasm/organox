@@ -238,10 +238,44 @@ T2 — `feat(catalog): expose product groups and membership`.
 `group_id = CASE WHEN $9::bool THEN $10::uuid ELSE group_id END`, reusing the existing
 `crate::http::present_option` deserializer (`src/http.rs:13`).
 
+T3 — `67453a6` `feat(catalog): propagate shared cost across group variants`.
+7 new catalog tests; `cargo fmt`, clippy `-D warnings`, `cargo test --test catalog` (64 green),
+`make prepare`, `make fe-schema` clean. RED observed on the base tree for the guard, propagation,
+inheritance and divergent-enable tests.
+
+T4 — `568b2ec` `feat(catalog): resolve group equivalents in catalog search`.
+7 new catalog tests (71 green), `docs/catalog.md` "Product groups" section; `EXPLAIN` shows
+`Limit -> Sort -> WindowAgg -> Append` (total counted before LIMIT).
+
+T5/T6 — `522aafc` `feat(frontend): manage product groups and offer POS equivalents`.
+Catalog group panel/dialog, drawer membership + sibling navigation + confirmation warning, POS
+equivalents; 40 frontend unit tests green, `svelte-check` 0/0, build ok. S24a/L3 path correction
+applied to the real POS screen.
+
+T7 — independent verification (`gentle-ai-verify`, isolated scratch cluster + own Postgres,
+dev DB untouched): every spec group pass, 0 blocking findings. Mutation experiment: moving the
+group lock after the product lock makes two concurrent sibling edits deadlock (40P01) while the
+shipped order serializes them, so S13 is load-bearing. Two test-quality findings fixed in
+`test(catalog): pin the shared-cost lock order and concurrent membership conflict`: the shipped
+test's `pg_locks` ordering assertion was vacuous, replaced by a two-editor test that is RED under
+the flip, plus coverage for the D6 concurrent-membership 409. Final `make check` on the final
+tree: `cargo fmt` clean, clippy `-D warnings` clean, every backend suite green (catalog 73),
+fe-test 40, fe-check 0 errors/0 warnings; `make fe-schema` byte-identical, `make prepare` no
+change.
+
+E2E (real browser against the dev stack, `E2E_BASE=http://localhost:3000`):
+`frontend/e2e/product-groups.cjs` 8/8 (group creation incl. share_cost toggle; warning before a
+shared-cost rewrite; declining leaves the sibling cost/price untouched; confirming rewrites the
+sibling cost and its margin) and `frontend/e2e/pos-equivalents.cjs` 5/5 (group-name search shows
+every equivalent; SKU search marks the hit; out-of-stock variant disabled while in-stock ones are
+enabled; one click adds the alternative at its price). Two first-run failures were real and fixed:
+the POS row class collided with Tailwind's `group` utility and the out-of-stock assertion
+contradicted its own fixture (one sibling was seeded with stock).
+
 Slice note: T2 is an oversized work unit (~1.7k changed lines incl. generated spec/TS and
 796 test lines; ~950 authored source lines), past the ~400-line slice. The delivery shape for
 publishing (chained PRs or slices) is a publishing decision for the human; recorded here so the
-boundary is not lost.
+boundary is not lost. Branch total: 6 work-unit commits, T2 the largest.
 
 Filled in as later tasks land: commit per work unit, checks observed, and the tests that pin each
 spec.

@@ -452,7 +452,7 @@
 					{:else}
 						<!-- A group is not addable itself: the operator picks the equivalent that has
 						     stock, and that member adds exactly like a direct product hit. -->
-						<div class="group" role="group" aria-label={row.group.name}>
+						<div class="catalog-group" role="group" aria-label={row.group.name}>
 							<div class="group-head">
 								<span class="n">{row.group.name}</span>
 								<span class="m">{tp('pos.equivalents', row.members.length)}</span>
@@ -884,8 +884,10 @@
 		font-variant-numeric: tabular-nums;
 	}
 
-	/* A group hit: the matched item beside every equivalent it resolves to. */
-	.group {
+	/* A group hit: the matched item beside every equivalent it resolves to.
+	   `catalog-group`, not `group`: Tailwind's global `group` utility class is
+	   also on this page, so a bare `.group` selector is ambiguous. */
+	.catalog-group {
 		grid-column: 1 / -1;
 		padding: 0.65rem 0.75rem 0.75rem;
 		border: 1px solid var(--color-border);
