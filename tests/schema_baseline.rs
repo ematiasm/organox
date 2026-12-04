@@ -6,10 +6,13 @@
 //! CI instead of shipping a schema without engine-level enforcement.
 //!
 //! Every probe reads the Postgres catalogs (`pg_extension`, `pg_type`,
-//! `pg_attribute`, `pg_constraint`, `pg_index`, `pg_trigger`) and joins on the
-//! object's *table and column* rather than its assigned name, so a future
-//! rename of an incidental object (an index or trigger name) does not break
-//! the guard for the wrong reason. Runtime query API only, so the committed
+//! `pg_attribute`, `pg_constraint`, `pg_index`, `pg_trigger`), is scoped to the
+//! `public` schema, and never matches on the incidental index or trigger name,
+//! so a future rename does not break the guard for the wrong reason. Where the
+//! *shape* is the guarantee (the single-column unique keys, the sessions to
+//! users link, the events an append-only trigger covers) the probe joins on
+//! columns and key attributes; where only the object's presence is the
+//! guarantee it joins on the table. Runtime query API only, so the committed
 //! offline cache in `.sqlx/` needs no regeneration.
 
 use sqlx::PgPool;
@@ -46,7 +49,8 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
          FROM pg_attribute a \
          JOIN pg_class tbl ON tbl.oid = a.attrelid \
          JOIN pg_type t ON t.oid = a.atttypid \
-         WHERE tbl.relname = 'users' \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'users' \
            AND tbl.relkind = 'r' \
            AND a.attname = 'email' \
            AND NOT a.attisdropped \
@@ -59,13 +63,18 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
 
     // 2. A primary key on `users` and a unique index or unique constraint
     //    whose key columns are exactly `email`; without a single-column unique
-    //    key two rows can claim the same login identity.
+    //    key two rows can claim the same login identity. The index must be
+    //    valid and unconditional: a partial unique index only deduplicates the
+    //    rows its predicate covers, which would let duplicates through while
+    //    this guard stayed green.
     expect_present(
         &pool,
         "SELECT count(*) \
          FROM pg_constraint c \
          JOIN pg_class tbl ON tbl.oid = c.conrelid \
-         WHERE tbl.relname = 'users' AND c.contype = 'p'",
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'users' \
+           AND c.contype = 'p'",
         "the primary key on users",
         "rows have no stable row identity and user references cannot be relied on",
     )
@@ -77,25 +86,32 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
          JOIN pg_class tbl ON tbl.oid = i.indrelid \
          JOIN pg_attribute a \
            ON a.attrelid = i.indrelid AND a.attnum = (i.indkey)[0] \
-         WHERE tbl.relname = 'users' \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'users' \
            AND i.indisunique \
+           AND i.indisvalid \
+           AND i.indpred IS NULL \
            AND i.indnkeyatts = 1 \
            AND a.attname = 'email' \
            AND NOT a.attisdropped",
-        "the unique index/constraint covering users.email",
+        "the unconditional unique index covering users.email",
         "two accounts can register the same email address",
     )
     .await;
 
-    // 3. A primary key on `sessions` and a foreign key from `sessions` to
-    //    `users`; without the key session rows cannot be addressed, and
+    // 3. A primary key on `sessions` and a foreign key from `sessions.user_id`
+    //    to `users.id`; without the key session rows cannot be addressed, and
     //    without the foreign key sessions can outlive or dangle from users.
+    //    `conkey` and `confkey` are int2[] and therefore 1-based, unlike
+    //    `pg_index.indkey`, which is an int2vector and 0-based.
     expect_present(
         &pool,
         "SELECT count(*) \
          FROM pg_constraint c \
          JOIN pg_class tbl ON tbl.oid = c.conrelid \
-         WHERE tbl.relname = 'sessions' AND c.contype = 'p'",
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'sessions' \
+           AND c.contype = 'p'",
         "the primary key on sessions",
         "sessions have no stable row identity and cannot be looked up safely",
     )
@@ -106,17 +122,26 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
          FROM pg_constraint c \
          JOIN pg_class src ON src.oid = c.conrelid \
          JOIN pg_class tgt ON tgt.oid = c.confrelid \
-         WHERE c.contype = 'f' \
+         JOIN pg_attribute sc \
+           ON sc.attrelid = c.conrelid AND sc.attnum = (c.conkey)[1] \
+         JOIN pg_attribute tc \
+           ON tc.attrelid = c.confrelid AND tc.attnum = (c.confkey)[1] \
+         WHERE src.relnamespace = 'public'::regnamespace \
+           AND tgt.relnamespace = 'public'::regnamespace \
+           AND c.contype = 'f' \
            AND src.relname = 'sessions' \
-           AND tgt.relname = 'users'",
-        "the foreign key from sessions to users",
+           AND tgt.relname = 'users' \
+           AND sc.attname = 'user_id' \
+           AND tc.attname = 'id'",
+        "the foreign key from sessions.user_id to users.id",
         "sessions can reference users that do not exist",
     )
     .await;
 
     // 4. A unique index or constraint whose key columns are exactly `sku` on
-    //    `products`; without it the same stock-keeping unit can be entered
-    //    twice and inventory counts split across duplicates.
+    //    `products`. It is partial by design (`WHERE sku IS NOT NULL`: a
+    //    product without a code is allowed, two products with the same code are
+    //    not), so only validity is required here, not `indpred IS NULL`.
     expect_present(
         &pool,
         "SELECT count(*) \
@@ -124,30 +149,50 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
          JOIN pg_class tbl ON tbl.oid = i.indrelid \
          JOIN pg_attribute a \
            ON a.attrelid = i.indrelid AND a.attnum = (i.indkey)[0] \
-         WHERE tbl.relname = 'products' \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'products' \
            AND i.indisunique \
+           AND i.indisvalid \
            AND i.indnkeyatts = 1 \
            AND a.attname = 'sku' \
            AND NOT a.attisdropped",
-        "the unique index/constraint covering products.sku",
+        "the unique index covering products.sku",
         "duplicate SKUs split inventory across indistinguishable products",
     )
     .await;
 
-    // 5. An append-only trigger on `stock_movements` (fires on UPDATE or
-    //    DELETE) and a foreign key to `products` with ON DELETE RESTRICT;
-    //    without them stock history can be rewritten and products deleted
-    //    under movements that reference them.
+    // 5. An append-only trigger on `stock_movements` and a foreign key to
+    //    `products` with ON DELETE RESTRICT. The trigger must cover UPDATE and
+    //    DELETE separately and be enabled: a trigger that fires on only one of
+    //    them, or a disabled one, leaves the other half of the history
+    //    rewritable while an `(tgtype & (8 | 16)) <> 0` check stays green.
+    //    tgtype bits: 8 = DELETE, 16 = UPDATE; tgenabled 'D' means disabled.
     expect_present(
         &pool,
         "SELECT count(*) \
          FROM pg_trigger t \
          JOIN pg_class tbl ON tbl.oid = t.tgrelid \
-         WHERE tbl.relname = 'stock_movements' \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'stock_movements' \
            AND NOT t.tgisinternal \
-           AND (t.tgtype & (8 | 16)) <> 0",
-        "an append-only trigger on stock_movements (UPDATE/DELETE)",
-        "stock movement history can be edited or erased",
+           AND t.tgenabled <> 'D' \
+           AND (t.tgtype & 16) <> 0",
+        "an enabled stock_movements trigger that fires on UPDATE",
+        "stock movement history can be edited after the fact",
+    )
+    .await;
+    expect_present(
+        &pool,
+        "SELECT count(*) \
+         FROM pg_trigger t \
+         JOIN pg_class tbl ON tbl.oid = t.tgrelid \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'stock_movements' \
+           AND NOT t.tgisinternal \
+           AND t.tgenabled <> 'D' \
+           AND (t.tgtype & 8) <> 0",
+        "an enabled stock_movements trigger that fires on DELETE",
+        "stock movement history can be erased",
     )
     .await;
     expect_present(
@@ -156,7 +201,9 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
          FROM pg_constraint c \
          JOIN pg_class src ON src.oid = c.conrelid \
          JOIN pg_class tgt ON tgt.oid = c.confrelid \
-         WHERE c.contype = 'f' \
+         WHERE src.relnamespace = 'public'::regnamespace \
+           AND tgt.relnamespace = 'public'::regnamespace \
+           AND c.contype = 'f' \
            AND src.relname = 'stock_movements' \
            AND tgt.relname = 'products' \
            AND c.confdeltype = 'r'",
@@ -165,18 +212,34 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
     )
     .await;
 
-    // 6. An append-only trigger on `wallet_movements` (fires on UPDATE or
-    //    DELETE); without it the money ledger can be rewritten after the fact.
+    // 6. The same two-event, enabled append-only trigger on `wallet_movements`;
+    //    without it the money ledger can be rewritten after the fact.
     expect_present(
         &pool,
         "SELECT count(*) \
          FROM pg_trigger t \
          JOIN pg_class tbl ON tbl.oid = t.tgrelid \
-         WHERE tbl.relname = 'wallet_movements' \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'wallet_movements' \
            AND NOT t.tgisinternal \
-           AND (t.tgtype & (8 | 16)) <> 0",
-        "an append-only trigger on wallet_movements (UPDATE/DELETE)",
-        "the wallet ledger can be silently rewritten, hiding money movements",
+           AND t.tgenabled <> 'D' \
+           AND (t.tgtype & 16) <> 0",
+        "an enabled wallet_movements trigger that fires on UPDATE",
+        "the wallet ledger can be rewritten, hiding money movements",
+    )
+    .await;
+    expect_present(
+        &pool,
+        "SELECT count(*) \
+         FROM pg_trigger t \
+         JOIN pg_class tbl ON tbl.oid = t.tgrelid \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'wallet_movements' \
+           AND NOT t.tgisinternal \
+           AND t.tgenabled <> 'D' \
+           AND (t.tgtype & 8) <> 0",
+        "an enabled wallet_movements trigger that fires on DELETE",
+        "wallet movements can be erased, hiding money movements",
     )
     .await;
 }

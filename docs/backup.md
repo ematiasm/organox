@@ -111,6 +111,8 @@ looked at.
 # 1. Quiesce the app before the dump. The database keeps running so the dump can
 #    reach it, and nothing can write after this point: the dump and the shutdown
 #    are one cut-off, so no committed write falls between them and the restore.
+#    Steps 1 to 4 run against the container of the OLD major: do not check out
+#    the commit that bumps the image tag until step 5 needs it.
 docker compose -f compose.prod.yaml --env-file .env stop app
 
 # 2. Dump, then prove the dump restores.
@@ -129,9 +131,11 @@ docker run --rm \
   alpine:3 sh -c 'cd /from && cp -a . /to'
 
 # 5. Delete the old volume and rebuild an empty schema on the new major.
-#    `down -v` is why step 4 comes first. Only `db` and the one-shot `migrate`
-#    service run, so the app never comes up against a migrated-but-not-restored
-#    schema where a write would be lost by step 6.
+#    `down -v` is why step 4 comes first. This is the step that needs the commit
+#    bumping the image tag: from here compose.prod.yaml must point at 19. Only
+#    `db` and the one-shot `migrate` service run, so the app never comes up
+#    against a migrated-but-not-restored schema where a write would be lost by
+#    step 6.
 docker compose -f compose.prod.yaml --env-file .env down -v
 docker compose -f compose.prod.yaml --env-file .env up -d db
 docker compose -f compose.prod.yaml --env-file .env run --rm -T migrate
