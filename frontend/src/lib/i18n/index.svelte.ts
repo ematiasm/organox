@@ -20,27 +20,23 @@ import {
 } from './core.ts';
 import { en, type Messages, type MessagesKey, type MessagesPluralKey } from './en.ts';
 import { es } from './es.ts';
+import { LOCALE_STORAGE_KEY, readLocale, writeLocale } from './storage.ts';
 
-/** Storage key for the user's choice. Keep `src/app.html` in sync. */
-export const LOCALE_STORAGE_KEY = 'organox-locale';
+/** Storage key for the user's choice; see `storage.ts` for the reader and writer. */
+export { LOCALE_STORAGE_KEY };
 
 const catalogs: Record<Locale, Messages> = { en, es };
 
-function isLocale(value: string | null): value is Locale {
-	return value === 'en' || value === 'es';
-}
-
-/** The stored preference, or `'en'`. Never inferred from the browser. */
-function storedLocale(): Locale {
+/** `localStorage` when the browser exposes one, otherwise `null`. */
+function browserStorage(): Storage | null {
 	try {
-		const stored = localStorage.getItem(LOCALE_STORAGE_KEY);
-		return isLocale(stored) ? stored : 'en';
+		return typeof localStorage === 'undefined' ? null : localStorage;
 	} catch {
-		return 'en';
+		return null;
 	}
 }
 
-let locale = $state<Locale>(storedLocale());
+let locale = $state<Locale>(readLocale(browserStorage()));
 
 /** The active locale; reactive when read inside a template or `$derived`. */
 export function currentLocale(): Locale {
@@ -54,11 +50,7 @@ export function currentLocaleTag(): string {
 
 export function setLocale(next: Locale): void {
 	locale = next;
-	try {
-		localStorage.setItem(LOCALE_STORAGE_KEY, next);
-	} catch {
-		// A blocked storage keeps the choice for this session only.
-	}
+	writeLocale(browserStorage(), next);
 }
 
 export function toggleLocale(): void {

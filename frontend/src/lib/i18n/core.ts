@@ -12,8 +12,9 @@ import { formatCents } from '../money.ts';
 export type Locale = 'en' | 'es';
 
 /**
- * BCP-47 tag used by `Intl` and by `<html lang>`. Keep the inline script in
- * `src/app.html` in sync with this map: it runs before this module loads.
+ * BCP-47 tag used by `Intl` and by `<html lang>`. Whoever must apply the
+ * document language before this module loads duplicates this map, and the
+ * feature document (S9) says where that copy lives and why it cannot import it.
  */
 export const LOCALE_TAG = {
 	en: 'en-US',
@@ -33,10 +34,18 @@ export type MessageKey<T> = {
 	[K in keyof T & string]: T[K] extends string ? K : `${K}.${MessageKey<T[K]>}`;
 }[keyof T & string];
 
-type StripPlural<K extends string> = K extends `${infer Base}_one` ? Base : never;
+type BaseOfPair<T, K extends string> = K extends `${infer Base}_one`
+	? `${Base}_other` extends MessageKey<T>
+		? Base
+		: never
+	: never;
 
-/** Dotted path to a plural pair, e.g. `'pos.unit'` for `pos.unit_one`. */
-export type PluralKey<T> = StripPlural<MessageKey<T>>;
+/**
+ * Dotted path to a plural pair, e.g. `'pos.unit'` for `pos.unit_one`. A pair
+ * that has only one variant is not a plural key, so the mistake is a compile
+ * error instead of a runtime throw.
+ */
+export type PluralKey<T> = BaseOfPair<T, MessageKey<T>>;
 
 /** Plural categories this UI needs; both catalog locales use `one`/`other`. */
 export type PluralCategory = 'one' | 'other';
@@ -71,8 +80,16 @@ function decimalSeparator(tag: LocaleTag): string {
 function resolve(messages: Catalog, key: string): string {
 	let node: string | Catalog = messages;
 	for (const part of key.split('.')) {
-		if (typeof node === 'string') break;
-		node = node[part] ?? '';
+		// A leaf with segments left over is the same mistake as a missing key: the
+		// caller asked for a path that the catalog does not describe.
+		if (typeof node === 'string') {
+			throw new Error(`Missing i18n message: ${key}`);
+		}
+		const next: string | Catalog | undefined = node[part];
+		if (next === undefined) {
+			throw new Error(`Missing i18n message: ${key}`);
+		}
+		node = next;
 	}
 	if (typeof node !== 'string' || node === '') {
 		throw new Error(`Missing i18n message: ${key}`);
@@ -119,7 +136,9 @@ export function translatePlural<T>(
 	params?: MessageParams
 ): string {
 	const variant = `${key as string}_${pluralCategory(locale, count)}`;
-	return interpolate(resolve(messages as Catalog, variant), { count, ...params });
+	// `count` is last: it selects the variant, so a caller cannot override the
+	// value the message prints by passing its own `count` in `params`.
+	return interpolate(resolve(messages as Catalog, variant), { ...params, count });
 }
 
 /** `dateStyle: 'short'` plus `timeStyle: 'short'` in the locale's tag. */
