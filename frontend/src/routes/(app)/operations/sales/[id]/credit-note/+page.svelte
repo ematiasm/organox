@@ -8,6 +8,7 @@
 		type CreditNoteSurplusMode
 	} from '$lib/api/client';
 	import { formatCents, maxCents, minCents, parseCents } from '$lib/money';
+	import { formatDateTime, formatMoney, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -96,21 +97,21 @@
 
 	function failure(err: unknown, fallback: string): string {
 		if (err instanceof ApiError) {
-			return err.problem?.detail ?? `The server rejected the return (HTTP ${err.status}).`;
+			return err.problem?.detail ?? t('creditNote.rejected', { status: err.status });
 		}
 		return fallback;
 	}
 
-	function when(iso: string): string {
-		const date = new Date(iso);
-		return Number.isNaN(date.getTime())
-			? iso
-			: date.toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short' });
+	/** A quantity keeps up to three decimals and is never padded like money. */
+	function quantityLabel(raw: string): string {
+		const value = Number(raw);
+		return Number.isFinite(value) ? formatNumber(value, { maximumFractionDigits: 3 }) : raw;
 	}
 
 	function unitLabel(units: number): string {
-		const count = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 }).format(units);
-		return `${count} ${units === 1 ? 'unit' : 'units'}`;
+		return tp('common.unitCount', units, {
+			count: formatNumber(units, { maximumFractionDigits: 3 })
+		});
 	}
 
 	function setQuantity(productId: string, raw: string): void {
@@ -164,7 +165,7 @@
 		} catch (e) {
 			// The key is kept for identical retries and cleared automatically if the
 			// operator edits any field.
-			error = failure(e, 'Could not issue the credit note.');
+			error = failure(e, t('creditNote.issueFailed'));
 			busy = false;
 			return;
 		}
@@ -181,8 +182,7 @@
 			// load, so one invalidation refreshes the whole screen.
 			await invalidateAll();
 		} catch {
-			refreshNotice =
-				'The credit note was issued, but the lists could not be refreshed. Reload the page to see the updated notes and returnable quantities.';
+			refreshNotice = t('creditNote.refreshFailed');
 		} finally {
 			busy = false;
 		}
@@ -191,27 +191,27 @@
 
 {#if data.notFound || !credits}
 	<div class="mb-4">
-		<h1 class="text-xl font-semibold tracking-tight">Credit note</h1>
+		<h1 class="text-xl font-semibold tracking-tight">{t('creditNote.title')}</h1>
 	</div>
 	<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground" role="status">
-		Sale not found, or it has no charged items to return. Only charged sales can be credited.
+		{t('creditNote.notFound')}
 	</div>
 	<div class="mt-4">
-		<Button variant="outline" href="/operations/sales">Back to sales</Button>
+		<Button variant="outline" href="/operations/sales">{t('creditNote.back')}</Button>
 	</div>
 {:else}
 	<div class="mb-4 flex flex-wrap items-start justify-between gap-4">
 		<div>
-			<h1 class="text-xl font-semibold tracking-tight">Credit note</h1>
+			<h1 class="text-xl font-semibold tracking-tight">{t('creditNote.title')}</h1>
 			<p class="mt-1 text-sm text-muted-foreground">
-				Sale <span class="font-mono text-xs" title={data.saleId}>{data.saleId.slice(0, 8)}</span>
+				{t('sales.sale')} <span class="font-mono text-xs" title={data.saleId}>{data.saleId.slice(0, 8)}</span>
 				{#if credits.customer_name}
 					· {credits.customer_name}
 				{/if}
-				— return charged goods and the server calculates the amount and settlement.
+				{t('creditNote.subtitle')}
 			</p>
 		</div>
-		<Button variant="outline" href="/operations/sales">Back to sales</Button>
+		<Button variant="outline" href="/operations/sales">{t('creditNote.back')}</Button>
 	</div>
 
 	{#if error}
@@ -224,19 +224,27 @@
 
 	{#if created}
 		<div class="issued mb-6 rounded-lg border border-border p-4 text-sm" role="status">
-			<strong>Credit note issued.</strong> Total {created.total}.
+			<strong>{t('creditNote.issued')}</strong> {t('creditNote.issuedTotal', {
+				total: formatMoney(created.total)
+			})}
 			<ul class="mt-2 space-y-0.5 text-muted-foreground">
 				{#if Number(created.debt_cancelled) > 0}
-					<li>Debt cancelled: {created.debt_cancelled}</li>
+					<li>{t('creditNote.debtCancelled', { amount: formatMoney(created.debt_cancelled) })}</li>
 				{/if}
 				{#if Number(created.credit_granted) > 0}
-					<li>Customer credit granted: {created.credit_granted}</li>
+					<li>
+						{t('creditNote.creditGranted', { amount: formatMoney(created.credit_granted) })}
+					</li>
 				{/if}
 				<!-- One refund per wallet and payment method; the key names both, and the
 				     index keeps it unique if a note ever repeats a tender. -->
 				{#each created.refunds as refund, i (refund.wallet_id + ':' + refund.payment_method_id + ':' + i)}
 					<li>
-						Wallet refund — {refund.wallet_name} ({refund.payment_method_name}): {refund.amount}
+						{t('creditNote.walletRefund', {
+							wallet: refund.wallet_name,
+							method: refund.payment_method_name,
+							amount: formatMoney(refund.amount)
+						})}
 					</li>
 				{/each}
 			</ul>
@@ -245,21 +253,25 @@
 
 	<section class="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
 		<div class="rounded-lg border border-border p-4">
-			<div class="text-xs text-muted-foreground">Sale total</div>
-			<div class="mt-1 text-lg font-semibold tabular-nums">{credits.sale_total}</div>
+			<div class="text-xs text-muted-foreground">{t('creditNote.saleTotal')}</div>
+			<div class="mt-1 text-lg font-semibold tabular-nums">{formatMoney(credits.sale_total)}</div>
 		</div>
 		<div class="rounded-lg border border-border p-4">
-			<div class="text-xs text-muted-foreground">Already refunded</div>
-			<div class="mt-1 text-lg font-semibold tabular-nums">{credits.refunded_total}</div>
-		</div>
-		<div class="rounded-lg border border-border p-4">
-			<div class="text-xs text-muted-foreground">Open balance</div>
-			<div class="mt-1 text-lg font-semibold tabular-nums">{credits.sale_outstanding}</div>
-		</div>
-		<div class="rounded-lg border border-border p-4">
-			<div class="text-xs text-muted-foreground">Wallet refund capacity</div>
+			<div class="text-xs text-muted-foreground">{t('creditNote.alreadyRefunded')}</div>
 			<div class="mt-1 text-lg font-semibold tabular-nums">
-				{credits.wallet_refundable_capacity}
+				{formatMoney(credits.refunded_total)}
+			</div>
+		</div>
+		<div class="rounded-lg border border-border p-4">
+			<div class="text-xs text-muted-foreground">{t('creditNote.openBalance')}</div>
+			<div class="mt-1 text-lg font-semibold tabular-nums">
+				{formatMoney(credits.sale_outstanding)}
+			</div>
+		</div>
+		<div class="rounded-lg border border-border p-4">
+			<div class="text-xs text-muted-foreground">{t('creditNote.walletCapacity')}</div>
+			<div class="mt-1 text-lg font-semibold tabular-nums">
+				{formatMoney(credits.wallet_refundable_capacity)}
 			</div>
 		</div>
 	</section>
@@ -269,11 +281,11 @@
 			<Table>
 				<TableHeader>
 					<TableRow>
-						<TableHead>Product</TableHead>
-						<TableHead class="text-right">Unit price</TableHead>
-						<TableHead class="text-right">Sold</TableHead>
-						<TableHead class="text-right">Already credited</TableHead>
-						<TableHead>Return now</TableHead>
+						<TableHead>{t('common.product')}</TableHead>
+						<TableHead class="text-right">{t('creditNote.unitPrice')}</TableHead>
+						<TableHead class="text-right">{t('creditNote.sold')}</TableHead>
+						<TableHead class="text-right">{t('creditNote.alreadyCredited')}</TableHead>
+						<TableHead>{t('creditNote.returnNow')}</TableHead>
 					</TableRow>
 				</TableHeader>
 				<TableBody>
@@ -285,9 +297,11 @@
 							class={fullyReturned ? 'opacity-60' : ''}
 						>
 							<TableCell class="font-medium">{line.product_name}</TableCell>
-							<TableCell class="text-right tabular-nums">{line.unit_price}</TableCell>
-							<TableCell class="text-right tabular-nums">{line.quantity}</TableCell>
-							<TableCell class="text-right tabular-nums">{line.credited_quantity}</TableCell>
+							<TableCell class="text-right tabular-nums">{formatMoney(line.unit_price)}</TableCell>
+							<TableCell class="text-right tabular-nums">{quantityLabel(line.quantity)}</TableCell>
+							<TableCell class="text-right tabular-nums"
+								>{quantityLabel(line.credited_quantity)}</TableCell
+							>
 							<TableCell>
 								<div class="flex flex-wrap items-center gap-2">
 									<Input
@@ -299,14 +313,16 @@
 										value={quantities[line.product_id] ?? 0}
 										disabled={busy || fullyReturned}
 										class="w-24"
-										aria-label={`Units to return of ${line.product_name}`}
+										aria-label={t('creditNote.unitsToReturn', { product: line.product_name })}
 										oninput={(event) => setQuantity(line.product_id, event.currentTarget.value)}
 									/>
 									{#if fullyReturned}
-										<Badge variant="secondary">Fully returned</Badge>
+										<Badge variant="secondary">{t('creditNote.fullyReturned')}</Badge>
 									{:else}
 										<span class="text-xs text-muted-foreground tabular-nums">
-											{line.returnable_quantity} left
+											{tp('creditNote.left', Number(line.returnable_quantity), {
+												count: quantityLabel(line.returnable_quantity)
+											})}
 										</span>
 									{/if}
 								</div>
@@ -318,10 +334,9 @@
 		</div>
 
 		<fieldset class="mb-4 max-w-xl rounded-lg border border-border p-4">
-			<legend class="px-1 text-sm font-medium">Paid surplus handling</legend>
+			<legend class="px-1 text-sm font-medium">{t('creditNote.surplusLegend')}</legend>
 			<p class="mb-3 text-xs text-muted-foreground">
-				Open balance ({credits.sale_outstanding}) is always cancelled first. Choose what to do with
-				any already-paid remainder:
+				{t('creditNote.surplusIntro', { amount: formatMoney(credits.sale_outstanding) })}
 			</p>
 			<div class="grid gap-2">
 				<label
@@ -337,10 +352,11 @@
 						class="mt-0.5"
 					/>
 					<span>
-						<span class="font-medium">Refund to original wallets</span>
+						<span class="font-medium">{t('creditNote.walletOption')}</span>
 						<span class="block text-xs text-muted-foreground">
-							Returns cash/bank outflows proportionally across the payment methods that collected
-							this sale (up to {credits.wallet_refundable_capacity}).
+							{t('creditNote.walletOptionHelp', {
+								amount: formatMoney(credits.wallet_refundable_capacity)
+							})}
 						</span>
 					</span>
 				</label>
@@ -359,13 +375,12 @@
 						class="mt-0.5"
 					/>
 					<span>
-						<span class="font-medium">Keep as customer credit</span>
+						<span class="font-medium">{t('creditNote.creditOption')}</span>
 						<span class="block text-xs text-muted-foreground">
 							{#if hasCustomer}
-								Applies the paid remainder oldest-first to other open sales and leaves any excess as
-								available credit on the customer account.
+								{t('creditNote.creditOptionHelp')}
 							{:else}
-								Requires a customer linked to this sale (unavailable for walk-in sales).
+								{t('creditNote.creditOptionUnavailable')}
 							{/if}
 						</span>
 					</span>
@@ -373,83 +388,96 @@
 			</div>
 			{#if walletRefundExceedsCapacity}
 				<p class="mt-2 text-xs text-destructive" role="alert">
-					Estimated paid surplus ({formatCents(preview.surplusCents)}) exceeds wallet refund
-					capacity ({credits.wallet_refundable_capacity}).
+					{t('creditNote.exceedsCapacity', {
+						amount: formatMoney(preview.surplusCents),
+						capacity: formatMoney(credits.wallet_refundable_capacity)
+					})}
 					{#if hasCustomer}
-						Choose "Keep as customer credit" or reduce the returned quantity.
+						{t('creditNote.exceedsAdviceCredit', { option: t('creditNote.creditOption') })}
 					{:else}
-						Reduce the returned quantity.
+						{t('creditNote.exceedsAdviceReduce')}
 					{/if}
 				</p>
 			{/if}
 		</fieldset>
 
 		<div class="mb-4 grid max-w-xl gap-1">
-			<Label for="return-reason">Reason</Label>
+			<Label for="return-reason">{t('common.reason')}</Label>
 			<textarea
 				id="return-reason"
 				rows="3"
 				maxlength="200"
 				bind:value={reason}
-				placeholder="Why are these goods coming back?"
+				placeholder={t('creditNote.reasonPlaceholder')}
 				class="flex min-h-20 w-full rounded-md border border-input bg-transparent px-2.5 py-2 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
 			></textarea>
 			<span id="reason-counter" class="text-xs text-muted-foreground tabular-nums">
-				{reason.length}/200 characters
+				{tp('creditNote.characters', reason.length)}
 			</span>
 		</div>
 
 		<p id="return-summary" class="mb-4 rounded-md border border-border bg-muted/30 p-3 text-sm">
-			You are returning {unitLabel(selectedUnits)} — estimated total
-			<span class="font-semibold tabular-nums">{formatCents(preview.totalCents)}</span>
+			{t('creditNote.summary', { units: unitLabel(selectedUnits) })}
+			<span class="font-semibold tabular-nums">{formatMoney(preview.totalCents)}</span>
 			{#if preview.totalCents > 0n}
-				(cancels <span class="tabular-nums">{formatCents(preview.debtCents)}</span> debt,
-				<span class="tabular-nums">{formatCents(preview.surplusCents)}</span>
-				{surplusMode === 'customer_credit' ? 'as customer credit' : 'to wallets'}).
+				{t('creditNote.summarySplit', {
+					debt: formatMoney(preview.debtCents),
+					surplus: formatMoney(preview.surplusCents),
+					destination:
+						surplusMode === 'customer_credit'
+							? t('creditNote.asCredit')
+							: t('creditNote.toWallets')
+				})}
 			{/if}
 		</p>
 
 		<Button type="submit" disabled={!canSubmit}>
-			{busy ? 'Issuing…' : 'Issue credit note'}
+			{busy ? t('creditNote.issuing') : t('creditNote.issue')}
 		</Button>
 	</form>
 
 	<section class="mt-8">
 		<div class="mb-3 flex items-center justify-between gap-4">
-			<h2 class="text-lg font-semibold">Credit notes</h2>
+			<h2 class="text-lg font-semibold">{t('creditNote.listTitle')}</h2>
 			<span class="text-sm text-muted-foreground">
-				{credits.credit_notes.length}
-				{credits.credit_notes.length === 1 ? 'note' : 'notes'}
+				{tp('creditNote.noteCount', credits.credit_notes.length)}
 			</span>
 		</div>
 
 		{#if credits.credit_notes.length === 0}
 			<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
-				No credit notes have been issued for this sale yet.
+				{t('creditNote.empty')}
 			</div>
 		{:else}
 			<div class="overflow-hidden rounded-lg border border-border">
 				<Table id="credit-notes-table">
 					<TableHeader>
 						<TableRow>
-							<TableHead>When</TableHead>
-							<TableHead>Reason</TableHead>
-							<TableHead class="text-right">Total</TableHead>
-							<TableHead>Lines</TableHead>
-							<TableHead>Settlement</TableHead>
+							<TableHead>{t('common.when')}</TableHead>
+							<TableHead>{t('common.reason')}</TableHead>
+							<TableHead class="text-right">{t('common.total')}</TableHead>
+							<TableHead>{t('creditNote.lines')}</TableHead>
+							<TableHead>{t('creditNote.settlement')}</TableHead>
 						</TableRow>
 					</TableHeader>
 					<TableBody>
 						{#each credits.credit_notes as note (note.id)}
 							<TableRow>
-								<TableCell class="text-muted-foreground">{when(note.created_at)}</TableCell>
+								<TableCell class="text-muted-foreground">{formatDateTime(note.created_at)}</TableCell>
 								<TableCell class="whitespace-normal">{note.reason}</TableCell>
-								<TableCell class="text-right font-medium tabular-nums">{note.total}</TableCell>
+								<TableCell class="text-right font-medium tabular-nums"
+									>{formatMoney(note.total)}</TableCell
+								>
 								<TableCell class="whitespace-normal">
 									<ul class="space-y-0.5 text-xs">
 										{#each note.items as item (item.product_id)}
 											<li>
-												{item.product_name}: {item.quantity} × {item.unit_price} = {item.subtotal}
+												{t('creditNote.lineItem', {
+													product: item.product_name,
+													quantity: quantityLabel(item.quantity),
+													price: formatMoney(item.unit_price),
+													subtotal: formatMoney(item.subtotal)
+												})}
 											</li>
 										{/each}
 									</ul>
@@ -457,18 +485,30 @@
 								<TableCell class="whitespace-normal">
 									<ul class="space-y-0.5 text-xs">
 										{#if Number(note.debt_cancelled) > 0}
-											<li>Debt cancelled: {note.debt_cancelled}</li>
+											<li>
+												{t('creditNote.debtCancelled', {
+													amount: formatMoney(note.debt_cancelled)
+												})}
+											</li>
 										{/if}
 										{#if Number(note.credit_granted) > 0}
-											<li>Customer credit: {note.credit_granted}</li>
+											<li>
+												{t('creditNote.customerCredit', {
+													amount: formatMoney(note.credit_granted)
+												})}
+											</li>
 										{/if}
 										{#each note.refunds as refund, i (refund.wallet_id + ':' + refund.payment_method_id + ':' + i)}
 											<li>
-												{refund.wallet_name} ({refund.payment_method_name}): {refund.amount}
+												{t('creditNote.refundRow', {
+													wallet: refund.wallet_name,
+													method: refund.payment_method_name,
+													amount: formatMoney(refund.amount)
+												})}
 											</li>
 										{/each}
 										{#if Number(note.debt_cancelled) === 0 && Number(note.credit_granted) === 0 && note.refunds.length === 0}
-											<li class="text-muted-foreground">Zero-amount note</li>
+											<li class="text-muted-foreground">{t('creditNote.zeroAmount')}</li>
 										{/if}
 									</ul>
 								</TableCell>

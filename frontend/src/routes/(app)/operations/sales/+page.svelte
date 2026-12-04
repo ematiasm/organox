@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
+	import { formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import {
 		Table,
 		TableBody,
@@ -21,38 +22,35 @@
 
 	/** "1–50 of 137": the range on screen and the real total. */
 	let counter = $derived.by(() => {
-		if (data.total === 0) return '0 sales';
+		if (data.total === 0) return tp('sales.total', 0);
 		const from = data.offset + 1;
 		const to = data.offset + data.items.length;
-		const noun = data.total === 1 ? 'sale' : 'sales';
-		return `${from}–${to} of ${data.total} ${noun}`;
+		return tp('sales.range', data.total, { from, to });
 	});
-
-	function when(iso: string | null | undefined): string {
-		if (!iso) return '—';
-		const date = new Date(iso);
-		return Number.isNaN(date.getTime())
-			? iso
-			: date.toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short' });
-	}
 </script>
 
 <div class="mb-4">
-	<h1 class="text-xl font-semibold tracking-tight">Sales</h1>
+	<h1 class="text-xl font-semibold tracking-tight">{t('sales.title')}</h1>
 	<p class="mt-1 text-sm text-muted-foreground">
-		Charged sales, newest first. Open a sale to issue a credit note for goods that come back.
+		{t('sales.description')}
 	</p>
 </div>
 
 {#if data.total === 0}
 	<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
-		No charged sales yet. A sale appears here once it is charged at the point of sale.
+		{t('sales.empty')}
 	</div>
 {:else if data.items.length === 0}
 	<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
-		<p>No sales on page {data.page}. There are {data.total} {data.total === 1 ? 'sale' : 'sales'} across {data.lastPage} {data.lastPage === 1 ? 'page' : 'pages'}.</p>
+		<p>
+			{t('sales.emptyPage', { page: data.page })}
+			{t('sales.across', {
+				total: tp('sales.total', data.total),
+				pages: tp('sales.pages', data.lastPage)
+			})}
+		</p>
 		<Button variant="outline" size="sm" class="mt-4" onclick={() => goTo(data.lastPage)}>
-			Go to page {data.lastPage}
+			{t('sales.goToPage', { page: data.lastPage })}
 		</Button>
 	</div>
 {:else}
@@ -60,32 +58,36 @@
 		<Table>
 			<TableHeader>
 				<TableRow>
-					<TableHead>When</TableHead>
-					<TableHead>Sale</TableHead>
-					<TableHead>Customer</TableHead>
-					<TableHead>Items</TableHead>
-					<TableHead class="text-right">Total</TableHead>
-					<TableHead class="text-right">Action</TableHead>
+					<TableHead>{t('common.when')}</TableHead>
+					<TableHead>{t('sales.sale')}</TableHead>
+					<TableHead>{t('common.customer')}</TableHead>
+					<TableHead>{t('common.items')}</TableHead>
+					<TableHead class="text-right">{t('common.total')}</TableHead>
+					<TableHead class="text-right">{t('sales.action')}</TableHead>
 				</TableRow>
 			</TableHeader>
 			<TableBody>
 				{#each data.items as sale (sale.id)}
+					{@const stamp = sale.completed_at ?? sale.created_at}
 					<TableRow>
-						<TableCell class="text-muted-foreground">{when(sale.completed_at ?? sale.created_at)}</TableCell>
+						<TableCell class="text-muted-foreground"
+							>{stamp ? formatDateTime(stamp) : t('common.none')}</TableCell
+						>
 						<TableCell class="font-mono text-xs" title={sale.id}>{sale.id.slice(0, 8)}</TableCell>
 						<!-- The name the server carries: for a charged sale it is the one
 						     frozen at checkout, never the registry's live name. -->
-						<TableCell>{sale.customer_name ?? '—'}</TableCell>
+						<TableCell>{sale.customer_name ?? t('common.none')}</TableCell>
 						<TableCell>
 							<Badge variant="secondary">
-								{sale.item_count}
-								{sale.item_count === 1 ? 'item' : 'items'}
+								{tp('common.itemCount', sale.item_count)}
 							</Badge>
 						</TableCell>
-						<TableCell class="text-right font-medium tabular-nums">{sale.total}</TableCell>
+						<TableCell class="text-right font-medium tabular-nums"
+							>{formatMoney(sale.total)}</TableCell
+						>
 						<TableCell class="text-right">
 							<Button size="sm" variant="outline" href={`/operations/sales/${sale.id}/credit-note`}>
-								Credit note
+								{t('sales.creditNote')}
 							</Button>
 						</TableCell>
 					</TableRow>
@@ -102,14 +104,14 @@
 					variant="outline"
 					size="sm"
 					disabled={data.page <= 1}
-					onclick={() => goTo(data.page - 1)}>Previous</Button
+					onclick={() => goTo(data.page - 1)}>{t('common.previous')}</Button
 				>
-				<span class="tabular-nums">Page {data.page} of {data.lastPage}</span>
+				<span class="tabular-nums">{t('common.pageOf', { page: data.page, total: data.lastPage })}</span>
 				<Button
 					variant="outline"
 					size="sm"
 					disabled={data.page >= data.lastPage}
-					onclick={() => goTo(data.page + 1)}>Next</Button
+					onclick={() => goTo(data.page + 1)}>{t('common.next')}</Button
 				>
 			</div>
 		{/if}

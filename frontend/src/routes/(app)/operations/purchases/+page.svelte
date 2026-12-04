@@ -9,7 +9,8 @@
 		type PurchasePayment,
 		type Supplier
 	} from '$lib/api/client';
-	import { formatCents, minCents, parseCents } from '$lib/money';
+	import { formatCents, minCents, normalizeDecimalInput, parseCents } from '$lib/money';
+	import { formatDateTime, formatMoney, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -77,16 +78,23 @@
 	// the supplier's credit limit (S4) before completing.
 	const totalCents = $derived(parseCents(draft.total) ?? 0n);
 	const onAccountTrimmed = $derived(onAccountInput.trim());
-	const onAccountCents = $derived(
+	// The input is canonicalized before it reaches the request: a comma decimal is
+	// accepted, a thousands separator is not, and the rule travels with the
+	// rejection instead of a client-side guess.
+	const onAccountNormalized = $derived(
 		!draft.supplier_id || !selectedSupplier || onAccountTrimmed === ''
-			? 0n
-			: parseCents(onAccountTrimmed)
+			? null
+			: normalizeDecimalInput(onAccountTrimmed, 2)
+	);
+	const onAccountCents = $derived(
+		onAccountNormalized === null ? null : parseCents(onAccountNormalized)
 	);
 	const onAccountError = $derived.by(() => {
 		if (!draft.supplier_id || !selectedSupplier || onAccountTrimmed === '') return null;
-		if (onAccountCents === null) return 'Enter an amount with up to two decimals.';
-		if (onAccountCents < 0n) return 'Amount cannot be negative.';
-		if (onAccountCents > totalCents) return 'Cannot exceed the purchase total.';
+		if (onAccountNormalized === null) return t('validation.decimal', { decimals: 2 });
+		const cents = parseCents(onAccountNormalized) ?? 0n;
+		if (cents < 0n) return t('purchases.amountNegative');
+		if (cents > totalCents) return t('purchases.exceedsTotal');
 		return null;
 	});
 	const activeOnAccountCents = $derived(
@@ -94,7 +102,7 @@
 	);
 	const cashTargetCents = $derived(totalCents - activeOnAccountCents);
 	const cashTargetDisplay = $derived(
-		onAccountError === null ? formatCents(cashTargetCents) : '—'
+		onAccountError === null ? formatMoney(cashTargetCents) : t('common.none')
 	);
 	const availableCreditCents = $derived(
 		selectedSupplier ? (parseCents(selectedSupplier.available_credit) ?? 0n) : 0n
@@ -130,20 +138,24 @@
 		return sum;
 	});
 	const remainingCents = $derived(cashTargetCents - paidCents);
+	// Each cash leg is canonicalized before the request; a `null` means the
+	// operator typed something the decimal rule rejects and the submit must stop.
+	const paymentAmounts = $derived(
+		paymentRows.map((row) => (row.amount.trim() === '' ? '' : normalizeDecimalInput(row.amount, 2)))
+	);
+	const paymentAmountError = $derived(paymentAmounts.some((amount) => amount === null));
 
 	function failure(err: unknown, fallback: string): string {
 		if (err instanceof ApiError) {
-			return err.problem?.detail ?? `The server rejected the request (HTTP ${err.status}).`;
+			return err.problem?.detail ?? t('purchases.rejected', { status: err.status });
 		}
 		return fallback;
 	}
 
-	function when(iso: string | null | undefined): string {
-		if (!iso) return '—';
-		const date = new Date(iso);
-		return Number.isNaN(date.getTime())
-			? iso
-			: date.toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short' });
+	/** A quantity keeps up to three decimals and is never padded like money. */
+	function quantityLabel(raw: string | number): string {
+		const value = Number(raw);
+		return Number.isFinite(value) ? formatNumber(value, { maximumFractionDigits: 3 }) : String(raw);
 	}
 
 	function purchasesUrl(params: { status?: string; page?: number }): string {
@@ -172,7 +184,7 @@
 			// The cash legs belonged to the previous supplier's draft; reset them.
 			resetPaymentRows();
 		} catch (err) {
-			error = failure(err, 'Could not update the supplier.');
+			error = failure(err, t('purchases.supplierUpdateFailed'));
 		} finally {
 			busy = false;
 		}
@@ -181,24 +193,25 @@
 	async function onAddItem(event: Event) {
 		event.preventDefault();
 		if (!selectedProductId) {
-			error = 'Select a product first.';
+			error = t('purchases.selectProductFirst');
+			return;
+		}
+		const quantity = normalizeDecimalInput(addQuantity, 3);
+		const unitCost = normalizeDecimalInput(addUnitCost, 2);
+		if (quantity === null || unitCost === null) {
+			error = t('validation.decimal', { decimals: quantity === null ? 3 : 2 });
 			return;
 		}
 		busy = true;
 		error = null;
 		completedBanner = null;
 		try {
-			draft = await api.addPurchaseItem(
-				draft.id,
-				selectedProductId,
-				addQuantity.trim(),
-				addUnitCost.trim()
-			);
+			draft = await api.addPurchaseItem(draft.id, selectedProductId, quantity, unitCost);
 			selectedProductId = '';
 			addQuantity = '1';
 			addUnitCost = '';
 		} catch (err) {
-			error = failure(err, 'Could not add the item.');
+			error = failure(err, t('purchases.addItemFailed'));
 		} finally {
 			busy = false;
 		}
@@ -212,18 +225,19 @@
 	}
 
 	async function saveEditLine(productId: string) {
+		const quantity = normalizeDecimalInput(editQuantity, 3);
+		const unitCost = normalizeDecimalInput(editUnitCost, 2);
+		if (quantity === null || unitCost === null) {
+			error = t('validation.decimal', { decimals: quantity === null ? 3 : 2 });
+			return;
+		}
 		busy = true;
 		error = null;
 		try {
-			draft = await api.setPurchaseItem(
-				draft.id,
-				productId,
-				editQuantity.trim(),
-				editUnitCost.trim()
-			);
+			draft = await api.setPurchaseItem(draft.id, productId, quantity, unitCost);
 			editingProductId = null;
 		} catch (err) {
-			error = failure(err, 'Could not update the item.');
+			error = failure(err, t('purchases.updateItemFailed'));
 		} finally {
 			busy = false;
 		}
@@ -236,7 +250,7 @@
 			draft = await api.removePurchaseItem(draft.id, productId);
 			if (editingProductId === productId) editingProductId = null;
 		} catch (err) {
-			error = failure(err, 'Could not remove the item.');
+			error = failure(err, t('purchases.removeItemFailed'));
 		} finally {
 			busy = false;
 		}
@@ -285,19 +299,24 @@
 
 	async function completePurchase() {
 		if (onAccountError !== null) return;
+		if (paymentAmountError) {
+			error = t('validation.decimal', { decimals: 2 });
+			return;
+		}
 		busy = true;
 		error = null;
 		try {
 			const hasOnAccount = activeOnAccountCents > 0n;
-			const onAccountParam = hasOnAccount ? formatCents(activeOnAccountCents) : undefined;
+			const onAccountParam =
+				hasOnAccount && onAccountNormalized !== null ? onAccountNormalized : undefined;
 			const payments: PurchasePayment[] =
 				totalCents === 0n || cashTargetCents === 0n
 					? []
 					: paymentRows
 							.filter((row) => row.paymentMethodId !== '' || row.amount.trim() !== '')
-							.map((row) => ({
+							.map((row, index) => ({
 								payment_method_id: row.paymentMethodId,
-								amount: row.amount.trim()
+								amount: paymentAmounts[index] ?? ''
 							}));
 
 			const result = await api.completePurchase(
@@ -318,7 +337,7 @@
 			editingProductId = null;
 			await invalidateAll();
 		} catch (err) {
-			error = failure(err, 'Could not complete the purchase.');
+			error = failure(err, t('purchases.completeFailed'));
 		} finally {
 			busy = false;
 		}
@@ -335,27 +354,25 @@
 			editingProductId = null;
 			await invalidateAll();
 		} catch (err) {
-			error = failure(err, 'Could not cancel the draft.');
+			error = failure(err, t('purchases.cancelFailed'));
 		} finally {
 			busy = false;
 		}
 	}
 
 	let historyCounter = $derived.by(() => {
-		if (data.total === 0) return '0 purchases';
+		if (data.total === 0) return t('purchases.emptyHistoryCount');
 		const from = data.offset + 1;
 		const to = data.offset + data.historyItems.length;
-		const noun = data.total === 1 ? 'purchase' : 'purchases';
-		return `${from}–${to} of ${data.total} ${noun}`;
+		return tp('purchases.range', data.total, { from, to });
 	});
 </script>
 
 <div class="mb-6 flex items-center justify-between gap-4">
 	<div>
-		<h1 class="text-xl font-semibold tracking-tight">Purchases</h1>
+		<h1 class="text-xl font-semibold tracking-tight">{t('purchases.title')}</h1>
 		<p class="mt-1 text-sm text-muted-foreground">
-			Build a draft purchase from a supplier, then confirm to enter stock and pay from wallets or on
-			account.
+			{t('purchases.description')}
 		</p>
 	</div>
 </div>
@@ -363,20 +380,24 @@
 {#if completedBanner}
 	<div class="mb-4 rounded-lg border border-primary/40 bg-primary/5 px-4 py-3 text-sm" role="status">
 		<div class="font-medium">
-			Purchase {completedBanner.result.purchase_id.slice(0, 8)} completed — total
-			{completedBanner.result.total}
+			{t('purchases.completedBanner', {
+				id: completedBanner.result.purchase_id.slice(0, 8),
+				total: formatMoney(completedBanner.result.total)
+			})}
 		</div>
 		<div class="text-xs text-muted-foreground">
-			{completedBanner.result.movement_ids.length} stock
-			{completedBanner.result.movement_ids.length === 1 ? 'entry' : 'entries'} and
-			{completedBanner.result.payment_movement_ids.length} wallet
-			{completedBanner.result.payment_movement_ids.length === 1 ? 'payment' : 'payments'} recorded.
+			{t('purchases.movementSummary', {
+				stock: tp('purchases.stockEntries', completedBanner.result.movement_ids.length),
+				payments: tp(
+					'purchases.walletPayments',
+					completedBanner.result.payment_movement_ids.length
+				)
+			})}
 			{#if completedBanner.onAccount}
-				On account: <span class="tabular-nums font-medium">{completedBanner.onAccount}</span>.
+				{t('purchases.onAccountLine', { amount: formatMoney(completedBanner.onAccount) })}
 			{/if}
 			{#if completedBanner.creditApplied}
-				Credit applied:
-				<span class="tabular-nums font-medium">{completedBanner.creditApplied}</span>.
+				{t('purchases.creditAppliedLine', { amount: formatMoney(completedBanner.creditApplied) })}
 			{/if}
 		</div>
 	</div>
@@ -386,29 +407,26 @@
 <section class="mb-8 rounded-lg border border-border p-4">
 	<div class="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
 		<div class="flex items-center gap-2">
-			<h2 class="text-base font-semibold">Open draft</h2>
+			<h2 class="text-base font-semibold">{t('purchases.openDraft')}</h2>
 			<span class="font-mono text-xs text-muted-foreground" title={draft.id}>
 				#{draft.id.slice(0, 8)}
 			</span>
-			<Badge variant="secondary">
-				{draft.item_count}
-				{draft.item_count === 1 ? 'item' : 'items'}
-			</Badge>
+			<Badge variant="secondary">{tp('common.itemCount', draft.item_count)}</Badge>
 		</div>
 		<div class="flex items-center gap-3">
 			<div class="text-right">
-				<div class="text-xs text-muted-foreground">Server total</div>
-				<div class="text-lg font-semibold tabular-nums">{draft.total}</div>
+				<div class="text-xs text-muted-foreground">{t('purchases.serverTotal')}</div>
+				<div class="text-lg font-semibold tabular-nums">{formatMoney(draft.total)}</div>
 			</div>
 			<Button variant="outline" size="sm" disabled={busy} onclick={cancelDraft}>
-				Cancel draft
+				{t('purchases.cancelDraft')}
 			</Button>
 		</div>
 	</div>
 
 	<!-- Supplier selection -->
 	<div class="mb-4 grid gap-2 sm:max-w-md">
-		<Label for="draft-supplier">Supplier</Label>
+		<Label for="draft-supplier">{t('purchases.supplier')}</Label>
 		<select
 			id="draft-supplier"
 			class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
@@ -416,10 +434,12 @@
 			disabled={busy}
 			onchange={onSupplierChange}
 		>
-			<option value="">Select a supplier…</option>
+			<option value="">{t('purchases.selectSupplier')}</option>
 			{#if draft.supplier_id && !data.suppliers.some((s) => s.id === draft.supplier_id)}
 				<option value={draft.supplier_id}>
-					{draft.supplier_name ?? 'Inactive supplier'} (inactive)
+					{t('purchases.inactiveSupplier', {
+						name: draft.supplier_name ?? t('purchases.inactiveSupplierName')
+					})}
 				</option>
 			{/if}
 			{#each data.suppliers as s (s.id)}
@@ -430,7 +450,9 @@
 		</select>
 		{#if data.suppliers.length === 0}
 			<p class="text-xs text-muted-foreground">
-				No active suppliers yet. <a href="/suppliers?new=1" class="underline">Create a supplier</a> first.
+				{t('purchases.noSuppliers')}
+				<a href="/suppliers?new=1" class="underline">{t('purchases.createSupplier')}</a>
+				{t('purchases.createSupplierAfter')}
 			</p>
 		{/if}
 	</div>
@@ -438,14 +460,14 @@
 	<!-- Add item form -->
 	<form class="mb-4 grid gap-3 sm:grid-cols-[1fr_7rem_9rem_auto] sm:items-end" onsubmit={onAddItem}>
 		<div class="grid gap-1.5">
-			<Label for="add-product">Product</Label>
+			<Label for="add-product">{t('common.product')}</Label>
 			<select
 				id="add-product"
 				class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
 				bind:value={selectedProductId}
 				disabled={busy}
 			>
-				<option value="">Select a physical product…</option>
+				<option value="">{t('purchases.selectProduct')}</option>
 				{#each data.products as p (p.id)}
 					<option value={p.id}>
 						{p.name}{p.sku ? ` · ${p.sku}` : ''}
@@ -455,7 +477,7 @@
 		</div>
 
 		<div class="grid gap-1.5">
-			<Label for="add-qty">Quantity</Label>
+			<Label for="add-qty">{t('common.quantity')}</Label>
 			<Input
 				id="add-qty"
 				type="text"
@@ -468,7 +490,7 @@
 		</div>
 
 		<div class="grid gap-1.5">
-			<Label for="add-cost">Unit cost</Label>
+			<Label for="add-cost">{t('common.unitCost')}</Label>
 			<Input
 				id="add-cost"
 				type="text"
@@ -480,24 +502,24 @@
 			/>
 		</div>
 
-		<Button type="submit" size="sm" class="h-9" disabled={busy}>Add item</Button>
+		<Button type="submit" size="sm" class="h-9" disabled={busy}>{t('purchases.addItem')}</Button>
 	</form>
 
 	<!-- Draft lines table -->
 	{#if draft.items.length === 0}
 		<div class="mb-4 rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-			No items in this draft yet. Add physical products with their quantity and unit cost above.
+			{t('purchases.emptyDraft')}
 		</div>
 	{:else}
 		<div class="mb-4 overflow-hidden rounded-md border border-border">
 			<Table>
 				<TableHeader>
 					<TableRow>
-						<TableHead>Product</TableHead>
-						<TableHead class="text-right">Quantity</TableHead>
-						<TableHead class="text-right">Unit cost</TableHead>
-						<TableHead class="text-right">Subtotal</TableHead>
-						<TableHead class="text-right">Actions</TableHead>
+						<TableHead>{t('common.product')}</TableHead>
+						<TableHead class="text-right">{t('common.quantity')}</TableHead>
+						<TableHead class="text-right">{t('common.unitCost')}</TableHead>
+						<TableHead class="text-right">{t('common.subtotal')}</TableHead>
+						<TableHead class="text-right">{t('common.actions')}</TableHead>
 					</TableRow>
 				</TableHeader>
 				<TableBody>
@@ -522,7 +544,7 @@
 									/>
 								</TableCell>
 								<TableCell class="text-right tabular-nums text-muted-foreground">
-									{item.subtotal}
+									{formatMoney(item.subtotal)}
 								</TableCell>
 								<TableCell class="text-right">
 									<div class="flex justify-end gap-1">
@@ -530,20 +552,24 @@
 											size="sm"
 											variant="outline"
 											disabled={busy}
-											onclick={() => saveEditLine(item.product_id)}>Save</Button
+											onclick={() => saveEditLine(item.product_id)}>{t('common.saveInline')}</Button
 										>
 										<Button
 											size="sm"
 											variant="ghost"
-											onclick={() => (editingProductId = null)}>Cancel</Button
+											onclick={() => (editingProductId = null)}>{t('common.cancel')}</Button
 										>
 									</div>
 								</TableCell>
 							{:else}
-								<TableCell class="text-right tabular-nums">{item.quantity}</TableCell>
-								<TableCell class="text-right tabular-nums">{item.unit_cost}</TableCell>
+								<TableCell class="text-right tabular-nums"
+									>{quantityLabel(item.quantity)}</TableCell
+								>
+								<TableCell class="text-right tabular-nums"
+									>{formatMoney(item.unit_cost)}</TableCell
+								>
 								<TableCell class="text-right font-medium tabular-nums">
-									{item.subtotal}
+									{formatMoney(item.subtotal)}
 								</TableCell>
 								<TableCell class="text-right">
 									<div class="flex justify-end gap-1">
@@ -553,13 +579,13 @@
 											disabled={busy}
 											onclick={() =>
 												startEditLine(item.product_id, item.quantity, item.unit_cost)}
-											>Edit</Button
+											>{t('common.edit')}</Button
 										>
 										<Button
 											size="sm"
 											variant="ghost"
 											disabled={busy}
-											onclick={() => removeLine(item.product_id)}>Remove</Button
+											onclick={() => removeLine(item.product_id)}>{t('common.remove')}</Button
 										>
 									</div>
 								</TableCell>
@@ -576,7 +602,9 @@
 		{#if draft.supplier_id && selectedSupplier && totalCents > 0n}
 			<div class="mb-4 rounded-md border border-border bg-muted/20 p-3">
 				<div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-					<Label for="purchase-on-account" class="text-sm font-semibold">On account</Label>
+					<Label for="purchase-on-account" class="text-sm font-semibold"
+						>{t('purchases.onAccount')}</Label
+					>
 					<div class="flex flex-wrap items-center gap-1.5">
 						{#if availableCreditCents > 0n}
 							<Button
@@ -586,7 +614,7 @@
 								disabled={busy}
 								onclick={applyAvailableCredit}
 							>
-								Use credit
+								{t('purchases.useCredit')}
 							</Button>
 						{/if}
 						<Button
@@ -596,7 +624,7 @@
 							disabled={busy}
 							onclick={setFullOnAccount}
 						>
-							Full on account
+							{t('purchases.fullOnAccount')}
 						</Button>
 						{#if onAccountTrimmed !== ''}
 							<Button
@@ -606,7 +634,7 @@
 								disabled={busy}
 								onclick={() => (onAccountInput = '')}
 							>
-								Clear
+								{t('common.clear')}
 							</Button>
 						{/if}
 					</div>
@@ -631,27 +659,31 @@
 					<div class="grid gap-1 text-xs">
 						{#if activeOnAccountCents > 0n}
 							<div class="flex items-center justify-between gap-4 tabular-nums">
-								<span class="text-muted-foreground">Cash to pay now</span>
+								<span class="text-muted-foreground">{t('purchases.cashToPayNow')}</span>
 								<span class="font-medium">{cashTargetDisplay}</span>
 							</div>
 						{/if}
 						{#if availableCreditCents > 0n}
 							<div class="flex items-center justify-between gap-4 tabular-nums text-primary">
 								<span>
-									{activeOnAccountCents > 0n ? 'Apply available credit' : 'Available credit'}
+									{activeOnAccountCents > 0n
+										? t('purchases.applyAvailableCredit')
+										: t('purchases.availableCredit')}
 								</span>
 								<span class="font-medium">
 									{activeOnAccountCents > 0n
-										? `−${formatCents(creditAppliedPreviewCents)}`
-										: selectedSupplier.available_credit}
+										? `−${formatMoney(creditAppliedPreviewCents)}`
+										: formatMoney(selectedSupplier.available_credit)}
 								</span>
 							</div>
 							{#if activeOnAccountCents > 0n}
 								<p class="text-muted-foreground">
 									{#if debtAddedPreviewCents > 0n}
-										Adds {formatCents(debtAddedPreviewCents)} to supplier payable.
+										{t('purchases.addsPayable', {
+											amount: formatMoney(debtAddedPreviewCents)
+										})}
 									{:else}
-										Fully covered by available credit with supplier.
+										{t('purchases.coveredByCredit')}
 									{/if}
 								</p>
 							{/if}
@@ -665,16 +697,19 @@
 										: 'text-muted-foreground'
 								)}
 							>
-								<span>Remaining limit</span>
+								<span>{t('purchases.remainingLimit')}</span>
 								<span>
 									{#if limitPreview.unlimited}
-										Unlimited
+										{t('common.unlimited')}
 									{:else if limitPreview.cashOnly && activeOnAccountCents === 0n}
-										0.00 (cash only)
+										{t('common.cashOnly', { amount: formatMoney(0n) })}
 									{:else if limitPreview.exceedsByCents > 0n}
-										0.00 (exceeds by {formatCents(limitPreview.exceedsByCents)})
+										{t('purchases.exceedsBy', {
+											amount: formatMoney(0n),
+											over: formatMoney(limitPreview.exceedsByCents)
+										})}
 									{:else}
-										{formatCents(limitPreview.remainingCents)}
+										{formatMoney(limitPreview.remainingCents)}
 									{/if}
 								</span>
 							</div>
@@ -685,16 +720,16 @@
 		{/if}
 
 		<div class="mb-2 flex items-center justify-between gap-2">
-			<h3 class="text-sm font-semibold">Cash payment</h3>
+			<h3 class="text-sm font-semibold">{t('purchases.cashPayment')}</h3>
 			{#if totalCents > 0n && cashTargetCents > 0n}
 				<div class="flex items-center gap-2">
 					<Button type="button" variant="ghost" size="sm" onclick={fillRemainingCash}>
 						{activeOnAccountCents > 0n
-							? `Fill remaining cash (${cashTargetDisplay})`
-							: `Fill exact total (${draft.total})`}
+							? t('purchases.fillRemainingCash', { amount: cashTargetDisplay })
+							: t('purchases.fillExactTotal', { total: formatMoney(draft.total) })}
 					</Button>
 					<Button type="button" variant="outline" size="sm" onclick={addPaymentRow}>
-						+ Split payment
+						{t('purchases.splitPayment')}
 					</Button>
 				</div>
 			{/if}
@@ -702,23 +737,23 @@
 
 		{#if totalCents === 0n}
 			<p class="mb-3 text-xs text-muted-foreground">
-				Total is 0.00 — this purchase completes without writing wallet movements.
+				{t('purchases.zeroTotal')}
 			</p>
 		{:else if cashTargetCents === 0n && activeOnAccountCents > 0n}
 			<p class="mb-3 text-xs text-muted-foreground">
-				Covered by supplier account — no upfront wallet payment required.
+				{t('purchases.coveredByAccount')}
 			</p>
 		{:else}
 			<div class="mb-3 grid gap-2">
 				{#each paymentRows as row (row.key)}
 					<div class="grid gap-2 sm:grid-cols-[1fr_10rem_auto] sm:items-center">
 						<select
-							aria-label="Payment method"
+							aria-label={t('purchases.paymentMethod')}
 							class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
 							bind:value={row.paymentMethodId}
 							disabled={busy}
 						>
-							<option value="">Select payment method…</option>
+							<option value="">{t('purchases.selectPaymentMethod')}</option>
 							{#each data.methods as m (m.id)}
 								<option value={m.id}>{m.name} ({m.wallet_name})</option>
 							{/each}
@@ -727,7 +762,7 @@
 						<Input
 							type="text"
 							inputmode="decimal"
-							aria-label="Payment amount"
+							aria-label={t('purchases.paymentAmount')}
 							placeholder="0.00"
 							bind:value={row.amount}
 							class="tabular-nums"
@@ -739,39 +774,54 @@
 								type="button"
 								variant="ghost"
 								size="sm"
-								onclick={() => removePaymentRow(row.key)}>Remove</Button
+								onclick={() => removePaymentRow(row.key)}>{t('common.remove')}</Button
 							>
 						{/if}
 					</div>
 				{/each}
 			</div>
 
+			{#if paymentAmountError}
+				<p class="mb-3 text-xs text-destructive" role="alert">
+					{t('validation.decimal', { decimals: 2 })}
+				</p>
+			{/if}
+
 			<p class="mb-3 text-xs text-muted-foreground tabular-nums">
-				{activeOnAccountCents > 0n ? 'Cash covered' : 'Covered'}: {formatCents(paidCents)} /
-				{cashTargetDisplay}
+				{activeOnAccountCents > 0n ? t('purchases.cashCovered') : t('purchases.coveredNow')}:
+				{t('purchases.paymentProgress', {
+					paid: formatMoney(paidCents),
+					limit: cashTargetDisplay
+				})}
 				{#if onAccountError === null && remainingCents !== 0n}
-					· Remaining: {formatCents(remainingCents)}
+					· {t('purchases.remainingAmount', { amount: formatMoney(remainingCents) })}
 				{/if}
 			</p>
 		{/if}
 
 		<div class="flex flex-wrap items-end justify-between gap-3">
 			<div class="grid grow gap-1.5 sm:max-w-md">
-				<Label for="purchase-note">Note (optional)</Label>
+				<Label for="purchase-note">{t('purchases.noteOptional')}</Label>
 				<Input
 					id="purchase-note"
 					bind:value={completionNote}
-					placeholder="Invoice number or delivery reference"
+					placeholder={t('purchases.notePlaceholder')}
 					disabled={busy}
 				/>
 			</div>
 
 			<Button
 				type="button"
-				disabled={busy || draft.items.length === 0 || !draft.supplier_id || onAccountError !== null}
+				disabled={busy ||
+					draft.items.length === 0 ||
+					!draft.supplier_id ||
+					onAccountError !== null ||
+					paymentAmountError}
 				onclick={completePurchase}
 			>
-				{busy ? 'Processing…' : `Complete purchase (${draft.total})`}
+				{busy
+					? t('purchases.processing')
+					: t('purchases.completePurchase', { total: formatMoney(draft.total) })}
 			</Button>
 		</div>
 
@@ -784,12 +834,12 @@
 <!-- History Section -->
 <section>
 	<div class="mb-3 flex flex-wrap items-center justify-between gap-3">
-		<h2 class="text-base font-semibold">History</h2>
+		<h2 class="text-base font-semibold">{t('purchases.history')}</h2>
 		<div class="flex items-center gap-1">
 			{#each [
-				{ id: 'completed', label: 'Completed' },
-				{ id: 'cancelled', label: 'Cancelled' },
-				{ id: 'all', label: 'All' }
+				{ id: 'completed', label: t('purchases.completed') },
+				{ id: 'cancelled', label: t('purchases.cancelled') },
+				{ id: 'all', label: t('purchases.all') }
 			] as tab (tab.id)}
 				<Button
 					size="sm"
@@ -804,37 +854,35 @@
 
 	{#if data.historyItems.length === 0}
 		<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
-			No purchases match this filter yet.
+			{t('purchases.emptyHistory')}
 		</div>
 	{:else}
 		<div class="overflow-hidden rounded-lg border border-border">
 			<Table>
 				<TableHeader>
 					<TableRow>
-						<TableHead>When</TableHead>
-						<TableHead>Purchase</TableHead>
-						<TableHead>Supplier</TableHead>
-						<TableHead>Items</TableHead>
-						<TableHead>Status</TableHead>
-						<TableHead class="text-right">Total</TableHead>
-						<TableHead class="text-right">Actions</TableHead>
+						<TableHead>{t('common.when')}</TableHead>
+						<TableHead>{t('purchases.purchase')}</TableHead>
+						<TableHead>{t('purchases.supplier')}</TableHead>
+						<TableHead>{t('common.items')}</TableHead>
+						<TableHead>{t('common.status')}</TableHead>
+						<TableHead class="text-right">{t('common.total')}</TableHead>
+						<TableHead class="text-right">{t('common.actions')}</TableHead>
 					</TableRow>
 				</TableHeader>
 				<TableBody>
 					{#each data.historyItems as purchase (purchase.id)}
+						{@const stamp = purchase.completed_at ?? purchase.created_at}
 						<TableRow class="cursor-pointer" onclick={() => (inspected = purchase)}>
 							<TableCell class="text-muted-foreground">
-								{when(purchase.completed_at ?? purchase.created_at)}
+								{stamp ? formatDateTime(stamp) : t('common.none')}
 							</TableCell>
 							<TableCell class="font-mono text-xs" title={purchase.id}>
 								<button type="button" class="text-left">{purchase.id.slice(0, 8)}</button>
 							</TableCell>
-							<TableCell>{purchase.supplier_name ?? '—'}</TableCell>
+							<TableCell>{purchase.supplier_name ?? t('common.none')}</TableCell>
 							<TableCell>
-								<Badge variant="secondary">
-									{purchase.item_count}
-									{purchase.item_count === 1 ? 'item' : 'items'}
-								</Badge>
+								<Badge variant="secondary">{tp('common.itemCount', purchase.item_count)}</Badge>
 							</TableCell>
 							<TableCell>
 								<Badge variant={purchase.status === 'completed' ? 'outline' : 'secondary'}>
@@ -842,7 +890,7 @@
 								</Badge>
 							</TableCell>
 							<TableCell class="text-right font-medium tabular-nums">
-								{purchase.total}
+								{formatMoney(purchase.total)}
 							</TableCell>
 							<TableCell class="text-right">
 								{#if purchase.status === 'completed'}
@@ -852,7 +900,7 @@
 										href={`/operations/purchases/${purchase.id}/return`}
 										onclick={(event: MouseEvent) => event.stopPropagation()}
 									>
-										Return
+										{t('purchases.returnAction')}
 									</Button>
 								{/if}
 							</TableCell>
@@ -871,14 +919,16 @@
 						variant="outline"
 						size="sm"
 						disabled={data.page <= 1}
-						onclick={() => goto(purchasesUrl({ page: data.page - 1 }))}>Previous</Button
+						onclick={() => goto(purchasesUrl({ page: data.page - 1 }))}>{t('common.previous')}</Button
 					>
-					<span class="tabular-nums">Page {data.page} of {data.lastPage}</span>
+					<span class="tabular-nums"
+						>{t('common.pageOf', { page: data.page, total: data.lastPage })}</span
+					>
 					<Button
 						variant="outline"
 						size="sm"
 						disabled={data.page >= data.lastPage}
-						onclick={() => goto(purchasesUrl({ page: data.page + 1 }))}>Next</Button
+						onclick={() => goto(purchasesUrl({ page: data.page + 1 }))}>{t('common.next')}</Button
 					>
 				</div>
 			{/if}
@@ -891,67 +941,74 @@
 	<SheetContent side="right" class="overflow-y-auto sm:max-w-xl">
 		{#if inspected}
 			<SheetHeader>
-				<SheetTitle>Purchase #{inspected.id.slice(0, 8)}</SheetTitle>
+				<SheetTitle>{t('purchases.detailTitle', { id: inspected.id.slice(0, 8) })}</SheetTitle>
 				<SheetDescription>
-					{inspected.supplier_name ?? 'No supplier'} · {inspected.status}
+					{t('purchases.detailSubtitle', {
+						supplier: inspected.supplier_name ?? t('purchases.noSupplier'),
+						status: inspected.status
+					})}
 				</SheetDescription>
 			</SheetHeader>
 
 			<dl class="grid grid-cols-[7rem_1fr] gap-x-4 gap-y-2 px-4 text-sm">
-				<dt class="text-muted-foreground">Supplier</dt>
-				<dd>{inspected.supplier_name ?? '—'}</dd>
-				<dt class="text-muted-foreground">Status</dt>
+				<dt class="text-muted-foreground">{t('purchases.supplier')}</dt>
+				<dd>{inspected.supplier_name ?? t('common.none')}</dd>
+				<dt class="text-muted-foreground">{t('common.status')}</dt>
 				<dd>
 					<Badge variant={inspected.status === 'completed' ? 'outline' : 'secondary'}>
 						{inspected.status}
 					</Badge>
 				</dd>
-				<dt class="text-muted-foreground">Total</dt>
-				<dd class="font-semibold tabular-nums">{inspected.total}</dd>
-				<dt class="text-muted-foreground">Note</dt>
-				<dd>{inspected.note ?? '—'}</dd>
-				<dt class="text-muted-foreground">Created</dt>
-				<dd class="text-muted-foreground">{when(inspected.created_at)}</dd>
+				<dt class="text-muted-foreground">{t('common.total')}</dt>
+				<dd class="font-semibold tabular-nums">{formatMoney(inspected.total)}</dd>
+				<dt class="text-muted-foreground">{t('common.note')}</dt>
+				<dd>{inspected.note ?? t('common.none')}</dd>
+				<dt class="text-muted-foreground">{t('common.created')}</dt>
+				<dd class="text-muted-foreground">{formatDateTime(inspected.created_at)}</dd>
 				{#if inspected.completed_at}
-					<dt class="text-muted-foreground">Completed</dt>
-					<dd class="text-muted-foreground">{when(inspected.completed_at)}</dd>
+					<dt class="text-muted-foreground">{t('purchases.completed')}</dt>
+					<dd class="text-muted-foreground">{formatDateTime(inspected.completed_at)}</dd>
 				{/if}
 			</dl>
 
 			<div class="px-4 pt-2">
 				<div class="mb-2 flex items-center justify-between gap-2">
-					<h3 class="text-sm font-semibold">Items</h3>
+					<h3 class="text-sm font-semibold">{t('common.items')}</h3>
 					{#if inspected.status === 'completed'}
 						<Button
 							variant="outline"
 							size="sm"
 							href={`/operations/purchases/${inspected.id}/return`}
 						>
-							Return goods
+							{t('purchases.returnGoods')}
 						</Button>
 					{/if}
 				</div>
 				{#if inspected.items.length === 0}
-					<p class="text-sm text-muted-foreground">No items.</p>
+					<p class="text-sm text-muted-foreground">{t('purchases.noItems')}</p>
 				{:else}
 					<div class="overflow-hidden rounded-md border border-border">
 						<Table>
 							<TableHeader>
 								<TableRow>
-									<TableHead>Product</TableHead>
-									<TableHead class="text-right">Qty</TableHead>
-									<TableHead class="text-right">Unit cost</TableHead>
-									<TableHead class="text-right">Subtotal</TableHead>
+									<TableHead>{t('common.product')}</TableHead>
+									<TableHead class="text-right">{t('purchases.qty')}</TableHead>
+									<TableHead class="text-right">{t('common.unitCost')}</TableHead>
+									<TableHead class="text-right">{t('common.subtotal')}</TableHead>
 								</TableRow>
 							</TableHeader>
 							<TableBody>
 								{#each inspected.items as item (item.product_id)}
 									<TableRow>
 										<TableCell>{item.product_name}</TableCell>
-										<TableCell class="text-right tabular-nums">{item.quantity}</TableCell>
-										<TableCell class="text-right tabular-nums">{item.unit_cost}</TableCell>
+										<TableCell class="text-right tabular-nums"
+											>{quantityLabel(item.quantity)}</TableCell
+										>
+										<TableCell class="text-right tabular-nums"
+											>{formatMoney(item.unit_cost)}</TableCell
+										>
 										<TableCell class="text-right font-medium tabular-nums">
-											{item.subtotal}
+											{formatMoney(item.subtotal)}
 										</TableCell>
 									</TableRow>
 								{/each}
