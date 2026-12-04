@@ -97,7 +97,9 @@ tag migrates nothing: it looks in its own major's directory. Observed on the rea
 images with a seeded 18 volume:
 
 - `postgres:19-alpine` finds `18/docker` and exits 1 with `there appears to be
-  PostgreSQL data in /var/lib/postgresql/18/docker`.
+  PostgreSQL data in /var/lib/postgresql/18/docker`. Compose keeps restarting
+  the failed container, so the deployment stays down and loud until this runbook
+  runs; it never comes half-up on the wrong major.
 - The 18 cluster is untouched. Re-pinning `postgres:18-alpine` on the same volume
   serves the old data again, so a failed attempt is a rollback, not a loss.
 
@@ -106,14 +108,19 @@ the new one. Keep a copy of the old volume until the restored deployment has bee
 looked at.
 
 ```bash
-# 1. Still on the old major and healthy: dump, then prove the dump restores.
+# 1. Quiesce the app before the dump. The database keeps running so the dump can
+#    reach it, and nothing can write after this point: the dump and the shutdown
+#    are one cut-off, so no committed write falls between them and the restore.
+docker compose -f compose.prod.yaml --env-file .env stop app
+
+# 2. Dump, then prove the dump restores.
 make backup
 make backup-check
 
-# 2. Stop the deployment. The data volume keeps the old cluster.
+# 3. Stop the deployment. The data volume keeps the old cluster.
 docker compose -f compose.prod.yaml --env-file .env down
 
-# 3. Copy the volume before anything deletes it. compose.prod.yaml sets the
+# 4. Copy the volume before anything deletes it. compose.prod.yaml sets the
 #    project name `organox-prod`, so the volume is `organox-prod_db_data`.
 docker volume create organox-prod_db_data_18
 docker run --rm \
@@ -121,29 +128,29 @@ docker run --rm \
   -v organox-prod_db_data_18:/to \
   alpine:3 sh -c 'cd /from && cp -a . /to'
 
-# 4. Delete the old volume and rebuild an empty schema on the new major.
-#    `down -v` is why step 3 comes first. Only `db` and the one-shot `migrate`
+# 5. Delete the old volume and rebuild an empty schema on the new major.
+#    `down -v` is why step 4 comes first. Only `db` and the one-shot `migrate`
 #    service run, so the app never comes up against a migrated-but-not-restored
-#    schema where a write would be lost by step 5.
+#    schema where a write would be lost by step 6.
 docker compose -f compose.prod.yaml --env-file .env down -v
 docker compose -f compose.prod.yaml --env-file .env up -d db
 docker compose -f compose.prod.yaml --env-file .env run --rm -T migrate
 
-# 5. Restore the dump over the migrated database.
+# 6. Restore the dump over the migrated database.
 docker compose -f compose.prod.yaml --env-file .env exec -T db \
   pg_restore -U organox -d organox --no-owner --clean --if-exists \
   < ~/organox-backups/organox-YYYY-MM-DD.dump
 
-# 6. Bring the whole deployment up and look at the data (see "Restoring").
+# 7. Bring the whole deployment up and look at the data (see "Restoring").
 docker compose -f compose.prod.yaml --env-file .env up -d
 
-# 7. Only once the deployment looks right, drop the rollback copy.
+# 8. Only once the deployment looks right, drop the rollback copy.
 docker volume rm organox-prod_db_data_18
 ```
 
-Rolling back between step 4 and step 7 loses whatever was written since step 6, which
-is what a rollback means. Re-pin the previous image tag first (revert the commit
-that bumped it), then swap the volumes back:
+Rolling back between step 5 and step 8 loses whatever was written since step 7,
+which is what a rollback means. Re-pin the previous image tag first (revert the
+commit that bumped it), then swap the volumes back:
 
 ```bash
 docker compose -f compose.prod.yaml --env-file .env down -v
