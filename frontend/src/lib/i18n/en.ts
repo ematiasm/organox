@@ -73,6 +73,44 @@ export const en = {
 		es: 'Spanish',
 		switchTo: 'Switch to {language}'
 	},
+	errors: {
+		unauthorized: 'Your session ended. Sign in again.',
+		forbidden: 'You do not have permission to do that.',
+		notFound: 'That record no longer exists.',
+		rateLimited: 'Too many attempts. Wait a few minutes.',
+		rateLimitedWithWait_one: 'Too many attempts. Try again in {count} second.',
+		rateLimitedWithWait_other: 'Too many attempts. Try again in {count} seconds.',
+		server: 'The server could not complete the request. Try again.',
+		request: 'The request failed. Try again.',
+		network: 'Could not connect to the server.'
+	},
+	login: {
+		title: 'Administration',
+		subtitle: 'Sign in with your account.',
+		email: 'Email',
+		password: 'Password',
+		submit: 'Sign in',
+		submitting: 'Signing in…',
+		failed: 'Could not sign in.'
+	},
+	setup: {
+		title: 'Initial setup',
+		subtitle: 'Create the first owner account to start using the app.',
+		email: 'Email',
+		password: 'Password',
+		confirm: 'Confirm password',
+		minLength: 'Minimum 12 characters.',
+		submit: 'Create owner account',
+		submitting: 'Creating account…',
+		mismatch: 'Passwords do not match.',
+		failed: 'Could not complete initial setup.'
+	},
+	enums: {
+		role: {
+			owner: 'Owner',
+			manager: 'Manager'
+		}
+	},
 	password: {
 		title: 'Change password',
 		description: 'Your current session stays signed in. Other sessions will be ended.',

@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import { api, type SessionUser } from '$lib/api/client';
 	import { t } from '$lib/i18n/index.svelte.ts';
+	import { ROLE_LABEL, labelKey } from '$lib/i18n/enums.ts';
 	import type { MessagesKey } from '$lib/i18n/en.ts';
 	import { Button } from '$lib/components/ui/button';
 	import {
@@ -152,6 +153,10 @@
 
 	const initials = $derived((user.email.split('@')[0] ?? user.email).slice(0, 2).toUpperCase());
 
+	// `user.role` is a wire value. It is shown only until the catalog has a label
+	// for it, so a role added on the backend never renders as an empty span.
+	const roleKey = $derived(labelKey(ROLE_LABEL, user.role));
+
 	// Rail preference, not server data: read on mount and written on change.
 	// Without `localStorage` (SSR), the rail starts collapsed.
 	const EXPANDED_KEY = 'organox:rail-expanded';
@@ -231,7 +236,7 @@
 							<span class="avatar" aria-hidden="true">{initials}</span>
 							<span class="user-text">
 								<span class="u-email">{user.email}</span>
-								<span class="u-role">{user.role}</span>
+								<span class="u-role">{roleKey ? t(roleKey) : user.role}</span>
 							</span>
 							<ChevronUpIcon class="caret" />
 						</button>
@@ -241,7 +246,7 @@
 					<DropdownMenuLabel class="flex flex-col gap-0.5 py-2">
 						<span class="truncate text-xs font-normal" title={user.email}>{user.email}</span>
 						<span class="text-[11px] font-normal uppercase tracking-wider text-muted-foreground">
-							{user.role}
+							{roleKey ? t(roleKey) : user.role}
 						</span>
 					</DropdownMenuLabel>
 					<DropdownMenuSeparator />

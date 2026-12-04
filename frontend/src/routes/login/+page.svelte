@@ -2,6 +2,8 @@
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
+	import LocaleToggle from '$lib/components/locale-toggle.svelte';
+	import { t, tp } from '$lib/i18n/index.svelte.ts';
 
 	let email = $state('');
 	let password = $state('');
@@ -34,16 +36,17 @@
 				retryAfter = Number.isFinite(seconds) && seconds > 0 ? seconds : null;
 				error =
 					retryAfter !== null
-						? `Too many attempts. Try again in ${retryAfter} ${retryAfter === 1 ? 'second' : 'seconds'}.`
-						: 'Too many attempts. Wait a few minutes.';
+						? tp('errors.rateLimitedWithWait', retryAfter)
+						: t('errors.rateLimited');
 				return;
 			}
 
-			// The backend returns RFC 7807; show its `detail` if present.
+			// The backend returns RFC 7807; show its `detail` if present. It stays in
+			// English by design (S10 of odd/tasks/frontend-i18n.md).
 			const problem = await response.json().catch(() => null);
-			error = problem?.detail ?? 'Could not sign in.';
+			error = problem?.detail ?? t('login.failed');
 		} catch {
-			error = 'Could not connect to the server.';
+			error = t('errors.network');
 		} finally {
 			loading = false;
 		}
@@ -52,8 +55,11 @@
 
 <main class="flex min-h-screen items-center justify-center p-4">
 	<div class="w-full max-w-sm rounded-lg border border-border bg-card p-8">
-		<h1 class="text-lg font-semibold tracking-tight">Administration</h1>
-		<p class="mb-6 text-sm text-muted-foreground">Sign in with your account.</p>
+		<div class="mb-1 flex items-start justify-between gap-2">
+			<h1 class="text-lg font-semibold tracking-tight">{t('login.title')}</h1>
+			<LocaleToggle class="justify-start" />
+		</div>
+		<p class="mb-6 text-sm text-muted-foreground">{t('login.subtitle')}</p>
 
 		{#if error}
 			<p
@@ -66,12 +72,12 @@
 
 		<form onsubmit={submit} class="flex flex-col gap-4">
 			<div class="flex flex-col gap-1.5">
-				<Label for="email">Email</Label>
+				<Label for="email">{t('login.email')}</Label>
 				<Input id="email" type="email" bind:value={email} autocomplete="username" required />
 			</div>
 
 			<div class="flex flex-col gap-1.5">
-				<Label for="password">Password</Label>
+				<Label for="password">{t('login.password')}</Label>
 				<Input
 					id="password"
 					type="password"
@@ -82,7 +88,7 @@
 			</div>
 
 			<Button type="submit" disabled={loading} class="mt-2">
-				{loading ? 'Signing in…' : 'Sign in'}
+				{loading ? t('login.submitting') : t('login.submit')}
 			</Button>
 		</form>
 	</div>
