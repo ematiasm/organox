@@ -53,6 +53,9 @@ fe-build: ## Build the frontend into frontend/build
 fe-check: ## Type-check the frontend (svelte-check)
 	cd frontend && npm run check
 
+fe-test: ## Run the frontend unit tests (node --test, no extra dependency)
+	cd frontend && npm test
+
 fe-schema: ## Regenerate the TS types from OpenAPI
 	cargo run --quiet --bin openapi > openapi.json
 	cd frontend && npm run prepare-schema
@@ -98,7 +101,7 @@ fmt: ## Format
 lint: ## Clippy with warnings as errors
 	cargo clippy --all-targets -- -D warnings
 
-check: fmt lint test fe-check ## What has to pass before committing
+check: fmt lint test fe-test fe-check ## What has to pass before committing
 
 # --- Deployment operations -------------------------------------------------
 #

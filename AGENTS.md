@@ -14,7 +14,7 @@ KISS; keep it simple stupid! philosophy.
 | Commit messages | Conventional Commits in English |
 | Identifiers a human reads | enum wire values, CLI flags, route names, DB enum labels (`owner`/`manager`) |
 | Runtime strings a human reads | HTTP `detail` messages, CLI help and output, log messages |
-| UI copy | every rendered string in `frontend/src` |
+| UI copy | every rendered string in `frontend/src`, except the Spanish catalog `frontend/src/lib/i18n/es.ts` |
 | API documentation | OpenAPI `summary`, `description`, `example`, schema doc comments |
 | Test artifacts | test names, assertion failure messages, fixtures |
 
@@ -41,9 +41,22 @@ make fe-schema   # crate spec + regenerate TS types
 
 ## Localization
 
-Copy is English and the document language is `<html lang="en">`. Date, number
-and currency formatting use the `en-US` locale. This is a language convention,
-not a locale convention for the business: values in the database are unaffected.
+The UI ships two locales: `en` (the default) and `es`, announced to the browser
+as `en-US` and `es-AR`. Every string a human reads comes from a catalog under
+`frontend/src/lib/i18n/`: `en.ts` declares the shape, `es.ts` is checked against
+it with `satisfies`, and `t()` rejects an unknown key at compile time. The only
+Spanish prose in the repository is the `es` catalog; keys, comments, tests and
+every other artifact stay English.
+
+The document language follows the active locale (`<html lang="en-US">` or
+`<html lang="es-AR">`), and so do dates, numbers and money. Money is displayed
+with the locale's grouping and two decimals; the strings sent to and returned by
+the API stay canonical (`"1500.50"`), because they are data, not presentation.
+Plural copy is selected by `Intl.PluralRules` through `tp()`, never by a
+`cond ? 's' : ''` suffix.
+
+Values in the database are unaffected. This is a presentation convention, not a
+business locale.
 
 ## Why
 
