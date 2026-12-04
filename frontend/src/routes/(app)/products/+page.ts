@@ -1,4 +1,4 @@
-import { api, ApiError, type Movement, type Product } from '$lib/api/client';
+import { api, ApiError, type Movement, type Product, type ProductGroup } from '$lib/api/client';
 
 /** Products per page. The API defaults to 50 and caps at 200.
  *
@@ -8,6 +8,13 @@ import { api, ApiError, type Movement, type Product } from '$lib/api/client';
  * it, and a value that must match the screen lives next to the screen.
  */
 const PAGE_SIZE = 50;
+
+/**
+ * Groups per page. The panel is secondary to the product table and loads the
+ * first page only (the search box stays product-only); the response carries the
+ * real total so the panel can say how much it is not showing.
+ */
+const GROUP_PAGE_SIZE = 50;
 
 // `ssr = false` is inherited from the private layout's +layout.ts.
 export async function load({ url }: { url: URL }) {
@@ -28,6 +35,14 @@ export async function load({ url }: { url: URL }) {
 		includeInactive,
 		limit: PAGE_SIZE,
 		offset: (page - 1) * PAGE_SIZE
+	});
+
+	// Inactive groups are always listed: the panel shows their state, and an edit
+	// is the only way back to active. The product drawer filters them out of the
+	// selector itself, because an inactive group cannot receive new variants.
+	const groups = await api.listProductGroups({
+		includeInactive: true,
+		limit: GROUP_PAGE_SIZE
 	});
 
 	const total = list.total ?? 0;
@@ -74,7 +89,9 @@ export async function load({ url }: { url: URL }) {
 		total,
 		// Last page, never below 1: an empty catalog is still "page 1 of 1", which
 		// is what the screen shows.
-		lastPage: Math.max(1, Math.ceil(total / (list.limit ?? PAGE_SIZE)))
+		lastPage: Math.max(1, Math.ceil(total / (list.limit ?? PAGE_SIZE))),
+		groups: groups.items ?? [],
+		groupsTotal: groups.total ?? 0
 	} satisfies {
 		search: string;
 		page: number;
@@ -88,5 +105,7 @@ export async function load({ url }: { url: URL }) {
 		offset: number;
 		total: number;
 		lastPage: number;
+		groups: ProductGroup[];
+		groupsTotal: number;
 	};
 }

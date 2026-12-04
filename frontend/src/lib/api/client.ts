@@ -16,6 +16,12 @@ import type { components } from './schema';
 export type Product = components['schemas']['ProductResponse'];
 export type ProductList = components['schemas']['ProductListResponse'];
 export type ProductKind = components['schemas']['ProductKind'];
+export type ProductGroup = components['schemas']['ProductGroupResponse'];
+export type ProductGroupList = components['schemas']['ProductGroupListResponse'];
+export type ProductGroupDetail = components['schemas']['ProductGroupDetailResponse'];
+export type ProductGroupSummary = components['schemas']['ProductGroupSummary'];
+export type CatalogItem = components['schemas']['CatalogItemResponse'];
+export type CatalogSearch = components['schemas']['CatalogSearchResponse'];
 export type Customer = components['schemas']['CustomerResponse'];
 export type CustomerList = components['schemas']['CustomerListResponse'];
 export type CustomerId = components['schemas']['CustomerIdResponse'];
@@ -262,10 +268,20 @@ export const api = {
 		price?: string;
 		markup_percent?: string;
 		min_stock?: string;
+		group_id?: string;
 	}) => request<IdResponse>('/api/v1/products', { method: 'POST', body }),
 
 	// `price` and `markup_percent` state the sale price twice: sending both is a
 	// 422, so a caller names one and lets the server resolve the other.
+	//
+	// `group_id` is tri-state and keeps the three meanings apart: `undefined`
+	// leaves membership as stored, `null` removes the product from its group, a
+	// uuid assigns it. `JSON.stringify` drops `undefined` and keeps `null`, so
+	// the distinction survives to the wire; never coerce `null` into an omission.
+	//
+	// `confirm_group_sync` is the operator's consent to rewrite every sibling's
+	// cost: it is sent only when that consent was given, because omitted means
+	// `false` and an unconfirmed grouped cost edit is a 409.
 	updateProduct: (
 		id: string,
 		body: {
@@ -277,11 +293,75 @@ export const api = {
 			markup_percent?: string;
 			min_stock?: string;
 			is_active?: boolean;
+			group_id?: string | null;
+			confirm_group_sync?: boolean;
 		}
 	) => request<void>(`/api/v1/products/${id}`, { method: 'PATCH', body }),
 
 	deactivateProduct: (id: string) =>
 		request<void>(`/api/v1/products/${id}/deactivate`, { method: 'POST' }),
+
+	// --- Product groups ---
+	//
+	// A group sits above the variants: one name, an optional shared cost and one
+	// active flag. Membership is written through `updateProduct`'s tri-state
+	// `group_id`, never through a group endpoint. The server is the only
+	// validator; its `problem.detail` is the message (422 for divergent costs, 409
+	// for an unconfirmed shared-cost edit).
+
+	listProductGroups: (params: {
+		search?: string;
+		includeInactive?: boolean;
+		limit?: number;
+		offset?: number;
+	}) =>
+		request<ProductGroupList>('/api/v1/product-groups', {
+			query: {
+				search: params.search,
+				include_inactive: params.includeInactive,
+				limit: params.limit,
+				offset: params.offset
+			}
+		}),
+
+	createProductGroup: (body: { name: string; description?: string; share_cost?: boolean }) =>
+		request<ProductGroup>('/api/v1/product-groups', { method: 'POST', body }),
+
+	getProductGroup: (id: string) =>
+		request<ProductGroupDetail>(`/api/v1/product-groups/${encodeURIComponent(id)}`),
+
+	// `cost` only travels while the resulting `share_cost` is true: a cost with
+	// no policy has no rule to keep the members in step, and the server answers
+	// 422 for that pair.
+	updateProductGroup: (
+		id: string,
+		body: {
+			name?: string;
+			description?: string;
+			share_cost?: boolean;
+			is_active?: boolean;
+			cost?: string;
+		}
+	) =>
+		request<void>(`/api/v1/product-groups/${encodeURIComponent(id)}`, {
+			method: 'PATCH',
+			body
+		}),
+
+	deactivateProductGroup: (id: string) =>
+		request<void>(`/api/v1/product-groups/${encodeURIComponent(id)}/deactivate`, {
+			method: 'POST'
+		}),
+
+	/** Group-aware catalog search: a hit carries its group equivalents. */
+	searchCatalog: (params: { search?: string; limit?: number; offset?: number }) =>
+		request<CatalogSearch>('/api/v1/products/search', {
+			query: {
+				search: params.search,
+				limit: params.limit,
+				offset: params.offset
+			}
+		}),
 
 	// --- Customers ---
 	//

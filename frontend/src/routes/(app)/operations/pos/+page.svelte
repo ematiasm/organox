@@ -3,6 +3,7 @@
 	import { api, ApiError, type Customer, type Product, type Sale } from '$lib/api/client';
 	import { formatCents, minCents, normalizeDecimalInput, parseCents } from '$lib/money';
 	import { formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
+	import { inStock, posRows, productRows, scanTarget, type PosRow } from '$lib/pos.ts';
 	import * as Select from '$lib/components/ui/select';
 
 	let { data } = $props();
@@ -41,16 +42,72 @@
 	let pickerError = $state<string | null>(null);
 	let customerTimer: ReturnType<typeof setTimeout> | undefined;
 
-	// Client-side search covers loaded products, not the entire catalog.
-	const visible = $derived(
-		search.trim()
-			? data.products.filter(
-					(p) =>
-						p.name.toLowerCase().includes(search.toLowerCase()) ||
-						(p.sku ?? '').toLowerCase().includes(search.toLowerCase())
-				)
-			: data.products
+	// --- Product search ---
+	//
+	// A search goes through the server's group-aware catalog search, so one hit
+	// arrives with its group equivalents and their live stock (S24): one request,
+	// never one per member. The initial, unsearched grid stays on the products the
+	// loader returned, and the box keeps the customer picker's debounce pace.
+	const SEARCH_LIMIT = 24;
+	const SEARCH_DEBOUNCE_MS = 250;
+
+	/** The last landed search, tagged with the term it answers. */
+	let catalog = $state<{ term: string; rows: PosRow[] } | null>(null);
+	let searchError = $state<string | null>(null);
+	let searchTimer: ReturnType<typeof setTimeout> | undefined;
+	/** A response for a term no longer on screen is dropped, never rendered. */
+	let searchSeq = 0;
+
+	let searchTerm = $derived(search.trim());
+	// Only rows that answer the term actually on screen are shown: a slow answer
+	// for an older keystroke must not replace the newer one.
+	let rows = $derived<PosRow[]>(
+		searchTerm === ''
+			? productRows(data.products)
+			: catalog?.term === searchTerm
+				? catalog.rows
+				: []
 	);
+
+	/** Search the catalog for `term` and keep the answer when it is still current. */
+	async function runSearch(term: string): Promise<PosRow[] | null> {
+		const wanted = term.trim();
+		if (!wanted) return null;
+		const seq = ++searchSeq;
+		try {
+			const found = await api.searchCatalog({ search: wanted, limit: SEARCH_LIMIT });
+			if (seq !== searchSeq) return null;
+			const next = posRows(found.items);
+			catalog = { term: wanted, rows: next };
+			searchError = null;
+			return next;
+		} catch (e) {
+			if (seq !== searchSeq) return null;
+			catalog = null;
+			searchError = e instanceof ApiError ? e.message : t('pos.searchFailed');
+			return null;
+		}
+	}
+
+	/** The search box follows the keystrokes; an empty box returns to the grid. */
+	function onSearchInput(value: string) {
+		clearTimeout(searchTimer);
+		const term = value.trim();
+		if (!term) {
+			// Drop an in-flight answer for a term that is no longer on screen.
+			searchSeq += 1;
+			catalog = null;
+			searchError = null;
+			return;
+		}
+		searchTimer = setTimeout(() => void runSearch(term), SEARCH_DEBOUNCE_MS);
+	}
+
+	/** The stock a tile shows; a service has none, and an empty shelf says so. */
+	function stockLabel(item: Product): string {
+		if (item.stock === null || item.stock === undefined) return t('common.none');
+		return inStock(item) ? tp('common.unitCount', Number(item.stock)) : t('pos.outOfStockBadge');
+	}
 
 	const itemOf = $derived(
 		(id: string) => sale.items.find((i) => i.product_id === id)
@@ -218,19 +275,29 @@
 		}
 	}
 
-	/** The barcode scanner types and sends Enter. */
-	function onScanKey(event: KeyboardEvent) {
+	/**
+	 * The barcode scanner types and sends Enter.
+	 *
+	 * The rows must answer the term on screen; when the debounced search has not
+	 * landed yet, this Enter waits for that one request instead of guessing from
+	 * the loader's page. The pick itself lives in `pos.ts`, where the tests pin it.
+	 */
+	async function onScanKey(event: KeyboardEvent) {
 		if (event.key !== 'Enter') return;
 		event.preventDefault();
 		const term = search.trim();
 		if (!term) return;
 
-		const exact = data.products.find((p) => p.sku?.toLowerCase() === term.toLowerCase());
-		const target = exact ?? visible[0];
-		if (target) {
-			void add(target);
-			search = '';
-		}
+		clearTimeout(searchTimer);
+		const found = catalog?.term === term ? catalog.rows : await runSearch(term);
+		if (found === null) return;
+		const target = scanTarget(found, term);
+		if (!target) return;
+		await add(target);
+		search = '';
+		searchSeq += 1;
+		catalog = null;
+		searchError = null;
 	}
 
 	function focusScan() {
@@ -333,6 +400,7 @@
 			<input
 				bind:this={scanInput}
 				bind:value={search}
+				oninput={(e) => onSearchInput(e.currentTarget.value)}
 				onkeydown={onScanKey}
 				type="text"
 				placeholder={t('pos.scanPlaceholder')}
@@ -343,38 +411,83 @@
 			>
 		</div>
 
-		{#if visible.length === 0}
+		{#if rows.length === 0}
 			<div class="empty">
-				{search ? t('pos.noResults', { term: search }) : t('products.empty')}
+				{#if !searchTerm}
+					{t('products.empty')}
+				{:else if searchError}
+					{searchError}
+				{:else if catalog?.term !== searchTerm}
+					{t('pos.searching')}
+				{:else}
+					{t('pos.noResults', { term: searchTerm })}
+				{/if}
 			</div>
 		{:else}
 			<div class="grid">
-				{#each visible as product (product.id)}
-					{@const inCart = itemOf(product.id)}
-					{@const out = product.stock === '0'}
-					<button
-						type="button"
-						class="tile"
-						class:low={product.low_stock}
-						class:out
-						onclick={() => add(product)}
-						disabled={busy || out}
-						title={out ? t('pos.outOfStock') : t('pos.addProduct', { name: product.name })}
-					>
-						{#if inCart}
-							<span class="qty-badge">{inCart.quantity}</span>
-						{/if}
-						<span class="n">{product.name}</span>
-						<span class="p">{formatMoney(product.price)}</span>
-						<span class="m">
-							<span class="s"
-								>{out
-									? t('pos.outOfStockBadge')
-									: tp('common.unitCount', Number(product.stock))}</span
-							>
-							<span>{product.sku ?? t('common.none')}</span>
-						</span>
-					</button>
+				{#each rows as row (row.key)}
+					{#if row.kind === 'product'}
+						{@const product = row.product}
+						{@const inCart = itemOf(product.id)}
+						{@const out = !inStock(product)}
+						<button
+							type="button"
+							class="tile"
+							class:low={product.low_stock}
+							class:out
+							onclick={() => add(product)}
+							disabled={busy || out}
+							title={out ? t('pos.outOfStock') : t('pos.addProduct', { name: product.name })}
+						>
+							{#if inCart}
+								<span class="qty-badge">{inCart.quantity}</span>
+							{/if}
+							<span class="n">{product.name}</span>
+							<span class="p">{formatMoney(product.price)}</span>
+							<span class="m">
+								<span class="s">{stockLabel(product)}</span>
+								<span>{product.sku ?? t('common.none')}</span>
+							</span>
+						</button>
+					{:else}
+						<!-- A group is not addable itself: the operator picks the equivalent that has
+						     stock, and that member adds exactly like a direct product hit. -->
+						<div class="group" role="group" aria-label={row.group.name}>
+							<div class="group-head">
+								<span class="n">{row.group.name}</span>
+								<span class="m">{tp('pos.equivalents', row.members.length)}</span>
+							</div>
+							<div class="members">
+								{#each row.members as member (member.id)}
+									{@const inCart = itemOf(member.id)}
+									{@const out = !inStock(member)}
+									<button
+										type="button"
+										class="member"
+										class:low={member.low_stock}
+										class:out
+										class:matched={member.id === row.matchedProductId}
+										onclick={() => add(member)}
+										disabled={busy || out}
+										title={out ? t('pos.outOfStock') : t('pos.addProduct', { name: member.name })}
+									>
+										{#if inCart}
+											<span class="qty-badge">{inCart.quantity}</span>
+										{/if}
+										{#if member.id === row.matchedProductId}
+											<span class="tag">{t('pos.matched')}</span>
+										{/if}
+										<span class="n">{member.name}</span>
+										<span class="p">{formatMoney(member.price)}</span>
+										<span class="m">
+											<span class="s">{stockLabel(member)}</span>
+											<span>{member.sku ?? t('common.none')}</span>
+										</span>
+									</button>
+								{/each}
+							</div>
+						</div>
+					{/if}
 				{/each}
 			</div>
 		{/if}
@@ -716,7 +829,8 @@
 		gap: 0.6rem;
 	}
 
-	.tile {
+	.tile,
+	.member {
 		position: relative;
 		display: flex;
 		flex-direction: column;
@@ -730,38 +844,94 @@
 		font: inherit;
 	}
 
-	.tile:hover:not(:disabled) {
+	.tile:hover:not(:disabled),
+	.member:hover:not(:disabled) {
 		border-color: color-mix(in srgb, var(--color-primary) 45%, var(--color-border));
 	}
 
-	.tile:disabled {
+	.tile:disabled,
+	.member:disabled {
 		opacity: 0.45;
 		cursor: not-allowed;
 	}
 
-	.tile.low .s {
+	.tile.low .s,
+	.member.low .s {
 		color: var(--color-warn);
 	}
 
-	.tile .n {
+	.tile .n,
+	.member .n {
 		font-size: 0.93rem;
 		font-weight: 500;
 		line-height: 1.3;
 	}
 
-	.tile .p {
+	.tile .p,
+	.member .p {
 		font-size: 0.95rem;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
 	}
 
-	.tile .m {
+	.tile .m,
+	.member .m {
 		display: flex;
 		justify-content: space-between;
 		gap: 0.5rem;
 		font-size: 0.77rem;
 		color: var(--color-muted-foreground);
 		font-variant-numeric: tabular-nums;
+	}
+
+	/* A group hit: the matched item beside every equivalent it resolves to. */
+	.group {
+		grid-column: 1 / -1;
+		padding: 0.65rem 0.75rem 0.75rem;
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius);
+		background: color-mix(in srgb, var(--color-muted) 35%, transparent);
+	}
+
+	.group-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 0.75rem;
+		margin-bottom: 0.5rem;
+	}
+
+	.group-head .n {
+		font-size: 0.93rem;
+		font-weight: 600;
+	}
+
+	.group-head .m {
+		font-size: 0.77rem;
+		color: var(--color-muted-foreground);
+	}
+
+	.members {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+		gap: 0.5rem;
+	}
+
+	.member.matched {
+		border-color: color-mix(in srgb, var(--color-primary) 55%, var(--color-border));
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-primary) 30%, transparent);
+	}
+
+	.tag {
+		align-self: flex-start;
+		font-size: 0.65rem;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.03em;
+		padding: 0.05rem 0.35rem;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--color-primary) 12%, transparent);
+		color: var(--color-primary);
 	}
 
 	.qty-badge {

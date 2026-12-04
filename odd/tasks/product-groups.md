@@ -134,6 +134,10 @@ S24. POS (`frontend/src/routes/(app)/pos/`): searching by group name, product na
 (e.g. `"WO-370"`) displays the matched item alongside its group equivalents with live stock and
 price, so the operator can select an in-stock alternative in one click.
 
+S24a. Resolved screen path: `frontend/src/routes/(app)/pos/` holds only a 307 redirect to
+`/operations/pos`, so the POS work targets `frontend/src/routes/(app)/operations/pos/+page.svelte`
+(the real screen; the redirect stays untouched). See L3.
+
 S25. Every new string lands in `frontend/src/lib/i18n/en.ts` and
 `frontend/src/lib/i18n/es.ts`; use `tp()` for pluralized sibling counts. English is the source
 of truth and `es.ts` is checked against it with `satisfies`. Keys, comments, and every other
@@ -243,6 +247,14 @@ Filled in as later tasks land: commit per work unit, checks observed, and the te
 spec.
 
 ## Log
+
+L3 (spec path correction, with evidence): the request points POS work at
+`frontend/src/routes/(app)/pos/`, but that path contains only a 307 redirect
+(`+page.ts:1-8`, redirect to `/operations/pos`). The point-of-sale screen is
+`frontend/src/routes/(app)/operations/pos/+page.svelte` (~1125 lines, product search/wiring at
+`:44-62`, cart add at `:149`, scanner Enter at `:222`). T6 therefore edits
+`frontend/src/routes/(app)/operations/pos/`; the redirect is left alone. Everything else in S24
+stands as written.
 
 L2 (slice boundary, recorded at the T2 commit): T2 landed as one oversized work unit (~950
 authored source lines plus 796 test lines); remaining tasks keep to their own work-unit commits,

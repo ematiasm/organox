@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto, invalidateAll } from '$app/navigation';
 	import ProductDrawer from '$lib/components/product-drawer.svelte';
+	import ProductGroupPanel from '$lib/components/product-group-panel.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -226,12 +227,18 @@
 	</div>
 {/if}
 
+<!-- Secondary to the product table: groups are managed here, membership in the
+     product drawer. -->
+<ProductGroupPanel groups={data.groups} total={data.groupsTotal} onChanged={invalidateAll} />
+
 <ProductDrawer
 	open={data.id !== '' || data.creating}
 	creating={data.creating}
 	product={data.product}
 	movements={data.movements}
+	groups={data.groups}
 	onClose={closeDrawer}
 	onSaved={invalidateAll}
 	onCreated={created}
+	onOpenProduct={openProduct}
 />
