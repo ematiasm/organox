@@ -1,0 +1,168 @@
+/**
+ * Pure i18n core: catalog lookup, plural selection and locale-aware formatting.
+ *
+ * Nothing here imports a `.svelte.ts` module, so `node --test` runs this file
+ * without the Svelte compiler. The reactive facade lives in `index.svelte.ts`
+ * and holds no logic of its own. See `odd/tasks/frontend-i18n.md`.
+ */
+
+import { formatCents } from '../money.ts';
+
+/** Locale identifiers the UI offers. */
+export type Locale = 'en' | 'es';
+
+/**
+ * BCP-47 tag used by `Intl` and by `<html lang>`. Keep the inline script in
+ * `src/app.html` in sync with this map: it runs before this module loads.
+ */
+export const LOCALE_TAG = {
+	en: 'en-US',
+	es: 'es-AR'
+} as const satisfies Record<Locale, string>;
+
+export type LocaleTag = (typeof LOCALE_TAG)[Locale];
+
+/** Values a message may interpolate as `{name}`. */
+export type MessageParams = Record<string, string | number>;
+
+/** A catalog node is either a leaf message or a nested group of them. */
+export type Catalog = { readonly [key: string]: string | Catalog };
+
+/** Dotted path to a leaf message, e.g. `'common.save'`. */
+export type MessageKey<T> = {
+	[K in keyof T & string]: T[K] extends string ? K : `${K}.${MessageKey<T[K]>}`;
+}[keyof T & string];
+
+type StripPlural<K extends string> = K extends `${infer Base}_one` ? Base : never;
+
+/** Dotted path to a plural pair, e.g. `'pos.unit'` for `pos.unit_one`. */
+export type PluralKey<T> = StripPlural<MessageKey<T>>;
+
+/** Plural categories this UI needs; both catalog locales use `one`/`other`. */
+export type PluralCategory = 'one' | 'other';
+
+const numberFormats = new Map<string, Intl.NumberFormat>();
+const dateTimeFormats = new Map<string, Intl.DateTimeFormat>();
+const pluralRules = new Map<Locale, Intl.PluralRules>();
+
+function numberFormat(tag: LocaleTag, options?: Intl.NumberFormatOptions): Intl.NumberFormat {
+	const cacheKey = `${tag}|${options ? JSON.stringify(options) : ''}`;
+	const cached = numberFormats.get(cacheKey);
+	if (cached) return cached;
+	const created = new Intl.NumberFormat(tag, options);
+	numberFormats.set(cacheKey, created);
+	return created;
+}
+
+function dateTimeFormat(tag: LocaleTag): Intl.DateTimeFormat {
+	const cached = dateTimeFormats.get(tag);
+	if (cached) return cached;
+	const created = new Intl.DateTimeFormat(tag, { dateStyle: 'short', timeStyle: 'short' });
+	dateTimeFormats.set(tag, created);
+	return created;
+}
+
+/** The locale's decimal separator, read from `Intl` instead of assumed. */
+function decimalSeparator(tag: LocaleTag): string {
+	const parts = numberFormat(tag, { useGrouping: false }).formatToParts(1.1);
+	return parts.find((part) => part.type === 'decimal')?.value ?? '.';
+}
+
+function resolve(messages: Catalog, key: string): string {
+	let node: string | Catalog = messages;
+	for (const part of key.split('.')) {
+		if (typeof node === 'string') break;
+		node = node[part] ?? '';
+	}
+	if (typeof node !== 'string' || node === '') {
+		throw new Error(`Missing i18n message: ${key}`);
+	}
+	return node;
+}
+
+function interpolate(template: string, params?: MessageParams): string {
+	if (!params) return template;
+	return template.replace(/\{(\w+)\}/g, (match, name: string) => {
+		const value = params[name];
+		return value === undefined ? match : String(value);
+	});
+}
+
+/** Look a dotted key up in a catalog and interpolate its `{param}` slots. */
+export function translate<T>(
+	messages: T,
+	key: MessageKey<T>,
+	params?: MessageParams
+): string {
+	return interpolate(resolve(messages as Catalog, key), params);
+}
+
+/** The plural category a locale uses for `count`. */
+export function pluralCategory(locale: Locale, count: number): PluralCategory {
+	let rules = pluralRules.get(locale);
+	if (!rules) {
+		rules = new Intl.PluralRules(LOCALE_TAG[locale]);
+		pluralRules.set(locale, rules);
+	}
+	return rules.select(count) === 'one' ? 'one' : 'other';
+}
+
+/**
+ * Pick the `_one` or `_other` variant of a plural pair. A sentence with two
+ * independent counts is two messages, never one template with two slots.
+ */
+export function translatePlural<T>(
+	messages: T,
+	locale: Locale,
+	key: PluralKey<T>,
+	count: number,
+	params?: MessageParams
+): string {
+	const variant = `${key as string}_${pluralCategory(locale, count)}`;
+	return interpolate(resolve(messages as Catalog, variant), { count, ...params });
+}
+
+/** `dateStyle: 'short'` plus `timeStyle: 'short'` in the locale's tag. */
+export function formatDateTime(iso: string, locale: Locale): string {
+	const date = new Date(iso);
+	if (Number.isNaN(date.getTime())) return iso;
+	return dateTimeFormat(LOCALE_TAG[locale]).format(date);
+}
+
+/** A number in the locale's grouping and decimal separators. */
+export function formatNumber(
+	value: number,
+	locale: Locale,
+	options?: Intl.NumberFormatOptions
+): string {
+	return numberFormat(LOCALE_TAG[locale], options).format(value);
+}
+
+/**
+ * A money amount for display: grouped thousands, exactly two decimals, a
+ * leading minus and no currency symbol.
+ *
+ * The integer part is formatted from `BigInt`, so an amount above 2^53 keeps
+ * every digit. This is the display path only; `formatCents` stays the canonical
+ * wire form that inputs and the API exchange (`S6` of the feature document).
+ * Anything that does not parse is returned verbatim, because the server owns
+ * the value and a wrong grouping is better than a hidden amount.
+ */
+export function formatMoney(value: string | bigint | null | undefined, locale: Locale): string {
+	if (value === null || value === undefined) return '—';
+	const raw = (typeof value === 'bigint' ? formatCents(value) : value).trim();
+	if (!raw) return '—';
+
+	const match = /^(-)?(\d+)(?:[.,](\d+))?$/.exec(raw);
+	if (!match) return raw;
+
+	const negative = match[1] === '-';
+	const whole = match[2] ?? '0';
+	// Extra decimals are truncated, not rounded: the API never sends more than
+	// two for money, and a display rule must not invent a different amount.
+	const fraction = (match[3] ?? '').padEnd(2, '0').slice(0, 2);
+	const tag = LOCALE_TAG[locale];
+	const grouped = numberFormat(tag, { useGrouping: true }).format(BigInt(whole));
+
+	return `${negative ? '-' : ''}${grouped}${decimalSeparator(tag)}${fraction}`;
+}

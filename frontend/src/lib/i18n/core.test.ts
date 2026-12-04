@@ -1,0 +1,124 @@
+/**
+ * Unit tests for the pure i18n core: `node --test` over Node's type stripping,
+ * which means no bundler, no DOM and no Svelte compiler. The reactive facade is
+ * covered in the browser by the E2E suite instead.
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+	LOCALE_TAG,
+	formatDateTime,
+	formatMoney,
+	formatNumber,
+	pluralCategory,
+	translate,
+	translatePlural
+} from './core.ts';
+import { en } from './en.ts';
+import { es } from './es.ts';
+
+const pluralCatalog = { item_one: 'item', item_other: 'items' };
+
+/** `[value, locale, expected]` rows for the money display rule. */
+const moneyRows: ReadonlyArray<readonly [string | bigint | null, 'en' | 'es', string]> = [
+	// Grouped thousands in both locales, always two decimals (S5).
+	['1500', 'en', '1,500.00'],
+	['1500', 'es', '1.500,00'],
+	['1500.5', 'en', '1,500.50'],
+	['1500.5', 'es', '1.500,50'],
+	// A comma decimal is accepted on the display path too.
+	['1500,50', 'en', '1,500.50'],
+	['0.00', 'en', '0.00'],
+	// Sign in front, never parentheses.
+	['-35.00', 'en', '-35.00'],
+	['-35.00', 'es', '-35,00'],
+	// `-0n === 0n`, so the sign must come from the string, not from the BigInt.
+	['-0.50', 'es', '-0,50'],
+	[-50n, 'en', '-0.50'],
+	[0n, 'es', '0,00'],
+	// Exactness above 2^53: every digit survives because the whole part is BigInt.
+	['123456789012345.67', 'en', '123,456,789,012,345.67'],
+	['123456789012345.67', 'es', '123.456.789.012.345,67'],
+	// Display never invents an amount it cannot parse.
+	['n/a', 'en', 'n/a'],
+	[null, 'es', '—'],
+	['', 'en', '—']
+];
+
+test('formatMoney follows the locale grouping, decimals and sign', () => {
+	for (const [value, locale, expected] of moneyRows) {
+		assert.equal(formatMoney(value, locale), expected, `formatMoney(${String(value)}, ${locale})`);
+	}
+});
+
+test('LOCALE_TAG maps to the regional tags the UI announces', () => {
+	assert.equal(LOCALE_TAG.en, 'en-US');
+	assert.equal(LOCALE_TAG.es, 'es-AR');
+});
+
+test('translate resolves a dotted path in either catalog', () => {
+	assert.equal(translate(en, 'common.save'), 'Save changes');
+	assert.equal(translate(es, 'common.save'), 'Guardar cambios');
+});
+
+test('translate interpolates its parameters and keeps unknown slots', () => {
+	assert.equal(translate({ greet: 'Hello {name}' }, 'greet', { name: 'Ana' }), 'Hello Ana');
+	assert.equal(
+		translate({ count: '{count} of {total}' }, 'count', { count: 2, total: 5 }),
+		'2 of 5'
+	);
+	assert.equal(translate({ greet: 'Hello {name}' }, 'greet'), 'Hello {name}');
+});
+
+test('translate fails loudly on a key the catalog does not have', () => {
+	assert.throws(() => translate(en, 'common.missing' as never), /Missing i18n message/);
+});
+
+test('pluralCategory uses the platform plural rules', () => {
+	assert.equal(pluralCategory('en', 0), 'other');
+	assert.equal(pluralCategory('en', 1), 'one');
+	assert.equal(pluralCategory('en', 1.5), 'other');
+	assert.equal(pluralCategory('es', 1), 'one');
+	assert.equal(pluralCategory('es', 2), 'other');
+});
+
+test('translatePlural selects the variant and injects the count', () => {
+	assert.equal(translatePlural(pluralCatalog, 'en', 'item', 1), 'item');
+	assert.equal(translatePlural(pluralCatalog, 'en', 'item', 2), 'items');
+	const counted = { row_one: '{count} row', row_other: '{count} rows' };
+	assert.equal(translatePlural(counted, 'es', 'row', 3), '3 rows');
+	const withParam = { row_one: '{count} row {unit}', row_other: '{count} rows {unit}' };
+	assert.equal(translatePlural(withParam, 'en', 'row', 3, { unit: 'left' }), '3 rows left');
+});
+
+test('formatDateTime uses the locale tag with short date and short time', () => {
+	const iso = '2024-03-05T13:05:00.000Z';
+	const options: Intl.DateTimeFormatOptions = { dateStyle: 'short', timeStyle: 'short' };
+	assert.equal(
+		formatDateTime(iso, 'en'),
+		new Intl.DateTimeFormat('en-US', options).format(new Date(iso))
+	);
+	assert.equal(
+		formatDateTime(iso, 'es'),
+		new Intl.DateTimeFormat('es-AR', options).format(new Date(iso))
+	);
+	// The two locales order date fields differently, which is the whole point.
+	assert.notEqual(formatDateTime(iso, 'en'), formatDateTime(iso, 'es'));
+});
+
+test('formatDateTime returns an unparseable value untouched', () => {
+	assert.equal(formatDateTime('not-a-date', 'es'), 'not-a-date');
+});
+
+test('formatNumber uses the locale separators and keeps the fraction cap', () => {
+	assert.equal(formatNumber(1234.5, 'en'), '1,234.5');
+	assert.equal(formatNumber(1234.5, 'es'), '1.234,5');
+	assert.equal(
+		formatNumber(1.25, 'es', { maximumFractionDigits: 3 }),
+		'1,25',
+		'quantities keep three decimals available'
+	);
+	assert.equal(formatNumber(2.5, 'es', { maximumFractionDigits: 3 }), '2,5');
+});
