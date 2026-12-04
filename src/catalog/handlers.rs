@@ -29,6 +29,9 @@ use crate::extract::{AppJson, AppPath, AppQuery};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/products", get(list_products).post(create_product))
+        // Static segment, so it wins over `/products/{id}`: the two routes
+        // coexist and neither shadows the other.
+        .route("/products/search", get(search_products))
         .route("/products/{id}", get(get_product).patch(update_product))
         .route("/products/{id}/deactivate", post(deactivate_product))
         .route(
@@ -97,6 +100,43 @@ pub struct ProductListResponse {
     pub total: i64,
 }
 
+/// One hit of the group-aware catalog search.
+///
+/// Flat by decision (D2): `kind` says which payload is present, and `members`
+/// carries the group's equivalents so a client can render the hit and its
+/// alternatives in one response. Each member reuses [`ProductResponse`], so it
+/// arrives with calculated `stock`, `price`, `cost` and
+/// `last_purchase_unit_cost`, exactly as the group detail returns it.
+#[derive(Serialize, ToSchema)]
+pub struct CatalogItemResponse {
+    /// `group` for a group with its variants, `product` for a standalone
+    /// catalog item that belongs to no group.
+    pub kind: model::CatalogItemKind,
+    /// The matched group. Present exactly when `kind` is `group`, carrying the
+    /// same summary a product response exposes.
+    pub group: Option<model::ProductGroupSummary>,
+    /// The matched standalone catalog item. Present exactly when `kind` is
+    /// `product`; a group hit carries its members here instead.
+    pub product: Option<ProductResponse>,
+    /// The variant whose name or SKU matched. `null` for a standalone item and
+    /// for a group matched only by its own name.
+    pub matched_product_id: Option<Uuid>,
+    /// The group's active equivalents, ordered by name then id. Empty for a
+    /// standalone item. Inactive variants are never listed: a point of sale must
+    /// not offer them.
+    pub members: Vec<ProductResponse>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct CatalogSearchResponse {
+    /// Matched catalog items ordered by name then id.
+    pub items: Vec<CatalogItemResponse>,
+    /// How many catalog items the search matches in total, ignoring the page.
+    /// Computed before `LIMIT`/`OFFSET`, so it stays the number of matches on a
+    /// full page, on the last one, and on a page past the end.
+    pub total: i64,
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct IdResponse {
     pub id: Uuid,
@@ -126,6 +166,16 @@ pub struct ListProductsQuery {
     /// Only the members of this group. Combining it with `search` and `kind`
     /// narrows the same page, and `total` still counts every match.
     pub group_id: Option<Uuid>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct SearchCatalogQuery {
+    /// Matches a group name, a variant name, or a SKU, case-insensitively.
+    /// Blank means every active group and every active standalone item.
+    pub search: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -311,6 +361,44 @@ async fn list_products(
         items: items.into_iter().map(to_response).collect(),
         limit,
         offset,
+        total,
+    }))
+}
+
+/// Group-aware catalog search.
+///
+/// A hit is a catalog item, not a row: a group name and a variant name or SKU
+/// all surface the group with its equivalent variants, each carrying calculated
+/// stock, so an operator can pick an in-stock alternative in one step. A
+/// standalone catalog item is its own hit and carries no members.
+///
+/// Only active groups and active items are returned, and `members` lists active
+/// variants only. `total` counts every match, not the page.
+#[utoipa::path(
+    get,
+    operation_id = "catalog_search_products",
+    path = "/api/v1/products/search",
+    tag = "catalog",
+    params(SearchCatalogQuery),
+    responses(
+        (status = 200, description = "Matched catalog items with their equivalents", body = CatalogSearchResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn search_products(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppQuery(query): AppQuery<SearchCatalogQuery>,
+) -> Result<Json<CatalogSearchResponse>, AppError> {
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let offset = query.offset.unwrap_or(0).max(0);
+
+    let (items, total) =
+        service::search_catalog(&state.pool, query.search.as_deref(), limit, offset).await?;
+
+    Ok(Json(CatalogSearchResponse {
+        items: items.into_iter().map(to_catalog_item_response).collect(),
         total,
     }))
 }
@@ -763,6 +851,20 @@ fn to_group_response(item: &model::ProductGroupWithMemberCount) -> ProductGroupR
         member_count: item.member_count,
         created_at: item.group.created_at,
         updated_at: item.group.updated_at,
+    }
+}
+
+/// A search hit, flattened into the response contract.
+///
+/// The members go through the product builder, so they carry the same
+/// `group_id`/`group` and calculated stock as the group detail members.
+fn to_catalog_item_response(item: model::CatalogItem) -> CatalogItemResponse {
+    CatalogItemResponse {
+        kind: item.kind,
+        group: item.group,
+        product: item.product.map(to_response),
+        matched_product_id: item.matched_product_id,
+        members: item.members.into_iter().map(to_response).collect(),
     }
 }
 

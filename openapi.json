@@ -1674,6 +1674,67 @@
         }
       }
     },
+    "/api/v1/products/search": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Group-aware catalog search.",
+        "description": "A hit is a catalog item, not a row: a group name and a variant name or SKU\nall surface the group with its equivalent variants, each carrying calculated\nstock, so an operator can pick an in-stock alternative in one step. A\nstandalone catalog item is its own hit and carries no members.\n\nOnly active groups and active items are returned, and `members` lists active\nvariants only. `total` counts every match, not the page.",
+        "operationId": "catalog_search_products",
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Matches a group name, a variant name, or a SKU, case-insensitively.\nBlank means every active group and every active standalone item.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matched catalog items with their equivalents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSearchResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/products/{id}": {
       "get": {
         "tags": [
@@ -5038,6 +5099,86 @@
           "days_90_plus": {
             "type": "string",
             "example": "25.00"
+          }
+        }
+      },
+      "CatalogItemKind": {
+        "type": "string",
+        "description": "What a catalog search hit is.\n\nFlat, beside the hit's payload fields, so the OpenAPI and TypeScript types\nstay simple (D2): a client discriminates on this instead of on which of the\npayload fields is null.",
+        "enum": [
+          "group",
+          "product"
+        ]
+      },
+      "CatalogItemResponse": {
+        "type": "object",
+        "description": "One hit of the group-aware catalog search.\n\nFlat by decision (D2): `kind` says which payload is present, and `members`\ncarries the group's equivalents so a client can render the hit and its\nalternatives in one response. Each member reuses [`ProductResponse`], so it\narrives with calculated `stock`, `price`, `cost` and\n`last_purchase_unit_cost`, exactly as the group detail returns it.",
+        "required": [
+          "kind",
+          "members"
+        ],
+        "properties": {
+          "group": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProductGroupSummary",
+                "description": "The matched group. Present exactly when `kind` is `group`, carrying the\nsame summary a product response exposes."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CatalogItemKind",
+            "description": "`group` for a group with its variants, `product` for a standalone\ncatalog item that belongs to no group."
+          },
+          "matched_product_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The variant whose name or SKU matched. `null` for a standalone item and\nfor a group matched only by its own name."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductResponse"
+            },
+            "description": "The group's active equivalents, ordered by name then id. Empty for a\nstandalone item. Inactive variants are never listed: a point of sale must\nnot offer them."
+          },
+          "product": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProductResponse",
+                "description": "The matched standalone catalog item. Present exactly when `kind` is\n`product`; a group hit carries its members here instead."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "CatalogSearchResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogItemResponse"
+            },
+            "description": "Matched catalog items ordered by name then id."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many catalog items the search matches in total, ignoring the page.\nComputed before `LIMIT`/`OFFSET`, so it stays the number of matches on a\nfull page, on the last one, and on a page past the end."
           }
         }
       },

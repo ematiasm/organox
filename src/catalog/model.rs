@@ -183,6 +183,43 @@ pub struct ProductGroupSummary {
     pub share_cost: bool,
 }
 
+/// What a catalog search hit is.
+///
+/// Flat, beside the hit's payload fields, so the OpenAPI and TypeScript types
+/// stay simple (D2): a client discriminates on this instead of on which of the
+/// payload fields is null.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogItemKind {
+    /// A group together with its equivalent variants.
+    Group,
+    /// A standalone catalog item: a product or a service in no group.
+    Product,
+}
+
+/// One hit of the catalog search: a group with its equivalents, or a standalone
+/// catalog item.
+///
+/// The two shapes share one flat type because a client renders the same card
+/// for both; `group` and `product` are the payload of each kind and
+/// `matched_product_id` says which variant the operator's text hit.
+#[derive(Debug, Clone)]
+pub struct CatalogItem {
+    pub kind: CatalogItemKind,
+    /// The matched group. Present exactly when [`CatalogItem::kind`] is
+    /// [`CatalogItemKind::Group`].
+    pub group: Option<ProductGroupSummary>,
+    /// The matched standalone item. Present exactly when
+    /// [`CatalogItem::kind`] is [`CatalogItemKind::Product`].
+    pub product: Option<ProductWithStock>,
+    /// The variant whose name or SKU matched. `None` for a standalone item and
+    /// for a group matched only by its own name.
+    pub matched_product_id: Option<Uuid>,
+    /// The group's active equivalents, each with calculated stock and pricing.
+    /// Empty for a standalone item.
+    pub members: Vec<ProductWithStock>,
+}
+
 /// Catalog item as stored in the DB. No stock field: stock is calculated.
 ///
 /// `cost` and `price` are the two numbers an operator edits. There is no stored

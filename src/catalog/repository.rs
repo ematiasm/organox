@@ -7,11 +7,12 @@
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use sqlx::PgPool;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::model::{
-    MovementReason, Product, ProductGroup, ProductGroupSummary, ProductGroupWithMemberCount,
-    ProductKind, ProductWithStock,
+    CatalogItem, CatalogItemKind, MovementReason, Product, ProductGroup, ProductGroupSummary,
+    ProductGroupWithMemberCount, ProductKind, ProductWithStock,
 };
 use super::validation::ValidationError;
 
@@ -219,7 +220,15 @@ pub async fn list_products(
         ) s ON true
         WHERE ($1::product_kind IS NULL OR p.kind = $1::product_kind)
           AND ($2::bool OR p.is_active)
-          AND ($3::text IS NULL OR p.name ILIKE $3::text ESCAPE E'\\')
+          -- A product matches the search through its own name or SKU, or
+          -- through the name of its group: searching a group name lists its
+          -- variants, which is what makes the group a catalog item.
+          AND (
+              $3::text IS NULL
+              OR p.name ILIKE $3::text ESCAPE E'\\'
+              OR p.sku ILIKE $3::text ESCAPE E'\\'
+              OR g.name ILIKE $3::text ESCAPE E'\\'
+          )
           AND ($4::uuid IS NULL OR p.group_id = $4::uuid)
         ORDER BY p.name, p.id
         LIMIT $5 OFFSET $6
@@ -293,15 +302,320 @@ pub async fn count_products(
         r#"
         SELECT COUNT(*) AS "count!"
         FROM products p
+        LEFT JOIN public.product_groups g ON g.id = p.group_id
         WHERE ($1::product_kind IS NULL OR p.kind = $1::product_kind)
           AND ($2::bool OR p.is_active)
-          AND ($3::text IS NULL OR p.name ILIKE $3::text ESCAPE E'\\')
+          -- The same predicate as `list_products`: a re-count that searched
+          -- less would report a total the page can never reach.
+          AND (
+              $3::text IS NULL
+              OR p.name ILIKE $3::text ESCAPE E'\\'
+              OR p.sku ILIKE $3::text ESCAPE E'\\'
+              OR g.name ILIKE $3::text ESCAPE E'\\'
+          )
           AND ($4::uuid IS NULL OR p.group_id = $4::uuid)
         "#,
         kind as Option<ProductKind>,
         include_inactive,
         pattern,
         group_id,
+    )
+    .fetch_one(pool)
+    .await?;
+
+    Ok(total.count)
+}
+
+/// A page of matched catalog items — groups plus standalone catalog items —
+/// together with the number of items the search matches in total.
+///
+/// Two statements, deliberately in this order (S21, D9):
+///
+/// 1. The matched set is built and paginated first. One row per active group
+///    (matching its own name, or the name/SKU of one of its active members) and
+///    one row per active standalone catalog item matching its own name/SKU.
+///    `COUNT(*) OVER ()` is computed over that CTE — after the filters and
+///    before `LIMIT`/`OFFSET` — so `total` counts matches, not the page.
+/// 2. Only the ids that page kept are expanded into full product rows, with the
+///    stock `LATERAL` and the last-purchase-cost subquery. Those per-product
+///    reads are what would make the whole search expensive, and running them
+///    after the page keeps them proportional to the page instead of the match
+///    set.
+///
+/// The SQL `ORDER BY` is what places items by name then id and members by name
+/// then id; assembly below only groups the loaded rows under their item, so it
+/// never reorders across a page boundary.
+pub async fn search_catalog(
+    pool: &PgPool,
+    pattern: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<CatalogItem>, i64), RepoError> {
+    let rows = sqlx::query!(
+        r#"
+        WITH matched AS (
+            SELECT
+                'group'::text AS kind,
+                pg.id AS item_id,
+                pg.name AS item_name,
+                pg.share_cost,
+                -- The member the operator's text hit, so the client can point
+                -- at the variant it searched for. `NULL` when only the group
+                -- name matched. A membership-index probe, not the stock work,
+                -- so it is cheap on every matched group.
+                (
+                    SELECT m.id
+                    FROM products m
+                    WHERE m.group_id = pg.id
+                      AND m.is_active
+                      AND (
+                          m.name ILIKE $1::text ESCAPE E'\\'
+                          OR m.sku ILIKE $1::text ESCAPE E'\\'
+                      )
+                    ORDER BY m.name, m.id
+                    LIMIT 1
+                ) AS matched_product_id
+            FROM product_groups pg
+            WHERE pg.is_active
+              AND (
+                  $1::text IS NULL
+                  OR pg.name ILIKE $1::text ESCAPE E'\\'
+                  -- A group is a catalog item: its variants make it findable.
+                  OR EXISTS (
+                      SELECT 1
+                      FROM products m
+                      WHERE m.group_id = pg.id
+                        AND m.is_active
+                        AND (
+                            m.name ILIKE $1::text ESCAPE E'\\'
+                            OR m.sku ILIKE $1::text ESCAPE E'\\'
+                        )
+                  )
+              )
+            UNION ALL
+            -- Standalone items (products and services) are their own hit: no
+            -- group, so no equivalents to offer.
+            SELECT
+                'product'::text AS kind,
+                p.id AS item_id,
+                p.name AS item_name,
+                false AS share_cost,
+                NULL::uuid AS matched_product_id
+            FROM products p
+            WHERE p.is_active
+              AND p.group_id IS NULL
+              AND (
+                  $1::text IS NULL
+                  OR p.name ILIKE $1::text ESCAPE E'\\'
+                  OR p.sku ILIKE $1::text ESCAPE E'\\'
+              )
+        )
+        SELECT
+            kind AS "kind!",
+            item_id AS "item_id!",
+            item_name AS "item_name!",
+            share_cost AS "share_cost!",
+            matched_product_id,
+            COUNT(*) OVER () AS "total!"
+        FROM matched
+        ORDER BY item_name, item_id
+        LIMIT $2 OFFSET $3
+        "#,
+        pattern,
+        limit,
+        offset,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    // An empty page carries no `COUNT(*) OVER ()` value, and an offset past the
+    // end is a real case once a client pages by `offset`. Re-count so a stale
+    // page link reports the real number of matches instead of zero.
+    if rows.is_empty() {
+        let total = count_catalog_items(pool, pattern).await?;
+        return Ok((Vec::new(), total));
+    }
+
+    let total = rows[0].total;
+    let group_ids: Vec<Uuid> = rows
+        .iter()
+        .filter(|row| row.kind == "group")
+        .map(|row| row.item_id)
+        .collect();
+    let product_ids: Vec<Uuid> = rows
+        .iter()
+        .filter(|row| row.kind != "group")
+        .map(|row| row.item_id)
+        .collect();
+
+    // (2) The full rows, for the page's ids only. `is_active` is what keeps an
+    // inactive sibling out of `members`: a POS must never offer one for sale.
+    let loaded = sqlx::query!(
+        r#"
+        SELECT
+            p.id,
+            p.kind AS "kind: ProductKind",
+            p.sku,
+            p.name,
+            p.description,
+            p.cost,
+            p.price,
+            p.min_stock,
+            p.group_id,
+            g.name AS "group_name?",
+            g.share_cost AS "group_share_cost?",
+            p.is_active,
+            p.created_at,
+            p.updated_at,
+            s.stock,
+            (
+                SELECT pi.unit_cost
+                FROM purchase_items pi
+                JOIN purchases pu ON pu.id = pi.purchase_id
+                WHERE pi.product_id = p.id
+                  AND pu.status = 'completed'
+                ORDER BY pu.completed_at DESC, pu.id DESC
+                LIMIT 1
+            ) AS last_purchase_unit_cost
+        FROM products p
+        LEFT JOIN public.product_groups g ON g.id = p.group_id
+        LEFT JOIN LATERAL (
+            SELECT COALESCE(SUM(
+                CASE m.reason
+                    WHEN 'purchase'        THEN m.quantity
+                    WHEN 'return'          THEN m.quantity
+                    WHEN 'adjustment'      THEN m.quantity
+                    WHEN 'sale'            THEN -m.quantity
+                    WHEN 'purchase_return' THEN -m.quantity
+                    WHEN 'loss'            THEN -m.quantity
+                END
+            ), 0) AS stock
+            FROM stock_movements m
+            WHERE m.product_id = p.id
+        ) s ON true
+        WHERE p.is_active
+          AND (p.id = ANY($1::uuid[]) OR p.group_id = ANY($2::uuid[]))
+        ORDER BY p.name, p.id
+        "#,
+        &product_ids,
+        &group_ids,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    // (3) Group the loaded rows under the item they belong to. Both maps keep
+    // the order the query returned, which is `p.name, p.id`.
+    let mut standalone: HashMap<Uuid, ProductWithStock> = HashMap::new();
+    let mut members: HashMap<Uuid, Vec<ProductWithStock>> = HashMap::new();
+    for row in loaded {
+        let kind = row.kind;
+        let group_id = row.group_id;
+        let group = group_summary(row.group_id, row.group_name, row.group_share_cost);
+        let product = Product::from(ProductRow {
+            id: row.id,
+            kind,
+            sku: row.sku,
+            name: row.name,
+            description: row.description,
+            cost: row.cost,
+            price: row.price,
+            min_stock: row.min_stock,
+            group_id: row.group_id,
+            is_active: row.is_active,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        });
+        let item = ProductWithStock {
+            stock: kind
+                .tracks_stock()
+                .then_some(row.stock.unwrap_or(Decimal::ZERO)),
+            product,
+            last_purchase_unit_cost: row.last_purchase_unit_cost,
+            group,
+        };
+
+        match group_id {
+            Some(id) => members.entry(id).or_default().push(item),
+            None => {
+                standalone.insert(item.product.id, item);
+            }
+        }
+    }
+
+    let items = rows
+        .into_iter()
+        .filter_map(|row| {
+            if row.kind == "group" {
+                return Some(CatalogItem {
+                    kind: CatalogItemKind::Group,
+                    group: Some(ProductGroupSummary {
+                        id: row.item_id,
+                        name: row.item_name,
+                        share_cost: row.share_cost,
+                    }),
+                    product: None,
+                    matched_product_id: row.matched_product_id,
+                    members: members.remove(&row.item_id).unwrap_or_default(),
+                });
+            }
+
+            // A standalone item deactivated between the two statements has no
+            // row to return, and a `product` hit without a product would be a
+            // shape a client cannot render. Drop it: the re-count above keeps
+            // the total exact for the next request.
+            standalone.remove(&row.item_id).map(|product| CatalogItem {
+                kind: CatalogItemKind::Product,
+                group: None,
+                product: Some(product),
+                matched_product_id: None,
+                members: Vec::new(),
+            })
+        })
+        .collect();
+
+    Ok((items, total))
+}
+
+/// The number of catalog items the same search matches, ignoring the page.
+///
+/// Only the empty-page case of [`search_catalog`] needs it, for the reason
+/// documented on [`count_products`]: the matched set is in the CTE, the page is
+/// not, so the same filters have to be stated again.
+async fn count_catalog_items(pool: &PgPool, pattern: Option<&str>) -> Result<i64, RepoError> {
+    let total = sqlx::query!(
+        r#"
+        WITH matched AS (
+            SELECT pg.id
+            FROM product_groups pg
+            WHERE pg.is_active
+              AND (
+                  $1::text IS NULL
+                  OR pg.name ILIKE $1::text ESCAPE E'\\'
+                  OR EXISTS (
+                      SELECT 1
+                      FROM products m
+                      WHERE m.group_id = pg.id
+                        AND m.is_active
+                        AND (
+                            m.name ILIKE $1::text ESCAPE E'\\'
+                            OR m.sku ILIKE $1::text ESCAPE E'\\'
+                        )
+                  )
+              )
+            UNION ALL
+            SELECT p.id
+            FROM products p
+            WHERE p.is_active
+              AND p.group_id IS NULL
+              AND (
+                  $1::text IS NULL
+                  OR p.name ILIKE $1::text ESCAPE E'\\'
+                  OR p.sku ILIKE $1::text ESCAPE E'\\'
+              )
+        )
+        SELECT COUNT(*) AS "count!" FROM matched
+        "#,
+        pattern,
     )
     .fetch_one(pool)
     .await?;

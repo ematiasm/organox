@@ -10,7 +10,9 @@ use rust_decimal::Decimal;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::model::{MovementReason, ProductGroupWithMemberCount, ProductKind, ProductWithStock};
+use super::model::{
+    CatalogItem, MovementReason, ProductGroupWithMemberCount, ProductKind, ProductWithStock,
+};
 use super::repository::{
     self, GroupUpdate, MovementRow, NewGroup, NewMovement, NewProduct, ProductUpdate, RepoError,
 };
@@ -183,6 +185,31 @@ pub async fn list_products(
     };
 
     Ok((items, total))
+}
+
+/// A page of group-aware catalog search hits and how many the search matches in
+/// total.
+///
+/// Same search semantics as the product list: the text is trimmed, a blank box
+/// means no filter, and it is escaped once into a literal pattern so `%` and `_`
+/// typed by an operator are characters, not wildcards. The two-stage query that
+/// keeps the per-product stock work on the page lives in the repository.
+pub async fn search_catalog(
+    pool: &PgPool,
+    search: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<CatalogItem>, i64), CatalogError> {
+    // The same clamp as the product list: a `limit` of 10 million is a DoS.
+    let limit = limit.clamp(1, 200);
+    let offset = offset.max(0);
+
+    let search = search.map(str::trim).filter(|s| !s.is_empty());
+    let pattern = search.map(crate::search::contains);
+
+    repository::search_catalog(pool, pattern.as_deref(), limit, offset)
+        .await
+        .map_err(map_repo_error)
 }
 
 pub async fn get_product(pool: &PgPool, id: Uuid) -> Result<ProductWithStock, CatalogError> {

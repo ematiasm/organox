@@ -445,6 +445,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/products/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Group-aware catalog search.
+         * @description A hit is a catalog item, not a row: a group name and a variant name or SKU
+         *     all surface the group with its equivalent variants, each carrying calculated
+         *     stock, so an operator can pick an in-stock alternative in one step. A
+         *     standalone catalog item is its own hit and carries no members.
+         *
+         *     Only active groups and active items are returned, and `members` lists active
+         *     variants only. `total` counts every match, not the page.
+         */
+        get: operations["catalog_search_products"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/products/{id}": {
         parameters: {
             query?: never;
@@ -1255,6 +1281,56 @@ export interface components {
             days_61_90: string;
             /** @example 25.00 */
             days_90_plus: string;
+        };
+        /**
+         * @description What a catalog search hit is.
+         *
+         *     Flat, beside the hit's payload fields, so the OpenAPI and TypeScript types
+         *     stay simple (D2): a client discriminates on this instead of on which of the
+         *     payload fields is null.
+         * @enum {string}
+         */
+        CatalogItemKind: "group" | "product";
+        /**
+         * @description One hit of the group-aware catalog search.
+         *
+         *     Flat by decision (D2): `kind` says which payload is present, and `members`
+         *     carries the group's equivalents so a client can render the hit and its
+         *     alternatives in one response. Each member reuses [`ProductResponse`], so it
+         *     arrives with calculated `stock`, `price`, `cost` and
+         *     `last_purchase_unit_cost`, exactly as the group detail returns it.
+         */
+        CatalogItemResponse: {
+            group?: components["schemas"]["ProductGroupSummary"] | null;
+            /**
+             * @description `group` for a group with its variants, `product` for a standalone
+             *     catalog item that belongs to no group.
+             */
+            kind: components["schemas"]["CatalogItemKind"];
+            /**
+             * Format: uuid
+             * @description The variant whose name or SKU matched. `null` for a standalone item and
+             *     for a group matched only by its own name.
+             */
+            matched_product_id?: string | null;
+            /**
+             * @description The group's active equivalents, ordered by name then id. Empty for a
+             *     standalone item. Inactive variants are never listed: a point of sale must
+             *     not offer them.
+             */
+            members: components["schemas"]["ProductResponse"][];
+            product?: components["schemas"]["ProductResponse"] | null;
+        };
+        CatalogSearchResponse: {
+            /** @description Matched catalog items ordered by name then id. */
+            items: components["schemas"]["CatalogItemResponse"][];
+            /**
+             * Format: int64
+             * @description How many catalog items the search matches in total, ignoring the page.
+             *     Computed before `LIMIT`/`OFFSET`, so it stays the number of matches on a
+             *     full page, on the last one, and on a page past the end.
+             */
+            total: number;
         };
         ChangePasswordRequest: {
             current_password: string;
@@ -4006,6 +4082,43 @@ export interface operations {
             };
             /** @description Invalid input */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_search_products: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Matches a group name, a variant name, or a SKU, case-insensitively.
+                 *     Blank means every active group and every active standalone item.
+                 */
+                search?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matched catalog items with their equivalents */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogSearchResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

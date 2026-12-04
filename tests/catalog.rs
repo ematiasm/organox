@@ -3646,3 +3646,467 @@ async fn a_confirmed_shared_cost_edit_waits_for_the_group_lock(pool: PgPool) {
         (Some(dec!(200)), Some(dec!(300)))
     );
 }
+
+// --- Group-aware catalog search -----------------------------------------
+
+/// A catalog item created through the API with the SKU and group a search test
+/// needs. Created the way an operator creates it, so the membership rules run.
+async fn create_search_item(
+    pool: &PgPool,
+    cookie: &str,
+    name: &str,
+    sku: Option<&str>,
+    group_id: Option<Uuid>,
+) -> Uuid {
+    let (status, body) = request_json(
+        pool,
+        "POST",
+        "/api/v1/products",
+        cookie,
+        Some(json!({
+            "kind": "product",
+            "name": name,
+            "sku": sku,
+            "price": "250.00",
+            "group_id": group_id,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create item: {body}");
+    body["id"].as_str().expect("id").parse().expect("uuid")
+}
+
+/// The group-aware search, with the query string as the caller writes it
+/// (`?search=oil&limit=2`). The status is asserted here because every assertion
+/// below is about the body of a `200`.
+async fn catalog_search(pool: &PgPool, cookie: &str, query: &str) -> Value {
+    let uri = format!("/api/v1/products/search{query}");
+    let (status, body) = request_json(pool, "GET", &uri, cookie, None).await;
+    assert_eq!(status, StatusCode::OK, "search {uri}: {body}");
+    body
+}
+
+fn names_in(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|item| item["name"].as_str().expect("name").to_string())
+        .collect()
+}
+
+fn item_names(body: &Value) -> Vec<String> {
+    body["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| {
+            match item["kind"].as_str() {
+                Some("group") => item["group"]["name"].as_str(),
+                _ => item["product"]["name"].as_str(),
+            }
+            .expect("item name")
+            .to_string()
+        })
+        .collect()
+}
+
+fn member_names(item: &Value) -> Vec<String> {
+    names_in(&item["members"])
+}
+
+/// `name -> stock` for a group item's members, so a test can state what each
+/// equivalent carries without depending on their order.
+fn member_stock(item: &Value) -> Vec<(String, String)> {
+    item["members"]
+        .as_array()
+        .expect("members")
+        .iter()
+        .map(|member| {
+            (
+                member["name"].as_str().expect("name").to_string(),
+                member["stock"].as_str().expect("stock").to_string(),
+            )
+        })
+        .collect()
+}
+
+/// S19: the existing product list matches a group name, so searching the group
+/// surfaces every variant. The page and the total keep the convention the list
+/// already documents.
+#[sqlx::test]
+async fn searching_a_group_name_lists_its_variants(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let oil = create_group(&pool, &cookie, "Oil Filter VW/Audi", false).await;
+    create_search_item(&pool, &cookie, "Bosch 0986B00018", None, Some(oil)).await;
+    create_search_item(&pool, &cookie, "Wega WO-370", Some("WO-370"), Some(oil)).await;
+    create_search_item(&pool, &cookie, "Mann-Filter W 719/5", None, Some(oil)).await;
+    create_search_item(&pool, &cookie, "Harina 000", None, None).await;
+
+    let (status, page) =
+        request_json(&pool, "GET", "/api/v1/products?search=oil", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK, "list: {page}");
+    assert_eq!(
+        page["total"], 3,
+        "the group name matches its three variants"
+    );
+    assert_eq!(
+        names_in(&page["items"]),
+        ["Bosch 0986B00018", "Mann-Filter W 719/5", "Wega WO-370"],
+        "every variant of the group, ordered by name"
+    );
+    for item in page["items"].as_array().expect("items") {
+        assert_eq!(item["group_id"], oil.to_string());
+    }
+
+    // The total stays the number of matches, not the page size.
+    let (_, half) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/products?search=oil&limit=2",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(half["items"].as_array().expect("items").len(), 2);
+    assert_eq!(half["total"], 3);
+
+    let (_, last) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/products?search=oil&limit=2&offset=2",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(last["items"].as_array().expect("items").len(), 1);
+    assert_eq!(last["total"], 3);
+
+    // Preserved behavior: a name still matches by itself, and a SKU does too
+    // (S19), case-insensitively, with the same escaped pattern.
+    let (_, by_name) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/products?search=harina",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(by_name["total"], 1);
+    assert_eq!(names_in(&by_name["items"]), ["Harina 000"]);
+
+    let (_, by_sku) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/products?search=wo-370",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(by_sku["total"], 1);
+    assert_eq!(names_in(&by_sku["items"]), ["Wega WO-370"]);
+}
+
+/// S20, D2: a group name is one hit carrying the group and its equivalents,
+/// each with the live stock and price a point of sale needs.
+#[sqlx::test]
+async fn catalog_search_by_group_name_returns_the_group_with_its_members(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let oil = create_group(&pool, &cookie, "Oil Filter VW/Audi", false).await;
+    let bosch = create_search_item(&pool, &cookie, "Bosch 0986B00018", None, Some(oil)).await;
+    let wega = create_search_item(&pool, &cookie, "Wega WO-370", None, Some(oil)).await;
+    let mann = create_search_item(&pool, &cookie, "Mann-Filter W 719/5", None, Some(oil)).await;
+    move_stock(&pool, actor, bosch, MovementReason::Purchase, dec!(4))
+        .await
+        .unwrap();
+    move_stock(&pool, actor, wega, MovementReason::Purchase, dec!(7))
+        .await
+        .unwrap();
+    move_stock(&pool, actor, mann, MovementReason::Purchase, dec!(2))
+        .await
+        .unwrap();
+
+    let body = catalog_search(&pool, &cookie, "?search=oil").await;
+    assert_eq!(body["total"], 1, "the group is one catalog item");
+    let items = body["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+
+    assert_eq!(item["kind"], "group");
+    assert_eq!(item["group"]["id"], oil.to_string());
+    assert_eq!(item["group"]["name"], "Oil Filter VW/Audi");
+    assert_eq!(item["group"]["share_cost"], false);
+    assert_eq!(item["product"], Value::Null, "a group carries no product");
+    assert_eq!(
+        item["matched_product_id"],
+        Value::Null,
+        "only the group name matched"
+    );
+
+    assert_eq!(
+        member_names(item),
+        ["Bosch 0986B00018", "Mann-Filter W 719/5", "Wega WO-370"]
+    );
+    assert_eq!(
+        member_stock(item),
+        [
+            ("Bosch 0986B00018".to_string(), "4".to_string()),
+            ("Mann-Filter W 719/5".to_string(), "2".to_string()),
+            ("Wega WO-370".to_string(), "7".to_string()),
+        ]
+    );
+    for member in item["members"].as_array().expect("members") {
+        // Members are the same shape as the group detail members.
+        assert_eq!(member["price"], "250.00");
+        assert_eq!(member["group_id"], oil.to_string());
+        assert_eq!(member["group"]["name"], "Oil Filter VW/Audi");
+        assert_eq!(member["group"]["share_cost"], false);
+    }
+}
+
+/// S20: a variant name or a SKU is a hit on its group, and the response names
+/// the variant that matched so the client can point at it.
+#[sqlx::test]
+async fn catalog_search_by_variant_name_or_sku_names_the_matched_variant(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let oil = create_group(&pool, &cookie, "Oil Filter VW/Audi", false).await;
+    let bosch = create_search_item(
+        &pool,
+        &cookie,
+        "Bosch 0986B00018",
+        Some("0986B00018"),
+        Some(oil),
+    )
+    .await;
+    let wega = create_search_item(&pool, &cookie, "Wega WO-370", Some("WO-370"), Some(oil)).await;
+    let mann = create_search_item(
+        &pool,
+        &cookie,
+        "Mann-Filter W 719/5",
+        Some("W 719/5"),
+        Some(oil),
+    )
+    .await;
+    for (product, quantity) in [(bosch, dec!(1)), (wega, dec!(9)), (mann, dec!(3))] {
+        move_stock(&pool, actor, product, MovementReason::Purchase, quantity)
+            .await
+            .unwrap();
+    }
+
+    // By SKU: the exact case the spec names.
+    let by_sku = catalog_search(&pool, &cookie, "?search=WO-370").await;
+    assert_eq!(by_sku["total"], 1);
+    let item = &by_sku["items"][0];
+    assert_eq!(item["kind"], "group");
+    assert_eq!(item["group"]["id"], oil.to_string());
+    assert_eq!(item["matched_product_id"], wega.to_string());
+    assert_eq!(
+        member_stock(item),
+        [
+            ("Bosch 0986B00018".to_string(), "1".to_string()),
+            ("Mann-Filter W 719/5".to_string(), "3".to_string()),
+            ("Wega WO-370".to_string(), "9".to_string()),
+        ],
+        "the siblings come with their own stock"
+    );
+
+    // By variant name: the same group, pointing at the variant typed.
+    let by_name = catalog_search(&pool, &cookie, "?search=bosch").await;
+    assert_eq!(by_name["total"], 1);
+    let item = &by_name["items"][0];
+    assert_eq!(item["kind"], "group");
+    assert_eq!(item["matched_product_id"], bosch.to_string());
+    assert_eq!(member_names(item).len(), 3);
+}
+
+/// A standalone catalog item is its own hit: `kind: "product"`, no group, no
+/// members.
+#[sqlx::test]
+async fn catalog_search_finds_a_standalone_product_without_members(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let oil = create_group(&pool, &cookie, "Oil Filter", false).await;
+    create_search_item(&pool, &cookie, "Wega WO-370", None, Some(oil)).await;
+    let harina = create_search_item(&pool, &cookie, "Harina 000", None, None).await;
+
+    let body = catalog_search(&pool, &cookie, "?search=harina").await;
+    assert_eq!(body["total"], 1);
+    let item = &body["items"][0];
+    assert_eq!(item["kind"], "product");
+    assert_eq!(item["group"], Value::Null);
+    assert_eq!(item["product"]["id"], harina.to_string());
+    assert_eq!(item["product"]["name"], "Harina 000");
+    assert_eq!(item["product"]["group_id"], Value::Null);
+    assert_eq!(item["matched_product_id"], Value::Null);
+    assert_eq!(
+        member_names(item).len(),
+        0,
+        "a standalone item has no members"
+    );
+}
+
+/// S21: `limit`/`offset` step through the matched set, and `total` is the
+/// number of matches on every page — including one past the end.
+#[sqlx::test]
+async fn catalog_search_paginates_the_matched_set_with_a_constant_total(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    for (group, variant) in [
+        ("Alpha group", "Alpha variant"),
+        ("Bravo group", "Bravo variant"),
+        ("Charlie group", "Charlie variant"),
+    ] {
+        let id = create_group(&pool, &cookie, group, false).await;
+        create_search_item(&pool, &cookie, variant, None, Some(id)).await;
+    }
+    for standalone in ["Delta item", "Echo item", "Foxtrot item"] {
+        create_search_item(&pool, &cookie, standalone, None, None).await;
+    }
+
+    // A blank box means no filter: every active group plus every standalone
+    // item, which is the whole matched set here.
+    let all = catalog_search(&pool, &cookie, "").await;
+    assert_eq!(all["total"], 6);
+    let expected = item_names(&all);
+    assert_eq!(
+        expected,
+        [
+            "Alpha group",
+            "Bravo group",
+            "Charlie group",
+            "Delta item",
+            "Echo item",
+            "Foxtrot item",
+        ]
+    );
+
+    let mut stepped = Vec::new();
+    for offset in [0, 2, 4] {
+        let page = catalog_search(&pool, &cookie, &format!("?limit=2&offset={offset}")).await;
+        assert_eq!(page["total"], 6, "the total is the match count at {offset}");
+        assert_eq!(page["items"].as_array().expect("items").len(), 2);
+        stepped.extend(item_names(&page));
+    }
+    assert_eq!(stepped, expected, "the pages partition the matched set");
+
+    let past = catalog_search(&pool, &cookie, "?limit=2&offset=6").await;
+    assert_eq!(past["total"], 6, "an empty page still reports the total");
+    assert_eq!(past["items"].as_array().expect("items").len(), 0);
+
+    // A group hit still carries its members on a later page.
+    let grouped = catalog_search(&pool, &cookie, "?limit=1&offset=1").await;
+    assert_eq!(grouped["items"][0]["kind"], "group");
+    assert_eq!(member_names(&grouped["items"][0]), ["Bravo variant"]);
+}
+
+/// The escaping rule of `src/search.rs` reaches the new query too: `%` and `_`
+/// typed by an operator are characters, in a product name and in a group name.
+#[sqlx::test]
+async fn catalog_search_treats_the_wildcards_literally(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    create_search_item(&pool, &cookie, "Kiosco 50% Off", None, None).await;
+    create_search_item(&pool, &cookie, "50X Off", None, None).await;
+    create_search_item(&pool, &cookie, "under_score", None, None).await;
+    create_search_item(&pool, &cookie, "underXscore", None, None).await;
+    let group = create_group(&pool, &cookie, "Percent 100% Box", false).await;
+    create_search_item(&pool, &cookie, "Inner plain", None, Some(group)).await;
+
+    let percent = catalog_search(&pool, &cookie, "?search=%").await;
+    assert_eq!(percent["total"], 2, "a bare % must not match everything");
+    assert_eq!(item_names(&percent), ["Kiosco 50% Off", "Percent 100% Box"]);
+
+    let prefixed = catalog_search(&pool, &cookie, "?search=50%").await;
+    assert_eq!(prefixed["total"], 1);
+    assert_eq!(item_names(&prefixed), ["Kiosco 50% Off"]);
+
+    let underscore = catalog_search(&pool, &cookie, "?search=_").await;
+    assert_eq!(underscore["total"], 1, "a bare _ must not match every name");
+    assert_eq!(item_names(&underscore), ["under_score"]);
+
+    // The re-count of an empty page uses the same escaped pattern.
+    let past = catalog_search(&pool, &cookie, "?search=%&offset=9").await;
+    assert_eq!(past["items"].as_array().expect("items").len(), 0);
+    assert_eq!(past["total"], 2);
+}
+
+/// Only active catalog items are offered, and `members` lists active variants
+/// only: a point of sale must never show an inactive equivalent.
+#[sqlx::test]
+async fn catalog_search_hides_inactive_groups_items_and_members(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let visible = create_group(&pool, &cookie, "Visible group", false).await;
+    let alpha = create_search_item(&pool, &cookie, "Alpha variant", None, Some(visible)).await;
+    let bravo = create_search_item(&pool, &cookie, "Bravo variant", None, Some(visible)).await;
+    let hidden = create_search_item(&pool, &cookie, "Hidden variant", None, Some(visible)).await;
+
+    let retired = create_group(&pool, &cookie, "Retired group", false).await;
+    let retired_variant =
+        create_search_item(&pool, &cookie, "Retired variant", None, Some(retired)).await;
+
+    let gone = create_search_item(&pool, &cookie, "Gone item", None, None).await;
+
+    for (uri, id) in [
+        ("/api/v1/products", hidden),
+        ("/api/v1/products", gone),
+        ("/api/v1/products", retired_variant),
+    ] {
+        let (status, body) = request_json(
+            &pool,
+            "POST",
+            &format!("{uri}/{id}/deactivate"),
+            &cookie,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "deactivate {id}: {body}");
+    }
+    let (status, body) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/product-groups/{retired}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "deactivate group: {body}");
+
+    let all = catalog_search(&pool, &cookie, "").await;
+    assert_eq!(all["total"], 1, "only the active group is offered");
+    let item = &all["items"][0];
+    assert_eq!(item["group"]["id"], visible.to_string());
+    assert_eq!(
+        member_names(item),
+        ["Alpha variant", "Bravo variant"],
+        "inactive variants are not equivalents"
+    );
+    assert!(alpha != bravo);
+    assert_eq!(
+        member_stock(item),
+        [
+            ("Alpha variant".to_string(), "0".to_string()),
+            ("Bravo variant".to_string(), "0".to_string()),
+        ]
+    );
+
+    for query in [
+        "?search=gone",
+        "?search=retired%20variant",
+        "?search=hidden",
+    ] {
+        let body = catalog_search(&pool, &cookie, query).await;
+        assert_eq!(body["total"], 0, "{query} must return nothing: {body}");
+        assert_eq!(body["items"].as_array().expect("items").len(), 0);
+    }
+}
