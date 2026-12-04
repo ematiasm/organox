@@ -4,9 +4,9 @@
 
 A completed purchase is never edited, cancelled, or reopened. Returning
 merchandise to a supplier is recorded as an append-only **purchase return**
-(`purchase_returns` + `purchase_return_items`, migrations `0030`–`0031`), linked
-to the completed purchase, with its own lines, reason, stock outflows, and
-financial settlement.
+(`purchase_returns` + `purchase_return_items`, created in baseline migration
+`0001_init_tables.sql`), linked to the completed purchase, with its own lines, reason,
+stock outflows, and financial settlement.
 
 Related docs: `docs/purchases.md` (purchase lifecycle and completion),
 `docs/supplier-accounts.md` (payables ledger, advance credit, and credit
