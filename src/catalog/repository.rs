@@ -96,7 +96,12 @@ pub struct NewProduct<'a> {
     pub group_id: Option<Uuid>,
 }
 
-pub async fn create_product(pool: &PgPool, new: NewProduct<'_>) -> Result<Uuid, RepoError> {
+/// Generic over the executor so a create can join the service transaction: the
+/// group lock and the membership write must see the same snapshot.
+pub async fn create_product<'e, E>(executor: E, new: NewProduct<'_>) -> Result<Uuid, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     let id = Uuid::now_v7();
 
     sqlx::query!(
@@ -114,7 +119,7 @@ pub async fn create_product(pool: &PgPool, new: NewProduct<'_>) -> Result<Uuid, 
         new.min_stock,
         new.group_id,
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(|err| {
         if is_sku_violation(&err) {
@@ -381,6 +386,71 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             last_purchase_unit_cost: r.last_purchase_unit_cost,
             group,
         }
+    }))
+}
+
+/// The numbers a cost write reads off a product row.
+///
+/// Deliberately not [`Product`]: the cost rules need the stored pair and the
+/// membership, nothing else, and they read the row twice (once without a lock
+/// to learn the group, once under it to write).
+pub struct ProductCostState {
+    pub kind: ProductKind,
+    pub cost: Option<Decimal>,
+    pub price: Option<Decimal>,
+    pub group_id: Option<Uuid>,
+}
+
+/// Read that state **without** a lock.
+///
+/// Only the lock order makes this safe: the answer decides which group to lock
+/// first, and the row is re-read under its own lock before anything is written.
+pub async fn product_cost_state<'e, E>(
+    executor: E,
+    id: Uuid,
+) -> Result<Option<ProductCostState>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let row = sqlx::query!(
+        r#"SELECT kind AS "kind: ProductKind", cost, price, group_id FROM products WHERE id = $1"#,
+        id
+    )
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(row.map(|r| ProductCostState {
+        kind: r.kind,
+        cost: r.cost,
+        price: r.price,
+        group_id: r.group_id,
+    }))
+}
+
+/// The same state, with the row locked until commit.
+///
+/// Every write derives from the pair read here, so a concurrent price edit must
+/// commit first instead of being overwritten with a price calculated from a
+/// stale pair.
+pub async fn lock_product_cost_state<'e, E>(
+    executor: E,
+    id: Uuid,
+) -> Result<Option<ProductCostState>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let row = sqlx::query!(
+        r#"SELECT kind AS "kind: ProductKind", cost, price, group_id FROM products WHERE id = $1 FOR UPDATE"#,
+        id
+    )
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(row.map(|r| ProductCostState {
+        kind: r.kind,
+        cost: r.cost,
+        price: r.price,
+        group_id: r.group_id,
     }))
 }
 
@@ -776,19 +846,132 @@ pub async fn find_group(
     }))
 }
 
-/// A group's `is_active` flag, or `None` when no group has that id.
+/// The policy and state of a group, read under its row lock.
 ///
-/// Kept separate from [`find_group`] so a membership check does not pay for a
-/// member count it discards.
-pub async fn group_is_active<'e, E>(executor: E, id: Uuid) -> Result<Option<bool>, RepoError>
+/// `share_cost` is the whole group policy: the cost itself is never stored on
+/// the group, it is derived from its members (D4).
+pub struct LockedGroup {
+    pub is_active: bool,
+    pub share_cost: bool,
+}
+
+/// Lock a group row until commit, returning `None` when no group has that id.
+///
+/// Every write that can touch a member's cost or its membership calls this
+/// **first** (S13). It is the one serialization point for a group's cost: two
+/// transactions that both want to write the same group's costs queue here
+/// instead of meeting later on its product rows in an arbitrary order, which is
+/// what would deadlock them.
+pub async fn lock_group<'e, E>(executor: E, id: Uuid) -> Result<Option<LockedGroup>, RepoError>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
-    let row = sqlx::query!(r#"SELECT is_active FROM product_groups WHERE id = $1"#, id)
-        .fetch_optional(executor)
-        .await?;
+    let row = sqlx::query!(
+        r#"SELECT is_active, share_cost FROM product_groups WHERE id = $1 FOR UPDATE"#,
+        id
+    )
+    .fetch_optional(executor)
+    .await?;
 
-    Ok(row.map(|r| r.is_active))
+    Ok(row.map(|r| LockedGroup {
+        is_active: r.is_active,
+        share_cost: r.share_cost,
+    }))
+}
+
+/// How many other products belong to the group, inactive ones included.
+///
+/// The number the confirmation guard reports: it is what an unconfirmed cost
+/// edit would have overwritten (S15).
+pub async fn count_group_siblings<'e, E>(
+    executor: E,
+    group_id: Uuid,
+    product_id: Uuid,
+) -> Result<i64, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let count = sqlx::query!(
+        r#"SELECT COUNT(*) AS "count!" FROM products WHERE group_id = $1 AND id <> $2"#,
+        group_id,
+        product_id,
+    )
+    .fetch_one(executor)
+    .await?;
+
+    Ok(count.count)
+}
+
+/// A member's stored pair, as a propagation write reads it.
+pub struct GroupMemberCost {
+    pub id: Uuid,
+    pub cost: Option<Decimal>,
+    pub price: Option<Decimal>,
+}
+
+/// Lock a group's members in ascending id order, inactive ones included.
+///
+/// Ascending id is the order S13 fixes: every writer of a group's costs takes
+/// the product rows the same way, and the group lock above already serializes
+/// them, so the order can never be observed reversed.
+pub async fn lock_group_member_costs<'e, E>(
+    executor: E,
+    group_id: Uuid,
+    exclude: Option<Uuid>,
+) -> Result<Vec<GroupMemberCost>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let rows = sqlx::query!(
+        r#"
+        SELECT id, cost, price
+        FROM products
+        WHERE group_id = $1
+          AND ($2::uuid IS NULL OR id <> $2::uuid)
+        ORDER BY id
+        FOR UPDATE
+        "#,
+        group_id,
+        exclude,
+    )
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| GroupMemberCost {
+            id: r.id,
+            cost: r.cost,
+            price: r.price,
+        })
+        .collect())
+}
+
+/// The distinct non-null costs of a group's members, ascending.
+///
+/// One value means the members agree and the group has a shared cost (D4);
+/// zero means no member has one; two or more means the members diverge, which
+/// S17 rejects when `share_cost` is being enabled.
+pub async fn distinct_group_costs<'e, E>(
+    executor: E,
+    group_id: Uuid,
+) -> Result<Vec<Decimal>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let costs = sqlx::query!(
+        r#"
+        SELECT DISTINCT cost AS "cost!"
+        FROM products
+        WHERE group_id = $1 AND cost IS NOT NULL
+        ORDER BY cost
+        "#,
+        group_id,
+    )
+    .fetch_all(executor)
+    .await?;
+
+    Ok(costs.into_iter().map(|r| r.cost).collect())
 }
 
 pub struct GroupUpdate<'a> {
@@ -800,11 +983,14 @@ pub struct GroupUpdate<'a> {
 
 /// Update only the fields present. `updated_at` is owned by the table trigger,
 /// exactly like `products`, so it is never named here.
-pub async fn update_group(
-    pool: &PgPool,
+pub async fn update_group<'e, E>(
+    executor: E,
     id: Uuid,
     update: GroupUpdate<'_>,
-) -> Result<(), RepoError> {
+) -> Result<(), RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     let result = sqlx::query!(
         r#"
         UPDATE product_groups
@@ -820,7 +1006,7 @@ pub async fn update_group(
         update.share_cost,
         update.is_active,
     )
-    .execute(pool)
+    .execute(executor)
     .await?;
 
     if result.rows_affected() == 0 {

@@ -7,7 +7,7 @@
 //!  * stock verification and movement creation happen in the same transaction.
 
 use rust_decimal::Decimal;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::model::{MovementReason, ProductGroupWithMemberCount, ProductKind, ProductWithStock};
@@ -36,6 +36,16 @@ pub enum CatalogError {
 
     #[error("internal catalog error")]
     Internal(#[from] RepoError),
+
+    /// A cost edit that would spread to the group needs the operator's consent
+    /// (S15). The count is what the client has to warn about.
+    #[error("the edit also updates {siblings} other variant(s) in the group")]
+    GroupSyncNotConfirmed { siblings: i64 },
+
+    /// The membership the decision was based on moved while this transaction
+    /// waited for the group row (D6). No retry loop: the client retries.
+    #[error("the product group changed concurrently; retry the request")]
+    GroupChangedConcurrently,
 }
 
 pub struct CreateProductInput {
@@ -60,8 +70,13 @@ pub async fn create_product(
 /// [`create_product`], plus the group the product joins on creation.
 ///
 /// Membership is validated before the row exists: a rejected assignment must
-/// not leave a product behind. Cost inheritance inside a `share_cost` group is
-/// a separate rule and does not happen here; this only records membership.
+/// not leave a product behind. A group that shares its cost states one number
+/// for all its members, so a create either inherits it (when the request omits
+/// `cost`) or is rejected with 422; a create never propagates, because it has
+/// no confirmation channel (S18).
+///
+/// The group row is locked **before** the insert (S13): the member costs the
+/// inheritance reads are the ones the locked group serializes.
 pub async fn create_product_with_group(
     pool: &PgPool,
     input: CreateProductInput,
@@ -70,12 +85,9 @@ pub async fn create_product_with_group(
     let name = validation::validate_name(&input.name)?;
     let sku = validation::validate_sku(input.sku.as_deref())?;
     let price = validation::validate_price(input.price)?;
-    let cost = validation::validate_cost(input.cost)?;
+    let mut cost = validation::validate_cost(input.cost)?;
     let markup_percent = validation::validate_markup_percent(input.markup_percent)?;
     let min_stock = validation::validate_min_stock(input.min_stock)?;
-
-    // A new row has nothing stored, so only the request can drive the pair.
-    let (cost, price) = resolve_cost_and_price(None, None, cost, price, markup_percent)?;
 
     // A service cannot have minimum stock: it has no stock. The DB enforces
     // this with a CHECK, so reject it here to give a useful message rather
@@ -84,10 +96,30 @@ pub async fn create_product_with_group(
         return Err(ValidationError::ServiceHasNoStock.into());
     }
 
-    ensure_group_assignable(pool, input.kind, group_id).await?;
+    let mut tx = pool.begin().await.map_err(RepoError::Database)?;
+
+    if let Some(target) = group_id {
+        let group = lock_group_to_join(&mut tx, input.kind, target).await?;
+        if group.share_cost
+            && let Some(shared) = shared_group_cost(&mut tx, target).await?
+        {
+            match cost {
+                // Inherit: the group states the cost, so the request does not
+                // have to repeat it.
+                None => cost = Some(shared),
+                Some(explicit) if explicit == shared => {}
+                Some(_) => {
+                    return Err(ValidationError::GroupSharedCost { cost: shared }.into());
+                }
+            }
+        }
+    }
+
+    // A new row has nothing stored, so only the request can drive the pair.
+    let (cost, price) = resolve_cost_and_price(None, None, cost, price, markup_percent)?;
 
     let id = repository::create_product(
-        pool,
+        &mut *tx,
         NewProduct {
             kind: input.kind,
             sku: sku.as_deref(),
@@ -101,6 +133,8 @@ pub async fn create_product_with_group(
     )
     .await
     .map_err(map_repo_error)?;
+
+    tx.commit().await.map_err(RepoError::Database)?;
 
     Ok(id)
 }
@@ -175,36 +209,39 @@ pub async fn update_product(
     id: Uuid,
     input: UpdateProductInput,
 ) -> Result<(), CatalogError> {
-    update_product_with_group(pool, id, input, None).await
+    update_product_with_group(pool, id, input, None, false).await
 }
 
 /// [`update_product`], plus the tri-state membership change of a product PATCH.
 ///
 /// `group_id` states the three cases D1 requires: `None` leaves membership
 /// untouched, `Some(None)` removes the product from its group, and
-/// `Some(Some(id))` assigns or moves it. The target group is validated inside
-/// the same transaction that locks the product row, so a rejection leaves the
-/// stored row untouched.
+/// `Some(Some(id))` assigns or moves it.
+///
+/// `confirm_group_sync` is the operator's consent to a grouped cost edit: in a
+/// `share_cost` group one number belongs to every variant, so changing it
+/// rewrites the siblings too (S15, S16).
+///
+/// Lock order, which is the whole point of this function: the (unlocked) read
+/// that learns the group, then the **group** row, then the product row. A
+/// product-first transaction would meet a propagation from the other side and
+/// deadlock, so the group lock is taken before any `products` row (S13).
 pub async fn update_product_with_group(
     pool: &PgPool,
     id: Uuid,
     input: UpdateProductInput,
     group_id: Option<Option<Uuid>>,
+    confirm_group_sync: bool,
 ) -> Result<(), CatalogError> {
     let mut tx = pool.begin().await.map_err(RepoError::Database)?;
 
-    // Lock the priced row before deriving from it: a concurrent explicit price
-    // edit must commit first, so this request cannot overwrite it with a price
-    // calculated from a stale pair.
-    let existing = sqlx::query!(
-        r#"SELECT kind AS "kind: ProductKind", cost, price
-           FROM products WHERE id = $1 FOR UPDATE"#,
-        id
-    )
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(RepoError::Database)?
-    .ok_or(CatalogError::NotFound)?;
+    // (1) Which group the product belongs to now, and the pair an edit derives
+    // from. Read *without* a lock: the answer only decides which group row this
+    // transaction takes first, and the row is re-read under its own lock below.
+    let preview = repository::product_cost_state(&mut *tx, id)
+        .await
+        .map_err(map_repo_error)?
+        .ok_or(CatalogError::NotFound)?;
 
     let name = input
         .name
@@ -215,30 +252,115 @@ pub async fn update_product_with_group(
         Some(raw) => validation::validate_sku(Some(raw))?,
         None => None,
     };
-    let price = validation::validate_price(input.price)?;
-    let cost = validation::validate_cost(input.cost)?;
-    let markup_percent = validation::validate_markup_percent(input.markup_percent)?;
+    let input_price = validation::validate_price(input.price)?;
+    let input_cost = validation::validate_cost(input.cost)?;
+    let input_markup = validation::validate_markup_percent(input.markup_percent)?;
     let min_stock = validation::validate_min_stock(input.min_stock)?;
 
-    if existing.kind == ProductKind::Service && min_stock.is_some() {
+    if preview.kind == ProductKind::Service && min_stock.is_some() {
         return Err(ValidationError::ServiceHasNoStock.into());
     }
 
-    // Omitted is "unchanged"; an explicit null is "clear". Only a target id
-    // needs the group rules, and clearing never does.
-    let (group_id_changed, group_id_value) = match group_id {
-        None => (false, None),
-        Some(None) => (true, None),
-        Some(Some(target)) => {
-            ensure_group_assignable(&mut *tx, existing.kind, Some(target)).await?;
-            (true, Some(target))
-        }
+    // Omitted is "unchanged"; an explicit null is "clear". Assigning a group
+    // states a target; anything else keeps the group the product has now.
+    let assigning = group_id.is_some();
+    let assigning_target = matches!(group_id, Some(Some(_)));
+    let new_group_id = match group_id {
+        Some(value) => value,
+        None => preview.group_id,
     };
 
-    // The stored pair decides what a lone cost edit means: it either keeps the
-    // margin this row already had or leaves the price alone.
-    let (cost, price) =
-        resolve_cost_and_price(existing.cost, existing.price, cost, price, markup_percent)?;
+    // (2) The group row FIRST (S13): the target when the request assigns one,
+    // else the group the product is in (which a clear is about to leave). At
+    // most one group per transaction, and a standalone product locks none.
+    let lock_target = match group_id {
+        Some(Some(target)) => Some(target),
+        _ => preview.group_id,
+    };
+    let group = match lock_target {
+        Some(target) if assigning_target => {
+            Some(lock_group_to_join(&mut tx, preview.kind, target).await?)
+        }
+        Some(current) => Some(
+            repository::lock_group(&mut *tx, current)
+                .await
+                .map_err(map_repo_error)?
+                .ok_or(ValidationError::GroupNotFound)?,
+        ),
+        None => None,
+    };
+
+    // (3) Lock the row this transaction writes and re-read the membership the
+    // decision above was taken from: it can have moved while this transaction
+    // waited for the group (D6). Writing then would propagate the cost to
+    // variants that are no longer siblings, so abort instead of guessing.
+    let locked = repository::lock_product_cost_state(&mut *tx, id)
+        .await
+        .map_err(map_repo_error)?
+        .ok_or(CatalogError::NotFound)?;
+    if locked.group_id != preview.group_id {
+        return Err(CatalogError::GroupChangedConcurrently);
+    }
+
+    // The policy that applies after the write. `None` when the product ends up
+    // standalone: a clear leaves a group whose siblings are never rewritten.
+    let shares_cost = new_group_id.is_some() && group.as_ref().is_some_and(|g| g.share_cost);
+    let moved = assigning_target && new_group_id != preview.group_id;
+
+    // (4) The writes. The stored pair decides what a lone cost edit means: it
+    // either keeps the margin this row already had or leaves the price alone.
+    let (mut cost, mut price) = resolve_cost_and_price(
+        locked.cost,
+        locked.price,
+        input_cost,
+        input_price,
+        input_markup,
+    )?;
+
+    // The one cost every member of the destination group is about to carry, if
+    // this edit spreads.
+    let mut unify = None;
+    if shares_cost {
+        let destination = new_group_id.expect("a shared-cost destination is a group");
+        if moved {
+            // Joining a group that already shares one cost (S18): inherit it
+            // when the request omits the cost, accept it when it agrees, and
+            // reject a different one unless the operator accepted rewriting the
+            // whole target group.
+            if let Some(shared) = shared_group_cost(&mut tx, destination).await? {
+                match input_cost {
+                    None => {
+                        (cost, price) = resolve_cost_and_price(
+                            locked.cost,
+                            locked.price,
+                            Some(shared),
+                            input_price,
+                            input_markup,
+                        )?;
+                    }
+                    Some(explicit) if explicit == shared => {}
+                    Some(explicit) => {
+                        if !confirm_group_sync {
+                            return Err(ValidationError::GroupSharedCost { cost: shared }.into());
+                        }
+                        unify = Some(explicit);
+                    }
+                }
+            }
+        } else if input_cost.is_some() && cost != locked.cost {
+            // An edit on a product that stays where it is (S15, S16). Only the
+            // cost spreads: a price or a markup is a per-variant decision.
+            let siblings = repository::count_group_siblings(&mut *tx, destination, id)
+                .await
+                .map_err(map_repo_error)?;
+            if siblings > 0 {
+                if !confirm_group_sync {
+                    return Err(CatalogError::GroupSyncNotConfirmed { siblings });
+                }
+                unify = cost;
+            }
+        }
+    }
 
     repository::update_product(
         &mut *tx,
@@ -251,45 +373,114 @@ pub async fn update_product_with_group(
             price,
             min_stock,
             is_active: input.is_active,
-            group_id_changed,
-            group_id_value,
+            group_id_changed: assigning,
+            group_id_value: new_group_id,
         },
     )
     .await
     .map_err(map_repo_error)?;
 
+    if let Some(target_cost) = unify {
+        // The edited product is already written and now belongs to the target
+        // group, so it is excluded from the members rewritten here. The old
+        // group is never touched: this transaction did not lock it (S13).
+        let destination = new_group_id.expect("a shared-cost destination is a group");
+        propagate_group_cost(&mut tx, destination, Some(id), target_cost).await?;
+    }
+
     tx.commit().await.map_err(RepoError::Database)?;
     Ok(())
 }
 
-/// Reject a membership the group rules forbid, before anything is written.
+/// Lock the group a write joins and enforce its membership rules.
 ///
-/// Three rules, each with its own message because each one is fixed
-/// differently: a service can never join a group, an unknown id is a typo, and
-/// an inactive group has to be reactivated first.
-async fn ensure_group_assignable<'e, E>(
-    executor: E,
+/// The lock is part of the rule, not an optimization: it is what serializes
+/// every cost write of the group (S13). A service can never join a group, an
+/// unknown id is a typo, and an inactive group has to be reactivated first.
+async fn lock_group_to_join(
+    conn: &mut PgConnection,
     kind: ProductKind,
-    group_id: Option<Uuid>,
-) -> Result<(), CatalogError>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
-{
-    let Some(group_id) = group_id else {
-        return Ok(());
-    };
+    group_id: Uuid,
+) -> Result<repository::LockedGroup, CatalogError> {
     if kind == ProductKind::Service {
         return Err(ValidationError::ServiceInGroup.into());
     }
 
-    let is_active = repository::group_is_active(executor, group_id)
+    let group = repository::lock_group(&mut *conn, group_id)
         .await
         .map_err(map_repo_error)?
         .ok_or(ValidationError::GroupNotFound)?;
-    if !is_active {
+    if !group.is_active {
         return Err(ValidationError::GroupInactive.into());
     }
+    Ok(group)
+}
+
+/// A group's shared cost (D4).
+///
+/// Derived, never stored: the single distinct non-null member cost when every
+/// member agrees, and `None` when they disagree or nobody has recorded one.
+/// `product_groups` carries the policy, not the number.
+async fn shared_group_cost(
+    conn: &mut PgConnection,
+    group_id: Uuid,
+) -> Result<Option<Decimal>, CatalogError> {
+    let costs = repository::distinct_group_costs(&mut *conn, group_id)
+        .await
+        .map_err(map_repo_error)?;
+    match costs.as_slice() {
+        [only] => Ok(Some(*only)),
+        _ => Ok(None),
+    }
+}
+
+/// Give every member of a group the same cost, keeping each one's own margin.
+///
+/// The per-member price comes from [`resolve_cost_and_price`] with the member's
+/// stored pair, and `COALESCE` keeps a member that had no cost on its existing
+/// price (D5): a first cost is data entry, not a repricing.
+async fn propagate_group_cost(
+    conn: &mut PgConnection,
+    group_id: Uuid,
+    exclude: Option<Uuid>,
+    target_cost: Decimal,
+) -> Result<(), CatalogError> {
+    let members = repository::lock_group_member_costs(&mut *conn, group_id, exclude)
+        .await
+        .map_err(map_repo_error)?;
+
+    for member in members {
+        let (_, price) =
+            resolve_cost_and_price(member.cost, member.price, Some(target_cost), None, None)?;
+        repository::update_product(
+            &mut *conn,
+            member.id,
+            ProductUpdate {
+                sku: None,
+                name: None,
+                description: None,
+                cost: Some(target_cost),
+                price,
+                min_stock: None,
+                is_active: None,
+                group_id_changed: false,
+                group_id_value: None,
+            },
+        )
+        .await
+        .map_err(map_repo_error)?;
+    }
+
     Ok(())
+}
+
+/// The costs of a group, as the divergence message names them.
+fn format_costs(costs: &[Decimal]) -> String {
+    costs
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub async fn deactivate_product(pool: &PgPool, id: Uuid) -> Result<(), CatalogError> {
@@ -394,13 +585,17 @@ pub struct UpdateGroupInput {
     pub description: Option<String>,
     pub share_cost: Option<bool>,
     pub is_active: Option<bool>,
+    /// The optional unifying cost: every member receives it when `share_cost`
+    /// is, or becomes, `true` (S17).
+    pub cost: Option<Decimal>,
 }
 
-/// Update only the fields sent.
+/// Update only the fields sent, and unify the members when a cost is sent.
 ///
-/// Enabling `share_cost` on members with divergent costs is a cost write and is
-/// rejected or unified by the propagation rules, not here: this route changes
-/// the flag and nothing else.
+/// Enabling `share_cost` on members with divergent costs is the one case a flag
+/// alone cannot settle: there is no single cost to agree on, so it is rejected
+/// unless the request names the cost that unifies them (S17). Locking the group
+/// row first serializes this with every other write of its members' costs (S13).
 pub async fn update_group(
     pool: &PgPool,
     id: Uuid,
@@ -411,9 +606,40 @@ pub async fn update_group(
         .as_deref()
         .map(validation::validate_name)
         .transpose()?;
+    let cost = validation::validate_cost(input.cost)?;
+
+    let mut tx = pool.begin().await.map_err(RepoError::Database)?;
+
+    // The group row FIRST (S13): the member costs read and rewritten below
+    // cannot move while this transaction holds it.
+    let group = repository::lock_group(&mut *tx, id)
+        .await
+        .map_err(map_repo_error)?
+        .ok_or(CatalogError::NotFound)?;
+
+    let share_cost = input.share_cost.unwrap_or(group.share_cost);
+    // A cost with no policy has no rule to apply: nothing would keep the
+    // members in step afterwards, so the pair is contradictory.
+    if cost.is_some() && !share_cost {
+        return Err(ValidationError::CostRequiresShareCost.into());
+    }
+
+    // Enabling the policy on members that disagree needs a target. Members with
+    // no cost do not block it: they are unified by one, they never conflict.
+    if !group.share_cost && share_cost && cost.is_none() {
+        let divergent = repository::distinct_group_costs(&mut *tx, id)
+            .await
+            .map_err(map_repo_error)?;
+        if divergent.len() > 1 {
+            return Err(ValidationError::GroupCostsDiverge {
+                costs: format_costs(&divergent),
+            }
+            .into());
+        }
+    }
 
     repository::update_group(
-        pool,
+        &mut *tx,
         id,
         GroupUpdate {
             name: name.as_deref(),
@@ -423,7 +649,14 @@ pub async fn update_group(
         },
     )
     .await
-    .map_err(map_repo_error)
+    .map_err(map_repo_error)?;
+
+    if let Some(target_cost) = cost {
+        propagate_group_cost(&mut tx, id, None, target_cost).await?;
+    }
+
+    tx.commit().await.map_err(RepoError::Database)?;
+    Ok(())
 }
 
 pub async fn deactivate_group(pool: &PgPool, id: Uuid) -> Result<(), CatalogError> {

@@ -96,6 +96,17 @@ pub enum ValidationError {
 
     #[error("a service cannot belong to a product group")]
     ServiceInGroup,
+
+    #[error("a unifying cost requires share_cost: enable it to give every member the same cost")]
+    CostRequiresShareCost,
+
+    #[error("the group members have different costs: {costs}. Send a cost to unify them")]
+    GroupCostsDiverge { costs: String },
+
+    #[error(
+        "the group shares the cost {cost}: send that cost, or update the product with confirm_group_sync to unify the group"
+    )]
+    GroupSharedCost { cost: Decimal },
 }
 
 pub const MAX_NAME_LEN: usize = 200;

@@ -1421,7 +1421,7 @@
           "catalog"
         ],
         "summary": "Update only the fields sent.",
-        "description": "Enabling `share_cost` on members with divergent costs is rejected by the\ncost propagation rules, not by this route: the flag alone is not the whole\nrule.",
+        "description": "Enabling `share_cost` on members whose costs disagree is rejected with `422`\nunless the request also sends the `cost` that unifies them. Members with no\ncost recorded are unified by that cost and never block it.",
         "operationId": "catalog_update_product_group",
         "parameters": [
           {
@@ -1732,6 +1732,7 @@
           "catalog"
         ],
         "summary": "Update only the fields sent.",
+        "description": "A cost edit inside a group with `share_cost = true` is a group write: every\nother variant shares that cost, so it needs `confirm_group_sync`. Without\nit the request is rejected with `409` and a detail naming how many variants\nwould be updated. Editing only `price` or `markup_percent` always stays on\nthis variant.\n\nMoving the product into a group that already shares a cost inherits that\ncost when `cost` is omitted, and rejects a conflicting one with `422` unless\n`confirm_group_sync` unifies the whole target group.",
         "operationId": "catalog_update_product",
         "parameters": [
           {
@@ -1771,6 +1772,16 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Shared cost change needs confirm_group_sync, or the group changed concurrently",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8185,6 +8196,14 @@
       "UpdateProductGroupRequest": {
         "type": "object",
         "properties": {
+          "cost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional unifying cost. Every member, inactive ones included, receives\nit and keeps its own margin ratio in its sale price. Rejected with `422`\nwhen the resulting `share_cost` is `false`: a cost nothing keeps in step\nis not a policy.",
+            "example": "1000.00"
+          },
           "description": {
             "type": [
               "string",
@@ -8215,6 +8234,10 @@
       "UpdateProductRequest": {
         "type": "object",
         "properties": {
+          "confirm_group_sync": {
+            "type": "boolean",
+            "description": "Consent to rewriting every other variant of the group. A product in a\ngroup with `share_cost = true` shares one cost, so changing that cost\nchanges its siblings' price too: without this flag the request is\nrejected with `409` and a detail naming how many variants would change.\nOmitted means `false`."
+          },
           "cost": {
             "type": [
               "string",

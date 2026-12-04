@@ -175,6 +175,13 @@ pub struct UpdateProductRequest {
     #[serde(default, deserialize_with = "crate::http::present_option")]
     #[schema(value_type = Option<Uuid>)]
     pub group_id: Option<Option<Uuid>>,
+    /// Consent to rewriting every other variant of the group. A product in a
+    /// group with `share_cost = true` shares one cost, so changing that cost
+    /// changes its siblings' price too: without this flag the request is
+    /// rejected with `409` and a detail naming how many variants would change.
+    /// Omitted means `false`.
+    #[serde(default)]
+    pub confirm_group_sync: bool,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -246,6 +253,12 @@ pub struct UpdateProductGroupRequest {
     pub description: Option<String>,
     pub share_cost: Option<bool>,
     pub is_active: Option<bool>,
+    /// Optional unifying cost. Every member, inactive ones included, receives
+    /// it and keeps its own margin ratio in its sale price. Rejected with `422`
+    /// when the resulting `share_cost` is `false`: a cost nothing keeps in step
+    /// is not a policy.
+    #[schema(value_type = Option<String>, example = "1000.00")]
+    pub cost: Option<Decimal>,
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -372,6 +385,16 @@ async fn get_product(
 }
 
 /// Update only the fields sent.
+///
+/// A cost edit inside a group with `share_cost = true` is a group write: every
+/// other variant shares that cost, so it needs `confirm_group_sync`. Without
+/// it the request is rejected with `409` and a detail naming how many variants
+/// would be updated. Editing only `price` or `markup_percent` always stays on
+/// this variant.
+///
+/// Moving the product into a group that already shares a cost inherits that
+/// cost when `cost` is omitted, and rejects a conflicting one with `422` unless
+/// `confirm_group_sync` unifies the whole target group.
 #[utoipa::path(
     patch,
     operation_id = "catalog_update_product",
@@ -384,6 +407,8 @@ async fn get_product(
         (status = 401, description = "No session", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Shared cost change needs confirm_group_sync, or the group changed concurrently", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 422, description = "Invalid input", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -409,6 +434,7 @@ async fn update_product(
             is_active: body.is_active,
         },
         body.group_id,
+        body.confirm_group_sync,
     )
     .await?;
 
@@ -628,9 +654,9 @@ async fn get_product_group(
 
 /// Update only the fields sent.
 ///
-/// Enabling `share_cost` on members with divergent costs is rejected by the
-/// cost propagation rules, not by this route: the flag alone is not the whole
-/// rule.
+/// Enabling `share_cost` on members whose costs disagree is rejected with `422`
+/// unless the request also sends the `cost` that unifies them. Members with no
+/// cost recorded are unified by that cost and never block it.
 #[utoipa::path(
     patch,
     operation_id = "catalog_update_product_group",
@@ -662,6 +688,7 @@ async fn update_product_group(
             description: body.description,
             share_cost: body.share_cost,
             is_active: body.is_active,
+            cost: body.cost,
         },
     )
     .await?;
@@ -771,6 +798,13 @@ impl From<CatalogError> for AppError {
                 format_quantity(available),
                 format_quantity(requested)
             )),
+            CatalogError::GroupSyncNotConfirmed { siblings } => AppError::Conflict(format!(
+                "this edit changes the shared cost of {siblings} other group variant(s): \
+                 resend with confirm_group_sync to update them all"
+            )),
+            CatalogError::GroupChangedConcurrently => AppError::Conflict(
+                "the product group changed concurrently; retry the request".into(),
+            ),
             CatalogError::Internal(repo) => AppError::Internal(repo.to_string()),
         }
     }

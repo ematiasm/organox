@@ -395,9 +395,9 @@ export interface paths {
         head?: never;
         /**
          * Update only the fields sent.
-         * @description Enabling `share_cost` on members with divergent costs is rejected by the
-         *     cost propagation rules, not by this route: the flag alone is not the whole
-         *     rule.
+         * @description Enabling `share_cost` on members whose costs disagree is rejected with `422`
+         *     unless the request also sends the `cost` that unifies them. Members with no
+         *     cost recorded are unified by that cost and never block it.
          */
         patch: operations["catalog_update_product_group"];
         trace?: never;
@@ -462,7 +462,18 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Update only the fields sent. */
+        /**
+         * Update only the fields sent.
+         * @description A cost edit inside a group with `share_cost = true` is a group write: every
+         *     other variant shares that cost, so it needs `confirm_group_sync`. Without
+         *     it the request is rejected with `409` and a detail naming how many variants
+         *     would be updated. Editing only `price` or `markup_percent` always stays on
+         *     this variant.
+         *
+         *     Moving the product into a group that already shares a cost inherits that
+         *     cost when `cost` is omitted, and rejects a conflicting one with `422` unless
+         *     `confirm_group_sync` unifies the whole target group.
+         */
         patch: operations["catalog_update_product"];
         trace?: never;
     };
@@ -2660,6 +2671,14 @@ export interface components {
             wallet_id?: string | null;
         };
         UpdateProductGroupRequest: {
+            /**
+             * @description Optional unifying cost. Every member, inactive ones included, receives
+             *     it and keeps its own margin ratio in its sale price. Rejected with `422`
+             *     when the resulting `share_cost` is `false`: a cost nothing keeps in step
+             *     is not a policy.
+             * @example 1000.00
+             */
+            cost?: string | null;
             /** @description `null` leaves the description as it is, never clears it. */
             description?: string | null;
             is_active?: boolean | null;
@@ -2667,6 +2686,14 @@ export interface components {
             share_cost?: boolean | null;
         };
         UpdateProductRequest: {
+            /**
+             * @description Consent to rewriting every other variant of the group. A product in a
+             *     group with `share_cost = true` shares one cost, so changing that cost
+             *     changes its siblings' price too: without this flag the request is
+             *     rejected with `409` and a detail naming how many variants would change.
+             *     Omitted means `false`.
+             */
+            confirm_group_sync?: boolean;
             /**
              * @description Recomputes `price` so the item keeps the margin it already had.
              * @example 1000.00
@@ -4063,6 +4090,15 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Shared cost change needs confirm_group_sync, or the group changed concurrently */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
