@@ -7,7 +7,8 @@
 		type PurchaseReturn,
 		type SurplusMode
 	} from '$lib/api/client';
-	import { formatCents, maxCents, minCents, parseCents } from '$lib/money';
+	import { maxCents, minCents, parseCents } from '$lib/money';
+	import { formatDateTime, formatMoney, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -90,21 +91,19 @@
 
 	function failure(err: unknown, fallback: string): string {
 		if (err instanceof ApiError) {
-			return err.problem?.detail ?? `The server rejected the return (HTTP ${err.status}).`;
+			return err.problem?.detail ?? t('purchaseReturn.rejected', { status: err.status });
 		}
 		return fallback;
 	}
 
-	function when(iso: string): string {
-		const date = new Date(iso);
-		return Number.isNaN(date.getTime())
-			? iso
-			: date.toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short' });
+	/** A quantity keeps up to three decimals and is never padded like money. */
+	function quantityLabel(raw: string | number): string {
+		const value = Number(raw);
+		return Number.isFinite(value) ? formatNumber(value, { maximumFractionDigits: 3 }) : String(raw);
 	}
 
 	function unitLabel(units: number): string {
-		const count = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 }).format(units);
-		return `${count} ${units === 1 ? 'unit' : 'units'}`;
+		return tp('common.unitCount', units, { count: quantityLabel(units) });
 	}
 
 	function setQuantity(productId: string, raw: string): void {
@@ -151,7 +150,7 @@
 				idempotency_key: idempotencyKey
 			});
 		} catch (e) {
-			error = failure(e, 'Could not issue the purchase return.');
+			error = failure(e, t('purchaseReturn.issueFailed'));
 			busy = false;
 			return;
 		}
@@ -163,8 +162,7 @@
 		try {
 			await invalidateAll();
 		} catch {
-			refreshNotice =
-				'The return was recorded, but the summary could not be refreshed. Reload the page to see the updated returnable quantities and history.';
+			refreshNotice = t('purchaseReturn.refreshFailed');
 		} finally {
 			busy = false;
 		}
@@ -173,47 +171,47 @@
 
 {#if data.notFound || !summary}
 	<div class="mb-4">
-		<h1 class="text-xl font-semibold tracking-tight">Purchase return</h1>
+		<h1 class="text-xl font-semibold tracking-tight">{t('purchaseReturn.title')}</h1>
 	</div>
 	<div
 		class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground"
 		role="status"
 	>
-		Purchase not found.
+		{t('purchaseReturn.notFound')}
 	</div>
 	<div class="mt-4">
-		<Button variant="outline" href="/operations/purchases">Back to purchases</Button>
+		<Button variant="outline" href="/operations/purchases">{t('purchaseReturn.back')}</Button>
 	</div>
 {:else if !isCompleted}
 	<div class="mb-4 flex items-center justify-between gap-4">
 		<div>
-			<h1 class="text-xl font-semibold tracking-tight">Purchase return</h1>
+			<h1 class="text-xl font-semibold tracking-tight">{t('purchaseReturn.title')}</h1>
 			<p class="mt-1 text-sm text-muted-foreground">
-				Purchase <span class="font-mono text-xs" title={data.purchaseId}>{data.purchaseId.slice(0, 8)}</span>
+				{t('purchases.purchase')} <span class="font-mono text-xs" title={data.purchaseId}>{data.purchaseId.slice(0, 8)}</span>
 				({summary.purchase_status})
 			</p>
 		</div>
-		<Button variant="outline" href="/operations/purchases">Back to purchases</Button>
+		<Button variant="outline" href="/operations/purchases">{t('purchaseReturn.back')}</Button>
 	</div>
 	<div
 		class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground"
 		role="status"
 	>
-		Only completed purchases can be returned to a supplier.
+		{t('purchaseReturn.onlyCompleted')}
 	</div>
 {:else}
 	<div class="mb-4 flex flex-wrap items-start justify-between gap-4">
 		<div>
-			<h1 class="text-xl font-semibold tracking-tight">Purchase return</h1>
+			<h1 class="text-xl font-semibold tracking-tight">{t('purchaseReturn.title')}</h1>
 			<p class="mt-1 text-sm text-muted-foreground">
-				Purchase <span class="font-mono text-xs" title={data.purchaseId}>{data.purchaseId.slice(0, 8)}</span>
+				{t('purchases.purchase')} <span class="font-mono text-xs" title={data.purchaseId}>{data.purchaseId.slice(0, 8)}</span>
 				{#if summary.supplier_name}
 					· {summary.supplier_name}
 				{/if}
-				— return goods to the supplier using the purchase's frozen unit costs.
+				{t('purchaseReturn.subtitle')}
 			</p>
 		</div>
-		<Button variant="outline" href="/operations/purchases">Back to purchases</Button>
+		<Button variant="outline" href="/operations/purchases">{t('purchaseReturn.back')}</Button>
 	</div>
 
 	{#if error}
@@ -226,17 +224,30 @@
 
 	{#if created}
 		<div class="issued mb-6 rounded-lg border border-border p-4 text-sm" role="status">
-			<strong>Purchase return recorded.</strong> Total {created.total}.
+			<strong>{t('purchaseReturn.recorded')}</strong>
+			{t('purchaseReturn.totalLine', { total: formatMoney(created.total) })}
 			<ul class="mt-2 space-y-0.5 text-muted-foreground">
 				{#if Number(created.debt_cancelled) > 0}
-					<li>Payable cancelled: {created.debt_cancelled}</li>
+					<li>
+						{t('purchaseReturn.payableCancelled', {
+							amount: formatMoney(created.debt_cancelled)
+						})}
+					</li>
 				{/if}
 				{#if Number(created.credit_granted) > 0}
-					<li>Supplier credit granted: {created.credit_granted}</li>
+					<li>
+						{t('purchaseReturn.creditGranted', {
+							amount: formatMoney(created.credit_granted)
+						})}
+					</li>
 				{/if}
 				{#each created.refunds as refund, i (refund.wallet_id + ':' + refund.payment_method_id + ':' + i)}
 					<li>
-						Wallet refund — {refund.wallet_name} ({refund.payment_method_name}): {refund.amount}
+						{t('purchaseReturn.walletRefund', {
+							wallet: refund.wallet_name,
+							method: refund.payment_method_name,
+							amount: formatMoney(refund.amount)
+						})}
 					</li>
 				{/each}
 			</ul>
@@ -245,21 +256,27 @@
 
 	<section class="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
 		<div class="rounded-lg border border-border p-4">
-			<div class="text-xs text-muted-foreground">Purchase total</div>
-			<div class="mt-1 text-lg font-semibold tabular-nums">{summary.purchase_total}</div>
-		</div>
-		<div class="rounded-lg border border-border p-4">
-			<div class="text-xs text-muted-foreground">Already returned</div>
-			<div class="mt-1 text-lg font-semibold tabular-nums">{summary.returned_total}</div>
-		</div>
-		<div class="rounded-lg border border-border p-4">
-			<div class="text-xs text-muted-foreground">Open payable</div>
-			<div class="mt-1 text-lg font-semibold tabular-nums">{summary.purchase_outstanding}</div>
-		</div>
-		<div class="rounded-lg border border-border p-4">
-			<div class="text-xs text-muted-foreground">Wallet refund capacity</div>
+			<div class="text-xs text-muted-foreground">{t('purchaseReturn.purchaseTotal')}</div>
 			<div class="mt-1 text-lg font-semibold tabular-nums">
-				{summary.wallet_refundable_capacity}
+				{formatMoney(summary.purchase_total)}
+			</div>
+		</div>
+		<div class="rounded-lg border border-border p-4">
+			<div class="text-xs text-muted-foreground">{t('purchaseReturn.alreadyReturned')}</div>
+			<div class="mt-1 text-lg font-semibold tabular-nums">
+				{formatMoney(summary.returned_total)}
+			</div>
+		</div>
+		<div class="rounded-lg border border-border p-4">
+			<div class="text-xs text-muted-foreground">{t('purchaseReturn.openPayable')}</div>
+			<div class="mt-1 text-lg font-semibold tabular-nums">
+				{formatMoney(summary.purchase_outstanding)}
+			</div>
+		</div>
+		<div class="rounded-lg border border-border p-4">
+			<div class="text-xs text-muted-foreground">{t('purchaseReturn.walletCapacity')}</div>
+			<div class="mt-1 text-lg font-semibold tabular-nums">
+				{formatMoney(summary.wallet_refundable_capacity)}
 			</div>
 		</div>
 	</section>
@@ -269,11 +286,11 @@
 			<Table>
 				<TableHeader>
 					<TableRow>
-						<TableHead>Product</TableHead>
-						<TableHead class="text-right">Unit cost</TableHead>
-						<TableHead class="text-right">Purchased</TableHead>
-						<TableHead class="text-right">Already returned</TableHead>
-						<TableHead>Return now</TableHead>
+						<TableHead>{t('common.product')}</TableHead>
+						<TableHead class="text-right">{t('common.unitCost')}</TableHead>
+						<TableHead class="text-right">{t('purchaseReturn.purchased')}</TableHead>
+						<TableHead class="text-right">{t('purchaseReturn.alreadyReturned')}</TableHead>
+						<TableHead>{t('purchaseReturn.returnNow')}</TableHead>
 					</TableRow>
 				</TableHeader>
 				<TableBody>
@@ -284,9 +301,13 @@
 							class={fullyReturned ? 'opacity-60' : ''}
 						>
 							<TableCell class="font-medium">{line.product_name}</TableCell>
-							<TableCell class="text-right tabular-nums">{line.unit_cost}</TableCell>
-							<TableCell class="text-right tabular-nums">{line.quantity}</TableCell>
-							<TableCell class="text-right tabular-nums">{line.returned_quantity}</TableCell>
+							<TableCell class="text-right tabular-nums">{formatMoney(line.unit_cost)}</TableCell>
+							<TableCell class="text-right tabular-nums"
+								>{quantityLabel(line.quantity)}</TableCell
+							>
+							<TableCell class="text-right tabular-nums"
+								>{quantityLabel(line.returned_quantity)}</TableCell
+							>
 							<TableCell>
 								<div class="flex flex-wrap items-center gap-2">
 									<Input
@@ -298,14 +319,18 @@
 										value={quantities[line.product_id] ?? 0}
 										disabled={busy || fullyReturned}
 										class="w-24"
-										aria-label={`Units to return of ${line.product_name}`}
+										aria-label={t('purchaseReturn.unitsToReturn', { product: line.product_name })}
 										oninput={(event) => setQuantity(line.product_id, event.currentTarget.value)}
 									/>
 									{#if fullyReturned}
-										<Badge variant="secondary">Fully returned</Badge>
+										<Badge variant="secondary">{t('purchaseReturn.fullyReturned')}</Badge>
 									{:else}
 										<span class="text-xs text-muted-foreground tabular-nums">
-											{line.returnable_quantity} left
+											{tp(
+												'purchaseReturn.left',
+												Number(line.returnable_quantity),
+												{ count: quantityLabel(line.returnable_quantity) }
+											)}
 										</span>
 									{/if}
 								</div>
@@ -317,10 +342,11 @@
 		</div>
 
 		<fieldset class="mb-4 max-w-xl rounded-lg border border-border p-4">
-			<legend class="px-1 text-sm font-medium">Paid surplus handling</legend>
+			<legend class="px-1 text-sm font-medium">{t('purchaseReturn.surplusLegend')}</legend>
 			<p class="mb-3 text-xs text-muted-foreground">
-				Open payable debt ({summary.purchase_outstanding}) is always cancelled first. Choose what to
-				do with any already-paid remainder:
+				{t('purchaseReturn.surplusIntro', {
+					amount: formatMoney(summary.purchase_outstanding)
+				})}
 			</p>
 			<div class="grid gap-2">
 				<label
@@ -336,10 +362,11 @@
 						class="mt-0.5"
 					/>
 					<span>
-						<span class="font-medium">Refund to original wallets</span>
+						<span class="font-medium">{t('purchaseReturn.walletOption')}</span>
 						<span class="block text-xs text-muted-foreground">
-							Returns cash/bank inflows proportionally across the payment methods that paid this
-							purchase (up to {summary.wallet_refundable_capacity}).
+							{t('purchaseReturn.walletOptionHelp', {
+								amount: formatMoney(summary.wallet_refundable_capacity)
+							})}
 						</span>
 					</span>
 				</label>
@@ -356,89 +383,105 @@
 						class="mt-0.5"
 					/>
 					<span>
-						<span class="font-medium">Keep as supplier credit</span>
+						<span class="font-medium">{t('purchaseReturn.creditOption')}</span>
 						<span class="block text-xs text-muted-foreground">
-							Leaves the paid remainder as unapplied credit on the supplier account for future
-							on-account purchases.
+							{t('purchaseReturn.creditOptionHelp')}
 						</span>
 					</span>
 				</label>
 			</div>
 			{#if walletRefundExceedsCapacity}
 				<p class="mt-2 text-xs text-destructive" role="alert">
-					Estimated paid surplus ({formatCents(preview.surplusCents)}) exceeds wallet refund
-					capacity ({summary.wallet_refundable_capacity}). Choose "Keep as supplier credit" or
-					reduce the returned quantity.
+					{t('purchaseReturn.exceedsCapacity', {
+						amount: formatMoney(preview.surplusCents),
+						capacity: formatMoney(summary.wallet_refundable_capacity)
+					})}
+					{t('purchaseReturn.exceedsAdviceCredit', {
+						option: t('purchaseReturn.creditOption')
+					})}
 				</p>
 			{/if}
 		</fieldset>
 
 		<div class="mb-4 grid max-w-xl gap-1">
-			<Label for="return-reason">Reason</Label>
+			<Label for="return-reason">{t('common.reason')}</Label>
 			<textarea
 				id="return-reason"
 				rows="3"
 				maxlength="500"
 				bind:value={reason}
-				placeholder="Why are these goods being returned to the supplier?"
+				placeholder={t('purchaseReturn.reasonPlaceholder')}
 				class="flex min-h-20 w-full rounded-md border border-input bg-transparent px-2.5 py-2 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
 			></textarea>
 			<span id="reason-counter" class="text-xs text-muted-foreground tabular-nums">
-				{reason.length}/500 characters
+				{tp('purchaseReturn.characters', reason.length)}
 			</span>
 		</div>
 
 		<div id="return-summary" class="mb-4 rounded-md border border-border bg-muted/30 p-3 text-sm">
-			Returning {unitLabel(selectedUnits)} — estimated total
-			<span class="font-semibold tabular-nums">{formatCents(preview.totalCents)}</span>
+			{t('purchaseReturn.summary', { units: unitLabel(selectedUnits) })}
+			<span class="font-semibold tabular-nums">{formatMoney(preview.totalCents)}</span>
 			{#if preview.totalCents > 0n}
-				(cancels <span class="tabular-nums">{formatCents(preview.debtCents)}</span> debt,
-				<span class="tabular-nums">{formatCents(preview.surplusCents)}</span>
-				{surplusMode === 'supplier_credit' ? 'as supplier credit' : 'to wallets'}).
+				{t('purchaseReturn.summarySplit', {
+					debt: formatMoney(preview.debtCents),
+					surplus: formatMoney(preview.surplusCents),
+					destination:
+						surplusMode === 'supplier_credit'
+							? t('purchaseReturn.asCredit')
+							: t('purchaseReturn.toWallets')
+				})}
 			{/if}
 		</div>
 
 		<Button type="submit" disabled={!canSubmit}>
-			{busy ? 'Recording…' : 'Record purchase return'}
+			{busy ? t('purchaseReturn.recording') : t('purchaseReturn.record')}
 		</Button>
 	</form>
 
 	<section class="mt-8">
 		<div class="mb-3 flex items-center justify-between gap-4">
-			<h2 class="text-lg font-semibold">Issued returns</h2>
+			<h2 class="text-lg font-semibold">{t('purchaseReturn.issuedTitle')}</h2>
 			<span class="text-sm text-muted-foreground">
-				{summary.returns.length}
-				{summary.returns.length === 1 ? 'return' : 'returns'}
+				{tp('purchaseReturn.returnCount', summary.returns.length)}
 			</span>
 		</div>
 
 		{#if summary.returns.length === 0}
 			<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
-				No returns have been recorded for this purchase yet.
+				{t('purchaseReturn.empty')}
 			</div>
 		{:else}
 			<div class="overflow-hidden rounded-lg border border-border">
 				<Table id="purchase-returns-table">
 					<TableHeader>
 						<TableRow>
-							<TableHead>When</TableHead>
-							<TableHead>Reason</TableHead>
-							<TableHead class="text-right">Total</TableHead>
-							<TableHead>Lines</TableHead>
-							<TableHead>Settlement</TableHead>
+							<TableHead>{t('common.when')}</TableHead>
+							<TableHead>{t('common.reason')}</TableHead>
+							<TableHead class="text-right">{t('common.total')}</TableHead>
+							<TableHead>{t('purchaseReturn.lines')}</TableHead>
+							<TableHead>{t('purchaseReturn.settlement')}</TableHead>
 						</TableRow>
 					</TableHeader>
 					<TableBody>
 						{#each summary.returns as ret (ret.id)}
 							<TableRow>
-								<TableCell class="text-muted-foreground">{when(ret.created_at)}</TableCell>
+								<TableCell class="text-muted-foreground">
+									{formatDateTime(ret.created_at)}
+								</TableCell>
 								<TableCell class="whitespace-normal">{ret.reason}</TableCell>
-								<TableCell class="text-right font-medium tabular-nums">{ret.total}</TableCell>
+								<TableCell class="text-right font-medium tabular-nums"
+									>{formatMoney(ret.total)}</TableCell
+								>
 								<TableCell class="whitespace-normal">
 									<ul class="space-y-0.5 text-xs">
 										{#each ret.items as item (item.product_id)}
 											<li>
-												{item.product_name}: {item.quantity} × {item.unit_cost} = {item.subtotal}
+												{t('purchaseReturn.lineItem', {
+													product: item.product_name,
+													quantity: quantityLabel(item.quantity),
+													price: formatMoney(item.unit_cost),
+													subtotal: formatMoney(item.subtotal)
+												})}
 											</li>
 										{/each}
 									</ul>
@@ -446,18 +489,30 @@
 								<TableCell class="whitespace-normal">
 									<ul class="space-y-0.5 text-xs">
 										{#if Number(ret.debt_cancelled) > 0}
-											<li>Debt cancelled: {ret.debt_cancelled}</li>
+											<li>
+												{t('purchaseReturn.debtCancelled', {
+													amount: formatMoney(ret.debt_cancelled)
+												})}
+											</li>
 										{/if}
 										{#if Number(ret.credit_granted) > 0}
-											<li>Supplier credit: {ret.credit_granted}</li>
+											<li>
+												{t('purchaseReturn.supplierCredit', {
+													amount: formatMoney(ret.credit_granted)
+												})}
+											</li>
 										{/if}
 										{#each ret.refunds as refund, i (refund.wallet_id + ':' + refund.payment_method_id + ':' + i)}
 											<li>
-												{refund.wallet_name} ({refund.payment_method_name}): {refund.amount}
+												{t('purchaseReturn.refundRow', {
+													wallet: refund.wallet_name,
+													method: refund.payment_method_name,
+													amount: formatMoney(refund.amount)
+												})}
 											</li>
 										{/each}
 										{#if Number(ret.debt_cancelled) === 0 && Number(ret.credit_granted) === 0 && ret.refunds.length === 0}
-											<li class="text-muted-foreground">Zero-cost return</li>
+											<li class="text-muted-foreground">{t('purchaseReturn.zeroCost')}</li>
 										{/if}
 									</ul>
 								</TableCell>
