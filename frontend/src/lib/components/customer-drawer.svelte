@@ -12,6 +12,9 @@
 		SheetHeader,
 		SheetTitle
 	} from '$lib/components/ui/sheet';
+	import { activeLabelKey } from '$lib/i18n/enums.ts';
+	import { formatDateTime, formatMoney, t } from '$lib/i18n/index.svelte.ts';
+	import { normalizeDecimalInput } from '$lib/money';
 
 	let {
 		open,
@@ -96,24 +99,41 @@
 	}
 
 	/** The server is the only validator; its `problem.detail` is the message. */
-	function failure(error: unknown, fallback: string): string {
+	function failure(error: unknown): string {
 		if (error instanceof ApiError) {
-			return error.problem?.detail ?? `The server rejected the change (HTTP ${error.status}).`;
+			return error.problem?.detail ?? t('common.serverRejected', { status: error.status });
 		}
-		return fallback;
+		return t('common.serverUnreachable');
+	}
+
+	/**
+	 * The credit limit the operator typed, canonicalized to a dot decimal (S8).
+	 * `undefined` is an empty input, which means "unchanged"; `null` means the
+	 * input broke the decimal rule and the rule is now on screen.
+	 */
+	function typedCreditLimit(): string | undefined | null {
+		const trimmed = form.credit_limit.trim();
+		if (trimmed === '') return undefined;
+		const normalized = normalizeDecimalInput(trimmed, 2);
+		if (normalized === null) {
+			formError = t('validation.decimal', { decimals: 2 });
+			return null;
+		}
+		return normalized;
 	}
 
 	async function saveEdit() {
 		if (!customer) return;
-		saving = true;
 		formError = null;
+		const typed = typedCreditLimit();
+		if (typed === null) return;
+		saving = true;
 		try {
-			const trimmedLimit = form.credit_limit.trim();
 			// Tri-state PATCH contract (S7): explicit `null` clears an existing
 			// limit back to unlimited; omitting keeps it unchanged; a value sets it.
 			let creditLimit: string | null | undefined;
-			if (trimmedLimit !== '') {
-				creditLimit = trimmedLimit;
+			if (typed !== undefined) {
+				creditLimit = typed;
 			} else if (customer.credit_limit !== null && customer.credit_limit !== undefined) {
 				creditLimit = null;
 			}
@@ -131,27 +151,28 @@
 			editing = false;
 			await onSaved();
 		} catch (error) {
-			formError = failure(error, 'Could not reach the server. Try again.');
+			formError = failure(error);
 		} finally {
 			saving = false;
 		}
 	}
 
 	async function saveCreate() {
-		saving = true;
 		formError = null;
+		const typed = typedCreditLimit();
+		if (typed === null) return;
+		saving = true;
 		try {
-			const trimmedLimit = form.credit_limit.trim();
 			const { id } = await api.createCustomer({
 				name: form.name,
 				tax_id: form.tax_id || undefined,
 				email: form.email || undefined,
 				phone: form.phone || undefined,
-				credit_limit: trimmedLimit || undefined
+				credit_limit: typed
 			});
 			onCreated(id);
 		} catch (error) {
-			formError = failure(error, 'Could not reach the server. Try again.');
+			formError = failure(error);
 		} finally {
 			saving = false;
 		}
@@ -168,29 +189,23 @@
 			await onSaved();
 			onClose();
 		} catch (error) {
-			formError = failure(error, 'Could not reach the server. Try again.');
+			formError = failure(error);
 		} finally {
 			deactivating = false;
 			confirmDeactivate = false;
 		}
 	}
 
-	/** `en-US` per the repo language convention; same format as products. */
-	function when(iso: string): string {
-		const date = new Date(iso);
-		return Number.isNaN(date.getTime())
-			? iso
-			: date.toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short' });
-	}
-
 	/** Edit placeholders differ from create ones: PATCH keeps what is empty. */
 	function optionalPlaceholder(): string {
-		return creating ? 'Optional' : 'Unchanged when empty';
+		return creating ? t('common.optional') : t('common.unchangedWhenEmpty');
 	}
 	function creditLimitLabel(limit: string | null | undefined): string {
-		if (limit === null || limit === undefined) return 'Unlimited';
-		if (limit === '0.00' || limit === '0') return '0.00 (cash only)';
-		return limit;
+		if (limit === null || limit === undefined) return t('common.unlimited');
+		if (limit === '0.00' || limit === '0') {
+			return t('common.cashOnly', { amount: formatMoney('0.00') });
+		}
+		return formatMoney(limit);
 	}
 </script>
 
@@ -198,11 +213,9 @@
 	<SheetContent side="right" class="overflow-y-auto sm:max-w-xl lg:max-w-2xl">
 		{#if creating || (customer && editing)}
 			<SheetHeader>
-				<SheetTitle>{creating ? 'New customer' : 'Edit customer'}</SheetTitle>
+				<SheetTitle>{creating ? t('customers.new') : t('customers.edit')}</SheetTitle>
 				<SheetDescription>
-					{creating
-						? 'The server validates every field; its answer is the error message.'
-						: customer?.name}
+					{creating ? t('common.serverValidates') : customer?.name}
 				</SheetDescription>
 			</SheetHeader>
 
@@ -214,39 +227,54 @@
 				}}
 			>
 				<div class="grid gap-2">
-					<Label for="name">Name</Label>
+					<Label for="name">{t('common.name')}</Label>
 					<Input id="name" bind:value={form.name} required maxlength={120} />
 				</div>
 
 				<div class="grid gap-2">
-					<Label for="tax_id">Document</Label>
+					<Label for="tax_id">{t('common.document')}</Label>
 					<!-- Empty keeps the current document on edit (the API cannot clear
 					     it) and omits it on create. The server enforces uniqueness. -->
-					<Input id="tax_id" bind:value={form.tax_id} maxlength={32} placeholder={optionalPlaceholder()} />
+					<Input
+						id="tax_id"
+						bind:value={form.tax_id}
+						maxlength={32}
+						placeholder={optionalPlaceholder()}
+					/>
 				</div>
 
 				<div class="grid gap-2">
-					<Label for="email">Email</Label>
-					<Input id="email" bind:value={form.email} maxlength={120} placeholder={optionalPlaceholder()} />
+					<Label for="email">{t('common.email')}</Label>
+					<Input
+						id="email"
+						bind:value={form.email}
+						maxlength={120}
+						placeholder={optionalPlaceholder()}
+					/>
 				</div>
 
 				<div class="grid gap-2">
-					<Label for="phone">Phone</Label>
-					<Input id="phone" bind:value={form.phone} maxlength={40} placeholder={optionalPlaceholder()} />
+					<Label for="phone">{t('common.phone')}</Label>
+					<Input
+						id="phone"
+						bind:value={form.phone}
+						maxlength={40}
+						placeholder={optionalPlaceholder()}
+					/>
 				</div>
 
 				<div class="grid gap-2">
-					<Label for="credit_limit">Credit limit</Label>
+					<Label for="credit_limit">{t('common.creditLimit')}</Label>
 					<Input
 						id="credit_limit"
 						type="text"
 						inputmode="decimal"
 						bind:value={form.credit_limit}
-						placeholder="Unlimited (leave empty)"
+						placeholder={t('customers.creditLimitPlaceholder')}
 						class="tabular-nums"
 					/>
 					<p class="text-xs text-muted-foreground">
-						Leave empty for no limit; enter 0 for cash only.
+						{t('customers.creditLimitHint')}
 					</p>
 				</div>
 
@@ -258,10 +286,10 @@
 					<Button
 						type="button"
 						variant="outline"
-						onclick={() => (creating ? onClose() : cancelEdit())}>Cancel</Button
+						onclick={() => (creating ? onClose() : cancelEdit())}>{t('common.cancel')}</Button
 					>
 					<Button type="submit" disabled={saving}>
-						{saving ? 'Saving…' : creating ? 'Create customer' : 'Save changes'}
+						{saving ? t('common.saving') : creating ? t('customers.create') : t('common.save')}
 					</Button>
 				</div>
 			</form>
@@ -270,23 +298,23 @@
 				<div class="flex items-center gap-2 pr-8">
 					<SheetTitle>{customer.name}</SheetTitle>
 					<Badge variant={customer.is_active ? 'outline' : 'secondary'}>
-						{customer.is_active ? 'Active' : 'Inactive'}
+						{t(activeLabelKey(customer.is_active))}
 					</Badge>
 				</div>
 
 				<div class="rounded-lg border border-border bg-muted/30 p-3">
 					<div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
 						<span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-							Customer details
+							{t('customers.details')}
 						</span>
 						<div class="flex items-center gap-1.5">
-							<Button variant="outline" size="xs" onclick={startEdit}>Edit</Button>
+							<Button variant="outline" size="xs" onclick={startEdit}>{t('common.edit')}</Button>
 							{#if confirmDeactivate}
 								<Button variant="destructive" size="xs" disabled={deactivating} onclick={deactivate}>
-									{deactivating ? 'Deactivating…' : 'Confirm deactivation'}
+									{deactivating ? t('common.deactivating') : t('common.confirmDeactivation')}
 								</Button>
 								<Button variant="ghost" size="xs" onclick={() => (confirmDeactivate = false)}>
-									Cancel
+									{t('common.cancel')}
 								</Button>
 							{:else}
 								<!-- Two steps instead of a dialog: one extra click, no new component,
@@ -294,7 +322,7 @@
 								<Button
 									variant="destructive"
 									size="xs"
-									onclick={() => (confirmDeactivate = true)}>Deactivate</Button
+									onclick={() => (confirmDeactivate = true)}>{t('common.deactivate')}</Button
 								>
 							{/if}
 						</div>
@@ -306,30 +334,30 @@
 
 					<dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-3">
 						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">Document</dt>
-							<dd class="truncate font-medium">{customer.tax_id ?? '—'}</dd>
+							<dt class="text-[11px] text-muted-foreground">{t('common.document')}</dt>
+							<dd class="truncate font-medium">{customer.tax_id ?? t('common.none')}</dd>
 						</div>
 						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">Email</dt>
-							<dd class="truncate">{customer.email ?? '—'}</dd>
+							<dt class="text-[11px] text-muted-foreground">{t('common.email')}</dt>
+							<dd class="truncate">{customer.email ?? t('common.none')}</dd>
 						</div>
 						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">Phone</dt>
-							<dd class="truncate">{customer.phone ?? '—'}</dd>
+							<dt class="text-[11px] text-muted-foreground">{t('common.phone')}</dt>
+							<dd class="truncate">{customer.phone ?? t('common.none')}</dd>
 						</div>
 						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">Credit limit</dt>
+							<dt class="text-[11px] text-muted-foreground">{t('common.creditLimit')}</dt>
 							<dd class="truncate tabular-nums font-medium">
 								{creditLimitLabel(customer.credit_limit)}
 							</dd>
 						</div>
 						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">Created</dt>
-							<dd class="truncate text-muted-foreground">{when(customer.created_at)}</dd>
+							<dt class="text-[11px] text-muted-foreground">{t('common.created')}</dt>
+							<dd class="truncate text-muted-foreground">{formatDateTime(customer.created_at)}</dd>
 						</div>
 						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">Updated</dt>
-							<dd class="truncate text-muted-foreground">{when(customer.updated_at)}</dd>
+							<dt class="text-[11px] text-muted-foreground">{t('common.updated')}</dt>
+							<dd class="truncate text-muted-foreground">{formatDateTime(customer.updated_at)}</dd>
 						</div>
 					</dl>
 				</div>
@@ -344,8 +372,8 @@
 			/>
 		{:else}
 			<SheetHeader>
-				<SheetTitle>Customer not found</SheetTitle>
-				<SheetDescription>This customer does not exist. The link may be stale.</SheetDescription>
+				<SheetTitle>{t('customers.notFound')}</SheetTitle>
+				<SheetDescription>{t('customers.notFoundDescription')}</SheetDescription>
 			</SheetHeader>
 		{/if}
 	</SheetContent>

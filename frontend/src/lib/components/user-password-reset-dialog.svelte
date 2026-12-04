@@ -4,6 +4,7 @@
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
+	import { t } from '$lib/i18n/index.svelte.ts';
 
 	let {
 		open,
@@ -28,7 +29,7 @@
 
 	function describeError(error: unknown): string {
 		if (error instanceof ApiError && error.problem) return error.problem.detail;
-		return 'Could not reset the password. Check your connection and try again.';
+		return t('users.resetFailed');
 	}
 
 	async function submit() {
@@ -50,20 +51,18 @@
 <Dialog.Root {open} onOpenChange={(o) => !o && onClose()}>
 	<Dialog.Content class="sm:max-w-md">
 		<Dialog.Header>
-			<Dialog.Title>Reset password</Dialog.Title>
+			<Dialog.Title>{t('users.resetPassword')}</Dialog.Title>
 			<Dialog.Description>
-				Set a new password for {user?.email ?? 'this user'}. The owner does not need the current
-				password.
+				{t('users.resetDescription', { email: user?.email ?? t('users.thisUser') })}
 			</Dialog.Description>
 		</Dialog.Header>
 
 		{#if reset}
 			<div role="status" class="rounded-md border border-border p-3 text-sm">
-				Password reset for {user?.email}. All sessions of that user were ended; if it was your
-				own account, this session stays signed in.
+				{t('users.resetDone', { email: user?.email ?? t('users.thisUser') })}
 			</div>
 			<Dialog.Footer>
-				<Button onclick={onClose}>Done</Button>
+				<Button onclick={onClose}>{t('users.done')}</Button>
 			</Dialog.Footer>
 		{:else}
 			<form
@@ -74,7 +73,7 @@
 				}}
 			>
 				<div class="grid gap-2">
-					<Label for="reset-password">New password</Label>
+					<Label for="reset-password">{t('users.newPassword')}</Label>
 					<Input
 						id="reset-password"
 						type="password"
@@ -87,9 +86,9 @@
 					<p role="alert" class="text-sm text-destructive">{formError}</p>
 				{/if}
 				<Dialog.Footer>
-					<Button type="button" variant="outline" onclick={onClose}>Cancel</Button>
+					<Button type="button" variant="outline" onclick={onClose}>{t('common.cancel')}</Button>
 					<Button type="submit" disabled={saving}>
-						{saving ? 'Resetting…' : 'Reset password'}
+						{saving ? t('users.resetting') : t('users.resetPassword')}
 					</Button>
 				</Dialog.Footer>
 			</form>

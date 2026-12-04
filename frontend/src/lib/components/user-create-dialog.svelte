@@ -5,6 +5,8 @@
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import * as Select from '$lib/components/ui/select';
+	import { ROLE_LABEL, labelKey } from '$lib/i18n/enums.ts';
+	import { t } from '$lib/i18n/index.svelte.ts';
 
 	let {
 		open,
@@ -30,13 +32,13 @@
 
 	function describeError(error: unknown): string {
 		if (error instanceof ApiError && error.problem) return error.problem.detail;
-		return 'Could not create the user. Check your connection and try again.';
+		return t('users.createFailed');
 	}
 
 	async function submit() {
 		formError = null;
 		if (password !== confirmPassword) {
-			formError = 'Passwords do not match.';
+			formError = t('users.mismatch');
 			return;
 		}
 
@@ -56,9 +58,9 @@
 <Dialog.Root {open} onOpenChange={(o) => !o && onClose()}>
 	<Dialog.Content class="sm:max-w-md">
 		<Dialog.Header>
-			<Dialog.Title>New user</Dialog.Title>
+			<Dialog.Title>{t('users.new')}</Dialog.Title>
 			<Dialog.Description>
-				Create an account for an owner or manager. Passwords require at least 12 characters.
+				{t('users.createDescription')}
 			</Dialog.Description>
 		</Dialog.Header>
 
@@ -70,7 +72,7 @@
 			}}
 		>
 			<div class="grid gap-2">
-				<Label for="create-user-email">Email</Label>
+				<Label for="create-user-email">{t('common.email')}</Label>
 				<Input
 					id="create-user-email"
 					type="email"
@@ -81,20 +83,20 @@
 			</div>
 
 			<div class="grid gap-2">
-				<Label for="create-user-role">Role</Label>
+				<Label for="create-user-role">{t('users.role')}</Label>
 				<Select.Root type="single" bind:value={role}>
 					<Select.Trigger id="create-user-role" class="w-full">
-						{role === 'owner' ? 'Owner' : 'Manager'}
+						{t(labelKey(ROLE_LABEL, role) ?? 'enums.role.manager')}
 					</Select.Trigger>
 					<Select.Content>
-						<Select.Item value="manager" label="Manager" />
-						<Select.Item value="owner" label="Owner" />
+						<Select.Item value="manager" label={t('enums.role.manager')} />
+						<Select.Item value="owner" label={t('enums.role.owner')} />
 					</Select.Content>
 				</Select.Root>
 			</div>
 
 			<div class="grid gap-2">
-				<Label for="create-user-password">Password</Label>
+				<Label for="create-user-password">{t('users.password')}</Label>
 				<Input
 					id="create-user-password"
 					type="password"
@@ -106,7 +108,7 @@
 			</div>
 
 			<div class="grid gap-2">
-				<Label for="create-user-confirm-password">Confirm password</Label>
+				<Label for="create-user-confirm-password">{t('users.confirmPassword')}</Label>
 				<Input
 					id="create-user-confirm-password"
 					type="password"
@@ -122,9 +124,9 @@
 			{/if}
 
 			<Dialog.Footer>
-				<Button type="button" variant="outline" onclick={onClose}>Cancel</Button>
+				<Button type="button" variant="outline" onclick={onClose}>{t('common.cancel')}</Button>
 				<Button type="submit" disabled={saving}>
-					{saving ? 'Creating…' : 'Create user'}
+					{saving ? t('users.creating') : t('users.create')}
 				</Button>
 			</Dialog.Footer>
 		</form>

@@ -5,6 +5,8 @@
 	import UserPasswordResetDialog from '$lib/components/user-password-reset-dialog.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
+	import { ROLE_LABEL, labelKey } from '$lib/i18n/enums.ts';
+	import { t, tp } from '$lib/i18n/index.svelte.ts';
 	import KeyRoundIcon from '@lucide/svelte/icons/key-round';
 	import UserPlusIcon from '@lucide/svelte/icons/user-plus';
 	import {
@@ -18,10 +20,7 @@
 
 	let { data } = $props();
 
-	let counter = $derived.by(() => {
-		const count = data.users.length;
-		return `${count} ${count === 1 ? 'user' : 'users'}`;
-	});
+	let counter = $derived(tp('users.total', data.users.length));
 
 	let createOpen = $state(false);
 	let resetTarget = $state<User | null>(null);
@@ -34,32 +33,32 @@
 </script>
 
 <div class="mb-4 flex items-center justify-between gap-4">
-	<h1>Users</h1>
+	<h1>{t('users.title')}</h1>
 	{#if data.canManage}
 		<Button size="sm" onclick={() => (createOpen = true)}>
 			<UserPlusIcon />
-			New user
+			{t('users.new')}
 		</Button>
 	{/if}
 </div>
 
 {#if !data.canManage}
 	<p class="error" role="alert">
-		Only the <strong>owner</strong> role can manage users.
+		{t('users.ownerOnly')}
 	</p>
 {:else}
 	{#if data.users.length === 0}
 		<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
-			No users have been added yet.
+			{t('users.empty')}
 		</div>
 	{:else}
 		<div class="overflow-hidden rounded-lg border border-border">
 			<Table>
 				<TableHeader>
 					<TableRow>
-						<TableHead>Email</TableHead>
-						<TableHead>Role</TableHead>
-						<TableHead>Actions</TableHead>
+						<TableHead>{t('common.email')}</TableHead>
+						<TableHead>{t('users.role')}</TableHead>
+						<TableHead>{t('common.actions')}</TableHead>
 					</TableRow>
 				</TableHeader>
 				<TableBody>
@@ -68,18 +67,18 @@
 							<TableCell class="font-medium">{user.email}</TableCell>
 							<TableCell>
 								<Badge variant="outline">
-									{user.role === 'owner' ? 'Owner' : 'Manager'}
+									{t(labelKey(ROLE_LABEL, user.role) ?? 'enums.role.manager')}
 								</Badge>
 							</TableCell>
 							<TableCell class="text-right">
 								<Button
 									variant="outline"
 									size="sm"
-									aria-label={`Reset password for ${user.email}`}
+									aria-label={t('users.resetPasswordFor', { email: user.email })}
 									onclick={() => openReset(user)}
 								>
 									<KeyRoundIcon />
-									Reset password
+									{t('users.resetPassword')}
 								</Button>
 							</TableCell>
 						</TableRow>

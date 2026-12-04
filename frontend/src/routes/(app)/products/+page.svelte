@@ -12,6 +12,8 @@
 		TableHeader,
 		TableRow
 	} from '$lib/components/ui/table';
+	import { PRODUCT_KIND_LABEL, activeLabelKey, labelKey } from '$lib/i18n/enums.ts';
+	import { formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 
 	let { data } = $props();
 
@@ -89,36 +91,41 @@
 		goto(productsUrl({ id }), { replace: true });
 	}
 
-	/** Decimals arrive as strings ("1500.50") and are displayed unchanged. */
-	function money(value: string | null | undefined): string {
-		return value ?? '—';
+	/** A wire value becomes a label key, so the catalog owns every visible word. */
+	function kindLabel(kind: string): string {
+		const key = labelKey(PRODUCT_KIND_LABEL, kind);
+		return key ? t(key) : kind;
 	}
 
 	function stock(product: { stock?: string | null; kind: string }): string {
 		// `null` for a service means "not applicable", not "zero".
-		if (product.kind === 'service') return '—';
+		if (product.kind === 'service') return t('common.none');
 		return product.stock ?? '0';
 	}
 
 	/** "1–50 of 137": the range on screen and the real total. */
 	let counter = $derived.by(() => {
-		if (data.total === 0) return '0 products';
+		if (data.total === 0) return tp('products.total', 0);
 		const from = data.offset + 1;
 		const to = data.offset + data.items.length;
-		const noun = data.total === 1 ? 'product' : 'products';
-		return `${from}–${to} of ${data.total} ${noun}`;
+		return tp('products.range', data.total, { from, to });
 	});
 </script>
 
 <!-- Starting a sale lives in the rail; the page does not repeat the link. -->
 <div class="mb-4 flex items-center justify-between gap-4">
-	<h1 class="text-xl font-semibold tracking-tight">Products</h1>
-	<Button size="sm" onclick={startCreate}>New product</Button>
+	<h1 class="text-xl font-semibold tracking-tight">{t('products.title')}</h1>
+	<Button size="sm" onclick={startCreate}>{t('products.new')}</Button>
 </div>
 
 <div class="mb-4 flex items-center gap-4">
 	<div class="max-w-sm grow">
-		<Input type="search" placeholder="Search by name…" value={search} oninput={onInput} />
+		<Input
+			type="search"
+			placeholder={t('products.searchPlaceholder')}
+			value={search}
+			oninput={onInput}
+		/>
 	</div>
 	<label class="flex items-center gap-2 text-sm text-muted-foreground">
 		<input
@@ -131,16 +138,16 @@
 					reset: false
 				})}
 		/>
-		Include deactivated
+		{t('common.includeInactive')}
 	</label>
 </div>
 
 {#if data.items.length === 0}
 	<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
 		{#if data.search}
-			No products match “{data.search}”.
+			{t('products.emptySearch', { term: data.search })}
 		{:else}
-			No products have been added yet.
+			{t('products.empty')}
 		{/if}
 	</div>
 {:else}
@@ -148,14 +155,14 @@
 		<Table>
 			<TableHeader>
 				<TableRow>
-					<TableHead>Name</TableHead>
-					<TableHead>SKU</TableHead>
-					<TableHead>Type</TableHead>
-					<TableHead class="text-right">Cost</TableHead>
-					<TableHead class="text-right">Markup</TableHead>
-					<TableHead class="text-right">Price</TableHead>
-					<TableHead class="text-right">Stock</TableHead>
-					<TableHead>Status</TableHead>
+					<TableHead>{t('common.name')}</TableHead>
+					<TableHead>{t('products.sku')}</TableHead>
+					<TableHead>{t('common.type')}</TableHead>
+					<TableHead class="text-right">{t('products.cost')}</TableHead>
+					<TableHead class="text-right">{t('products.markup')}</TableHead>
+					<TableHead class="text-right">{t('products.price')}</TableHead>
+					<TableHead class="text-right">{t('common.stock')}</TableHead>
+					<TableHead>{t('common.status')}</TableHead>
 				</TableRow>
 			</TableHeader>
 			<TableBody>
@@ -166,24 +173,26 @@
 							     to the row handler. -->
 							<button type="button" class="text-left">{product.name}</button>
 						</TableCell>
-						<TableCell class="text-muted-foreground">{product.sku ?? '—'}</TableCell>
+						<TableCell class="text-muted-foreground">{product.sku ?? t('common.none')}</TableCell>
 						<TableCell>
-							{product.kind === 'service' ? 'Service' : 'Product'}
+							{kindLabel(product.kind)}
 						</TableCell>
-						<TableCell class="text-right tabular-nums">{money(product.cost)}</TableCell>
+						<TableCell class="text-right tabular-nums">{formatMoney(product.cost)}</TableCell>
 						<TableCell class="text-right tabular-nums">
-							{product.markup_percent ? `${product.markup_percent}%` : '—'}
+							{product.markup_percent ? `${product.markup_percent}%` : t('common.none')}
 						</TableCell>
-						<TableCell class="text-right tabular-nums">{money(product.price)}</TableCell>
+						<TableCell class="text-right tabular-nums">{formatMoney(product.price)}</TableCell>
 						<TableCell class="text-right tabular-nums">
 							{stock(product)}
 							{#if product.low_stock}
-								<Badge variant="outline" class="ml-1.5 text-[10px] uppercase">low</Badge>
+								<Badge variant="outline" class="ml-1.5 text-[10px] uppercase"
+									>{t('products.low')}</Badge
+								>
 							{/if}
 						</TableCell>
 						<TableCell>
 							<Badge variant={product.is_active ? 'outline' : 'secondary'}>
-								{product.is_active ? 'Active' : 'Inactive'}
+								{t(activeLabelKey(product.is_active))}
 							</Badge>
 						</TableCell>
 					</TableRow>
@@ -201,14 +210,16 @@
 					variant="outline"
 					size="sm"
 					disabled={data.page <= 1}
-					onclick={() => goTo(data.page - 1)}>Previous</Button
+					onclick={() => goTo(data.page - 1)}>{t('common.previous')}</Button
 				>
-				<span class="tabular-nums">Page {data.page} of {data.lastPage}</span>
+				<span class="tabular-nums"
+					>{t('common.pageOf', { page: data.page, total: data.lastPage })}</span
+				>
 				<Button
 					variant="outline"
 					size="sm"
 					disabled={data.page >= data.lastPage}
-					onclick={() => goTo(data.page + 1)}>Next</Button
+					onclick={() => goTo(data.page + 1)}>{t('common.next')}</Button
 				>
 			</div>
 		{/if}

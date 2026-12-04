@@ -12,6 +12,8 @@
 		TableHeader,
 		TableRow
 	} from '$lib/components/ui/table';
+	import { activeLabelKey } from '$lib/i18n/enums.ts';
+	import { formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { cn } from '$lib/utils';
 
 	let { data } = $props();
@@ -93,23 +95,27 @@
 
 	/** "1–50 of 137": the range on screen and the real total. */
 	let counter = $derived.by(() => {
-		if (data.total === 0) return '0 customers';
+		if (data.total === 0) return tp('customers.total', 0);
 		const from = data.offset + 1;
 		const to = data.offset + data.items.length;
-		const noun = data.total === 1 ? 'customer' : 'customers';
-		return `${from}–${to} of ${data.total} ${noun}`;
+		return tp('customers.range', data.total, { from, to });
 	});
 </script>
 
 <div class="mb-4 flex items-center justify-between gap-4">
-	<h1 class="text-xl font-semibold tracking-tight">Customers</h1>
-	<Button size="sm" onclick={startCreate}>New customer</Button>
+	<h1 class="text-xl font-semibold tracking-tight">{t('customers.title')}</h1>
+	<Button size="sm" onclick={startCreate}>{t('customers.new')}</Button>
 </div>
 
 <div class="mb-4 flex items-center gap-4">
 	<div class="max-w-sm grow">
 		<!-- One box: the API matches the name or the document. -->
-		<Input type="search" placeholder="Search by name or document…" value={search} oninput={onInput} />
+		<Input
+			type="search"
+			placeholder={t('customers.searchPlaceholder')}
+			value={search}
+			oninput={onInput}
+		/>
 	</div>
 	<label class="flex items-center gap-2 text-sm text-muted-foreground">
 		<input
@@ -123,16 +129,16 @@
 					{ reset: false }
 				)}
 		/>
-		Include deactivated
+		{t('common.includeInactive')}
 	</label>
 </div>
 
 {#if data.items.length === 0}
 	<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
 		{#if data.search}
-			No customers match “{data.search}”.
+			{t('customers.emptySearch', { term: data.search })}
 		{:else}
-			No customers have been added yet.
+			{t('customers.empty')}
 		{/if}
 	</div>
 {:else}
@@ -140,12 +146,12 @@
 		<Table>
 			<TableHeader>
 				<TableRow>
-					<TableHead>Name</TableHead>
-					<TableHead>Document</TableHead>
-					<TableHead>Email</TableHead>
-					<TableHead>Phone</TableHead>
-					<TableHead class="text-right">Balance</TableHead>
-					<TableHead>Status</TableHead>
+					<TableHead>{t('common.name')}</TableHead>
+					<TableHead>{t('common.document')}</TableHead>
+					<TableHead>{t('common.email')}</TableHead>
+					<TableHead>{t('common.phone')}</TableHead>
+					<TableHead class="text-right">{t('common.balance')}</TableHead>
+					<TableHead>{t('common.status')}</TableHead>
 				</TableRow>
 			</TableHeader>
 			<TableBody>
@@ -156,9 +162,9 @@
 							     to the row handler. -->
 							<button type="button" class="text-left">{customer.name}</button>
 						</TableCell>
-						<TableCell class="text-muted-foreground">{customer.tax_id ?? '—'}</TableCell>
-						<TableCell class="text-muted-foreground">{customer.email ?? '—'}</TableCell>
-						<TableCell class="text-muted-foreground">{customer.phone ?? '—'}</TableCell>
+						<TableCell class="text-muted-foreground">{customer.tax_id ?? t('common.none')}</TableCell>
+						<TableCell class="text-muted-foreground">{customer.email ?? t('common.none')}</TableCell>
+						<TableCell class="text-muted-foreground">{customer.phone ?? t('common.none')}</TableCell>
 						<TableCell
 							class={cn(
 								'text-right tabular-nums',
@@ -169,11 +175,11 @@
 										: 'font-medium'
 							)}
 						>
-							{customer.balance}
+							{formatMoney(customer.balance)}
 						</TableCell>
 						<TableCell>
 							<Badge variant={customer.is_active ? 'outline' : 'secondary'}>
-								{customer.is_active ? 'Active' : 'Inactive'}
+								{t(activeLabelKey(customer.is_active))}
 							</Badge>
 						</TableCell>
 					</TableRow>
@@ -191,14 +197,16 @@
 					variant="outline"
 					size="sm"
 					disabled={data.page <= 1}
-					onclick={() => goTo(data.page - 1)}>Previous</Button
+					onclick={() => goTo(data.page - 1)}>{t('common.previous')}</Button
 				>
-				<span class="tabular-nums">Page {data.page} of {data.lastPage}</span>
+				<span class="tabular-nums"
+					>{t('common.pageOf', { page: data.page, total: data.lastPage })}</span
+				>
 				<Button
 					variant="outline"
 					size="sm"
 					disabled={data.page >= data.lastPage}
-					onclick={() => goTo(data.page + 1)}>Next</Button
+					onclick={() => goTo(data.page + 1)}>{t('common.next')}</Button
 				>
 			</div>
 		{/if}
