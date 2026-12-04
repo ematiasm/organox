@@ -77,12 +77,15 @@ se valida por revisión humana".
 | T1 | `AGENTS.md` policy, `tsconfig`, `npm test`, `make fe-test`, i18n core with plurals, unit tests | S1-S4, S7, S11, S13 | inline | `feat(frontend):` |
 | T2 | `money.ts`: comma decimals, `normalizeDecimalInput`, doc comment, unit tests | S5, S6, S8, S11 | inline | `refactor(frontend):` |
 | T3 | `app.html` pre-hydration, root layout effect, locale toggle, shell migration | S9, S10 | inline | `feat(frontend):` |
-| T4 | Central enum labels, HTTP error fallbacks, `/login` and `/setup` | S5, S10 | inline | `feat(frontend):` |
+| T4 | Enum label map, HTTP error fallbacks, `/login` and `/setup` | S5, S10 | inline | `feat(frontend):` |
 | T5 | Migrate catalog domains: products, customers, suppliers | S3, S5, S7, S8 | inline | `refactor(frontend):` |
 | T6 | Migrate admin and payment settings | S3, S5, S7, S8 | inline | `refactor(frontend):` |
-| T7 | Migrate operations: POS, sales, credit note, purchases, returns, movements | S3, S5, S7, S8 | inline | `refactor(frontend):` |
-| T8 | Migrate accounts and reports | S3, S5, S7, S8 | inline | `refactor(frontend):` |
-| T9 | Full verification and the i18n E2E | S5, S9, S12 | inline | `test(e2e):` |
+| T7 | Migrate operations in two commits: POS/sales/credit note, then purchases/returns/movements | S3, S5, S7, S8 | inline | `refactor(frontend):` |
+| T8 | Migrate accounts and reports in two commits: account panel, then receivables/payables | S3, S5, S7, S8 | inline | `refactor(frontend):` |
+| T9 | Full verification and the i18n E2E | S5, S9, S12 | inline | `test(e2e):`
+
+Every task landed inline or through one bounded worker per slice; no slice ran
+in parallel with another, because their catalogs are the same two files.
 
 ## Log
 
@@ -132,3 +135,76 @@ commit of 697 authored changed lines, because this document and the `AGENTS.md`
 policy belong to it and it is the commit a reviewer must read first to
 understand every later slice. It is the only slice over the ~400 line target;
 T2 onward stay inside it.
+
+L8. Two decisions taken inside T4 and recorded here rather than improvised per
+slice:
+
+- The enum label map is a mechanism plus a registry, not one big table built in
+  advance. T4 ships `enums.ts` with `ROLE_LABEL` and `labelKey()`, because the
+  shell was already rendering `owner` and `manager` raw; each domain registers
+  its own map the first time a screen needs it (`PRODUCT_KIND_LABEL`,
+  `MOVEMENT_REASON_LABEL`, `CUSTOMER_ENTRY_LABEL`, `SUPPLIER_ENTRY_LABEL`,
+  `ACTIVE_LABEL`). Defining all of them up front would have shipped dead keys
+  that no test forces into agreement with a screen.
+- The generic HTTP fallbacks live in `src/lib/api/errors.ts`, not in `client.ts`.
+  `describeError` is the one place a failed request becomes text, and keeping the
+  fetch layer free of the reactive facade is worth one small extra module: an
+  error the client also logs must not depend on the active language to exist.
+  `ApiError`'s own `message` stays developer-facing and English.
+
+L9. T7 and T8 were each split in two commits. The plan grouped them by domain,
+but the point-of-sale slice alone rewrote three screens of 400+ lines each, and a
+reviewer reading one commit should be able to hold it. The splits fall where the
+screens stop sharing state: POS/sales/credit note, purchases/returns/movements;
+account panel with its document dialog, receivables/payables with the aging
+report.
+
+L10. What the i18n E2E found that no static check could:
+
+- `app.html` declared `lang="en"` while `LOCALE_TAG` maps to `en-US`, so the
+  pre-hydration value disagreed with the one the layout effect enforces. It now
+  declares `en-US`; `lang="en"` was not wrong as a language, but two sources for
+  one attribute is how the third locale drifts.
+- The language switch lives in the account menu next to the theme toggle, so it
+  is not reachable without opening that menu. That is a discoverability decision,
+  not a defect, but the E2E has to open the menu and the first draft assumed a
+  visible button.
+- The product drawer opens from the row, not from a URL parameter; the first
+  draft navigated to `?id=` and waited for a sheet that never opened.
+
+L11. Verification actually observed, per task and at the end:
+
+| Commit | Task | Evidence |
+|---|---|---|
+| `0c5d51b` | T1 | 10 unit tests green; `svelte-check` 0/0 |
+| `2b7adc1` | T2 | 6 unit tests green; differential over 79 call results against the previous module: 78 identical, 1 intended, 0 regressions |
+| `90d493c` | T3 | `svelte-check` 0/0; `fe-build` writes the site |
+| `1587f6d` | T4 | `svelte-check` 0/0; 16 unit tests green |
+| `33460cb` | T5 | same, plus no `toLocaleString`/`Intl.NumberFormat`/`when()` left in the six files |
+| `da41f4d` | T6 | same, four screens clean of the same three patterns |
+| `64b330c` | T7a | same, three screens clean |
+| `8f91eb7` | T7b | same, three screens clean |
+| `2ab4e43` | T8a | same, two files clean |
+| `948e44e` | T8b | same; `account-aging-report.ts` keeps importing types only, so it stays runnable under `node --test` |
+
+Residual scan at the end: `function when(` 0, `toLocaleString(` 0,
+`Intl.NumberFormat('` 0, and `en-US` appears only in `i18n/core.ts` and in
+`i18n/core.test.ts`, where pinning the literal tag is the point of the test.
+
+L12. The i18n E2E (`frontend/e2e/i18n.cjs`) passes 13/13 against the real server,
+the dev database and the built site: default `en-US` in a fresh browser, English
+copy, `1,500.50` grouping, live switch to `es-AR` with Spanish copy, `1.500,50`
+grouping from the same stored value, persistence across a reload, the `es-AR`
+date in the drawer, `12,50` stored as `12.50`, `1.500` refused with the rule and
+never sent, and the switch back to English.
+
+L13. Known limit, not fixed: the account panel translates ledger entry labels
+when it builds the ledger, so a language switch relabels them on the next load
+rather than instantly. Every other surface, including the sidebar and the
+tables, follows a live switch. The cost of the fix is reworking how the ledger
+rows are derived, which is unrelated to i18n and would enlarge this feature.
+
+L14. Delivery shape: ten commits on `feat/frontend-i18n`, ~5,900 authored
+changed lines including this document and `AGENTS.md`. Publishing decisions
+(one PR or chained slices) belong to the owner; the commits already split where
+a reviewer would stop reading.
