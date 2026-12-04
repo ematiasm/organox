@@ -204,7 +204,47 @@ rather than instantly. Every other surface, including the sidebar and the
 tables, follows a live switch. The cost of the fix is reworking how the ledger
 rows are derived, which is unrelated to i18n and would enlarge this feature.
 
-L14. Delivery shape: ten commits on `feat/frontend-i18n`, ~5,900 authored
+L14. Delivery shape: twelve commits on `feat/frontend-i18n`, ~6,200 authored
 changed lines including this document and `AGENTS.md`. Publishing decisions
 (one PR or chained slices) belong to the owner; the commits already split where
 a reviewer would stop reading.
+
+L15. Native review, and its real limit. The branch as one candidate exceeds the
+provider's reviewer context budget: `review.start` stopped with
+`lens_context_budget_exceeded` before creating any authority, which is the
+provider saying "split it", not a defect in the change. Following that stop's own
+guidance, the worktree was moved to the risk-carrying commit and the review ran
+as a bounded candidate: `2b7adc1` (the shared money/percentage parser plus
+`normalizeDecimalInput`), lenses `risk` and `reliability`, medium tier, two
+reviewers, both admitted, `approved`, acknowledgement consumed.
+
+The other nine slices were not reviewed individually. Each one needs its own
+candidate because a range review projects the whole worktree, and the branch-wide
+candidate cannot fit. They are copy migrations plus formatting call swaps: no
+parser, no storage, no contract change. Whether that is enough coverage is the
+owner's call, and it is the reason the delivery shape matters here: chained
+slices, each a reviewable candidate, would make the remaining nine reviewable
+under the same budget that refused the branch.
+
+L16. E2E evidence, against the built site, the dev database and the real API:
+
+| Script | Result |
+|---|---|
+| `nav-shell.cjs` | 19/19 |
+| `drawer.cjs` | 16/16 |
+| `customers.cjs` | 14/14 |
+| `users.cjs` | 16/16 |
+| `payments.cjs` | 14/14 |
+| `sales.cjs` | 30/30 |
+| `purchase-returns.cjs` | 7/7 |
+| `pos-customer.cjs` | 23/23 |
+| `i18n.cjs` | 13/13 |
+| `account-actions.cjs`, `accounts-164.cjs`, `report-search.cjs` | green |
+
+One caveat worth recording instead of hiding: running the twelve back to back
+makes the later ones fail at *login*, not at any assertion. `users.cjs`
+deliberately submits wrong credentials, the backend counts them, and the next
+script gets `429` with `Retry-After: 139`. Each script passes when the account is
+not locked. That is suite ordering against a rate limiter, and this change
+touches no auth path: the failures reproduce as a login timeout on a page whose
+only change is copy.
