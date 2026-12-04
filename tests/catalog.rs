@@ -2227,6 +2227,15 @@ async fn stored_pair(pool: &PgPool, product: Uuid) -> (Option<Decimal>, Option<D
     .unwrap()
 }
 
+/// The stored `cost` alone, for the tests where only the shared number matters
+/// and the price each variant derives from it does not.
+async fn stored_cost(pool: &PgPool, product: Uuid) -> Decimal {
+    stored_pair(pool, product)
+        .await
+        .0
+        .expect("the shared cost a group edit stored")
+}
+
 async fn product_json(pool: &PgPool, cookie: &str, id: Uuid) -> Value {
     let (status, body) =
         request_json(pool, "GET", &format!("/api/v1/products/{id}"), cookie, None).await;
@@ -3485,8 +3494,7 @@ async fn creating_a_product_inherits_the_shared_cost_or_is_rejected(pool: PgPool
     assert_eq!(list["total"], 2, "the rejected create must not persist");
 }
 
-/// A shared-cost edit takes the `product_groups` lock BEFORE any `products` row
-/// (S13).
+/// A shared-cost edit queues on the `product_groups` row before it writes (S13).
 ///
 /// The blocker holds the group row `FOR UPDATE`. A second connection queues
 /// behind it first, because that is what makes the table identifiable in
@@ -3494,9 +3502,13 @@ async fn creating_a_product_inherits_the_shared_cost_or_is_rejected(pool: PgPool
 /// next one queues on the tuple lock and that row is not granted (see
 /// `record_movement_waits_for_product_lock` for the single-waiter shape).
 ///
-/// A product-first implementation fails here twice: it would hold a granted
-/// `products` tuple lock while it waited, and the wait would not name
-/// `product_groups` at all.
+/// What this pins is that the request waits on the group row and writes nothing
+/// while it does. It cannot pin the order against the `products` row: an
+/// uncontended `FOR UPDATE` on a product leaves no granted tuple lock to look
+/// at, so a product-first implementation passes here too.
+/// `concurrent_sibling_cost_edits_serialize_on_the_group_lock` is the test that
+/// proves the order: two editors of one group deadlock when a `products` row is
+/// taken first, and only the group-first order survives it.
 #[sqlx::test]
 async fn a_confirmed_shared_cost_edit_waits_for_the_group_lock(pool: PgPool) {
     let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
@@ -3604,20 +3616,21 @@ async fn a_confirmed_shared_cost_edit_waits_for_the_group_lock(pool: PgPool) {
         !handle.is_finished(),
         "the request completed while the group row lock is held"
     );
-    // No granted row lock on `products` for the blocked request: the group lock
-    // came first. This is the assertion a product-first order breaks.
-    let holds_product_row_lock: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pg_locks \
-         WHERE pid = $1 AND locktype = 'tuple' AND granted \
-           AND relation = 'products'::regclass)",
+    // The blocked pid is the request itself, waiting for the group row: its
+    // current statement is the group lock. This is what makes the wait above
+    // attributable to the group lock rather than to any other row lock.
+    let query: Option<String> = sqlx::query_scalar(
+        "SELECT query FROM pg_stat_activity \
+         WHERE pid = $1 AND wait_event_type = 'Lock'",
     )
     .bind(pending)
-    .fetch_one(&mut *blocker)
+    .fetch_optional(&mut *blocker)
     .await
     .unwrap();
+    let query = query.expect("the queued backend must be a request blocked on a lock");
     assert!(
-        !holds_product_row_lock,
-        "the request locked a products row before the group row"
+        query.contains("product_groups") && query.contains("FOR UPDATE"),
+        "the queued request must be waiting for the group row: {query}"
     );
     // Nothing is written while it waits.
     assert_eq!(
@@ -3645,6 +3658,258 @@ async fn a_confirmed_shared_cost_edit_waits_for_the_group_lock(pool: PgPool) {
         stored_pair(&pool, sibling).await,
         (Some(dec!(200)), Some(dec!(300)))
     );
+}
+
+/// S13 under contention: two coworkers editing different variants of one group
+/// at the same time serialize, they never deadlock.
+///
+/// The hazard is a lock order that takes the `products` row first. Edit A then
+/// holds one variant and asks for the shared group row, edit B holds that row
+/// and asks for A's variant, and Postgres kills one request with `40P01`.
+/// Taking the group row first makes both queue there, so they run one after the
+/// other and the group still ends up carrying one cost.
+///
+/// Both waits are *observed* in `pg_locks`, the way
+/// `record_movement_waits_for_product_lock` does it: a sleep would also pass if
+/// the second task had not started yet.
+#[sqlx::test]
+async fn concurrent_sibling_cost_edits_serialize_on_the_group_lock(pool: PgPool) {
+    let group = service::create_group(
+        &pool,
+        service::CreateGroupInput {
+            name: "Oil Filter".into(),
+            description: None,
+            share_cost: true,
+        },
+    )
+    .await
+    .unwrap();
+    let gid = group.group.id;
+    let mut ids = Vec::new();
+    for (name, sku) in [("Alpha", "A-1"), ("Beta", "B-1")] {
+        ids.push(
+            service::create_product_with_group(
+                &pool,
+                CreateProductInput {
+                    kind: ProductKind::Product,
+                    sku: Some(sku.into()),
+                    name: name.into(),
+                    description: None,
+                    cost: Some(dec!(100)),
+                    price: None,
+                    markup_percent: Some(dec!(35)),
+                    min_stock: None,
+                },
+                Some(gid),
+            )
+            .await
+            .unwrap(),
+        );
+    }
+    let (p1, p2) = (ids[0], ids[1]);
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM product_groups WHERE id = $1 FOR UPDATE")
+        .bind(gid)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+
+    // Dummy first waiter: backends behind it wait on a tuple lock, which is
+    // what `pg_locks` can observe. It releases as soon as it acquires.
+    let dummy_pool = pool.clone();
+    let (pid_tx, pid_rx) = tokio::sync::oneshot::channel::<i32>();
+    let dummy = tokio::spawn(async move {
+        let mut tx = dummy_pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        pid_tx.send(pid).expect("test needs the dummy pid");
+        let _ = sqlx::query("SELECT id FROM product_groups WHERE id = $1 FOR UPDATE")
+            .bind(gid)
+            .fetch_one(&mut *tx)
+            .await;
+        drop(tx); // rolls back and releases as soon as the blocker commits
+    });
+    let dummy_pid = pid_rx.await.unwrap();
+
+    let edit = |pid, cost: Decimal| {
+        let pool = pool.clone();
+        async move {
+            service::update_product_with_group(
+                &pool,
+                pid,
+                service::UpdateProductInput {
+                    sku: None,
+                    name: None,
+                    description: None,
+                    cost: Some(cost),
+                    price: None,
+                    markup_percent: None,
+                    min_stock: None,
+                    is_active: None,
+                },
+                None,
+                true,
+            )
+            .await
+        }
+    };
+
+    let a = tokio::spawn(edit(p1, dec!(200)));
+    wait_pending(&mut blocker, 1, dummy_pid)
+        .await
+        .expect("edit A queued");
+    let b = tokio::spawn(edit(p2, dec!(300)));
+    wait_pending(&mut blocker, 2, dummy_pid)
+        .await
+        .expect("edit B queued");
+
+    blocker.commit().await.unwrap();
+    dummy.await.unwrap();
+    let ra = a.await.unwrap();
+    let rb = b.await.unwrap();
+    // A product-first lock order deadlocks here (one edit errors with 40P01);
+    // the group-first order serializes both onto the committed values.
+    assert!(
+        ra.is_ok() && rb.is_ok(),
+        "the sibling edits deadlocked: {ra:?}, {rb:?}"
+    );
+    let (c1, c2) = (stored_cost(&pool, p1).await, stored_cost(&pool, p2).await);
+    assert_eq!(c1, c2, "the group still shares one cost after both edits");
+}
+
+/// Wait until `want` foreign backends besides `skip` wait on the group row.
+async fn wait_pending(blocker: &mut sqlx::PgConnection, want: usize, skip: i32) -> Option<i32> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        let rows: Vec<i32> = sqlx::query_scalar(
+            "SELECT DISTINCT pid FROM pg_locks \
+             WHERE NOT granted AND locktype = 'tuple' \
+               AND relation = 'product_groups'::regclass \
+               AND pid <> pg_backend_pid() AND pid <> $1",
+        )
+        .bind(skip)
+        .fetch_all(&mut *blocker)
+        .await
+        .unwrap();
+        if rows.len() >= want {
+            return rows.last().copied();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    None
+}
+
+/// D6: the membership a request decided on can move while it waits for the row
+/// it is about to write. Writing then would spread a cost to variants that are
+/// no longer siblings, so the transaction aborts with `409 Conflict` instead of
+/// guessing.
+///
+/// The blocker holds the product row, so the patch parks behind it. The blocker
+/// itself moves the product to another group and commits: the patch then wakes
+/// up with a row whose group is no longer the one it locked.
+#[sqlx::test]
+async fn a_membership_change_during_the_wait_aborts_with_conflict(pool: PgPool) {
+    let first = service::create_group(
+        &pool,
+        service::CreateGroupInput {
+            name: "First".into(),
+            description: None,
+            share_cost: false,
+        },
+    )
+    .await
+    .unwrap();
+    let second = service::create_group(
+        &pool,
+        service::CreateGroupInput {
+            name: "Second".into(),
+            description: None,
+            share_cost: false,
+        },
+    )
+    .await
+    .unwrap();
+    let product = service::create_product_with_group(
+        &pool,
+        CreateProductInput {
+            kind: ProductKind::Product,
+            sku: None,
+            name: "Probe item".into(),
+            description: None,
+            cost: Some(dec!(100)),
+            price: None,
+            markup_percent: Some(dec!(35)),
+            min_stock: None,
+        },
+        Some(first.group.id),
+    )
+    .await
+    .unwrap();
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM products WHERE id = $1 FOR UPDATE")
+        .bind(product)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+
+    let worker = pool.clone();
+    let handle = tokio::spawn(async move {
+        service::update_product_with_group(
+            &worker,
+            product,
+            service::UpdateProductInput {
+                sku: None,
+                name: None,
+                description: None,
+                cost: Some(dec!(140)),
+                price: None,
+                markup_percent: None,
+                min_stock: None,
+                is_active: None,
+            },
+            None,
+            false,
+        )
+        .await
+    });
+
+    // Wait until the patch queues on the product row (a first-in-line row-lock
+    // waiter shows in `pg_stat_activity`, not as a tuple lock in `pg_locks`).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut pending = false;
+    while std::time::Instant::now() < deadline {
+        pending = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid() \
+               AND wait_event_type = 'Lock' AND query LIKE '%products%FOR UPDATE%')",
+        )
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+        if pending {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(pending, "the patch never queued on the product row");
+
+    // The blocker itself moves the membership, then releases the row.
+    sqlx::query("UPDATE products SET group_id = $2 WHERE id = $1")
+        .bind(product)
+        .bind(second.group.id)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    blocker.commit().await.unwrap();
+
+    match handle.await.unwrap() {
+        Err(CatalogError::GroupChangedConcurrently) => {}
+        other => panic!("expected the concurrent-membership conflict, got {other:?}"),
+    }
 }
 
 // --- Group-aware catalog search -----------------------------------------
