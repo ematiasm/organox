@@ -143,6 +143,46 @@ impl FromStr for MovementReason {
     }
 }
 
+/// A product group as stored in the DB.
+///
+/// One row above `products` (1:N), so variants of one retail item or the
+/// cross-reference equivalents of one part share a name without a variant
+/// table: `products` stays the atomic sellable/stockable SKU. The only group
+/// policy is [`ProductGroup::share_cost`]; the sale price stays per product.
+#[derive(Debug, Clone)]
+pub struct ProductGroup {
+    pub id: Uuid,
+    pub name: String,
+    pub description: Option<String>,
+    /// When true the group's members share one cost. Enforced by the cost
+    /// propagation rules, never by a stored cost on this row.
+    pub share_cost: bool,
+    pub is_active: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A group plus how many products belong to it.
+///
+/// `member_count` is a query result, never a stored column: a counter would
+/// have to be kept in step with every assignment.
+#[derive(Debug, Clone)]
+pub struct ProductGroupWithMemberCount {
+    pub group: ProductGroup,
+    pub member_count: i64,
+}
+
+/// The group a product belongs to, in the shape a product response carries it.
+///
+/// Deliberately small: enough to render membership (and the shared-cost badge)
+/// without a second request.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct ProductGroupSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub share_cost: bool,
+}
+
 /// Catalog item as stored in the DB. No stock field: stock is calculated.
 ///
 /// `cost` and `price` are the two numbers an operator edits. There is no stored
@@ -157,6 +197,9 @@ pub struct Product {
     pub cost: Option<Decimal>,
     pub price: Option<Decimal>,
     pub min_stock: Option<Decimal>,
+    /// The group this variant belongs to. `None` for a standalone product and
+    /// for every service: a group never mixes stockable products with services.
+    pub group_id: Option<Uuid>,
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -194,6 +237,9 @@ pub struct ProductWithStock {
     /// manual [`Product::cost`] is never written from a purchase, so this is
     /// what the UI compares it against to warn about a drifted cost.
     pub last_purchase_unit_cost: Option<Decimal>,
+    /// The joined group summary, present exactly when [`Product::group_id`] is:
+    /// the foreign key guarantees the group row exists.
+    pub group: Option<ProductGroupSummary>,
 }
 
 /// Whether the product is below the minimum.
@@ -288,6 +334,7 @@ mod tests {
             cost: Some(dec!(100)),
             price: Some(dec!(135)),
             min_stock: None,
+            group_id: None,
             is_active: true,
             created_at: Utc::now(),
             updated_at: Utc::now(),
@@ -321,6 +368,7 @@ mod tests {
             cost: Some(dec!(80)),
             price: Some(dec!(100)),
             min_stock: None,
+            group_id: None,
             is_active: true,
             created_at: Utc::now(),
             updated_at: Utc::now(),

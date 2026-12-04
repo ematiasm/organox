@@ -217,10 +217,36 @@ Pre-existing worktree edits in `frontend/e2e/nav-shell.cjs` and
 
 ## Evidence
 
-Filled in as tasks land: commit per work unit, checks observed, and the path of the tests that
-pin each spec.
+T1 — `25a38d8` `feat(catalog): add product_groups schema and trigram indexes`.
+`migrations/0005_add_product_groups.up.sql` / `.down.sql`. Verified: `sqlx migrate run` applied,
+constraint/index definitions read back from `pg_constraint`/`pg_indexes` (`products_group_id_fkey`
+`confdeltype='r'`, `products_service_has_no_group`, all four indexes incl. both partial
+predicates), service guard rejected in a rolled-back transaction, `sqlx migrate revert` then
+`migrate run` clean, `cargo test --test schema_baseline` green (fresh `#[sqlx::test]` database
+creates `pg_trgm`). `product_groups.updated_at` is owned by the `product_groups_set_updated_at`
+trigger, mirroring `products`.
+
+T2 — `feat(catalog): expose product groups and membership`.
+`tests/catalog.rs` +10 tests (RED observed on the missing routes, then 57 passed).
+`cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test --test catalog`,
+`make prepare`, `make fe-schema` (`SPEC_IN_SYNC`, additive-only spec diff),
+`SQLX_OFFLINE=true cargo check --all-targets` all clean. Tri-state membership reaches SQL as
+`group_id = CASE WHEN $9::bool THEN $10::uuid ELSE group_id END`, reusing the existing
+`crate::http::present_option` deserializer (`src/http.rs:13`).
+
+Slice note: T2 is an oversized work unit (~1.7k changed lines incl. generated spec/TS and
+796 test lines; ~950 authored source lines), past the ~400-line slice. The delivery shape for
+publishing (chained PRs or slices) is a publishing decision for the human; recorded here so the
+boundary is not lost.
+
+Filled in as later tasks land: commit per work unit, checks observed, and the tests that pin each
+spec.
 
 ## Log
+
+L2 (slice boundary, recorded at the T2 commit): T2 landed as one oversized work unit (~950
+authored source lines plus 796 test lines); remaining tasks keep to their own work-unit commits,
+and the publishing shape splits the feature into reviewable slices.
 
 L1 (verbatim request):
 

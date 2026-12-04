@@ -19,7 +19,8 @@ use crate::auth::AuthUser;
 use crate::catalog::model::{self, MovementReason, ProductKind};
 use crate::catalog::repository::MovementRow;
 use crate::catalog::service::{
-    self, CatalogError, CreateProductInput, RecordMovementInput, UpdateProductInput,
+    self, CatalogError, CreateGroupInput, CreateProductInput, RecordMovementInput,
+    UpdateGroupInput, UpdateProductInput,
 };
 use crate::catalog::validation::ValidationError;
 use crate::error::AppError;
@@ -33,6 +34,18 @@ pub fn router() -> Router<AppState> {
         .route(
             "/products/{id}/movements",
             get(list_movements).post(record_movement),
+        )
+        .route(
+            "/product-groups",
+            get(list_product_groups).post(create_product_group),
+        )
+        .route(
+            "/product-groups/{id}",
+            get(get_product_group).patch(update_product_group),
+        )
+        .route(
+            "/product-groups/{id}/deactivate",
+            post(deactivate_product_group),
         )
 }
 
@@ -62,6 +75,11 @@ pub struct ProductResponse {
     /// `cost` is never written from a purchase, so this is what a client
     /// compares it against to flag a drifted cost.
     pub last_purchase_unit_cost: Option<String>,
+    /// The group this variant belongs to. `null` for a standalone product and
+    /// for every service: a group never mixes stockable products with services.
+    pub group_id: Option<Uuid>,
+    /// Enough of the group to render membership without a second request.
+    pub group: Option<model::ProductGroupSummary>,
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -105,6 +123,9 @@ pub struct ListProductsQuery {
     #[serde(default)]
     pub include_inactive: bool,
     pub search: Option<String>,
+    /// Only the members of this group. Combining it with `search` and `kind`
+    /// narrows the same page, and `total` still counts every match.
+    pub group_id: Option<Uuid>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -128,6 +149,9 @@ pub struct CreateProductRequest {
     pub cost: Option<Decimal>,
     #[schema(value_type = Option<String>, example = "10")]
     pub min_stock: Option<Decimal>,
+    /// Group the new product joins. A service cannot belong to a group and an
+    /// inactive or unknown group is rejected: both are 422.
+    pub group_id: Option<Uuid>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -146,6 +170,11 @@ pub struct UpdateProductRequest {
     #[schema(value_type = Option<String>, example = "10")]
     pub min_stock: Option<Decimal>,
     pub is_active: Option<bool>,
+    /// Tri-state membership: omitted leaves it as stored, `null` removes the
+    /// product from its group, a uuid assigns it or moves it to that group.
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<Uuid>)]
+    pub group_id: Option<Option<Uuid>>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -162,6 +191,73 @@ pub struct RecordMovementRequest {
 #[into_params(parameter_in = Query)]
 pub struct ListMovementsQuery {
     pub limit: Option<i64>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ProductGroupResponse {
+    pub id: Uuid,
+    pub name: String,
+    pub description: Option<String>,
+    /// When true the group's variants share one cost. The sale price stays
+    /// independent per variant.
+    pub share_cost: bool,
+    pub is_active: bool,
+    /// How many products belong to the group, active or not.
+    pub member_count: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ProductGroupListResponse {
+    pub items: Vec<ProductGroupResponse>,
+    /// Page size actually applied (the request defaults to 50, is capped at 200).
+    pub limit: i64,
+    /// Offset of `items[0]` in the filtered set.
+    pub offset: i64,
+    /// How many groups the filters match in total, ignoring the page.
+    pub total: i64,
+}
+
+/// A group and its member variants.
+///
+/// Members reuse [`ProductResponse`], so each one carries calculated `stock`,
+/// `price`, `cost` and `last_purchase_unit_cost`: the detail route is enough to
+/// compare a group's variants.
+#[derive(Serialize, ToSchema)]
+pub struct ProductGroupDetailResponse {
+    pub group: ProductGroupResponse,
+    /// Every member, inactive ones included, ordered by name then id.
+    pub members: Vec<ProductResponse>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct CreateProductGroupRequest {
+    pub name: String,
+    pub description: Option<String>,
+    #[serde(default)]
+    pub share_cost: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct UpdateProductGroupRequest {
+    pub name: Option<String>,
+    /// `null` leaves the description as it is, never clears it.
+    pub description: Option<String>,
+    pub share_cost: Option<bool>,
+    pub is_active: Option<bool>,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListProductGroupsQuery {
+    /// Matches the group name, case-insensitively.
+    pub search: Option<String>,
+    /// Include deactivated groups. Absent, the list shows only active ones.
+    #[serde(default)]
+    pub include_inactive: bool,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
 }
 
 // --- Handlers -----------------------------------------------------------
@@ -192,6 +288,7 @@ async fn list_products(
         query.kind,
         query.include_inactive,
         query.search.as_deref(),
+        query.group_id,
         limit,
         offset,
     )
@@ -229,7 +326,7 @@ async fn create_product(
     _user: AuthUser,
     AppJson(body): AppJson<CreateProductRequest>,
 ) -> Result<(StatusCode, Json<IdResponse>), AppError> {
-    let id = service::create_product(
+    let id = service::create_product_with_group(
         &state.pool,
         CreateProductInput {
             kind: body.kind,
@@ -241,6 +338,7 @@ async fn create_product(
             markup_percent: body.markup_percent,
             min_stock: body.min_stock,
         },
+        body.group_id,
     )
     .await?;
 
@@ -297,7 +395,7 @@ async fn update_product(
     AppPath(id): AppPath<Uuid>,
     AppJson(body): AppJson<UpdateProductRequest>,
 ) -> Result<StatusCode, AppError> {
-    service::update_product(
+    service::update_product_with_group(
         &state.pool,
         id,
         UpdateProductInput {
@@ -310,6 +408,7 @@ async fn update_product(
             min_stock: body.min_stock,
             is_active: body.is_active,
         },
+        body.group_id,
     )
     .await?;
 
@@ -417,6 +516,187 @@ async fn list_movements(
     Ok(Json(rows.into_iter().map(to_movement_response).collect()))
 }
 
+// --- Product group handlers ---------------------------------------------
+
+/// List product groups with their member counts.
+///
+/// A group is a name above a set of variants: the member count is what tells a
+/// client whether the group is already in use.
+#[utoipa::path(
+    get,
+    operation_id = "catalog_list_product_groups",
+    path = "/api/v1/product-groups",
+    tag = "catalog",
+    params(ListProductGroupsQuery),
+    responses(
+        (status = 200, description = "Group page", body = ProductGroupListResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn list_product_groups(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppQuery(query): AppQuery<ListProductGroupsQuery>,
+) -> Result<Json<ProductGroupListResponse>, AppError> {
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let offset = query.offset.unwrap_or(0).max(0);
+
+    let (items, total) = service::list_groups(
+        &state.pool,
+        query.include_inactive,
+        query.search.as_deref(),
+        limit,
+        offset,
+    )
+    .await?;
+
+    Ok(Json(ProductGroupListResponse {
+        items: items.iter().map(to_group_response).collect(),
+        limit,
+        offset,
+        total,
+    }))
+}
+
+/// Create a product group.
+///
+/// A product can belong to one group at a time; creating a group does not move
+/// any product into it.
+#[utoipa::path(
+    post,
+    operation_id = "catalog_create_product_group",
+    path = "/api/v1/product-groups",
+    tag = "catalog",
+    request_body = CreateProductGroupRequest,
+    responses(
+        (status = 201, description = "Group created", body = ProductGroupResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid input", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn create_product_group(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppJson(body): AppJson<CreateProductGroupRequest>,
+) -> Result<(StatusCode, Json<ProductGroupResponse>), AppError> {
+    let group = service::create_group(
+        &state.pool,
+        CreateGroupInput {
+            name: body.name,
+            description: body.description,
+            share_cost: body.share_cost,
+        },
+    )
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(to_group_response(&group))))
+}
+
+/// Group details with its member variants.
+///
+/// Members carry calculated `stock`, `price`, `cost` and
+/// `last_purchase_unit_cost`, so the operator can compare equivalents in one
+/// request. Inactive members are listed too.
+#[utoipa::path(
+    get,
+    operation_id = "catalog_get_product_group",
+    path = "/api/v1/product-groups/{id}",
+    tag = "catalog",
+    params(("id" = Uuid, Path, description = "Product group ID")),
+    responses(
+        (status = 200, description = "Group and its members", body = ProductGroupDetailResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_product_group(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+) -> Result<Json<ProductGroupDetailResponse>, AppError> {
+    let detail = service::get_group_detail(&state.pool, id).await?;
+    Ok(Json(ProductGroupDetailResponse {
+        group: to_group_response(&detail.group),
+        members: detail.members.into_iter().map(to_response).collect(),
+    }))
+}
+
+/// Update only the fields sent.
+///
+/// Enabling `share_cost` on members with divergent costs is rejected by the
+/// cost propagation rules, not by this route: the flag alone is not the whole
+/// rule.
+#[utoipa::path(
+    patch,
+    operation_id = "catalog_update_product_group",
+    path = "/api/v1/product-groups/{id}",
+    tag = "catalog",
+    params(("id" = Uuid, Path, description = "Product group ID")),
+    request_body = UpdateProductGroupRequest,
+    responses(
+        (status = 204, description = "Updated"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid input", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn update_product_group(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<UpdateProductGroupRequest>,
+) -> Result<StatusCode, AppError> {
+    service::update_group(
+        &state.pool,
+        id,
+        UpdateGroupInput {
+            name: body.name,
+            description: body.description,
+            share_cost: body.share_cost,
+            is_active: body.is_active,
+        },
+    )
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Soft deactivate a group. Idempotent, and never deletes: a product keeps its
+/// group history.
+///
+/// Products already in the group keep their membership; an inactive group
+/// simply cannot receive new ones.
+#[utoipa::path(
+    post,
+    operation_id = "catalog_deactivate_product_group",
+    path = "/api/v1/product-groups/{id}/deactivate",
+    tag = "catalog",
+    params(("id" = Uuid, Path, description = "Product group ID")),
+    responses(
+        (status = 204, description = "Deactivated"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn deactivate_product_group(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+) -> Result<StatusCode, AppError> {
+    service::deactivate_group(&state.pool, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // --- Conversions --------------------------------------------------------
 
 use crate::money::{format_money, format_percent, format_quantity};
@@ -438,9 +718,24 @@ fn to_response(item: model::ProductWithStock) -> ProductResponse {
         stock: item.stock.map(format_quantity),
         low_stock,
         last_purchase_unit_cost: item.last_purchase_unit_cost.map(format_money),
+        group_id: item.product.group_id,
+        group: item.group,
         is_active: item.product.is_active,
         created_at: item.product.created_at,
         updated_at: item.product.updated_at,
+    }
+}
+
+fn to_group_response(item: &model::ProductGroupWithMemberCount) -> ProductGroupResponse {
+    ProductGroupResponse {
+        id: item.group.id,
+        name: item.group.name.clone(),
+        description: item.group.description.clone(),
+        share_cost: item.group.share_cost,
+        is_active: item.group.is_active,
+        member_count: item.member_count,
+        created_at: item.group.created_at,
+        updated_at: item.group.updated_at,
     }
 }
 

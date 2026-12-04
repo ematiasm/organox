@@ -10,4 +10,7 @@ pub mod repository;
 pub mod service;
 pub mod validation;
 
-pub use model::{MovementReason, Product, ProductKind, ProductWithStock};
+pub use model::{
+    MovementReason, Product, ProductGroup, ProductGroupSummary, ProductGroupWithMemberCount,
+    ProductKind, ProductWithStock,
+};

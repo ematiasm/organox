@@ -1243,6 +1243,292 @@
         }
       }
     },
+    "/api/v1/product-groups": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "List product groups with their member counts.",
+        "description": "A group is a name above a set of variants: the member count is what tells a\nclient whether the group is already in use.",
+        "operationId": "catalog_list_product_groups",
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Matches the group name, case-insensitively.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include_inactive",
+            "in": "query",
+            "description": "Include deactivated groups. Absent, the list shows only active ones.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Group page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductGroupListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Create a product group.",
+        "description": "A product can belong to one group at a time; creating a group does not move\nany product into it.",
+        "operationId": "catalog_create_product_group",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProductGroupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Group created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductGroupResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/product-groups/{id}": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Group details with its member variants.",
+        "description": "Members carry calculated `stock`, `price`, `cost` and\n`last_purchase_unit_cost`, so the operator can compare equivalents in one\nrequest. Inactive members are listed too.",
+        "operationId": "catalog_get_product_group",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product group ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Group and its members",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductGroupDetailResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Update only the fields sent.",
+        "description": "Enabling `share_cost` on members with divergent costs is rejected by the\ncost propagation rules, not by this route: the flag alone is not the whole\nrule.",
+        "operationId": "catalog_update_product_group",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product group ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProductGroupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Updated"
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/product-groups/{id}/deactivate": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Soft deactivate a group. Idempotent, and never deletes: a product keeps its\ngroup history.",
+        "description": "Products already in the group keep their membership; an inactive group\nsimply cannot receive new ones.",
+        "operationId": "catalog_deactivate_product_group",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product group ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deactivated"
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/products": {
       "get": {
         "tags": [
@@ -1273,6 +1559,16 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "query",
+            "description": "Only the members of this group. Combining it with `search` and `kind`\nnarrows the same page, and `total` still counts every match.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
             }
           },
           {
@@ -5002,6 +5298,26 @@
           }
         }
       },
+      "CreateProductGroupRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "share_cost": {
+            "type": "boolean"
+          }
+        }
+      },
       "CreateProductRequest": {
         "type": "object",
         "required": [
@@ -5021,6 +5337,14 @@
               "string",
               "null"
             ]
+          },
+          "group_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Group the new product joins. A service cannot belong to a group and an\ninactive or unknown group is rejected: both are 422."
           },
           "kind": {
             "$ref": "#/components/schemas/ProductKind"
@@ -5970,6 +6294,126 @@
           }
         }
       },
+      "ProductGroupDetailResponse": {
+        "type": "object",
+        "description": "A group and its member variants.\n\nMembers reuse [`ProductResponse`], so each one carries calculated `stock`,\n`price`, `cost` and `last_purchase_unit_cost`: the detail route is enough to\ncompare a group's variants.",
+        "required": [
+          "group",
+          "members"
+        ],
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/ProductGroupResponse"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductResponse"
+            },
+            "description": "Every member, inactive ones included, ordered by name then id."
+          }
+        }
+      },
+      "ProductGroupListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "limit",
+          "offset",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductGroupResponse"
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Page size actually applied (the request defaults to 50, is capped at 200)."
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Offset of `items[0]` in the filtered set."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many groups the filters match in total, ignoring the page."
+          }
+        }
+      },
+      "ProductGroupResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "share_cost",
+          "is_active",
+          "member_count",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "member_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many products belong to the group, active or not."
+          },
+          "name": {
+            "type": "string"
+          },
+          "share_cost": {
+            "type": "boolean",
+            "description": "When true the group's variants share one cost. The sale price stays\nindependent per variant."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ProductGroupSummary": {
+        "type": "object",
+        "description": "The group a product belongs to, in the shape a product response carries it.\n\nDeliberately small: enough to render membership (and the shared-cost badge)\nwithout a second request.",
+        "required": [
+          "id",
+          "name",
+          "share_cost"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "share_cost": {
+            "type": "boolean"
+          }
+        }
+      },
       "ProductKind": {
         "type": "string",
         "description": "A catalog item may or may not track stock.",
@@ -6037,6 +6481,25 @@
               "string",
               "null"
             ]
+          },
+          "group": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProductGroupSummary",
+                "description": "Enough of the group to render membership without a second request."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "group_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The group this variant belongs to. `null` for a standalone product and\nfor every service: a group never mixes stockable products with services."
           },
           "id": {
             "type": "string",
@@ -7719,6 +8182,36 @@
           }
         }
       },
+      "UpdateProductGroupRequest": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`null` leaves the description as it is, never clears it."
+          },
+          "is_active": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "share_cost": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
       "UpdateProductRequest": {
         "type": "object",
         "properties": {
@@ -7735,6 +8228,14 @@
               "string",
               "null"
             ]
+          },
+          "group_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Tri-state membership: omitted leaves it as stored, `null` removes the\nproduct from its group, a uuid assigns it or moves it to that group."
           },
           "is_active": {
             "type": [

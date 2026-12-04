@@ -9,7 +9,10 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::model::{MovementReason, Product, ProductKind, ProductWithStock};
+use super::model::{
+    MovementReason, Product, ProductGroup, ProductGroupSummary, ProductGroupWithMemberCount,
+    ProductKind, ProductWithStock,
+};
 use super::validation::ValidationError;
 
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +43,7 @@ struct ProductRow {
     cost: Option<Decimal>,
     price: Option<Decimal>,
     min_stock: Option<Decimal>,
+    group_id: Option<Uuid>,
     is_active: bool,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -56,11 +60,29 @@ impl From<ProductRow> for Product {
             cost: row.cost,
             price: row.price,
             min_stock: row.min_stock,
+            group_id: row.group_id,
             is_active: row.is_active,
             created_at: row.created_at,
             updated_at: row.updated_at,
         }
     }
+}
+
+/// The joined group of a product row, or `None` when it belongs to no group.
+///
+/// `products.group_id` is a foreign key, so an id always brings its columns
+/// with it: a missing summary with a present id would be a broken constraint,
+/// not a product without a group.
+fn group_summary(
+    id: Option<Uuid>,
+    name: Option<String>,
+    share_cost: Option<bool>,
+) -> Option<ProductGroupSummary> {
+    Some(ProductGroupSummary {
+        id: id?,
+        name: name?,
+        share_cost: share_cost?,
+    })
 }
 
 pub struct NewProduct<'a> {
@@ -71,6 +93,7 @@ pub struct NewProduct<'a> {
     pub cost: Option<Decimal>,
     pub price: Option<Decimal>,
     pub min_stock: Option<Decimal>,
+    pub group_id: Option<Uuid>,
 }
 
 pub async fn create_product(pool: &PgPool, new: NewProduct<'_>) -> Result<Uuid, RepoError> {
@@ -78,8 +101,8 @@ pub async fn create_product(pool: &PgPool, new: NewProduct<'_>) -> Result<Uuid, 
 
     sqlx::query!(
         r#"
-        INSERT INTO products (id, kind, sku, name, description, cost, price, min_stock)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        INSERT INTO products (id, kind, sku, name, description, cost, price, min_stock, group_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         "#,
         id,
         new.kind as ProductKind,
@@ -89,6 +112,7 @@ pub async fn create_product(pool: &PgPool, new: NewProduct<'_>) -> Result<Uuid, 
         new.cost,
         new.price,
         new.min_stock,
+        new.group_id,
     )
     .execute(pool)
     .await
@@ -131,6 +155,7 @@ pub async fn list_products(
     kind: Option<ProductKind>,
     include_inactive: bool,
     pattern: Option<&str>,
+    group_id: Option<Uuid>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<ProductWithStock>, i64), RepoError> {
@@ -145,6 +170,9 @@ pub async fn list_products(
             p.cost,
             p.price,
             p.min_stock,
+            p.group_id,
+            g.name AS "group_name?",
+            g.share_cost AS "group_share_cost?",
             p.is_active,
             p.created_at,
             p.updated_at,
@@ -169,6 +197,7 @@ pub async fn list_products(
             -- it counts is the filtered one.
             COUNT(*) OVER () AS "total!"
         FROM products p
+        LEFT JOIN public.product_groups g ON g.id = p.group_id
         LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(
                 CASE m.reason
@@ -186,12 +215,14 @@ pub async fn list_products(
         WHERE ($1::product_kind IS NULL OR p.kind = $1::product_kind)
           AND ($2::bool OR p.is_active)
           AND ($3::text IS NULL OR p.name ILIKE $3::text ESCAPE E'\\')
+          AND ($4::uuid IS NULL OR p.group_id = $4::uuid)
         ORDER BY p.name, p.id
-        LIMIT $4 OFFSET $5
+        LIMIT $5 OFFSET $6
         "#,
         kind as Option<ProductKind>,
         include_inactive,
         pattern,
+        group_id,
         limit,
         offset,
     )
@@ -207,6 +238,7 @@ pub async fn list_products(
         .into_iter()
         .map(|r| {
             let kind = r.kind;
+            let group = group_summary(r.group_id, r.group_name, r.group_share_cost);
             let product = Product::from(ProductRow {
                 id: r.id,
                 kind,
@@ -216,6 +248,7 @@ pub async fn list_products(
                 cost: r.cost,
                 price: r.price,
                 min_stock: r.min_stock,
+                group_id: r.group_id,
                 is_active: r.is_active,
                 created_at: r.created_at,
                 updated_at: r.updated_at,
@@ -229,6 +262,7 @@ pub async fn list_products(
                     .then_some(r.stock.unwrap_or(Decimal::ZERO)),
                 product,
                 last_purchase_unit_cost: r.last_purchase_unit_cost,
+                group,
             }
         })
         .collect();
@@ -248,6 +282,7 @@ pub async fn count_products(
     kind: Option<ProductKind>,
     include_inactive: bool,
     pattern: Option<&str>,
+    group_id: Option<Uuid>,
 ) -> Result<i64, RepoError> {
     let total = sqlx::query!(
         r#"
@@ -256,10 +291,12 @@ pub async fn count_products(
         WHERE ($1::product_kind IS NULL OR p.kind = $1::product_kind)
           AND ($2::bool OR p.is_active)
           AND ($3::text IS NULL OR p.name ILIKE $3::text ESCAPE E'\\')
+          AND ($4::uuid IS NULL OR p.group_id = $4::uuid)
         "#,
         kind as Option<ProductKind>,
         include_inactive,
         pattern,
+        group_id,
     )
     .fetch_one(pool)
     .await?;
@@ -279,6 +316,9 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             p.cost,
             p.price,
             p.min_stock,
+            p.group_id,
+            g.name AS "group_name?",
+            g.share_cost AS "group_share_cost?",
             p.is_active,
             p.created_at,
             p.updated_at,
@@ -293,6 +333,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
                 LIMIT 1
             ) AS last_purchase_unit_cost
         FROM products p
+        LEFT JOIN public.product_groups g ON g.id = p.group_id
         LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(
                 CASE m.reason
@@ -316,6 +357,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
 
     Ok(row.map(|r| {
         let kind = r.kind;
+        let group = group_summary(r.group_id, r.group_name, r.group_share_cost);
         let product = Product::from(ProductRow {
             id: r.id,
             kind,
@@ -325,6 +367,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             cost: r.cost,
             price: r.price,
             min_stock: r.min_stock,
+            group_id: r.group_id,
             is_active: r.is_active,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -336,6 +379,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
                 .then_some(r.stock.unwrap_or(Decimal::ZERO)),
             product,
             last_purchase_unit_cost: r.last_purchase_unit_cost,
+            group,
         }
     }))
 }
@@ -348,6 +392,12 @@ pub struct ProductUpdate<'a> {
     pub price: Option<Decimal>,
     pub min_stock: Option<Decimal>,
     pub is_active: Option<bool>,
+    /// Whether the request states a new membership at all. `false` leaves the
+    /// stored `group_id` untouched, which is what an omitted field means.
+    pub group_id_changed: bool,
+    /// The new membership when `group_id_changed`: `None` clears it (an explicit
+    /// `null` in the request), `Some` assigns or moves the product.
+    pub group_id_value: Option<Uuid>,
 }
 
 /// Update only fields that are present.
@@ -358,6 +408,11 @@ pub struct ProductUpdate<'a> {
 ///
 /// `price` is written here even when the request did not name it: the service
 /// derives it from a new `cost` so the row keeps its margin.
+///
+/// Membership cannot use `COALESCE`: it has three states (unchanged, cleared,
+/// assigned) and "cleared" is a `NULL` value, which `COALESCE` would read as
+/// "do not touch". The pair `group_id_changed`/`group_id_value` states all three
+/// explicitly instead.
 pub async fn update_product<'e, E>(
     executor: E,
     id: Uuid,
@@ -375,7 +430,8 @@ where
             cost        = COALESCE($5, cost),
             price       = COALESCE($6, price),
             min_stock   = COALESCE($7, min_stock),
-            is_active   = COALESCE($8, is_active)
+            is_active   = COALESCE($8, is_active),
+            group_id    = CASE WHEN $9::bool THEN $10::uuid ELSE group_id END
         WHERE id = $1
         "#,
         id,
@@ -386,6 +442,8 @@ where
         update.price,
         update.min_stock,
         update.is_active,
+        update.group_id_changed,
+        update.group_id_value,
     )
     .execute(executor)
     .await
@@ -563,6 +621,318 @@ pub async fn current_stock(pool: &PgPool, product_id: Uuid) -> Result<Decimal, R
     .await?;
 
     Ok(stock)
+}
+
+// --- Product groups -----------------------------------------------------
+
+pub struct NewGroup<'a> {
+    pub name: &'a str,
+    pub description: Option<&'a str>,
+    pub share_cost: bool,
+}
+
+pub async fn create_group(pool: &PgPool, new: NewGroup<'_>) -> Result<Uuid, RepoError> {
+    let id = Uuid::now_v7();
+
+    sqlx::query!(
+        r#"
+        INSERT INTO product_groups (id, name, description, share_cost)
+        VALUES ($1, $2, $3, $4)
+        "#,
+        id,
+        new.name,
+        new.description,
+        new.share_cost,
+    )
+    .execute(pool)
+    .await?;
+
+    Ok(id)
+}
+
+/// A page of groups, each with its member count, plus the number of groups the
+/// filters match in total.
+///
+/// `member_count` is a correlated `COUNT(*)` per group, served by the partial
+/// index `products_group_id_idx`. The `COUNT(*) OVER ()` total follows the same
+/// rule as the product list: computed after the filter and before the page, so
+/// an empty offset still reports the real total once the caller re-counts.
+pub async fn list_groups(
+    pool: &PgPool,
+    include_inactive: bool,
+    pattern: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<ProductGroupWithMemberCount>, i64), RepoError> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            g.id,
+            g.name,
+            g.description,
+            g.share_cost,
+            g.is_active,
+            g.created_at,
+            g.updated_at,
+            (
+                SELECT COUNT(*) FROM products p WHERE p.group_id = g.id
+            ) AS "member_count!",
+            COUNT(*) OVER () AS "total!"
+        FROM product_groups g
+        WHERE ($1::bool OR g.is_active)
+          AND ($2::text IS NULL OR g.name ILIKE $2::text ESCAPE E'\\')
+        ORDER BY g.name, g.id
+        LIMIT $3 OFFSET $4
+        "#,
+        include_inactive,
+        pattern,
+        limit,
+        offset,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let total = rows.first().map(|r| r.total).unwrap_or(-1);
+
+    let items = rows
+        .into_iter()
+        .map(|r| ProductGroupWithMemberCount {
+            group: ProductGroup {
+                id: r.id,
+                name: r.name,
+                description: r.description,
+                share_cost: r.share_cost,
+                is_active: r.is_active,
+                created_at: r.created_at,
+                updated_at: r.updated_at,
+            },
+            member_count: r.member_count,
+        })
+        .collect();
+
+    Ok((items, total))
+}
+
+/// The number of groups the same filters match, ignoring the page. Only the
+/// empty-page case of [`list_groups`] needs it, for the reason documented on
+/// [`count_products`].
+pub async fn count_groups(
+    pool: &PgPool,
+    include_inactive: bool,
+    pattern: Option<&str>,
+) -> Result<i64, RepoError> {
+    let total = sqlx::query!(
+        r#"
+        SELECT COUNT(*) AS "count!"
+        FROM product_groups g
+        WHERE ($1::bool OR g.is_active)
+          AND ($2::text IS NULL OR g.name ILIKE $2::text ESCAPE E'\\')
+        "#,
+        include_inactive,
+        pattern,
+    )
+    .fetch_one(pool)
+    .await?;
+
+    Ok(total.count)
+}
+
+pub async fn find_group(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<Option<ProductGroupWithMemberCount>, RepoError> {
+    let row = sqlx::query!(
+        r#"
+        SELECT
+            g.id,
+            g.name,
+            g.description,
+            g.share_cost,
+            g.is_active,
+            g.created_at,
+            g.updated_at,
+            (
+                SELECT COUNT(*) FROM products p WHERE p.group_id = g.id
+            ) AS "member_count!"
+        FROM product_groups g
+        WHERE g.id = $1
+        "#,
+        id
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.map(|r| ProductGroupWithMemberCount {
+        group: ProductGroup {
+            id: r.id,
+            name: r.name,
+            description: r.description,
+            share_cost: r.share_cost,
+            is_active: r.is_active,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        },
+        member_count: r.member_count,
+    }))
+}
+
+/// A group's `is_active` flag, or `None` when no group has that id.
+///
+/// Kept separate from [`find_group`] so a membership check does not pay for a
+/// member count it discards.
+pub async fn group_is_active<'e, E>(executor: E, id: Uuid) -> Result<Option<bool>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let row = sqlx::query!(r#"SELECT is_active FROM product_groups WHERE id = $1"#, id)
+        .fetch_optional(executor)
+        .await?;
+
+    Ok(row.map(|r| r.is_active))
+}
+
+pub struct GroupUpdate<'a> {
+    pub name: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub share_cost: Option<bool>,
+    pub is_active: Option<bool>,
+}
+
+/// Update only the fields present. `updated_at` is owned by the table trigger,
+/// exactly like `products`, so it is never named here.
+pub async fn update_group(
+    pool: &PgPool,
+    id: Uuid,
+    update: GroupUpdate<'_>,
+) -> Result<(), RepoError> {
+    let result = sqlx::query!(
+        r#"
+        UPDATE product_groups
+        SET name        = COALESCE($2, name),
+            description = COALESCE($3, description),
+            share_cost  = COALESCE($4, share_cost),
+            is_active   = COALESCE($5, is_active)
+        WHERE id = $1
+        "#,
+        id,
+        update.name,
+        update.description,
+        update.share_cost,
+        update.is_active,
+    )
+    .execute(pool)
+    .await?;
+
+    if result.rows_affected() == 0 {
+        return Err(RepoError::NotFound);
+    }
+    Ok(())
+}
+
+/// Soft deactivate a group. Idempotent, and 404 when the id is unknown.
+pub async fn deactivate_group(pool: &PgPool, id: Uuid) -> Result<(), RepoError> {
+    let result = sqlx::query!(
+        r#"UPDATE product_groups SET is_active = false WHERE id = $1"#,
+        id
+    )
+    .execute(pool)
+    .await?;
+
+    if result.rows_affected() == 0 {
+        return Err(RepoError::NotFound);
+    }
+    Ok(())
+}
+
+/// Every member of a group, inactive ones included and ordered by name then id.
+///
+/// The row shape is the product list's, so a member carries calculated `stock`
+/// and `last_purchase_unit_cost` like any other catalog read.
+pub async fn list_group_members(
+    pool: &PgPool,
+    group_id: Uuid,
+) -> Result<Vec<ProductWithStock>, RepoError> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            p.id,
+            p.kind AS "kind: ProductKind",
+            p.sku,
+            p.name,
+            p.description,
+            p.cost,
+            p.price,
+            p.min_stock,
+            p.group_id,
+            g.name AS "group_name?",
+            g.share_cost AS "group_share_cost?",
+            p.is_active,
+            p.created_at,
+            p.updated_at,
+            s.stock,
+            (
+                SELECT pi.unit_cost
+                FROM purchase_items pi
+                JOIN purchases pu ON pu.id = pi.purchase_id
+                WHERE pi.product_id = p.id
+                  AND pu.status = 'completed'
+                ORDER BY pu.completed_at DESC, pu.id DESC
+                LIMIT 1
+            ) AS last_purchase_unit_cost
+        FROM products p
+        LEFT JOIN public.product_groups g ON g.id = p.group_id
+        LEFT JOIN LATERAL (
+            SELECT COALESCE(SUM(
+                CASE m.reason
+                    WHEN 'purchase'        THEN m.quantity
+                    WHEN 'return'          THEN m.quantity
+                    WHEN 'adjustment'      THEN m.quantity
+                    WHEN 'sale'            THEN -m.quantity
+                    WHEN 'purchase_return' THEN -m.quantity
+                    WHEN 'loss'            THEN -m.quantity
+                END
+            ), 0) AS stock
+            FROM stock_movements m
+            WHERE m.product_id = p.id
+        ) s ON true
+        WHERE p.group_id = $1
+        ORDER BY p.name, p.id
+        "#,
+        group_id
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let kind = r.kind;
+            let group = group_summary(r.group_id, r.group_name, r.group_share_cost);
+            let product = Product::from(ProductRow {
+                id: r.id,
+                kind,
+                sku: r.sku,
+                name: r.name,
+                description: r.description,
+                cost: r.cost,
+                price: r.price,
+                min_stock: r.min_stock,
+                group_id: r.group_id,
+                is_active: r.is_active,
+                created_at: r.created_at,
+                updated_at: r.updated_at,
+            });
+
+            ProductWithStock {
+                stock: kind
+                    .tracks_stock()
+                    .then_some(r.stock.unwrap_or(Decimal::ZERO)),
+                product,
+                last_purchase_unit_cost: r.last_purchase_unit_cost,
+                group,
+            }
+        })
+        .collect())
 }
 
 /// Ensure a `ValidationError` arrives with its domain variant.

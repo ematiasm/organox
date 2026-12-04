@@ -87,6 +87,15 @@ pub enum ValidationError {
 
     #[error("the product was not found")]
     ProductNotFound,
+
+    #[error("the product group was not found")]
+    GroupNotFound,
+
+    #[error("the product group is inactive: reactivate it before assigning products")]
+    GroupInactive,
+
+    #[error("a service cannot belong to a product group")]
+    ServiceInGroup,
 }
 
 pub const MAX_NAME_LEN: usize = 200;

@@ -10,8 +10,10 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::model::{MovementReason, ProductKind, ProductWithStock};
-use super::repository::{self, MovementRow, NewMovement, NewProduct, ProductUpdate, RepoError};
+use super::model::{MovementReason, ProductGroupWithMemberCount, ProductKind, ProductWithStock};
+use super::repository::{
+    self, GroupUpdate, MovementRow, NewGroup, NewMovement, NewProduct, ProductUpdate, RepoError,
+};
 use super::validation::{self, ValidationError};
 use crate::money::{MAX_UNIT_PRICE, round_money};
 
@@ -52,6 +54,19 @@ pub async fn create_product(
     pool: &PgPool,
     input: CreateProductInput,
 ) -> Result<Uuid, CatalogError> {
+    create_product_with_group(pool, input, None).await
+}
+
+/// [`create_product`], plus the group the product joins on creation.
+///
+/// Membership is validated before the row exists: a rejected assignment must
+/// not leave a product behind. Cost inheritance inside a `share_cost` group is
+/// a separate rule and does not happen here; this only records membership.
+pub async fn create_product_with_group(
+    pool: &PgPool,
+    input: CreateProductInput,
+    group_id: Option<Uuid>,
+) -> Result<Uuid, CatalogError> {
     let name = validation::validate_name(&input.name)?;
     let sku = validation::validate_sku(input.sku.as_deref())?;
     let price = validation::validate_price(input.price)?;
@@ -69,6 +84,8 @@ pub async fn create_product(
         return Err(ValidationError::ServiceHasNoStock.into());
     }
 
+    ensure_group_assignable(pool, input.kind, group_id).await?;
+
     let id = repository::create_product(
         pool,
         NewProduct {
@@ -79,6 +96,7 @@ pub async fn create_product(
             cost,
             price,
             min_stock,
+            group_id,
         },
     )
     .await
@@ -88,11 +106,13 @@ pub async fn create_product(
 }
 
 /// A page of products and how many the filters match in total.
+#[allow(clippy::too_many_arguments)]
 pub async fn list_products(
     pool: &PgPool,
     kind: Option<ProductKind>,
     include_inactive: bool,
     search: Option<&str>,
+    group_id: Option<Uuid>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<ProductWithStock>, i64), CatalogError> {
@@ -110,6 +130,7 @@ pub async fn list_products(
         kind,
         include_inactive,
         pattern.as_deref(),
+        group_id,
         limit,
         offset,
     )
@@ -120,7 +141,7 @@ pub async fn list_products(
     // rows carries no `COUNT(*) OVER ()` value. Re-count so a stale page link
     // reports the real total instead of claiming the catalog is empty.
     let total = if total < 0 {
-        repository::count_products(pool, kind, include_inactive, pattern.as_deref())
+        repository::count_products(pool, kind, include_inactive, pattern.as_deref(), group_id)
             .await
             .map_err(map_repo_error)?
     } else {
@@ -153,6 +174,22 @@ pub async fn update_product(
     pool: &PgPool,
     id: Uuid,
     input: UpdateProductInput,
+) -> Result<(), CatalogError> {
+    update_product_with_group(pool, id, input, None).await
+}
+
+/// [`update_product`], plus the tri-state membership change of a product PATCH.
+///
+/// `group_id` states the three cases D1 requires: `None` leaves membership
+/// untouched, `Some(None)` removes the product from its group, and
+/// `Some(Some(id))` assigns or moves it. The target group is validated inside
+/// the same transaction that locks the product row, so a rejection leaves the
+/// stored row untouched.
+pub async fn update_product_with_group(
+    pool: &PgPool,
+    id: Uuid,
+    input: UpdateProductInput,
+    group_id: Option<Option<Uuid>>,
 ) -> Result<(), CatalogError> {
     let mut tx = pool.begin().await.map_err(RepoError::Database)?;
 
@@ -187,6 +224,17 @@ pub async fn update_product(
         return Err(ValidationError::ServiceHasNoStock.into());
     }
 
+    // Omitted is "unchanged"; an explicit null is "clear". Only a target id
+    // needs the group rules, and clearing never does.
+    let (group_id_changed, group_id_value) = match group_id {
+        None => (false, None),
+        Some(None) => (true, None),
+        Some(Some(target)) => {
+            ensure_group_assignable(&mut *tx, existing.kind, Some(target)).await?;
+            (true, Some(target))
+        }
+    };
+
     // The stored pair decides what a lone cost edit means: it either keeps the
     // margin this row already had or leaves the price alone.
     let (cost, price) =
@@ -203,6 +251,8 @@ pub async fn update_product(
             price,
             min_stock,
             is_active: input.is_active,
+            group_id_changed,
+            group_id_value,
         },
     )
     .await
@@ -212,8 +262,172 @@ pub async fn update_product(
     Ok(())
 }
 
+/// Reject a membership the group rules forbid, before anything is written.
+///
+/// Three rules, each with its own message because each one is fixed
+/// differently: a service can never join a group, an unknown id is a typo, and
+/// an inactive group has to be reactivated first.
+async fn ensure_group_assignable<'e, E>(
+    executor: E,
+    kind: ProductKind,
+    group_id: Option<Uuid>,
+) -> Result<(), CatalogError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let Some(group_id) = group_id else {
+        return Ok(());
+    };
+    if kind == ProductKind::Service {
+        return Err(ValidationError::ServiceInGroup.into());
+    }
+
+    let is_active = repository::group_is_active(executor, group_id)
+        .await
+        .map_err(map_repo_error)?
+        .ok_or(ValidationError::GroupNotFound)?;
+    if !is_active {
+        return Err(ValidationError::GroupInactive.into());
+    }
+    Ok(())
+}
+
 pub async fn deactivate_product(pool: &PgPool, id: Uuid) -> Result<(), CatalogError> {
     repository::deactivate_product(pool, id)
+        .await
+        .map_err(map_repo_error)
+}
+
+// --- Product groups -----------------------------------------------------
+
+pub struct CreateGroupInput {
+    pub name: String,
+    pub description: Option<String>,
+    pub share_cost: bool,
+}
+
+/// Create a group and return it, so the caller never has to re-read the row it
+/// just wrote.
+pub async fn create_group(
+    pool: &PgPool,
+    input: CreateGroupInput,
+) -> Result<ProductGroupWithMemberCount, CatalogError> {
+    // A group is named like a product: the same rule, the same 422.
+    let name = validation::validate_name(&input.name)?;
+
+    let id = repository::create_group(
+        pool,
+        NewGroup {
+            name: &name,
+            description: input.description.as_deref(),
+            share_cost: input.share_cost,
+        },
+    )
+    .await
+    .map_err(map_repo_error)?;
+
+    get_group(pool, id).await
+}
+
+/// A page of groups and how many the filters match in total.
+pub async fn list_groups(
+    pool: &PgPool,
+    include_inactive: bool,
+    search: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<ProductGroupWithMemberCount>, i64), CatalogError> {
+    // The same clamp as the product list: a `limit` of 10 million is a DoS.
+    let limit = limit.clamp(1, 200);
+    let offset = offset.max(0);
+
+    let search = search.map(str::trim).filter(|s| !s.is_empty());
+    let pattern = search.map(crate::search::contains);
+
+    let (items, total) =
+        repository::list_groups(pool, include_inactive, pattern.as_deref(), limit, offset)
+            .await
+            .map_err(map_repo_error)?;
+
+    // An offset past the last group returns an empty page, which carries no
+    // `COUNT(*) OVER ()` value: re-count so a stale page link reports the real
+    // total instead of claiming there are no groups.
+    let total = if total < 0 {
+        repository::count_groups(pool, include_inactive, pattern.as_deref())
+            .await
+            .map_err(map_repo_error)?
+    } else {
+        total
+    };
+
+    Ok((items, total))
+}
+
+pub async fn get_group(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<ProductGroupWithMemberCount, CatalogError> {
+    repository::find_group(pool, id)
+        .await
+        .map_err(map_repo_error)?
+        .ok_or(CatalogError::NotFound)
+}
+
+/// A group together with its members, which is what the detail route returns.
+pub struct GroupDetail {
+    pub group: ProductGroupWithMemberCount,
+    /// Every member, inactive ones included: deactivating a variant hides it
+    /// from the catalog, not from its group.
+    pub members: Vec<ProductWithStock>,
+}
+
+pub async fn get_group_detail(pool: &PgPool, id: Uuid) -> Result<GroupDetail, CatalogError> {
+    let group = get_group(pool, id).await?;
+    let members = repository::list_group_members(pool, id)
+        .await
+        .map_err(map_repo_error)?;
+    Ok(GroupDetail { group, members })
+}
+
+pub struct UpdateGroupInput {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub share_cost: Option<bool>,
+    pub is_active: Option<bool>,
+}
+
+/// Update only the fields sent.
+///
+/// Enabling `share_cost` on members with divergent costs is a cost write and is
+/// rejected or unified by the propagation rules, not here: this route changes
+/// the flag and nothing else.
+pub async fn update_group(
+    pool: &PgPool,
+    id: Uuid,
+    input: UpdateGroupInput,
+) -> Result<(), CatalogError> {
+    let name = input
+        .name
+        .as_deref()
+        .map(validation::validate_name)
+        .transpose()?;
+
+    repository::update_group(
+        pool,
+        id,
+        GroupUpdate {
+            name: name.as_deref(),
+            description: input.description.as_deref(),
+            share_cost: input.share_cost,
+            is_active: input.is_active,
+        },
+    )
+    .await
+    .map_err(map_repo_error)
+}
+
+pub async fn deactivate_group(pool: &PgPool, id: Uuid) -> Result<(), CatalogError> {
+    repository::deactivate_group(pool, id)
         .await
         .map_err(map_repo_error)
 }

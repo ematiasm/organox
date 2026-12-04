@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT COUNT(*) AS \"count!\"\n        FROM products p\n        WHERE ($1::product_kind IS NULL OR p.kind = $1::product_kind)\n          AND ($2::bool OR p.is_active)\n          AND ($3::text IS NULL OR p.name ILIKE $3::text ESCAPE E'\\\\')\n        ",
+  "query": "\n        SELECT COUNT(*) AS \"count!\"\n        FROM products p\n        WHERE ($1::product_kind IS NULL OR p.kind = $1::product_kind)\n          AND ($2::bool OR p.is_active)\n          AND ($3::text IS NULL OR p.name ILIKE $3::text ESCAPE E'\\\\')\n          AND ($4::uuid IS NULL OR p.group_id = $4::uuid)\n        ",
   "describe": {
     "columns": [
       {
@@ -24,12 +24,13 @@
           }
         },
         "Bool",
-        "Text"
+        "Text",
+        "Uuid"
       ]
     },
     "nullable": [
       null
     ]
   },
-  "hash": "9e3dd9e6e452129285723910dfae4bf0ee9d08ab1ae27ba48a05d5bd9be034e7"
+  "hash": "5d11fbbfc214ec08deb6110b33a5e65b860c1191ac750ac452c9950754b97afa"
 }
