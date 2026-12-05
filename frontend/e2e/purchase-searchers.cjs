@@ -186,8 +186,8 @@ async function main() {
 		}),
 		'create the distractor product'
 	).id;
-	// The product picker disables an item it cannot sell, so the ledger entry is
-	// the stock that makes both pickable.
+	// A purchase is how an empty shelf gets refilled, so stock is shown on a row
+	// and never gates it. The ledger entry is only what makes each product real.
 	for (const id of [productId, otherId]) {
 		must(
 			await api(page, `/api/v1/products/${id}/movements`, {
@@ -307,6 +307,44 @@ async function main() {
 		await page.getByText(/No product matches/).waitFor({ timeout: 15000 });
 		const rows = await page.locator(PRODUCT_OPTIONS).count();
 		return { ok: rows === 0, detail: `options=${rows}` };
+	});
+
+	// The review of this feature caught the opposite rule: the first version reused
+	// the till's stock gate, so the product that fills an empty shelf could not be
+	// bought. Stock is information on a purchase row, never a reason to refuse it.
+	await attempt('S5', 'a product with no stock stays pickable in a purchase', async () => {
+		const bare = must(
+			await api(page, '/api/v1/products', {
+				method: 'POST',
+				body: {
+					kind: 'product',
+					name: `Searchers product Bare ${stamp}`,
+					sku: `SPB-${stamp}`,
+					price: '5.00'
+				}
+			}),
+			'create a product with no stock movement'
+		);
+		await search(page, productBox, `Bare ${stamp}`, '/api/v1/products/search');
+		const rows = await rowsWhen(page, PRODUCT_OPTIONS, 1);
+		const option = page.locator(PRODUCT_OPTIONS).first();
+		const enabled = await option.isEnabled();
+		const saysOutOfStock = (rows[0] ?? '').includes('out of stock');
+		await option.click();
+		await page.getByText(`SPB-${stamp}`, { exact: true }).first().waitFor({ timeout: 10000 });
+		await page.locator('#add-qty').fill('1');
+		await page.locator('#add-cost').fill('5.00');
+		await page.getByRole('button', { name: 'Add item' }).click();
+		await page
+			.getByRole('cell', { name: `Searchers product Bare ${stamp}`, exact: true })
+			.first()
+			.waitFor({ timeout: 10000 });
+		const draft = await api(page, `/api/v1/purchases/${draftId}`);
+		const line = (draft.body?.items ?? []).find((item) => item.product_id === bare.id);
+		return {
+			ok: enabled && saysOutOfStock && Boolean(line),
+			detail: `enabled=${enabled} badge=${saysOutOfStock} line=${JSON.stringify(line)}`
+		};
 	});
 
 	// The screen opens the current draft, so this run's draft is not left for the
