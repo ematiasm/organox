@@ -83,3 +83,15 @@ L5. Verification gap, recorded rather than assumed: `make fe-check` is clean and
 executed — this session cannot read `.env` for `E2E_EMAIL`/`E2E_PASSWORD`. Their
 selectors are derived from the components' rendered markup, so a first real run may
 need an adjustment.
+
+L6. Native review of the feature slice (`9bccf14f..HEAD`, medium tier, lenses
+resilience/readability/reliability) approved after one bounded correction. The
+refuter raised one candidate-caused CRITICAL finding: `product-picker.svelte`
+reused the till's stock gate, so a zero-stock product rendered as a disabled row
+and a purchase could no longer buy the product that fills the empty shelf. Fixed
+in 4f76c18 (stock is information, never a gate) and validated. Six advisory
+findings stayed non-blocking: dead `productPickerRows`, the duplicated debounce
+between the party picker and the catalog module, the lost inactive-supplier
+marker on the trigger, the new "Choose a customer" trigger copy, the silent empty
+product box, and the missing `kind`/`include_inactive` constraints on the
+purchase candidate query.
