@@ -93,6 +93,19 @@ pub async fn create_product_with_group(
     input: CreateProductInput,
     group_id: Option<Uuid>,
 ) -> Result<Uuid, CatalogError> {
+    create_product_with_relations(pool, input, group_id, None).await
+}
+
+/// [`create_product`], plus optional group and category assignments on creation.
+///
+/// Both stockable products and services may be assigned to a category; only
+/// stockable products may belong to a product group.
+pub async fn create_product_with_relations(
+    pool: &PgPool,
+    input: CreateProductInput,
+    group_id: Option<Uuid>,
+    category_id: Option<Uuid>,
+) -> Result<Uuid, CatalogError> {
     let name = validation::validate_name(&input.name)?;
     let sku = validation::validate_sku(input.sku.as_deref())?;
     let barcode = validation::validate_barcode(input.barcode.as_deref())?;
@@ -127,6 +140,10 @@ pub async fn create_product_with_group(
         }
     }
 
+    if let Some(target_category) = category_id {
+        validate_category_for_assignment(&mut tx, target_category).await?;
+    }
+
     // A new row has nothing stored, so only the request can drive the pair.
     let (cost, price) = resolve_cost_and_price(None, None, cost, price, markup_percent)?;
 
@@ -142,6 +159,7 @@ pub async fn create_product_with_group(
             price,
             min_stock,
             group_id,
+            category_id,
         },
     )
     .await
@@ -163,6 +181,31 @@ pub async fn list_products(
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<ProductWithStock>, i64), CatalogError> {
+    list_products_filtered(
+        pool,
+        kind,
+        include_inactive,
+        search,
+        group_id,
+        None,
+        limit,
+        offset,
+    )
+    .await
+}
+
+/// [`list_products`], with optional `category_id` filtering.
+#[allow(clippy::too_many_arguments)]
+pub async fn list_products_filtered(
+    pool: &PgPool,
+    kind: Option<ProductKind>,
+    include_inactive: bool,
+    search: Option<&str>,
+    group_id: Option<Uuid>,
+    category_id: Option<Uuid>,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<ProductWithStock>, i64), CatalogError> {
     // Defensive cap: a `limit` of 10 million is a per-query DoS.
     let limit = limit.clamp(1, 200);
     let offset = offset.max(0);
@@ -178,6 +221,7 @@ pub async fn list_products(
         include_inactive,
         pattern.as_deref(),
         group_id,
+        category_id,
         limit,
         offset,
     )
@@ -188,9 +232,16 @@ pub async fn list_products(
     // rows carries no `COUNT(*) OVER ()` value. Re-count so a stale page link
     // reports the real total instead of claiming the catalog is empty.
     let total = if total < 0 {
-        repository::count_products(pool, kind, include_inactive, pattern.as_deref(), group_id)
-            .await
-            .map_err(map_repo_error)?
+        repository::count_products(
+            pool,
+            kind,
+            include_inactive,
+            pattern.as_deref(),
+            group_id,
+            category_id,
+        )
+        .await
+        .map_err(map_repo_error)?
     } else {
         total
     };
@@ -290,6 +341,22 @@ pub async fn update_product_with_group(
     id: Uuid,
     input: UpdateProductInput,
     group_id: Option<Option<Uuid>>,
+    confirm_group_sync: bool,
+) -> Result<(), CatalogError> {
+    update_product_with_relations(pool, id, input, group_id, None, confirm_group_sync).await
+}
+
+/// [`update_product_with_group`], plus tri-state `category_id` assignment.
+///
+/// Updating `category_id` alone never triggers group cost-sync locks. Leaving
+/// `category_id` unchanged (omitted or equal to the current value) is allowed
+/// even if the existing category was later deactivated.
+pub async fn update_product_with_relations(
+    pool: &PgPool,
+    id: Uuid,
+    input: UpdateProductInput,
+    group_id: Option<Option<Uuid>>,
+    category_id: Option<Option<Uuid>>,
     confirm_group_sync: bool,
 ) -> Result<(), CatalogError> {
     let mut tx = pool.begin().await.map_err(RepoError::Database)?;
@@ -399,6 +466,17 @@ pub async fn update_product_with_group(
         return Err(CatalogError::GroupChangedConcurrently);
     }
 
+    let (category_id_changed, category_id_value) = match category_id {
+        None => (false, None),
+        Some(None) => (true, None),
+        Some(Some(target)) => {
+            if Some(target) != locked.category_id {
+                validate_category_for_assignment(&mut tx, target).await?;
+            }
+            (true, Some(target))
+        }
+    };
+
     // The policy that applies after the write, read from the one group this
     // transaction locked: it is always the post-write group, so no lock means no
     // shared cost. `None` when the product ends up standalone (a clear leaves a
@@ -480,6 +558,8 @@ pub async fn update_product_with_group(
             is_active: input.is_active,
             group_id_changed: assigning,
             group_id_value: new_group_id,
+            category_id_changed,
+            category_id_value,
         },
     )
     .await
@@ -522,6 +602,22 @@ async fn lock_group_to_join(
         return Err(ValidationError::GroupInactive.into());
     }
     Ok(group)
+}
+
+/// Lock the target category (`FOR KEY SHARE`) and require it to exist and be
+/// active before assigning a product or service to it.
+async fn validate_category_for_assignment(
+    conn: &mut PgConnection,
+    category_id: Uuid,
+) -> Result<(), CatalogError> {
+    let is_active = repository::lock_category_for_assignment(&mut *conn, category_id)
+        .await
+        .map_err(map_repo_error)?
+        .ok_or(ValidationError::CategoryNotFound)?;
+    if !is_active {
+        return Err(ValidationError::CategoryInactive.into());
+    }
+    Ok(())
 }
 
 /// A group's shared cost (D4).
@@ -575,6 +671,8 @@ async fn propagate_group_cost(
                 is_active: None,
                 group_id_changed: false,
                 group_id_value: None,
+                category_id_changed: false,
+                category_id_value: None,
             },
         )
         .await

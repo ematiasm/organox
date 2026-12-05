@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT kind AS \"kind: ProductKind\", cost, price, group_id FROM products WHERE id = $1 FOR UPDATE",
+  "query": "SELECT kind AS \"kind: ProductKind\", cost, price, group_id, category_id FROM products WHERE id = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -56,6 +56,17 @@
             "name": "group_id"
           }
         }
+      },
+      {
+        "ordinal": 4,
+        "name": "category_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "category_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -67,8 +78,9 @@
       false,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "5d23ffea7b8dd7449456ac5fa08ba70307b17a0d85cbf3d62666c0501b8d316e"
+  "hash": "b4c0c80b820d2af5a6a2ee94e55fa7dbbfde547d0fbaf8655738ebf07db09441"
 }

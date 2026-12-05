@@ -1286,6 +1286,8 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
             is_active: None,
             group_id_changed: false,
             group_id_value: None,
+            category_id_changed: false,
+            category_id_value: None,
         },
     )
     .await;
@@ -5605,4 +5607,268 @@ async fn category_crud_uniqueness_pagination_and_soft_deactivate(pool: PgPool) {
         request_json(&pool, "GET", "/api/v1/categories", &cookie, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(reactivated["total"], 2);
+}
+
+#[sqlx::test]
+async fn products_and_services_support_categories_tristate_patch_and_filtering(pool: PgPool) {
+    let (_, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let (status, drinks) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/categories",
+        &cookie,
+        Some(json!({ "name": "Drinks" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let drinks_id = drinks["id"].as_str().expect("id").to_string();
+
+    let (status, services_cat) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/categories",
+        &cookie,
+        Some(json!({ "name": "Workshop Services" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let services_cat_id = services_cat["id"].as_str().expect("id").to_string();
+
+    let group_id = create_group(&pool, &cookie, "Soda 500ml", false).await;
+
+    // Unknown category_id is rejected with 422.
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Ghost Drink",
+            "category_id": Uuid::now_v7(),
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Stockable product in a group + category.
+    let (status, created_prod) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Cola 500ml",
+            "group_id": group_id,
+            "category_id": drinks_id,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let prod_id = created_prod["id"].as_str().expect("id").to_string();
+
+    // Service WITH a category succeeds (unlike product_groups, services are allowed).
+    let (status, created_svc) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "service",
+            "name": "Oil Change",
+            "category_id": services_cat_id,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let svc_id = created_svc["id"].as_str().expect("id").to_string();
+
+    // Uncategorized product.
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Misc Bolt",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // GET /products/{id} returns category_id + category summary.
+    let (status, fetched_prod) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products/{prod_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fetched_prod["category_id"], drinks_id);
+    assert_eq!(fetched_prod["category"]["id"], drinks_id);
+    assert_eq!(fetched_prod["category"]["name"], "Drinks");
+
+    // GET /products/search hydrates category on group members and standalone services.
+    let search_group = catalog_search(&pool, &cookie, "?search=Cola").await;
+    assert_eq!(
+        search_group["items"][0]["members"][0]["category_id"],
+        drinks_id
+    );
+    assert_eq!(
+        search_group["items"][0]["members"][0]["category"]["name"],
+        "Drinks"
+    );
+
+    let search_svc = catalog_search(&pool, &cookie, "?search=Oil").await;
+    assert_eq!(
+        search_svc["items"][0]["product"]["category_id"],
+        services_cat_id
+    );
+    assert_eq!(
+        search_svc["items"][0]["product"]["category"]["name"],
+        "Workshop Services"
+    );
+
+    // GET /product-groups/{id} hydrates category on members.
+    let detail = group_detail(&pool, &cookie, group_id).await;
+    assert_eq!(detail["members"][0]["category_id"], drinks_id);
+    assert_eq!(detail["members"][0]["category"]["name"], "Drinks");
+
+    // GET /products?category_id=... filters accurately and updates total.
+    let (status, filtered) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products?category_id={drinks_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(filtered["total"], 1);
+    assert_eq!(filtered["items"][0]["id"], prod_id);
+
+    // GET /categories/{id} reflects accurate product_count.
+    let (status, cat_detail) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/categories/{drinks_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cat_detail["product_count"], 1);
+
+    // Deactivating a category keeps existing products intact, blocks new assignments,
+    // and still allows editing unrelated fields on products that already hold it.
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/categories/{drinks_id}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // New product cannot be assigned to inactive category (422).
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Water 500ml",
+            "category_id": drinks_id,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Editing another product to move into inactive category fails (422).
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/products/{svc_id}"),
+        &cookie,
+        Some(json!({ "category_id": drinks_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Editing unrelated field on product already in inactive category succeeds and preserves category_id.
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/products/{prod_id}"),
+        &cookie,
+        Some(json!({ "name": "Cola Zero 500ml" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, preserved) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products/{prod_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preserved["name"], "Cola Zero 500ml");
+    assert_eq!(preserved["category_id"], drinks_id);
+
+    // Clearing category_id via explicit `null` works even when category is inactive.
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/products/{prod_id}"),
+        &cookie,
+        Some(json!({ "category_id": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, cleared) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products/{prod_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared["category_id"], Value::Null);
+    assert_eq!(cleared["category"], Value::Null);
+
+    // Reassigning to an active category succeeds.
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/products/{prod_id}"),
+        &cookie,
+        Some(json!({ "category_id": services_cat_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, moved) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products/{prod_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(moved["category_id"], services_cat_id);
+    assert_eq!(moved["category"]["name"], "Workshop Services");
 }

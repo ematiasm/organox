@@ -88,6 +88,10 @@ pub struct ProductResponse {
     pub group_id: Option<Uuid>,
     /// Enough of the group to render membership without a second request.
     pub group: Option<model::ProductGroupSummary>,
+    /// Optional category organizing this product or service.
+    pub category_id: Option<Uuid>,
+    /// Enough of the category to render it without a second request.
+    pub category: Option<model::CategorySummary>,
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -171,6 +175,8 @@ pub struct ListProductsQuery {
     /// Only the members of this group. Combining it with `search` and `kind`
     /// narrows the same page, and `total` still counts every match.
     pub group_id: Option<Uuid>,
+    /// Only items belonging to this category.
+    pub category_id: Option<Uuid>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -218,6 +224,9 @@ pub struct CreateProductRequest {
     /// Group the new product joins. A service cannot belong to a group and an
     /// inactive or unknown group is rejected: both are 422.
     pub group_id: Option<Uuid>,
+    /// Optional category organizing the new product or service. Unknown or
+    /// inactive categories are rejected with 422.
+    pub category_id: Option<Uuid>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -246,6 +255,11 @@ pub struct UpdateProductRequest {
     #[serde(default, deserialize_with = "crate::http::present_option")]
     #[schema(value_type = Option<Uuid>)]
     pub group_id: Option<Option<Uuid>>,
+    /// Tri-state category: omitted leaves it as stored, `null` clears it, a
+    /// uuid assigns or moves the product/service to that active category.
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<Uuid>)]
+    pub category_id: Option<Option<Uuid>>,
     /// Consent to rewriting every other variant of the group. A product in a
     /// group with `share_cost = true` shares one cost, so changing that cost
     /// changes its siblings' price too: without this flag the request is
@@ -418,12 +432,13 @@ async fn list_products(
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let (items, total) = service::list_products(
+    let (items, total) = service::list_products_filtered(
         &state.pool,
         query.kind,
         query.include_inactive,
         query.search.as_deref(),
         query.group_id,
+        query.category_id,
         limit,
         offset,
     )
@@ -510,7 +525,7 @@ async fn create_product(
     _user: AuthUser,
     AppJson(body): AppJson<CreateProductRequest>,
 ) -> Result<(StatusCode, Json<IdResponse>), AppError> {
-    let id = service::create_product_with_group(
+    let id = service::create_product_with_relations(
         &state.pool,
         CreateProductInput {
             kind: body.kind,
@@ -524,6 +539,7 @@ async fn create_product(
             min_stock: body.min_stock,
         },
         body.group_id,
+        body.category_id,
     )
     .await?;
 
@@ -592,7 +608,7 @@ async fn update_product(
     AppPath(id): AppPath<Uuid>,
     AppJson(body): AppJson<UpdateProductRequest>,
 ) -> Result<StatusCode, AppError> {
-    service::update_product_with_group(
+    service::update_product_with_relations(
         &state.pool,
         id,
         UpdateProductInput {
@@ -607,6 +623,7 @@ async fn update_product(
             is_active: body.is_active,
         },
         body.group_id,
+        body.category_id,
         body.confirm_group_sync,
     )
     .await?;
@@ -1091,6 +1108,8 @@ fn to_response(item: model::ProductWithStock) -> ProductResponse {
         last_purchase_unit_cost: item.last_purchase_unit_cost.map(format_money),
         group_id: item.product.group_id,
         group: item.group,
+        category_id: item.product.category_id,
+        category: item.category,
         is_active: item.product.is_active,
         created_at: item.product.created_at,
         updated_at: item.product.updated_at,

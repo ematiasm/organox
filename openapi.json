@@ -1875,6 +1875,16 @@
             }
           },
           {
+            "name": "category_id",
+            "in": "query",
+            "description": "Only items belonging to this category.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -5914,6 +5924,14 @@
             "description": "Optional retail or supplier barcode (unique when present).",
             "example": "7790895000997"
           },
+          "category_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional category organizing the new product or service. Unknown or\ninactive categories are rejected with 422."
+          },
           "cost": {
             "type": [
               "string",
@@ -7060,6 +7078,25 @@
               "null"
             ],
             "description": "Optional retail or supplier barcode (EAN, UPC, Code 128, etc.)."
+          },
+          "category": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CategorySummary",
+                "description": "Enough of the category to render it without a second request."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "category_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional category organizing this product or service."
           },
           "cost": {
             "type": [
@@ -8850,6 +8887,14 @@
             ],
             "description": "Tri-state barcode: omitted leaves it as stored, `null` or blank clears\nit, a non-blank string sets or updates it.",
             "example": "7790895000997"
+          },
+          "category_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Tri-state category: omitted leaves it as stored, `null` clears it, a\nuuid assigns or moves the product/service to that active category."
           },
           "confirm_group_sync": {
             "type": "boolean",
