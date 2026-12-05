@@ -14,7 +14,6 @@ import {
 	currentRows,
 	moveHighlight,
 	partyPickerRows,
-	productPickerRows,
 	PICKER_DEBOUNCE_MS,
 	PICKER_LIMIT
 } from './picker.ts';
@@ -50,21 +49,8 @@ test('partyPickerRows carries the name and the document as its detail', () => {
 			{ id: 'c2', name: 'Sin Documento', tax_id: null }
 		]),
 		[
-			{ id: 'c1', label: 'Ana Pérez', detail: '30-123', stock: null },
-			{ id: 'c2', label: 'Sin Documento', detail: null, stock: null }
-		]
-	);
-});
-
-test('productPickerRows carries the SKU as its detail and the raw stock', () => {
-	assert.deepEqual(
-		productPickerRows([
-			{ id: 'p1', name: 'Yerba 1kg', sku: 'YER-1', stock: '12.000' },
-			{ id: 'p2', name: 'Flete', sku: null, stock: null }
-		]),
-		[
-			{ id: 'p1', label: 'Yerba 1kg', detail: 'YER-1', stock: '12.000' },
-			{ id: 'p2', label: 'Flete', detail: null, stock: null }
+			{ id: 'c1', label: 'Ana Pérez', detail: '30-123' },
+			{ id: 'c2', label: 'Sin Documento', detail: null }
 		]
 	);
 });

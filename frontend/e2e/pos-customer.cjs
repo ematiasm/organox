@@ -240,7 +240,7 @@ function customerOption(page, name) {
 			const text = await customerTrigger(page).innerText();
 			// With no customer attached the trigger shows the picker's own
 			// prompt instead of a name.
-			return { ok: text.trim() === 'Choose a customer', detail: text };
+			return { ok: text.trim() === 'No customer', detail: text };
 		});
 
 		// The POS opened the draft on load; asking the API again returns that
@@ -291,8 +291,8 @@ function customerOption(page, name) {
 
 		await attempt('S10', 'the "No customer" option clears the selection', async () => {
 			await customerTrigger(page).click();
-			await customerPanel(page).getByRole('button', { name: 'No customer' }).click();
-			await customerShows(page, 'Choose a customer');
+			await customerPanel(page).getByRole('button', { name: 'Remove customer' }).click();
+			await customerShows(page, 'No customer');
 			const sale = await api(page, `/api/v1/sales/${saleId}`);
 			return {
 				ok: sale.status === 200 && sale.body?.customer_id === null,
@@ -408,7 +408,7 @@ function customerOption(page, name) {
 		await attempt('S10', 'a purchase with no customer shows a dash', async () => {
 			await page.goto(`${BASE}/operations/pos`, { waitUntil: 'networkidle' });
 			const trigger = (await customerTrigger(page).innerText()).trim();
-			if (trigger !== 'Choose a customer') return { ok: false, detail: `trigger=${trigger}` };
+			if (trigger !== 'No customer') return { ok: false, detail: `trigger=${trigger}` };
 			const fresh = await api(page, '/api/v1/sales/draft', { method: 'POST' });
 			const anonymousId = fresh.body?.id;
 			await page.locator('button.tile', { hasText: PRODUCT }).first().click();
