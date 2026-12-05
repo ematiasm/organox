@@ -27,6 +27,9 @@ pub enum CatalogError {
     #[error("the SKU is already in use")]
     SkuTaken,
 
+    #[error("the barcode is already in use")]
+    BarcodeTaken,
+
     #[error("product not found")]
     NotFound,
 
@@ -53,6 +56,7 @@ pub enum CatalogError {
 pub struct CreateProductInput {
     pub kind: ProductKind,
     pub sku: Option<String>,
+    pub barcode: Option<String>,
     pub name: String,
     pub description: Option<String>,
     pub cost: Option<Decimal>,
@@ -86,6 +90,7 @@ pub async fn create_product_with_group(
 ) -> Result<Uuid, CatalogError> {
     let name = validation::validate_name(&input.name)?;
     let sku = validation::validate_sku(input.sku.as_deref())?;
+    let barcode = validation::validate_barcode(input.barcode.as_deref())?;
     let price = validation::validate_price(input.price)?;
     let mut cost = validation::validate_cost(input.cost)?;
     let markup_percent = validation::validate_markup_percent(input.markup_percent)?;
@@ -125,6 +130,7 @@ pub async fn create_product_with_group(
         NewProduct {
             kind: input.kind,
             sku: sku.as_deref(),
+            barcode: barcode.as_deref(),
             name: &name,
             description: input.description.as_deref(),
             cost,
@@ -233,6 +239,9 @@ pub async fn get_product(pool: &PgPool, id: Uuid) -> Result<ProductWithStock, Ca
 
 pub struct UpdateProductInput {
     pub sku: Option<String>,
+    /// Tri-state barcode: `None` leaves it untouched, `Some(None)` clears it,
+    /// and `Some(Some(raw))` trims and sets it (or clears it when blank).
+    pub barcode: Option<Option<String>>,
     pub name: Option<String>,
     pub description: Option<String>,
     pub cost: Option<Decimal>,
@@ -296,6 +305,11 @@ pub async fn update_product_with_group(
     let sku = match input.sku.as_deref() {
         Some(raw) => validation::validate_sku(Some(raw))?,
         None => None,
+    };
+    let (barcode_changed, barcode_value) = match input.barcode {
+        None => (false, None),
+        Some(None) => (true, None),
+        Some(Some(raw)) => (true, validation::validate_barcode(Some(raw.as_str()))?),
     };
     let input_price = validation::validate_price(input.price)?;
     let input_cost = validation::validate_cost(input.cost)?;
@@ -451,6 +465,8 @@ pub async fn update_product_with_group(
         id,
         ProductUpdate {
             sku: sku.as_deref(),
+            barcode_changed,
+            barcode_value: barcode_value.as_deref(),
             name: name.as_deref(),
             description: input.description.as_deref(),
             cost,
@@ -544,6 +560,8 @@ async fn propagate_group_cost(
             member.id,
             ProductUpdate {
                 sku: None,
+                barcode_changed: false,
+                barcode_value: None,
                 name: None,
                 description: None,
                 cost: Some(target_cost),
@@ -976,6 +994,7 @@ fn map_repo_error(err: RepoError) -> CatalogError {
     match err {
         RepoError::NotFound => CatalogError::NotFound,
         RepoError::SkuTaken => CatalogError::SkuTaken,
+        RepoError::BarcodeTaken => CatalogError::BarcodeTaken,
         other => CatalogError::Internal(other),
     }
 }

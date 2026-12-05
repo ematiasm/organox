@@ -1652,7 +1652,7 @@
             }
           },
           "409": {
-            "description": "SKU is already in use",
+            "description": "SKU or barcode is already in use",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1680,13 +1680,13 @@
           "catalog"
         ],
         "summary": "Group-aware catalog search.",
-        "description": "A hit is a catalog item, not a row: a group name and a variant name or SKU\nall surface the group with its equivalent variants, each carrying calculated\nstock, so an operator can pick an in-stock alternative in one step. A\nstandalone catalog item is its own hit and carries no members.\n\n`kind` and `include_inactive` are the catalogue's own filters: `kind` narrows\nto products or services, and `include_inactive` offers deactivated items too.\n`kind=service` never returns a group, because a group hit is made of product\nvariants. Absent both, only active groups and active items are returned, and\n`members` lists active variants only. `total` counts every match, not the\npage.",
+        "description": "A hit is a catalog item, not a row: a group name and a variant name, SKU, or\nbarcode all surface the group with its equivalent variants, each carrying\ncalculated stock, so an operator can pick an in-stock alternative in one\nstep. A standalone catalog item is its own hit and carries no members.\n\n`kind` and `include_inactive` are the catalogue's own filters: `kind` narrows\nto products or services, and `include_inactive` offers deactivated items too.\n`kind=service` never returns a group, because a group hit is made of product\nvariants. Absent both, only active groups and active items are returned, and\n`members` lists active variants only. `total` counts every match, not the\npage.",
         "operationId": "catalog_search_products",
         "parameters": [
           {
             "name": "search",
             "in": "query",
-            "description": "Matches a group name, a variant name, or a SKU, case-insensitively.\nBlank means every active group and every active standalone item.",
+            "description": "Matches a group name, a variant name, a SKU, or a barcode,\ncase-insensitively. Blank means every active group and every active\nstandalone item.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1860,7 +1860,7 @@
             }
           },
           "409": {
-            "description": "Shared cost change needs confirm_group_sync, or the group changed concurrently",
+            "description": "SKU or barcode is already in use, shared cost change needs confirm_group_sync, or the group changed concurrently",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5157,7 +5157,7 @@
               "null"
             ],
             "format": "uuid",
-            "description": "The variant whose name or SKU matched. `null` for a standalone item and\nfor a group matched only by its own name."
+            "description": "The variant whose name, SKU, or barcode matched. `null` for a standalone\nitem and for a group matched only by its own name."
           },
           "members": {
             "type": "array",
@@ -5495,6 +5495,14 @@
           "name"
         ],
         "properties": {
+          "barcode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional retail or supplier barcode (unique when present).",
+            "example": "7790895000997"
+          },
           "cost": {
             "type": [
               "string",
@@ -6635,6 +6643,13 @@
           "updated_at"
         ],
         "properties": {
+          "barcode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional retail or supplier barcode (EAN, UPC, Code 128, etc.)."
+          },
           "cost": {
             "type": [
               "string",
@@ -8393,6 +8408,14 @@
       "UpdateProductRequest": {
         "type": "object",
         "properties": {
+          "barcode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Tri-state barcode: omitted leaves it as stored, `null` or blank clears\nit, a non-blank string sets or updates it.",
+            "example": "7790895000997"
+          },
           "confirm_group_sync": {
             "type": "boolean",
             "description": "Consent to rewriting every other variant of the group. A product in a\ngroup with `share_cost = true` shares one cost, so changing that cost\nchanges its siblings' price too: without this flag the request is\nrejected with `409` and a detail naming how many variants would change.\nOmitted means `false`."

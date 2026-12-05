@@ -104,6 +104,7 @@ async fn seed_product(pool: &PgPool, name: &str) -> Uuid {
         CreateProductInput {
             kind: ProductKind::Product,
             sku: None,
+            barcode: None,
             name: name.to_string(),
             description: None,
             cost: None,

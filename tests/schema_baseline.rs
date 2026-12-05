@@ -161,6 +161,25 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
     )
     .await;
 
+    expect_present(
+        &pool,
+        "SELECT count(*) \
+         FROM pg_index i \
+         JOIN pg_class tbl ON tbl.oid = i.indrelid \
+         JOIN pg_attribute a \
+           ON a.attrelid = i.indrelid AND a.attnum = (i.indkey)[0] \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'products' \
+           AND i.indisunique \
+           AND i.indisvalid \
+           AND i.indnkeyatts = 1 \
+           AND a.attname = 'barcode' \
+           AND NOT a.attisdropped",
+        "the unique index covering products.barcode",
+        "duplicate barcodes make POS scanner lookups ambiguous",
+    )
+    .await;
+
     // 5. An append-only trigger on `stock_movements` and a foreign key to
     //    `products` with ON DELETE RESTRICT. The trigger must cover UPDATE and
     //    DELETE separately and be enabled: a trigger that fires on only one of

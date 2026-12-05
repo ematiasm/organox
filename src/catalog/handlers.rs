@@ -59,6 +59,8 @@ pub struct ProductResponse {
     pub id: Uuid,
     pub kind: ProductKind,
     pub sku: Option<String>,
+    /// Optional retail or supplier barcode (EAN, UPC, Code 128, etc.).
+    pub barcode: Option<String>,
     pub name: String,
     pub description: Option<String>,
     /// Manual unit cost. `null` when the catalog item has no cost recorded.
@@ -118,8 +120,8 @@ pub struct CatalogItemResponse {
     /// The matched standalone catalog item. Present exactly when `kind` is
     /// `product`; a group hit carries its members here instead.
     pub product: Option<ProductResponse>,
-    /// The variant whose name or SKU matched. `null` for a standalone item and
-    /// for a group matched only by its own name.
+    /// The variant whose name, SKU, or barcode matched. `null` for a standalone
+    /// item and for a group matched only by its own name.
     pub matched_product_id: Option<Uuid>,
     /// The group's active equivalents, ordered by name then id. Empty for a
     /// standalone item. Inactive variants are never listed: a point of sale must
@@ -173,8 +175,9 @@ pub struct ListProductsQuery {
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct SearchCatalogQuery {
-    /// Matches a group name, a variant name, or a SKU, case-insensitively.
-    /// Blank means every active group and every active standalone item.
+    /// Matches a group name, a variant name, a SKU, or a barcode,
+    /// case-insensitively. Blank means every active group and every active
+    /// standalone item.
     pub search: Option<String>,
     /// Only items of this kind. A group is made of product variants, so
     /// `service` returns no group at all; `product` drops standalone services.
@@ -191,6 +194,9 @@ pub struct SearchCatalogQuery {
 pub struct CreateProductRequest {
     pub kind: ProductKind,
     pub sku: Option<String>,
+    /// Optional retail or supplier barcode (unique when present).
+    #[schema(example = "7790895000997")]
+    pub barcode: Option<String>,
     pub name: String,
     pub description: Option<String>,
     /// Documented as `string` although the server also accepts numbers:
@@ -214,6 +220,11 @@ pub struct CreateProductRequest {
 #[derive(Deserialize, ToSchema)]
 pub struct UpdateProductRequest {
     pub sku: Option<String>,
+    /// Tri-state barcode: omitted leaves it as stored, `null` or blank clears
+    /// it, a non-blank string sets or updates it.
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<String>, example = "7790895000997")]
+    pub barcode: Option<Option<String>>,
     pub name: Option<String>,
     pub description: Option<String>,
     #[schema(value_type = Option<String>, example = "1500.50")]
@@ -374,10 +385,10 @@ async fn list_products(
 
 /// Group-aware catalog search.
 ///
-/// A hit is a catalog item, not a row: a group name and a variant name or SKU
-/// all surface the group with its equivalent variants, each carrying calculated
-/// stock, so an operator can pick an in-stock alternative in one step. A
-/// standalone catalog item is its own hit and carries no members.
+/// A hit is a catalog item, not a row: a group name and a variant name, SKU, or
+/// barcode all surface the group with its equivalent variants, each carrying
+/// calculated stock, so an operator can pick an in-stock alternative in one
+/// step. A standalone catalog item is its own hit and carries no members.
 ///
 /// `kind` and `include_inactive` are the catalogue's own filters: `kind` narrows
 /// to products or services, and `include_inactive` offers deactivated items too.
@@ -434,7 +445,7 @@ async fn search_products(
         (status = 201, description = "Product created", body = IdResponse),
         (status = 401, description = "No session", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "SKU is already in use", body = crate::openapi::Problem,
+        (status = 409, description = "SKU or barcode is already in use", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 422, description = "Invalid input", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -450,6 +461,7 @@ async fn create_product(
         CreateProductInput {
             kind: body.kind,
             sku: body.sku,
+            barcode: body.barcode,
             name: body.name,
             description: body.description,
             cost: body.cost,
@@ -514,7 +526,7 @@ async fn get_product(
          content_type = "application/problem+json"),
         (status = 404, description = "Not found", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "Shared cost change needs confirm_group_sync, or the group changed concurrently", body = crate::openapi::Problem,
+        (status = 409, description = "SKU or barcode is already in use, shared cost change needs confirm_group_sync, or the group changed concurrently", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 422, description = "Invalid input", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -531,6 +543,7 @@ async fn update_product(
         id,
         UpdateProductInput {
             sku: body.sku,
+            barcode: body.barcode,
             name: body.name,
             description: body.description,
             cost: body.cost,
@@ -842,6 +855,7 @@ fn to_response(item: model::ProductWithStock) -> ProductResponse {
         id: item.product.id,
         kind: item.product.kind,
         sku: item.product.sku,
+        barcode: item.product.barcode,
         name: item.product.name,
         description: item.product.description,
         cost: item.product.cost.map(format_money),
@@ -909,6 +923,9 @@ impl From<CatalogError> for AppError {
                 other => AppError::Validation(other.to_string()),
             },
             CatalogError::SkuTaken => AppError::Conflict("the SKU is already in use".to_string()),
+            CatalogError::BarcodeTaken => {
+                AppError::Conflict("the barcode is already in use".to_string())
+            }
             CatalogError::NotFound => AppError::NotFound,
             CatalogError::InsufficientStock {
                 available,

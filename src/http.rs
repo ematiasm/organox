@@ -1,7 +1,6 @@
 //! HTTP transport helpers.
 
 use serde::Deserialize;
-use uuid::Uuid;
 
 /// Distinguishes an omitted field from an explicit `null` in a PATCH body.
 ///
@@ -10,9 +9,10 @@ use uuid::Uuid;
 /// A field declared `Option<Option<T>>` with this deserializer keeps them
 /// apart: an omitted field stays `None` and an explicit `null` becomes
 /// `Some(None)`, so `null` clears and absence leaves untouched.
-pub fn present_option<'de, D>(deserializer: D) -> Result<Option<Option<Uuid>>, D::Error>
+pub fn present_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
+    T: Deserialize<'de>,
     D: serde::Deserializer<'de>,
 {
-    Option::<Uuid>::deserialize(deserializer).map(Some)
+    Option::<T>::deserialize(deserializer).map(Some)
 }

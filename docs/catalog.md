@@ -201,7 +201,7 @@ CREATE INDEX products_group_id_idx ON public.products (group_id)
 
 ### Substring search and its trigram indexes
 
-The migration enables `pg_trgm` and indexes the three texts every search reads
+The migrations enable `pg_trgm` and index the four texts every search reads
 with `gin_trgm_ops`. Without them, `ILIKE '%text%'` cannot use a B-tree: a
 leading wildcard turns every search into a sequential scan.
 
@@ -209,6 +209,7 @@ leading wildcard turns every search into a sequential scan.
 |---|---|
 | `products (name)` | product and variant name search |
 | `products (sku) WHERE sku IS NOT NULL` | SKU search (partial: `NULL` SKUs are never searched) |
+| `products (barcode) WHERE barcode IS NOT NULL` | barcode search (partial: `NULL` barcodes are never searched) |
 | `product_groups (name)` | group name search |
 
 ### `share_cost`
@@ -251,9 +252,9 @@ group row at all, because the product ends up standalone. At most one
 
 That is exactly three cases: a product edit that supplies a `cost`, a product
 edit that assigns or moves `group_id`, and `PATCH /api/v1/product-groups/{id}`
-(the policy patch). Any other product edit — a rename, a SKU, a description, a
-`min_stock` or `is_active` toggle, a price-only or markup-only change — locks
-only its own `products` row. It has no shared-cost decision to take, so it never
+(the policy patch). Any other product edit — a rename, a SKU, a barcode, a
+description, a `min_stock` or `is_active` toggle, a price-only or markup-only
+change — locks only its own `products` row. It has no shared-cost decision to take, so it never
 queues behind an in-flight shared-cost write of its group.
 
 Then come the product rows, in **one** statement ordered by `id`: the edited row
@@ -303,9 +304,9 @@ Both searches escape the operator's text through `src/search.rs`, so `%` and `_`
 are characters to find, never wildcards.
 
 `GET /api/v1/products` keeps its response shape and matches the text against
-`products.name`, `products.sku` **and** the name of the product's group. A group
-name therefore lists its variants in the flat product list, with `total`
-counting every matching variant.
+`products.name`, `products.sku`, `products.barcode` **and** the name of the
+product's group. A group name therefore lists its variants in the flat product
+list, with `total` counting every matching variant.
 
 `GET /api/v1/products/search` returns catalog **items** instead of rows:
 
@@ -323,11 +324,12 @@ counting every matching variant.
 | `kind` | `group` for a group with its variants, `product` for a standalone catalog item |
 | `group` | The matched group summary; `null` for a standalone item |
 | `product` | The matched standalone catalog item; `null` for a group |
-| `matched_product_id` | The variant whose name or SKU matched; `null` for a standalone item and for a group matched only by its own name |
+| `matched_product_id` | The variant whose name, SKU, or barcode matched; `null` for a standalone item and for a group matched only by its own name |
 | `members` | The group's active equivalents, each a `ProductResponse` with calculated `stock`, `price`, `cost` and `last_purchase_unit_cost`; empty for a standalone item |
 
-Searching a SKU or a variant name surfaces the group **and** its equivalents,
-which is what lets a point of sale offer an in-stock alternative in one step.
+Searching a barcode, a SKU, or a variant name surfaces the group **and** its
+equivalents, which is what lets a point of sale offer an in-stock alternative in
+one step.
 
 By default only active groups and active catalog items are returned, and
 `members` lists active variants only: an inactive variant is never offered for
@@ -344,8 +346,8 @@ name a physical product that is still sellable.
 The query is two stages, and this is deliberate:
 
 1. One statement builds the **matched set** — one row per matching active group
-   (its own name, or an active member's name/SKU) plus one row per active
-   standalone item matching its own name/SKU — and paginates it.
+   (its own name, or an active member's name/SKU/barcode) plus one row per active
+   standalone item matching its own name/SKU/barcode — and paginates it.
    `COUNT(*) OVER ()` is computed after the filters and **before**
    `LIMIT`/`OFFSET`, so `total` counts matches, not the page.
 2. Only the ids that page kept are expanded into full product rows, with the
@@ -403,7 +405,7 @@ operational work: `owner` and `manager` can do it.
 | Method | Route | Description |
 |---|---|---|
 | GET | `/api/v1/products` | List with calculated stock. Filters: `kind`, `search`, `include_inactive`, `group_id`, `limit`, `offset` |
-| GET | `/api/v1/products/search` | Group-aware search: a group name, variant name or SKU returns the group with its equivalents (`search`, `kind`, `include_inactive`, `limit`, `offset`) |
+| GET | `/api/v1/products/search` | Group-aware search: a group name, variant name, SKU, or barcode returns the group with its equivalents (`search`, `kind`, `include_inactive`, `limit`, `offset`) |
 | POST | `/api/v1/products` | Create |
 | GET | `/api/v1/products/{id}` | Details with stock |
 | PATCH | `/api/v1/products/{id}` | Updates only the fields supplied |
@@ -418,11 +420,11 @@ operational work: `owner` and `manager` can do it.
 
 `limit` is capped at 200: a `limit` of 10 million is a DoS by query.
 
-`search` is a case-insensitive substring match on the name, the SKU, and the
-name of the product's group, and the text is escaped before it becomes a `LIKE`
-pattern (`src/search.rs`): `%` and `_` typed by an operator are characters to
-find, not wildcards, so a product whose name contains one is searchable like any
-other. A group name therefore lists its variants in this flat list; see
+`search` is a case-insensitive substring match on the name, the SKU, the
+barcode, and the name of the product's group, and the text is escaped before it
+becomes a `LIKE` pattern (`src/search.rs`): `%` and `_` typed by an operator are
+characters to find, not wildcards, so a product whose name contains one is
+searchable like any other. A group name therefore lists its variants in this flat list; see
 [Product groups](#product-groups) for the equivalents endpoint.
 
 The list response is `{ items, limit, offset, total }`. `total` is how many
@@ -442,7 +444,7 @@ Example of creation and stock entry:
 ```bash
 curl -b jar.txt -X POST localhost:3000/api/v1/products \
   -H 'content-type: application/json' \
-  -d '{"kind":"product","name":"Flour 000","sku":"HAR-001","cost":"1200.00","markup_percent":"25","min_stock":"10"}'
+  -d '{"kind":"product","name":"Flour 000","sku":"HAR-001","barcode":"7790895000997","cost":"1200.00","markup_percent":"25","min_stock":"10"}'
 
 curl -b jar.txt -X POST localhost:3000/api/v1/products/<id>/movements \
   -H 'content-type: application/json' \
@@ -455,15 +457,19 @@ curl -b jar.txt -X POST localhost:3000/api/v1/products/<id>/movements \
 |---|---|---|
 | `name` | nonempty, ≤ 200 chars, trimmed | service |
 | `sku` | ≤ 64 chars, unique when present, `""` → `NULL` | service + partial index |
+| `barcode` | ≤ 64 chars, text (preserves leading zeros), unique when present, tri-state on `PATCH` (`null` or `""` clears) | service + `CHECK` + partial index |
 | `price` | ≥ 0, ≤ 2 decimal places | service |
 | `cost` | ≥ 0, ≤ 2 decimal places | service + `CHECK` |
 | `markup_percent` | ≥ 0, ≤ 2 decimal places, ≤ 1 000 000 | service |
 | `quantity` | > 0, ≤ 3 decimal places | service + `CHECK` |
 | `note` | truncated to 500 chars (not rejected) | service |
 
-An empty SKU is normalized to `NULL` so `""` and `NULL` are not two ways to say
-"no SKU": the unique index is partial (`WHERE sku IS NOT NULL`), and the two
-values would behave differently.
+An empty SKU or barcode is normalized to `NULL` so `""` and `NULL` are not two
+ways to say "none": both unique indexes are partial (`WHERE sku IS NOT NULL`,
+`WHERE barcode IS NOT NULL`), and the two values would behave differently. On
+`PATCH /api/v1/products/{id}`, `barcode` is tri-state: omitting it leaves the
+stored value untouched, while `null` or a blank string clears it and releases
+its unique slot.
 
 ## What is missing
 
