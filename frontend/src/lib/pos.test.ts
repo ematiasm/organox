@@ -22,9 +22,10 @@ function product(
 	sku: string | null,
 	price: string,
 	stock: string | null,
-	kind: 'product' | 'service' = 'product'
+	kind: 'product' | 'service' = 'product',
+	barcode: string | null = null
 ): Product {
-	return { id, name, sku, price, stock, kind } as unknown as Product;
+	return { id, name, sku, barcode, price, stock, kind } as unknown as Product;
 }
 
 function standalone(item: Product): CatalogItem {
@@ -45,9 +46,33 @@ function group(
 	} as unknown as CatalogItem;
 }
 
-const BOSCH = product('p-bosch', 'Bosch 0986B00018', '0986B00018', '18.00', '4');
-const WEGA = product('p-wega', 'Wega WO-370', 'WO-370', '15.50', '0');
-const MANN = product('p-mann', 'Mann-Filter W 719/5', 'W-719', '21.00', '7');
+const BOSCH = product(
+	'p-bosch',
+	'Bosch 0986B00018',
+	'0986B00018',
+	'18.00',
+	'4',
+	'product',
+	'0040470241111'
+);
+const WEGA = product(
+	'p-wega',
+	'Wega WO-370',
+	'WO-370',
+	'15.50',
+	'0',
+	'product',
+	'7798159123456'
+);
+const MANN = product(
+	'p-mann',
+	'Mann-Filter W 719/5',
+	'W-719',
+	'21.00',
+	'7',
+	'product',
+	'4011558719500'
+);
 
 test('posRows maps a standalone hit to one product row', () => {
 	const rows = posRows([standalone(BOSCH)]);
@@ -102,6 +127,20 @@ test('scanTarget prefers the exact SKU over the first row', () => {
 	const rows = posRows([standalone(BOSCH), group('g-1', 'Oil Filter VW/Audi', [WEGA, MANN])]);
 	const target = scanTarget(rows, 'W-719');
 	assert.equal(target?.id, MANN.id);
+});
+
+test('scanTarget picks the exact barcode even when out of stock and preserves leading zeros', () => {
+	const rows = posRows([standalone(BOSCH), group('g-1', 'Oil Filter VW/Audi', [WEGA, MANN])]);
+	assert.equal(scanTarget(rows, ' 7798159123456 ')?.id, WEGA.id);
+	assert.equal(scanTarget(rows, '0040470241111')?.id, BOSCH.id);
+});
+
+test('scanTarget prefers an exact barcode match over an exact SKU match', () => {
+	const sharedCode = 'CODE-123';
+	const bySku = product('p-sku', 'By SKU', sharedCode, '10.00', '5', 'product', null);
+	const byBarcode = product('p-bar', 'By Barcode', null, '12.00', '5', 'product', sharedCode);
+	const rows = posRows([standalone(bySku), standalone(byBarcode)]);
+	assert.equal(scanTarget(rows, 'code-123')?.id, byBarcode.id);
 });
 
 test('scanTarget falls back to the first in-stock equivalent', () => {

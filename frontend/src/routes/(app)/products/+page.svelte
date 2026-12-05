@@ -158,6 +158,7 @@
 				<TableRow>
 					<TableHead>{t('common.name')}</TableHead>
 					<TableHead>{t('products.sku')}</TableHead>
+					<TableHead>{t('products.barcode')}</TableHead>
 					<TableHead>{t('common.type')}</TableHead>
 					<TableHead class="text-right">{t('products.cost')}</TableHead>
 					<TableHead class="text-right">{t('products.markup')}</TableHead>
@@ -175,6 +176,9 @@
 							<button type="button" class="text-left">{product.name}</button>
 						</TableCell>
 						<TableCell class="text-muted-foreground">{product.sku ?? t('common.none')}</TableCell>
+						<TableCell class="font-mono text-muted-foreground">
+							{product.barcode ?? t('common.none')}
+						</TableCell>
 						<TableCell>
 							{kindLabel(product.kind)}
 						</TableCell>

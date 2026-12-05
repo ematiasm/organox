@@ -92,6 +92,7 @@
 		kind: ProductKind;
 		name: string;
 		sku: string;
+		barcode: string;
 		description: string;
 		cost: string;
 		price: string;
@@ -133,6 +134,7 @@
 			kind: 'product',
 			name: '',
 			sku: '',
+			barcode: '',
 			description: '',
 			cost: '',
 			price: '',
@@ -148,6 +150,7 @@
 			kind: product.kind,
 			name: product.name,
 			sku: product.sku ?? '',
+			barcode: product.barcode ?? '',
 			description: product.description ?? '',
 			cost: product.cost ?? '',
 			price: product.price ?? '',
@@ -414,9 +417,14 @@
 
 		saving = true;
 		try {
+			const trimmedBarcode = form.barcode.trim();
+			const initialBarcode = product.barcode ?? '';
 			await api.updateProduct(product.id, {
 				name: form.name,
 				sku: form.sku || undefined,
+				// Tri-state: omit when unchanged, send `null` when cleared so the
+				// server releases the unique slot, or send the trimmed value.
+				...(trimmedBarcode !== initialBarcode ? { barcode: trimmedBarcode || null } : {}),
 				description: form.description,
 				// The API cannot clear a price, a cost or a min stock (COALESCE on
 				// PATCH): an empty input leaves them unchanged instead of pretending
@@ -449,6 +457,7 @@
 				kind: form.kind,
 				name: form.name,
 				sku: form.sku || undefined,
+				barcode: form.barcode.trim() || undefined,
 				description: form.description || undefined,
 				...prices,
 				min_stock: minStockValue,
@@ -565,6 +574,16 @@
 							id="sku"
 							bind:value={form.sku}
 							maxlength={40}
+							placeholder={t('common.optional')}
+						/>
+					</div>
+
+					<div class="grid gap-2">
+						<Label for="barcode">{t('products.barcode')}</Label>
+						<Input
+							id="barcode"
+							bind:value={form.barcode}
+							maxlength={64}
 							placeholder={t('common.optional')}
 						/>
 					</div>
@@ -786,6 +805,10 @@
 								<div class="min-w-0">
 									<dt class="text-[11px] text-muted-foreground">{t('products.sku')}</dt>
 									<dd class="truncate">{product.sku ?? t('common.none')}</dd>
+								</div>
+								<div class="min-w-0">
+									<dt class="text-[11px] text-muted-foreground">{t('products.barcode')}</dt>
+									<dd class="truncate font-mono">{product.barcode ?? t('common.none')}</dd>
 								</div>
 							</dl>
 						</div>

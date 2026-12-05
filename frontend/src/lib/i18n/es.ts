@@ -203,7 +203,7 @@ export const es = {
 		new: 'Nuevo producto',
 		create: 'Crear producto',
 		edit: 'Editar producto',
-		searchPlaceholder: 'Buscar por nombre…',
+		searchPlaceholder: 'Buscar por nombre, SKU o código de barras…',
 		emptySearch: 'Ningún producto coincide con «{term}».',
 		empty: 'Aún no hay productos.',
 		total_one: '{count} producto',
@@ -211,6 +211,7 @@ export const es = {
 		range_one: '{from}–{to} de {count} producto',
 		range_other: '{from}–{to} de {count} productos',
 		sku: 'SKU',
+		barcode: 'Código de barras',
 		cost: 'Costo',
 		price: 'Precio',
 		salePrice: 'Precio de venta',
@@ -468,7 +469,7 @@ export const es = {
 		customersLoadFailed: 'No se pudieron cargar los clientes.',
 		suppliersLoadFailed: 'No se pudieron cargar los proveedores.',
 		searchProducts: 'Buscar productos',
-		searchHint: 'Busca por nombre o SKU',
+		searchHint: 'Busca por nombre, SKU o código de barras',
 		noProductMatch: 'Ningún producto coincide con «{term}».',
 		productSearchFailed: 'No se pudo buscar en el catálogo.',
 		clearProduct: 'Quitar el producto elegido'
@@ -891,6 +892,7 @@ export const es = {
 		empty:
 			'Aún no hay movimientos registrados. Se crean al agregar stock y al cobrar una venta.',
 		sku: 'SKU',
+		barcode: 'Código de barras',
 		quantity: 'Cantidad',
 		truncated: 'Se muestran los {count} movimientos más recientes. Los anteriores no se muestran.',
 		shown_one: 'Se muestra {count} movimiento.',

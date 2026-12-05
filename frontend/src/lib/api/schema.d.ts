@@ -454,10 +454,10 @@ export interface paths {
         };
         /**
          * Group-aware catalog search.
-         * @description A hit is a catalog item, not a row: a group name and a variant name or SKU
-         *     all surface the group with its equivalent variants, each carrying calculated
-         *     stock, so an operator can pick an in-stock alternative in one step. A
-         *     standalone catalog item is its own hit and carries no members.
+         * @description A hit is a catalog item, not a row: a group name and a variant name, SKU, or
+         *     barcode all surface the group with its equivalent variants, each carrying
+         *     calculated stock, so an operator can pick an in-stock alternative in one
+         *     step. A standalone catalog item is its own hit and carries no members.
          *
          *     `kind` and `include_inactive` are the catalogue's own filters: `kind` narrows
          *     to products or services, and `include_inactive` offers deactivated items too.
@@ -1313,8 +1313,8 @@ export interface components {
             kind: components["schemas"]["CatalogItemKind"];
             /**
              * Format: uuid
-             * @description The variant whose name or SKU matched. `null` for a standalone item and
-             *     for a group matched only by its own name.
+             * @description The variant whose name, SKU, or barcode matched. `null` for a standalone
+             *     item and for a group matched only by its own name.
              */
             matched_product_id?: string | null;
             /**
@@ -1463,6 +1463,11 @@ export interface components {
             share_cost?: boolean;
         };
         CreateProductRequest: {
+            /**
+             * @description Optional retail or supplier barcode (unique when present).
+             * @example 7790895000997
+             */
+            barcode?: string | null;
             /** @example 1000.00 */
             cost?: string | null;
             description?: string | null;
@@ -2002,6 +2007,8 @@ export interface components {
             total: number;
         };
         ProductResponse: {
+            /** @description Optional retail or supplier barcode (EAN, UPC, Code 128, etc.). */
+            barcode?: string | null;
             /** @description Manual unit cost. `null` when the catalog item has no cost recorded. */
             cost?: string | null;
             /** Format: date-time */
@@ -2766,6 +2773,12 @@ export interface components {
             share_cost?: boolean | null;
         };
         UpdateProductRequest: {
+            /**
+             * @description Tri-state barcode: omitted leaves it as stored, `null` or blank clears
+             *     it, a non-blank string sets or updates it.
+             * @example 7790895000997
+             */
+            barcode?: string | null;
             /**
              * @description Consent to rewriting every other variant of the group. A product in a
              *     group with `share_cost = true` shares one cost, so changing that cost
@@ -4075,7 +4088,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description SKU is already in use */
+            /** @description SKU or barcode is already in use */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4099,8 +4112,9 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Matches a group name, a variant name, or a SKU, case-insensitively.
-                 *     Blank means every active group and every active standalone item.
+                 * @description Matches a group name, a variant name, a SKU, or a barcode,
+                 *     case-insensitively. Blank means every active group and every active
+                 *     standalone item.
                  */
                 search?: string;
                 /**
@@ -4224,7 +4238,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Shared cost change needs confirm_group_sync, or the group changed concurrently */
+            /** @description SKU or barcode is already in use, shared cost change needs confirm_group_sync, or the group changed concurrently */
             409: {
                 headers: {
                     [name: string]: unknown;
