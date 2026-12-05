@@ -42,7 +42,7 @@ S7. Delivery hygiene (repository convention):
 | T5 | receipts/payments: single-item lookup endpoints | S2 | inline (worker unusable) | done | 9d4c578 |
 | T6 | frontend: selectors by `wallet_is_active`, panels newest-first single request, dialog single-item lookup | S1, S2, S3 | inline (worker unusable) | done | 0a09a23 |
 | T7 | frontend: receivables/payables URL search, POS balance refresh and `0.00` total, purchases `paymentRows` reconcile | S4, S5 | inline (worker unusable) | done | 0a09a23 |
-| T8 | docs, `make prepare`, `make fe-schema`, full checks, independent verification | S6, S7 | inline | pending | pending |
+| T8 | docs, `make prepare`, `make fe-schema`, full checks, independent verification | S6, S7 | inline | done | 0a09a23 |
 
 ## Log
 
@@ -123,3 +123,14 @@ CI note: the `Tests` job failed once on `concurrency_cost_edit_preserves_an_expl
 L19 (CI): run `46754388561` on head `6f24149` is green on every check — Tests 9m29s, Format and lints, Frontend, Generated files are current, Analyze (actions, javascript-typescript, rust) and CodeQL. PR #174 is ready for the owner's merge decision; nothing else is pending on my side.
 
 L20 (`R3-003` closed): the reviewer asked for an assertion on the debounce cancellation, the `$effect` teardown and `goTo` clearing `pendingSearch`. `frontend/e2e/report-search.cjs` now pins all three effects with one behaviour: type a term and leave the page before the debounce fires — the operator must stay where they went. It also covers the server-side search itself (`S1`: the term is in the URL and only the match is listed; `S2`: an empty match set is named). 11/11 green, and teeth proved by deleting the cancellation from `payables`: `S3` failed with the browser back on `/payables?search=pending…`, then the code was restored and the probe returned to 11/11.
+
+L10 (reconciliation, 2026-12-05): T8 was delivered, the row was never updated.
+Evidence, checked rather than assumed: `gentle-ai-verify` returned PASS on S1-S5
+with no blocking findings and the four advisories were applied (L8); `aec2563`,
+`9d4c578` and `0a09a23` are ancestors of `main`; issue #164 is closed;
+`wallet_is_active` is present in `openapi.json` and `frontend/src/lib/api/schema.d.ts`,
+so `make fe-schema` ran; CI's "Generated files are current" job and the offline
+`SQLX_OFFLINE` build are green, which is what proves `.sqlx/` is complete after
+`make prepare`; `docs/payments.md`, `docs/customer-accounts.md`, `docs/customers.md`,
+`docs/purchases.md` and `docs/sales.md` describe the new behaviour; `make check` is
+green on `main`.

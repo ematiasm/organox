@@ -1,7 +1,7 @@
 # API error mappings, case-insensitive sorting, and copy accuracy (#117)
 
 Objective: Fix the seven low-severity review findings gathered in GitHub issue #117 — a wrong 401/403 mapping, case-sensitive customer name ordering, an unmapped unique-constraint violation in the single-allocation write path, a wrong repository error message, raw decimal formatting in a 409, a hardcoded rejection message for eight movement kinds, and `200 []` for an unknown product's movements.
-Branch: `fix/117-api-error-mappings-sorting-copy` | Delivery: pending user decision | Runner: `cargo test` (`make migrate`, `make prepare`, `make check`)
+Branch: `fix/117-api-error-mappings-sorting-copy` | Delivery: merged in main (issue closed) | Runner: `cargo test` (`make migrate`, `make prepare`, `make check`)
 
 ## Specs
 
@@ -59,3 +59,10 @@ L8. Teeth proof (2026-11-28): both new tests were proven to fail before being ac
 
 L9. Third advisory closed (2026-11-28): the maintainer asked for it in a new commit. `http_movements_of_an_existing_product_stay_200` pins the two branches the fix left unobserved — a product that exists and never moved answers `200 []`, and a deactivated product still answers `200` with its ledger, because the probe is a bare primary-key lookup and the ledger outlives the product.
 L10. Teeth proof for T8 (2026-11-28): narrowing `product_exists` to `WHERE id = $1 AND is_active AND EXISTS (SELECT 1 FROM stock_movements ...)` fails the empty-history assertion (`left: 404, right: 200` at `tests/catalog.rs:689`); narrowing it to `AND is_active` alone fails the deactivated assertion (`left: 404, right: 200` at `tests/catalog.rs:706`). Both mutations reverted and the cache regenerated; `src/catalog/repository.rs` is back to its committed content. First attempt at this proof silently did nothing (the perl pattern ate `$1`, so the mutated run re-tested unmutated code and passed) — the proof was redone with a python exact-count assertion instead.
+
+## Reconciliation (2026-12-05)
+
+`Delivery: pending user decision` was stale. Every commit this document lists is an
+ancestor of `main` (`git merge-base --is-ancestor`), the GitHub issue is closed, and
+the work landed through merged pull requests. Nothing in this feature is waiting on a
+decision; the note above records the delivery state instead.
