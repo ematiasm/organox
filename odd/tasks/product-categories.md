@@ -40,7 +40,7 @@ S9. Verification: RED->GREEN tests in `tests/catalog.rs`, OpenAPI & schema tests
 ## Tasks
 
 - [x] T1 (S1-S5, S9) — DB migration `0007_add_categories` + Categories CRUD API + OpenAPI + `.sqlx` + tests | route: inline (sequential) | risk: item 3 | commit: `f60bdf8`
-- [ ] T2 (S6, S7, S9) — Product-category backend integration + OpenAPI + `.sqlx` + `docs/catalog.md` + tests | route: inline (depends on T1) | risk: item 3 | commit: pending
+- [x] T2 (S6, S7, S9) — Product-category backend integration + OpenAPI + `.sqlx` + `docs/catalog.md` + tests | route: inline (depends on T1) | risk: item 3 | commit: `b29ea70`
 - [ ] T3 (S8, S9) — Frontend categories UI, `/products` filter, `product-drawer` selector, i18n, checks & build | route: inline (depends on T2) | risk: item 3 | commit: pending
 - [ ] T4 (S1-S9) — Independent read-only end-of-feature verification against `main` | route: delegated verifier | risk: item 3 | commit: pending
 
@@ -52,3 +52,4 @@ S9. Verification: RED->GREEN tests in `tests/catalog.rs`, OpenAPI & schema tests
   - Model: "(Recommended) Plana 1:N (KISS): cada producto o servicio puede tener una categoría opcional (products.category_id), sin subcategorías, con desactivación lógica (is_active) como product_groups"
 - L3 (2026-12-05): Created branch `feat/product-categories` off `main` (`114f71e`) and initialized this feature document.
 - L4 (2026-12-05): Completed T1 (`f60bdf8`): migration `0007_add_categories.{up,down}.sql` applied, `/api/v1/categories` CRUD + deactivate/reactivate, OpenAPI + `.sqlx` + `schema.d.ts`, `cargo test --test catalog categor` (2 passed), `tests/openapi` (3 passed), `tests/schema_baseline` (1 passed), `clippy -D warnings` clean.
+- L5 (2026-12-05): Completed T2 (`b29ea70`): wired `products.category_id` + `CategorySummary` across all 4 product queries, `create_product_with_relations`, `update_product_with_relations` (tri-state PATCH + `FOR KEY SHARE` validation), `list_products_filtered` (`category_id` filter), updated `docs/catalog.md`, regenerated `.sqlx/`, `openapi.json`, `schema.d.ts`; verified 87/87 `tests/catalog.rs`, 3/3 `tests/openapi.rs`, 1/1 `tests/schema_baseline.rs`, `clippy -D warnings`, `SQLX_OFFLINE=true cargo check --all-targets`.

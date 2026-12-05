@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { goto, invalidateAll } from '$app/navigation';
+	import CategoryPanel from '$lib/components/category-panel.svelte';
 	import ProductDrawer from '$lib/components/product-drawer.svelte';
 	import ProductGroupPanel from '$lib/components/product-group-panel.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
+	import * as Select from '$lib/components/ui/select';
 	import {
 		Table,
 		TableBody,
@@ -18,10 +20,24 @@
 
 	let { data } = $props();
 
+	const ALL_CATEGORIES = 'all';
+
 	// Use `$derived` instead of seeded `$state`: the URL is the source of truth
 	// for search, keeping the input in sync after using Back.
 	let search = $derived(data.search);
+	let selectedCategory = $derived(data.categoryId || ALL_CATEGORIES);
 	let timer: ReturnType<typeof setTimeout> | undefined;
+
+	let filterCategoryOptions = $derived(
+		data.categories.filter((c) => c.is_active || c.id === data.categoryId)
+	);
+
+	function filterCategoryLabel(value: string): string {
+		if (value === ALL_CATEGORIES) return t('products.allCategories');
+		const found = data.categories.find((c) => c.id === value);
+		if (!found) return t('products.allCategories');
+		return found.is_active ? found.name : t('categories.inactiveOption', { name: found.name });
+	}
 
 	/**
 	 * Build a products URL from the state that must survive navigation.
@@ -38,6 +54,7 @@
 	 */
 	function productsUrl(params: {
 		search?: string;
+		categoryId?: string | null;
 		page?: number;
 		includeInactive?: boolean;
 		id?: string | null;
@@ -46,6 +63,8 @@
 		const query = new URLSearchParams();
 		const term = (params.search ?? search).trim();
 		if (term) query.set('search', term);
+		const catId = params.categoryId === undefined ? data.categoryId : (params.categoryId ?? '');
+		if (catId) query.set('category_id', catId);
 		if ((params.page ?? data.page) > 1) query.set('page', String(params.page ?? data.page));
 		if (params.includeInactive ?? data.includeInactive) query.set('include_inactive', '1');
 		if (params.new) query.set('new', '1');
@@ -119,7 +138,7 @@
 	<Button size="sm" onclick={startCreate}>{t('products.new')}</Button>
 </div>
 
-<div class="mb-4 flex items-center gap-4">
+<div class="mb-4 flex flex-wrap items-center gap-4">
 	<div class="max-w-sm grow">
 		<Input
 			type="search"
@@ -127,6 +146,31 @@
 			value={search}
 			oninput={onInput}
 		/>
+	</div>
+	<div class="w-52">
+		<Select.Root
+			type="single"
+			value={selectedCategory}
+			onValueChange={(value) => {
+				goto(
+					productsUrl({
+						categoryId: value === ALL_CATEGORIES ? null : value,
+						page: 1
+					}),
+					{ reset: false }
+				);
+			}}
+		>
+			<Select.Trigger id="filter-category" class="w-full" aria-label={t('products.category')}>
+				{filterCategoryLabel(selectedCategory)}
+			</Select.Trigger>
+			<Select.Content>
+				<Select.Item value={ALL_CATEGORIES} label={t('products.allCategories')} />
+				{#each filterCategoryOptions as category (category.id)}
+					<Select.Item value={category.id} label={filterCategoryLabel(category.id)} />
+				{/each}
+			</Select.Content>
+		</Select.Root>
 	</div>
 	<label class="flex items-center gap-2 text-sm text-muted-foreground">
 		<input
@@ -147,6 +191,8 @@
 	<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
 		{#if data.search}
 			{t('products.emptySearch', { term: data.search })}
+		{:else if data.categoryId}
+			{t('products.emptyCategory')}
 		{:else}
 			{t('products.empty')}
 		{/if}
@@ -157,6 +203,7 @@
 			<TableHeader>
 				<TableRow>
 					<TableHead>{t('common.name')}</TableHead>
+					<TableHead>{t('products.category')}</TableHead>
 					<TableHead>{t('products.sku')}</TableHead>
 					<TableHead>{t('products.barcode')}</TableHead>
 					<TableHead>{t('common.type')}</TableHead>
@@ -174,6 +221,9 @@
 							<!-- A real button so the row is reachable by keyboard; the click bubbles
 							     to the row handler. -->
 							<button type="button" class="text-left">{product.name}</button>
+						</TableCell>
+						<TableCell class="text-muted-foreground">
+							{product.category?.name ?? t('common.none')}
 						</TableCell>
 						<TableCell class="text-muted-foreground">{product.sku ?? t('common.none')}</TableCell>
 						<TableCell class="font-mono text-muted-foreground">
@@ -231,8 +281,13 @@
 	</div>
 {/if}
 
-<!-- Secondary to the product table: groups are managed here, membership in the
-     product drawer. -->
+<!-- Secondary to the product table: categories and groups are managed here,
+     assignments in the product drawer. -->
+<CategoryPanel
+	categories={data.categories}
+	total={data.categoriesTotal}
+	onChanged={invalidateAll}
+/>
 <ProductGroupPanel groups={data.groups} total={data.groupsTotal} onChanged={invalidateAll} />
 
 <ProductDrawer
@@ -241,6 +296,7 @@
 	product={data.product}
 	movements={data.movements}
 	groups={data.groups}
+	categories={data.categories}
 	onClose={closeDrawer}
 	onSaved={invalidateAll}
 	onCreated={created}

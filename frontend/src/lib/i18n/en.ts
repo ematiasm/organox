@@ -209,7 +209,10 @@ export const en = {
 		edit: 'Edit product',
 		searchPlaceholder: 'Search by name, SKU or barcode…',
 		emptySearch: 'No products match “{term}”.',
+		emptyCategory: 'No products in this category.',
 		empty: 'No products have been added yet.',
+		allCategories: 'All categories',
+		category: 'Category',
 		total_one: '{count} product',
 		total_other: '{count} products',
 		range_one: '{from}–{to} of {count} product',
@@ -283,6 +286,31 @@ export const en = {
 		costSyncWarning_other:
 			'The group shares one cost: saving also sets the cost of {count} other variants and recalculates their sale prices from their own margins.',
 		costSyncConfirm: 'Update every variant'
+	},
+	categories: {
+		title: 'Categories',
+		description: 'Organize products and services into categories to browse and filter the catalog.',
+		new: 'New category',
+		create: 'Create category',
+		edit: 'Edit category',
+		empty: 'No categories yet.',
+		total_one: '{count} category',
+		total_other: '{count} categories',
+		firstPage_one:
+			'Showing the first {shown} of {count} category: this panel loads the first page only.',
+		firstPage_other:
+			'Showing the first {shown} of {count} categories: this panel loads the first page only.',
+		products_one: '{count} product',
+		products_other: '{count} products',
+		productCount: 'Products',
+		createDescription:
+			'Category names are unique. Assign products or services to a category from the product drawer.',
+		editDescription:
+			'Renaming a category keeps its assigned products. The active state decides whether new items can be assigned.',
+		activeHint: 'An inactive category keeps its assigned products but cannot receive new ones.',
+		category: 'Category',
+		noCategory: 'No category',
+		inactiveOption: '{name} (inactive)'
 	},
 	customers: {
 		title: 'Customers',

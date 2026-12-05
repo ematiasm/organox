@@ -1,4 +1,11 @@
-import { api, ApiError, type Movement, type Product, type ProductGroup } from '$lib/api/client';
+import {
+	api,
+	ApiError,
+	type Category,
+	type Movement,
+	type Product,
+	type ProductGroup
+} from '$lib/api/client';
 
 /** Products per page. The API defaults to 50 and caps at 200.
  *
@@ -15,10 +22,12 @@ const PAGE_SIZE = 50;
  * real total so the panel can say how much it is not showing.
  */
 const GROUP_PAGE_SIZE = 50;
+const CATEGORY_PAGE_SIZE = 200;
 
 // `ssr = false` is inherited from the private layout's +layout.ts.
 export async function load({ url }: { url: URL }) {
 	const search = url.searchParams.get('search') ?? '';
+	const categoryId = url.searchParams.get('category_id') ?? '';
 
 	// `page` is 1-based in the URL because it is what a human shares, and
 	// `offset` is 0-based in the API because it is what SQL takes. Converting
@@ -30,20 +39,26 @@ export async function load({ url }: { url: URL }) {
 	// shareable URL keeps that choice across search, paging and drawer navigation.
 	const includeInactive = url.searchParams.get('include_inactive') === '1';
 
-	const list = await api.listProducts({
-		search: search || undefined,
-		includeInactive,
-		limit: PAGE_SIZE,
-		offset: (page - 1) * PAGE_SIZE
-	});
-
-	// Inactive groups are always listed: the panel shows their state, and an edit
-	// is the only way back to active. The product drawer filters them out of the
-	// selector itself, because an inactive group cannot receive new variants.
-	const groups = await api.listProductGroups({
-		includeInactive: true,
-		limit: GROUP_PAGE_SIZE
-	});
+	const [list, groups, categories] = await Promise.all([
+		api.listProducts({
+			search: search || undefined,
+			categoryId: categoryId || undefined,
+			includeInactive,
+			limit: PAGE_SIZE,
+			offset: (page - 1) * PAGE_SIZE
+		}),
+		// Inactive groups are always listed: the panel shows their state, and an edit
+		// is the only way back to active. The product drawer filters them out of the
+		// selector itself, because an inactive group cannot receive new variants.
+		api.listProductGroups({
+			includeInactive: true,
+			limit: GROUP_PAGE_SIZE
+		}),
+		api.listCategories({
+			includeInactive: true,
+			limit: CATEGORY_PAGE_SIZE
+		})
+	]);
 
 	const total = list.total ?? 0;
 
@@ -75,6 +90,7 @@ export async function load({ url }: { url: URL }) {
 
 	return {
 		search,
+		categoryId,
 		page,
 		includeInactive,
 		id,
@@ -91,9 +107,12 @@ export async function load({ url }: { url: URL }) {
 		// is what the screen shows.
 		lastPage: Math.max(1, Math.ceil(total / (list.limit ?? PAGE_SIZE))),
 		groups: groups.items ?? [],
-		groupsTotal: groups.total ?? 0
+		groupsTotal: groups.total ?? 0,
+		categories: categories.items ?? [],
+		categoriesTotal: categories.total ?? 0
 	} satisfies {
 		search: string;
+		categoryId: string;
 		page: number;
 		includeInactive: boolean;
 		id: string;
@@ -107,5 +126,7 @@ export async function load({ url }: { url: URL }) {
 		lastPage: number;
 		groups: ProductGroup[];
 		groupsTotal: number;
+		categories: Category[];
+		categoriesTotal: number;
 	};
 }

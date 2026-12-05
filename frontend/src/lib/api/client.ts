@@ -20,6 +20,11 @@ export type ProductGroup = components['schemas']['ProductGroupResponse'];
 export type ProductGroupList = components['schemas']['ProductGroupListResponse'];
 export type ProductGroupDetail = components['schemas']['ProductGroupDetailResponse'];
 export type ProductGroupSummary = components['schemas']['ProductGroupSummary'];
+export type Category = components['schemas']['CategoryResponse'];
+export type CategoryList = components['schemas']['CategoryListResponse'];
+export type CategorySummary = components['schemas']['CategorySummary'];
+export type CreateCategoryRequest = components['schemas']['CreateCategoryRequest'];
+export type UpdateCategoryRequest = components['schemas']['UpdateCategoryRequest'];
 export type CatalogItem = components['schemas']['CatalogItemResponse'];
 export type CatalogSearch = components['schemas']['CatalogSearchResponse'];
 export type Customer = components['schemas']['CustomerResponse'];
@@ -234,6 +239,8 @@ export const api = {
 		search?: string;
 		kind?: ProductKind;
 		includeInactive?: boolean;
+		groupId?: string;
+		categoryId?: string;
 		limit?: number;
 		offset?: number;
 	}) =>
@@ -242,6 +249,8 @@ export const api = {
 				search: params.search,
 				kind: params.kind,
 				include_inactive: params.includeInactive,
+				group_id: params.groupId,
+				category_id: params.categoryId,
 				limit: params.limit,
 				offset: params.offset
 			}
@@ -270,6 +279,7 @@ export const api = {
 		markup_percent?: string;
 		min_stock?: string;
 		group_id?: string;
+		category_id?: string;
 	}) => request<IdResponse>('/api/v1/products', { method: 'POST', body }),
 
 	// `price` and `markup_percent` state the sale price twice: sending both is a
@@ -296,6 +306,7 @@ export const api = {
 			min_stock?: string;
 			is_active?: boolean;
 			group_id?: string | null;
+			category_id?: string | null;
 			confirm_group_sync?: boolean;
 		}
 	) => request<void>(`/api/v1/products/${id}`, { method: 'PATCH', body }),
@@ -352,6 +363,40 @@ export const api = {
 
 	deactivateProductGroup: (id: string) =>
 		request<void>(`/api/v1/product-groups/${encodeURIComponent(id)}/deactivate`, {
+			method: 'POST'
+		}),
+
+	// --- Categories ---
+
+	listCategories: (params: {
+		search?: string;
+		includeInactive?: boolean;
+		limit?: number;
+		offset?: number;
+	}) =>
+		request<CategoryList>('/api/v1/categories', {
+			query: {
+				search: params.search,
+				include_inactive: params.includeInactive,
+				limit: params.limit,
+				offset: params.offset
+			}
+		}),
+
+	getCategory: (id: string) =>
+		request<Category>(`/api/v1/categories/${encodeURIComponent(id)}`),
+
+	createCategory: (body: CreateCategoryRequest) =>
+		request<Category>('/api/v1/categories', { method: 'POST', body }),
+
+	updateCategory: (id: string, body: UpdateCategoryRequest) =>
+		request<void>(`/api/v1/categories/${encodeURIComponent(id)}`, {
+			method: 'PATCH',
+			body
+		}),
+
+	deactivateCategory: (id: string) =>
+		request<void>(`/api/v1/categories/${encodeURIComponent(id)}/deactivate`, {
 			method: 'POST'
 		}),
 
