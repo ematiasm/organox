@@ -136,6 +136,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/categories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List product categories with their product counts. */
+        get: operations["catalog_list_categories"];
+        put?: never;
+        /**
+         * Create a product category.
+         * @description Category names are unique case-insensitively across active and inactive
+         *     categories so reactivation can never collide.
+         */
+        post: operations["catalog_create_category"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/categories/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Fetch a single category with its product count. */
+        get: operations["catalog_get_category"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update only the fields sent.
+         * @description Sending `description: null` clears the description; omitting it leaves it
+         *     unchanged. Sending `is_active: true` reactivates a deactivated category.
+         */
+        patch: operations["catalog_update_category"];
+        trace?: never;
+    };
+    "/api/v1/categories/{id}/deactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Soft deactivate a category. Idempotent, and never deletes: existing products
+         *     keep their category assignment, while new assignments to an inactive
+         *     category are rejected.
+         */
+        post: operations["catalog_deactivate_category"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/customers": {
         parameters: {
             query?: never;
@@ -1336,6 +1401,49 @@ export interface components {
              */
             total: number;
         };
+        CategoryListResponse: {
+            items: components["schemas"]["CategoryResponse"][];
+            /**
+             * Format: int64
+             * @description Page size actually applied (defaults to 50, capped at 200).
+             */
+            limit: number;
+            /**
+             * Format: int64
+             * @description Offset of `items[0]` in the filtered set.
+             */
+            offset: number;
+            /**
+             * Format: int64
+             * @description How many categories the filters match in total, ignoring the page.
+             */
+            total: number;
+        };
+        CategoryResponse: {
+            /** Format: date-time */
+            created_at: string;
+            description?: string | null;
+            /** Format: uuid */
+            id: string;
+            is_active: boolean;
+            name: string;
+            /**
+             * Format: int64
+             * @description How many products and services belong to the category, active or not.
+             */
+            product_count: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /**
+         * @description The category a product or service belongs to, in the shape a product
+         *     response carries it.
+         */
+        CategorySummary: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
         ChangePasswordRequest: {
             current_password: string;
             new_password: string;
@@ -1422,6 +1530,10 @@ export interface components {
             /** Format: uuid */
             sale_id: string;
             total: string;
+        };
+        CreateCategoryRequest: {
+            description?: string | null;
+            name: string;
         };
         /** @description A return. The total is not sent: the server calculates it. */
         CreateCreditNoteRequest: {
@@ -2731,6 +2843,12 @@ export interface components {
          * @enum {string}
          */
         SurplusMode: "wallet_refund" | "supplier_credit";
+        UpdateCategoryRequest: {
+            /** @description Absent leaves the description unchanged; `null` or blank clears it. */
+            description?: string | null;
+            is_active?: boolean | null;
+            name?: string | null;
+        };
         UpdateCustomerRequest: {
             /**
              * @description The one clearable field: absent leaves the limit untouched, an explicit
@@ -3125,6 +3243,234 @@ export interface operations {
                 headers: {
                     /** @description Seconds until retry */
                     "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_list_categories: {
+        parameters: {
+            query?: {
+                /** @description Matches the category name, case-insensitively. */
+                search?: string;
+                /** @description Include deactivated categories. Absent, the list shows only active ones. */
+                include_inactive?: boolean;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Category page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryListResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_create_category: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCategoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Category created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Category name already in use */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_get_category: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Category ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Category details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_update_category: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Category ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCategoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Category name already in use */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_deactivate_category: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Category ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deactivated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content: {

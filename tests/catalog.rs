@@ -5376,3 +5376,233 @@ async fn product_barcode_is_searchable_in_list_and_catalog_search(pool: PgPool) 
         "0087295169629"
     );
 }
+
+// --- Categories -------------------------------------------------------------
+
+#[sqlx::test]
+async fn categories_require_authentication_and_allow_manager_and_owner(pool: PgPool) {
+    let (_, manager_pw) = seed_user_with_password(&pool, "manager@pyme.com", Role::Manager).await;
+    let manager_cookie = login_cookie(&pool, "manager@pyme.com", &manager_pw).await;
+
+    // Unauthenticated request is rejected with 401.
+    let app = app(pool.clone());
+    let unauth = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/categories")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // Manager can create and list categories.
+    let (status, created) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/categories",
+        &manager_cookie,
+        Some(json!({ "name": "Beverages", "description": "Cold and hot drinks" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["name"], "Beverages");
+    assert_eq!(created["description"], "Cold and hot drinks");
+    assert_eq!(created["is_active"], true);
+    assert_eq!(created["product_count"], 0);
+}
+
+#[sqlx::test]
+async fn category_crud_uniqueness_pagination_and_soft_deactivate(pool: PgPool) {
+    let (_, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    // Blank name is rejected with 422.
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/categories",
+        &cookie,
+        Some(json!({ "name": "   " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Create trims name and normalizes blank description to null.
+    let (status, drinks) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/categories",
+        &cookie,
+        Some(json!({ "name": "  Drinks  ", "description": "   " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let drinks_id = drinks["id"].as_str().expect("id");
+    assert_eq!(drinks["name"], "Drinks");
+    assert_eq!(drinks["description"], Value::Null);
+
+    // Case-insensitive duplicate name is rejected with 409.
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/categories",
+        &cookie,
+        Some(json!({ "name": "dRiNkS" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Create a second category.
+    let (status, snacks) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/categories",
+        &cookie,
+        Some(json!({ "name": "Snacks", "description": "Sweet and salty" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let snacks_id = snacks["id"].as_str().expect("id");
+
+    // GET single category and 404 on unknown id.
+    let (status, fetched) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/categories/{snacks_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fetched["name"], "Snacks");
+    assert_eq!(fetched["product_count"], 0);
+
+    let (status, _) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/categories/{}", Uuid::now_v7()),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // PATCH updates name, sets and clears description, rejects case-insensitive collision.
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/categories/{snacks_id}"),
+        &cookie,
+        Some(json!({ "name": "DRINKS" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/categories/{snacks_id}"),
+        &cookie,
+        Some(json!({ "name": "Bakery", "description": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, updated) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/categories/{snacks_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["name"], "Bakery");
+    assert_eq!(updated["description"], Value::Null);
+
+    // List supports ordering, substring search, pagination, and empty-page total re-count.
+    let (status, page) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/categories?limit=1&offset=0",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["items"][0]["name"], "Bakery");
+
+    let (status, empty_page) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/categories?limit=1&offset=10",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty_page["items"].as_array().unwrap().len(), 0);
+    assert_eq!(empty_page["total"], 2);
+
+    let (status, searched) =
+        request_json(&pool, "GET", "/api/v1/categories?search=rin", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(searched["total"], 1);
+    assert_eq!(searched["items"][0]["id"], drinks_id);
+
+    // Soft-deactivate is idempotent and hides category by default.
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/categories/{drinks_id}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/categories/{drinks_id}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, active_only) =
+        request_json(&pool, "GET", "/api/v1/categories", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(active_only["total"], 1);
+
+    let (status, all) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/categories?include_inactive=true",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(all["total"], 2);
+
+    // Reactivate via PATCH { is_active: true }.
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/categories/{drinks_id}"),
+        &cookie,
+        Some(json!({ "is_active": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, reactivated) =
+        request_json(&pool, "GET", "/api/v1/categories", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reactivated["total"], 2);
+}

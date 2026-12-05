@@ -11,6 +11,7 @@ pub mod service;
 pub mod validation;
 
 pub use model::{
-    CatalogItem, CatalogItemKind, MovementReason, Product, ProductGroup, ProductGroupSummary,
-    ProductGroupWithMemberCount, ProductKind, ProductWithStock,
+    CatalogItem, CatalogItemKind, Category, CategorySummary, CategoryWithProductCount,
+    MovementReason, Product, ProductGroup, ProductGroupSummary, ProductGroupWithMemberCount,
+    ProductKind, ProductWithStock,
 };

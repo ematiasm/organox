@@ -183,6 +183,37 @@ pub struct ProductGroupSummary {
     pub share_cost: bool,
 }
 
+/// A product category as stored in the DB.
+///
+/// Flat 1:N taxonomy above `products` so both stockable products and services
+/// can be organized and filtered without affecting per-SKU tables or groups.
+#[derive(Debug, Clone)]
+pub struct Category {
+    pub id: Uuid,
+    pub name: String,
+    pub description: Option<String>,
+    pub is_active: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A category plus how many products (and services) belong to it.
+///
+/// `product_count` is a query result, never a stored column.
+#[derive(Debug, Clone)]
+pub struct CategoryWithProductCount {
+    pub category: Category,
+    pub product_count: i64,
+}
+
+/// The category a product or service belongs to, in the shape a product
+/// response carries it.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct CategorySummary {
+    pub id: Uuid,
+    pub name: String,
+}
+
 /// What a catalog search hit is.
 ///
 /// Flat, beside the hit's payload fields, so the OpenAPI and TypeScript types

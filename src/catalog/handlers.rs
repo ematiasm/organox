@@ -19,8 +19,8 @@ use crate::auth::AuthUser;
 use crate::catalog::model::{self, MovementReason, ProductKind};
 use crate::catalog::repository::MovementRow;
 use crate::catalog::service::{
-    self, CatalogError, CreateGroupInput, CreateProductInput, RecordMovementInput,
-    UpdateGroupInput, UpdateProductInput,
+    self, CatalogError, CreateCategoryInput, CreateGroupInput, CreateProductInput,
+    RecordMovementInput, UpdateCategoryInput, UpdateGroupInput, UpdateProductInput,
 };
 use crate::catalog::validation::ValidationError;
 use crate::error::AppError;
@@ -50,6 +50,9 @@ pub fn router() -> Router<AppState> {
             "/product-groups/{id}/deactivate",
             post(deactivate_product_group),
         )
+        .route("/categories", get(list_categories).post(create_category))
+        .route("/categories/{id}", get(get_category).patch(update_category))
+        .route("/categories/{id}/deactivate", post(deactivate_category))
 }
 
 // --- DTOs ---------------------------------------------------------------
@@ -335,6 +338,57 @@ pub struct ListProductGroupsQuery {
     /// Matches the group name, case-insensitively.
     pub search: Option<String>,
     /// Include deactivated groups. Absent, the list shows only active ones.
+    #[serde(default)]
+    pub include_inactive: bool,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct CategoryResponse {
+    pub id: Uuid,
+    pub name: String,
+    pub description: Option<String>,
+    pub is_active: bool,
+    /// How many products and services belong to the category, active or not.
+    pub product_count: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct CategoryListResponse {
+    pub items: Vec<CategoryResponse>,
+    /// Page size actually applied (defaults to 50, capped at 200).
+    pub limit: i64,
+    /// Offset of `items[0]` in the filtered set.
+    pub offset: i64,
+    /// How many categories the filters match in total, ignoring the page.
+    pub total: i64,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct CreateCategoryRequest {
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct UpdateCategoryRequest {
+    pub name: Option<String>,
+    /// Absent leaves the description unchanged; `null` or blank clears it.
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<String>)]
+    pub description: Option<Option<String>>,
+    pub is_active: Option<bool>,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListCategoriesQuery {
+    /// Matches the category name, case-insensitively.
+    pub search: Option<String>,
+    /// Include deactivated categories. Absent, the list shows only active ones.
     #[serde(default)]
     pub include_inactive: bool,
     pub limit: Option<i64>,
@@ -843,6 +897,176 @@ async fn deactivate_product_group(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// --- Category handlers --------------------------------------------------
+
+/// List product categories with their product counts.
+#[utoipa::path(
+    get,
+    operation_id = "catalog_list_categories",
+    path = "/api/v1/categories",
+    tag = "catalog",
+    params(ListCategoriesQuery),
+    responses(
+        (status = 200, description = "Category page", body = CategoryListResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn list_categories(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppQuery(query): AppQuery<ListCategoriesQuery>,
+) -> Result<Json<CategoryListResponse>, AppError> {
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let offset = query.offset.unwrap_or(0).max(0);
+
+    let (items, total) = service::list_categories(
+        &state.pool,
+        query.include_inactive,
+        query.search.as_deref(),
+        limit,
+        offset,
+    )
+    .await?;
+
+    Ok(Json(CategoryListResponse {
+        items: items.iter().map(to_category_response).collect(),
+        limit,
+        offset,
+        total,
+    }))
+}
+
+/// Create a product category.
+///
+/// Category names are unique case-insensitively across active and inactive
+/// categories so reactivation can never collide.
+#[utoipa::path(
+    post,
+    operation_id = "catalog_create_category",
+    path = "/api/v1/categories",
+    tag = "catalog",
+    request_body = CreateCategoryRequest,
+    responses(
+        (status = 201, description = "Category created", body = CategoryResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Category name already in use", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid input", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn create_category(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppJson(body): AppJson<CreateCategoryRequest>,
+) -> Result<(StatusCode, Json<CategoryResponse>), AppError> {
+    let category = service::create_category(
+        &state.pool,
+        CreateCategoryInput {
+            name: body.name,
+            description: body.description,
+        },
+    )
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(to_category_response(&category))))
+}
+
+/// Fetch a single category with its product count.
+#[utoipa::path(
+    get,
+    operation_id = "catalog_get_category",
+    path = "/api/v1/categories/{id}",
+    tag = "catalog",
+    params(("id" = Uuid, Path, description = "Category ID")),
+    responses(
+        (status = 200, description = "Category details", body = CategoryResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_category(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+) -> Result<Json<CategoryResponse>, AppError> {
+    let category = service::get_category(&state.pool, id).await?;
+    Ok(Json(to_category_response(&category)))
+}
+
+/// Update only the fields sent.
+///
+/// Sending `description: null` clears the description; omitting it leaves it
+/// unchanged. Sending `is_active: true` reactivates a deactivated category.
+#[utoipa::path(
+    patch,
+    operation_id = "catalog_update_category",
+    path = "/api/v1/categories/{id}",
+    tag = "catalog",
+    params(("id" = Uuid, Path, description = "Category ID")),
+    request_body = UpdateCategoryRequest,
+    responses(
+        (status = 204, description = "Updated"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Category name already in use", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid input", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn update_category(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<UpdateCategoryRequest>,
+) -> Result<StatusCode, AppError> {
+    service::update_category(
+        &state.pool,
+        id,
+        UpdateCategoryInput {
+            name: body.name,
+            description: body.description,
+            is_active: body.is_active,
+        },
+    )
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Soft deactivate a category. Idempotent, and never deletes: existing products
+/// keep their category assignment, while new assignments to an inactive
+/// category are rejected.
+#[utoipa::path(
+    post,
+    operation_id = "catalog_deactivate_category",
+    path = "/api/v1/categories/{id}/deactivate",
+    tag = "catalog",
+    params(("id" = Uuid, Path, description = "Category ID")),
+    responses(
+        (status = 204, description = "Deactivated"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn deactivate_category(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+) -> Result<StatusCode, AppError> {
+    service::deactivate_category(&state.pool, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // --- Conversions --------------------------------------------------------
 
 use crate::money::{format_money, format_percent, format_quantity};
@@ -886,6 +1110,18 @@ fn to_group_response(item: &model::ProductGroupWithMemberCount) -> ProductGroupR
     }
 }
 
+fn to_category_response(item: &model::CategoryWithProductCount) -> CategoryResponse {
+    CategoryResponse {
+        id: item.category.id,
+        name: item.category.name.clone(),
+        description: item.category.description.clone(),
+        is_active: item.category.is_active,
+        product_count: item.product_count,
+        created_at: item.category.created_at,
+        updated_at: item.category.updated_at,
+    }
+}
+
 /// A search hit, flattened into the response contract.
 ///
 /// The members go through the product builder, so they carry the same
@@ -925,6 +1161,9 @@ impl From<CatalogError> for AppError {
             CatalogError::SkuTaken => AppError::Conflict("the SKU is already in use".to_string()),
             CatalogError::BarcodeTaken => {
                 AppError::Conflict("the barcode is already in use".to_string())
+            }
+            CatalogError::CategoryNameTaken => {
+                AppError::Conflict("the category name is already in use".to_string())
             }
             CatalogError::NotFound => AppError::NotFound,
             CatalogError::InsufficientStock {
