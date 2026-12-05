@@ -14,6 +14,8 @@
  *
  * Usage: E2E_BASE=http://localhost:5173 node e2e/drawer.cjs
  * Requires a running dev server (or built app) and E2E_EMAIL/E2E_PASSWORD.
+ * The probe seeds the product row it opens through the API, so an empty database
+ * (or a solo run) is enough.
  */
 const { chromium } = require('playwright');
 
@@ -26,10 +28,67 @@ if (!EMAIL || !PASSWORD) {
 	process.exit(2);
 }
 
+const stamp = Date.now().toString().slice(-6);
+// D1 opens the first row of the products table, so this probe seeds a row of its
+// own instead of assuming another probe left one behind. The name and SKU stay
+// clear of D3's product so its search assertions still see exactly one row.
+const SEED_PRODUCT = `E2E drawer seed ${stamp}`;
+const SEED_SKU = `E2E-seed-${stamp}`;
+const SEED_PRICE = '42.50';
+
 const results = [];
 function check(rule, name, ok, detail) {
 	results.push({ rule, name, ok, detail });
 	console.log(`${ok ? 'PASS' : 'FAIL'} [${rule}] ${name}${ok ? '' : ` — ${detail}`}`);
+}
+
+/** Call the API with the browser's own session, as the sibling probes do. */
+async function api(page, path, { method = 'GET', body } = {}) {
+	return page.evaluate(
+		async ({ path, method, body }) => {
+			const response = await fetch(path, {
+				method,
+				credentials: 'same-origin',
+				headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+				body: body === undefined ? undefined : JSON.stringify(body)
+			});
+			const text = await response.text();
+			let payload = null;
+			try {
+				payload = text ? JSON.parse(text) : null;
+			} catch {
+				payload = text;
+			}
+			return { status: response.status, body: payload };
+		},
+		{ path, method, body }
+	);
+}
+
+/** A setup call that must succeed; a silent failure here surfaces as a puzzle. */
+function must(call, what) {
+	if (call.status < 200 || call.status >= 300) {
+		throw new Error(`setup failed: ${what} -> ${call.status} ${JSON.stringify(call.body)}`);
+	}
+	return call.body;
+}
+
+/**
+ * The rows of the products table alone.
+ *
+ * The products screen renders a second table below it (the product groups
+ * panel, which offers its own `Deactivate` buttons and `tbody tr` rows). A
+ * search matched by name is answered by the products table, so counting every
+ * row on the page would count an operator's groups too and make these two
+ * checks depend on whether the groups probe ran first. The SKU column header
+ * is what tells the products table apart, and it is present even when the table
+ * has no rows.
+ */
+function productRows(page) {
+	return page
+		.locator('table')
+		.filter({ has: page.getByRole('columnheader', { name: 'SKU', exact: true }) })
+		.locator('tbody tr');
 }
 
 async function login(page) {
@@ -53,7 +112,22 @@ async function login(page) {
 
 	try {
 		await login(page);
+
+		// --- Setup: the row D1 opens ------------------------------------------
+		// D1 clicks the first row of the products table, so that table needs a row
+		// on a fresh database and in a solo run. It compares the drawer title
+		// against the row it clicked, so any row serves: this only makes sure one
+		// exists, created through the API exactly as the sibling probes do.
+		must(
+			await api(page, '/api/v1/products', {
+				method: 'POST',
+				body: { kind: 'product', name: SEED_PRODUCT, sku: SEED_SKU, price: SEED_PRICE }
+			}),
+			'seed a product row'
+		);
 		await page.goto(`${BASE}/products`, { waitUntil: 'networkidle' });
+		const seededRows = await page.locator('tbody tr').count();
+		check('D0', 'the products table holds a row to open', seededRows > 0, `rows=${seededRows}`);
 
 		const sheet = page.locator('[data-slot="sheet-content"]');
 		await sheet.waitFor({ state: 'hidden', timeout: 5000 });
@@ -191,7 +265,6 @@ async function login(page) {
 			const title = await page.locator('[data-slot="sheet-title"]').first().textContent();
 			check('D3', 'New product opens the empty form', title === 'New product', `title=${title}`);
 
-			const stamp = Date.now().toString().slice(-6);
 			const name = `E2E drawer ${stamp}`;
 			await page.fill('#name', name);
 			await page.fill('#sku', `E2E-${stamp}`);
@@ -240,8 +313,11 @@ async function login(page) {
 		// --- D5: two-step deactivate -------------------------------------------
 		try {
 			editedName = await page.locator('[data-slot="sheet-title"]').first().textContent();
-			await page.locator('button', { hasText: 'Deactivate' }).first().click();
-			const confirm = page.locator('button', { hasText: 'Confirm deactivation' });
+			// The products list and the group panel both render a `Deactivate`
+			// button, and the panel's come first in the DOM, behind the overlay. Scope
+			// to the drawer, exactly as D4 and D8 do.
+			await sheet.getByRole('button', { name: 'Deactivate', exact: true }).click();
+			const confirm = sheet.getByRole('button', { name: 'Confirm deactivation', exact: true });
 			await confirm.waitFor({ timeout: 5000 });
 			await confirm.click();
 			await page.waitForTimeout(900);
@@ -257,7 +333,7 @@ async function login(page) {
 			await page.waitForTimeout(400);
 			// Count rows, not text: the empty state renders the search term inside
 			// "No products match …", so a text check would always find the name.
-			const rows = await page.locator('tbody tr').count();
+			const rows = await productRows(page).count();
 			check('D5', 'the deactivated row left the list', rows === 0, `rows=${rows}`);
 		} catch (e) {
 			check('D5', 'deactivate flow', false, String(e).split('\n')[0]);
@@ -288,7 +364,7 @@ async function login(page) {
 				`${BASE}/products?include_inactive=1&search=${encodeURIComponent(editedName)}`,
 				{ waitUntil: 'networkidle' }
 			);
-			const rows = page.locator('tbody tr');
+			const rows = productRows(page);
 			const inactiveBadge = rows.first().getByText('Inactive', { exact: true });
 			const includeInactive = page.locator('#include-inactive');
 			const rowCount = await rows.count();

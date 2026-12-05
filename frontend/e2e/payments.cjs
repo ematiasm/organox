@@ -9,8 +9,10 @@
  * P6: with no active method the POS says so and Charge stays disabled.
  *
  * Usage: E2E_BASE=http://localhost:5173 node e2e/payments.cjs
- * Requires a running app with at least one product in stock, and
- * E2E_EMAIL/E2E_PASSWORD for an owner or manager account.
+ * Requires a running app and E2E_EMAIL/E2E_PASSWORD for an owner or manager
+ * account. The probe seeds its own product with stock through the API, so a
+ * fresh database (or a solo run) is enough: it never leans on another probe's
+ * leftovers for the till to have something to charge.
  */
 const { chromium } = require('playwright');
 
@@ -26,11 +28,47 @@ if (!EMAIL || !PASSWORD) {
 const stamp = Date.now().toString().slice(-6);
 const WALLET = `Probe cash ${stamp}`;
 const METHOD = `Probe card ${stamp}`;
+// The POS only offers a tile for a product with stock, so this product and its
+// stock movement are this probe's own setup, not another probe's leftovers.
+const PRODUCT = `Probe goods ${stamp}`;
+const SKU = `PAY-${stamp}`;
+const PRICE = '19.90';
 
 const results = [];
 function check(rule, name, ok, detail) {
 	results.push({ rule, name, ok, detail });
 	console.log(`${ok ? 'PASS' : 'FAIL'} [${rule}] ${name}${ok ? '' : ` — ${detail}`}`);
+}
+
+/** Call the API with the browser's own session, as the sibling probes do. */
+async function api(page, path, { method = 'GET', body } = {}) {
+	return page.evaluate(
+		async ({ path, method, body }) => {
+			const response = await fetch(path, {
+				method,
+				credentials: 'same-origin',
+				headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+				body: body === undefined ? undefined : JSON.stringify(body)
+			});
+			const text = await response.text();
+			let payload = null;
+			try {
+				payload = text ? JSON.parse(text) : null;
+			} catch {
+				payload = text;
+			}
+			return { status: response.status, body: payload };
+		},
+		{ path, method, body }
+	);
+}
+
+/** A setup call that must succeed; a silent failure here surfaces as a puzzle. */
+function must(call, what) {
+	if (call.status < 200 || call.status >= 300) {
+		throw new Error(`setup failed: ${what} -> ${call.status} ${JSON.stringify(call.body)}`);
+	}
+	return call.body;
 }
 
 /** Read the wallet list exactly as the browser's session sees it. */
@@ -68,6 +106,41 @@ async function selectOption(page, triggerId, name) {
 
 	try {
 		await login(page);
+
+		// --- Setup: the product the till charges for --------------------------
+		// Created here through the API, with the stock movement that makes its
+		// tile clickable, so P3/P4/P6 do not depend on another probe having run
+		// first or on the development database holding a product in stock.
+		const product = must(
+			await api(page, '/api/v1/products', {
+				method: 'POST',
+				body: { kind: 'product', name: PRODUCT, sku: SKU, price: PRICE }
+			}),
+			'create the product'
+		);
+		must(
+			await api(page, `/api/v1/products/${product.id}/movements`, {
+				method: 'POST',
+				body: {
+					reason: 'purchase',
+					quantity: '10',
+					unit_cost: PRICE,
+					note: `Payments probe stock ${stamp}`
+				}
+			}),
+			'stock the product'
+		);
+		await page.goto(`${BASE}/operations/pos`, { waitUntil: 'networkidle' });
+		// A product with no stock renders a disabled tile, which the two flows
+		// below skip over; the shelf therefore has to offer one that is clickable.
+		await page.locator('button.tile').first().waitFor({ state: 'visible', timeout: 15000 });
+		const clickable = await page.locator('button.tile:not([disabled])').count();
+		check(
+			'P0',
+			'a product in stock is offered as a clickable tile',
+			clickable > 0,
+			`clickable=${clickable}`
+		);
 
 		// --- P1: create the wallet ------------------------------------------
 		await page.goto(`${BASE}/settings/payments`, { waitUntil: 'networkidle' });
