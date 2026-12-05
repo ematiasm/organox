@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { api, ApiError, type Customer, type Product, type Sale } from '$lib/api/client';
+	import { createCatalogSearch } from '$lib/catalog-search.svelte.ts';
+	import PartyPicker from '$lib/components/party-picker.svelte';
 	import { formatCents, minCents, normalizeDecimalInput, parseCents } from '$lib/money';
 	import { formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { inStock, posRows, productRows, scanTarget, type PosRow } from '$lib/pos.ts';
@@ -17,7 +19,6 @@
 	let onAccountInput = $state('');
 	let error = $state<string | null>(null);
 	let busy = $state(false);
-	let search = $state('');
 	let scanInput: HTMLInputElement | undefined = $state();
 	let completed = $state<{
 		total: string;
@@ -32,76 +33,42 @@
 
 	// --- Customer picker ---
 	//
-	// The list loads lazily so the cart, the POS's hot path, stays as it was.
-	// The picker searches the active registry server-side: a deactivated
-	// customer never appears, and the one the cashier already loaded is still
-	// clickable, which is how a refusal gets a chance to be shown.
-	let pickerOpen = $state(false);
-	let customerSearch = $state('');
-	let customers = $state<Customer[]>([]);
-	let pickerError = $state<string | null>(null);
-	let customerTimer: ReturnType<typeof setTimeout> | undefined;
+	// The shared party searcher (odd/tasks/shared-searchers.md, T2) searches the
+	// active registry server-side: a deactivated customer never appears, and the
+	// one it already loaded is still clickable, which is how a refusal gets a
+	// chance to be shown. It closes itself before handing the choice over; the
+	// sale stays the only thing this page writes to.
+	const customerChoice = $derived(
+		sale.customer_id
+			? {
+					id: sale.customer_id,
+					name: sale.customer_name ?? selectedCustomer?.name ?? t('pickers.noCustomer')
+				}
+			: null
+	);
 
 	// --- Product search ---
 	//
-	// A search goes through the server's group-aware catalog search, so one hit
-	// arrives with its group equivalents and their live stock (S24): one request,
-	// never one per member. The initial, unsearched grid stays on the products the
-	// loader returned, and the box keeps the customer picker's debounce pace.
-	const SEARCH_LIMIT = 24;
-	const SEARCH_DEBOUNCE_MS = 250;
+	// The shared catalog searcher (odd/tasks/shared-searchers.md, T1) owns the
+	// debounce, the in-flight sequence guard and the "the answer is only current
+	// while its term is on screen" rule. A search goes through the server's
+	// group-aware catalog search, so one hit arrives with its group equivalents
+	// and their live stock (S24): one request, never one per member. The initial,
+	// unsearched grid stays on the products the loader returned.
+	const catalog = createCatalogSearch({
+		describeError: (e) => (e instanceof ApiError ? e.message : t('pos.searchFailed'))
+	});
 
-	/** The last landed search, tagged with the term it answers. */
-	let catalog = $state<{ term: string; rows: PosRow[] } | null>(null);
-	let searchError = $state<string | null>(null);
-	let searchTimer: ReturnType<typeof setTimeout> | undefined;
-	/** A response for a term no longer on screen is dropped, never rendered. */
-	let searchSeq = 0;
-
-	let searchTerm = $derived(search.trim());
 	// Only rows that answer the term actually on screen are shown: a slow answer
-	// for an older keystroke must not replace the newer one.
-	let rows = $derived<PosRow[]>(
-		searchTerm === ''
+	// for an older keystroke must not replace the newer one, and an unsearched
+	// box keeps the loader's page.
+	const rows = $derived<PosRow[]>(
+		catalog.wanted === ''
 			? productRows(data.products)
-			: catalog?.term === searchTerm
-				? catalog.rows
+			: catalog.settled !== null
+				? posRows(catalog.settled)
 				: []
 	);
-
-	/** Search the catalog for `term` and keep the answer when it is still current. */
-	async function runSearch(term: string): Promise<PosRow[] | null> {
-		const wanted = term.trim();
-		if (!wanted) return null;
-		const seq = ++searchSeq;
-		try {
-			const found = await api.searchCatalog({ search: wanted, limit: SEARCH_LIMIT });
-			if (seq !== searchSeq) return null;
-			const next = posRows(found.items);
-			catalog = { term: wanted, rows: next };
-			searchError = null;
-			return next;
-		} catch (e) {
-			if (seq !== searchSeq) return null;
-			catalog = null;
-			searchError = e instanceof ApiError ? e.message : t('pos.searchFailed');
-			return null;
-		}
-	}
-
-	/** The search box follows the keystrokes; an empty box returns to the grid. */
-	function onSearchInput(value: string) {
-		clearTimeout(searchTimer);
-		const term = value.trim();
-		if (!term) {
-			// Drop an in-flight answer for a term that is no longer on screen.
-			searchSeq += 1;
-			catalog = null;
-			searchError = null;
-			return;
-		}
-		searchTimer = setTimeout(() => void runSearch(term), SEARCH_DEBOUNCE_MS);
-	}
 
 	/** The stock a tile shows; a service has none, and an empty shelf says so. */
 	function stockLabel(item: Product): string {
@@ -285,48 +252,22 @@
 	async function onScanKey(event: KeyboardEvent) {
 		if (event.key !== 'Enter') return;
 		event.preventDefault();
-		const term = search.trim();
+		const term = catalog.wanted;
 		if (!term) return;
 
-		clearTimeout(searchTimer);
-		const found = catalog?.term === term ? catalog.rows : await runSearch(term);
+		// A settled answer already answers this term; otherwise this Enter waits
+		// for that one request (the store drops the debounced one) instead of
+		// guessing from the loader's page.
+		const found = catalog.settled ?? (await catalog.run(term));
 		if (found === null) return;
-		const target = scanTarget(found, term);
+		const target = scanTarget(posRows(found), term);
 		if (!target) return;
 		await add(target);
-		search = '';
-		searchSeq += 1;
-		catalog = null;
-		searchError = null;
+		catalog.reset();
 	}
 
 	function focusScan() {
 		scanInput?.focus();
-	}
-
-	/** Active customers matching the picker's search box, name or document. */
-	async function loadCustomers() {
-		try {
-			const list = await api.listCustomers({
-				search: customerSearch.trim() || undefined,
-				limit: 20
-			});
-			customers = list.items;
-			pickerError = null;
-		} catch (e) {
-			pickerError = e instanceof ApiError ? e.message : t('pos.customersLoadFailed');
-		}
-	}
-
-	function togglePicker() {
-		pickerOpen = !pickerOpen;
-		if (pickerOpen) void loadCustomers();
-	}
-
-	/** The list follows the search box, at the customers screen's own pace. */
-	function onCustomerInput() {
-		clearTimeout(customerTimer);
-		customerTimer = setTimeout(() => void loadCustomers(), 250);
 	}
 
 	/**
@@ -347,7 +288,6 @@
 			apply(nextSale);
 			selectedCustomer = nextCustomer;
 			onAccountInput = '';
-			pickerOpen = false;
 		} catch (e) {
 			error = e instanceof ApiError ? e.message : t('pos.customerSetFailed');
 		} finally {
@@ -399,8 +339,8 @@
 		<div class="scan">
 			<input
 				bind:this={scanInput}
-				bind:value={search}
-				oninput={(e) => onSearchInput(e.currentTarget.value)}
+				value={catalog.term}
+				oninput={(e) => catalog.onInput(e.currentTarget.value)}
 				onkeydown={onScanKey}
 				type="text"
 				placeholder={t('pos.scanPlaceholder')}
@@ -413,14 +353,14 @@
 
 		{#if rows.length === 0}
 			<div class="empty">
-				{#if !searchTerm}
+				{#if catalog.wanted === ''}
 					{t('products.empty')}
-				{:else if searchError}
-					{searchError}
-				{:else if catalog?.term !== searchTerm}
+				{:else if catalog.error}
+					{catalog.error}
+				{:else if catalog.settled === null}
 					{t('pos.searching')}
 				{:else}
-					{t('pos.noResults', { term: searchTerm })}
+					{t('pos.noResults', { term: catalog.wanted })}
 				{/if}
 			</div>
 		{:else}
@@ -542,58 +482,14 @@
 
 		<div class="totals">
 			<div class="customer">
-				<label class="pm-label" for="customer-trigger">{t('common.customer')}</label>
-				<button
-					type="button"
+				<PartyPicker
+					party="customer"
 					id="customer-trigger"
-					class="cust-trigger"
-					onclick={togglePicker}
-					aria-expanded={pickerOpen}
-					aria-haspopup="dialog"
+					label={t('common.customer')}
+					selected={customerChoice}
 					disabled={busy}
-				>
-					{sale.customer_name ?? t('pos.noCustomer')}
-				</button>
-
-				{#if pickerOpen}
-					<div class="cust-panel" role="dialog" aria-label={t('pos.chooseCustomer')}>
-						<input
-							type="search"
-							bind:value={customerSearch}
-							oninput={onCustomerInput}
-							placeholder={t('customers.searchPlaceholder')}
-							aria-label={t('pos.searchCustomers')}
-						/>
-						<button
-							type="button"
-							class="cust-none"
-							disabled={busy}
-							onclick={() => chooseCustomer(null)}
-						>
-							{t('pos.noCustomer')}
-						</button>
-						{#each customers as customer (customer.id)}
-							<button
-								type="button"
-								class="cust-option"
-								disabled={busy}
-								onclick={() => chooseCustomer(customer.id)}
-							>
-								<span>{customer.name}</span>
-								{#if customer.tax_id}<span class="doc">{customer.tax_id}</span>{/if}
-							</button>
-						{/each}
-						{#if pickerError}
-							<p class="cust-error" role="alert">{pickerError}</p>
-						{:else if customers.length === 0}
-							<p class="cust-empty">
-								{customerSearch.trim()
-									? t('customers.emptySearch', { term: customerSearch })
-									: t('customers.empty')}
-							</p>
-						{/if}
-					</div>
-				{/if}
+					onPick={chooseCustomer}
+				/>
 			</div>
 
 			<div class="trow big"
@@ -1067,81 +963,12 @@
 		font-variant-numeric: tabular-nums;
 	}
 
-	/* --- Customer picker --- */
+	/* --- Customer --- */
 
 	.customer {
 		display: grid;
 		gap: 0.35rem;
 		margin-bottom: 0.6rem;
-	}
-
-	.cust-trigger {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.5rem;
-		width: 100%;
-		padding: 0.45rem 0.6rem;
-		font-size: 0.87rem;
-		text-align: left;
-		overflow-wrap: anywhere;
-	}
-
-	.cust-trigger::after {
-		content: '▾';
-		font-size: 0.7rem;
-		color: var(--color-muted-foreground);
-	}
-
-	.cust-panel {
-		display: grid;
-		gap: 0.25rem;
-		max-height: 240px;
-		overflow-y: auto;
-		padding: 0.5rem;
-		background: var(--color-card);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius);
-	}
-
-	.cust-panel input {
-		font-size: 0.87rem;
-		padding: 0.4rem 0.55rem;
-	}
-
-	.cust-none {
-		justify-content: flex-start;
-		padding: 0.35rem 0.5rem;
-		font-size: 0.85rem;
-		font-style: italic;
-		color: var(--color-muted-foreground);
-	}
-
-	.cust-option {
-		display: flex;
-		justify-content: space-between;
-		gap: 0.5rem;
-		padding: 0.35rem 0.5rem;
-		font-size: 0.85rem;
-		text-align: left;
-	}
-
-	.cust-option .doc {
-		color: var(--color-muted-foreground);
-		font-size: 0.75rem;
-	}
-
-	.cust-empty,
-	.cust-error {
-		margin: 0;
-		padding: 0.3rem 0.2rem;
-		font-size: 0.78rem;
-		text-align: center;
-		color: var(--color-muted-foreground);
-	}
-
-	.cust-error {
-		color: var(--color-destructive);
 	}
 
 	.trow.big {

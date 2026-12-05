@@ -98,10 +98,32 @@ async function selectOption(page, triggerId, name) {
 /** Wait until the customer trigger shows exactly `name`. */
 async function customerShows(page, name) {
 	await page.waitForFunction(
-		(value) => document.querySelector('.cust-trigger')?.textContent?.trim() === value,
+		(value) => document.querySelector('#customer-trigger')?.textContent?.trim() === value,
 		name,
 		{ timeout: 15000 }
 	);
+}
+
+/*
+ * The customer searcher is the shared party picker (odd/tasks/shared-searchers.md,
+ * T2): a trigger that opens a `role="dialog"` panel, a search box, a clear
+ * button and one `role="option"` per party inside a `role="listbox"`.
+ */
+function customerTrigger(page) {
+	return page.locator('#customer-trigger');
+}
+
+function customerPanel(page) {
+	return page.getByRole('dialog', { name: 'Choose a customer' });
+}
+
+function customerSearchBox(page) {
+	return customerPanel(page).locator('input[type=search]');
+}
+
+/** The option the panel lists for `name`; the panel closes itself on a pick. */
+function customerOption(page, name) {
+	return customerPanel(page).getByRole('option').filter({ hasText: name }).first();
 }
 
 (async () => {
@@ -215,8 +237,10 @@ async function customerShows(page, name) {
 		// --- S10: the picker on the draft the POS opens --------------------
 		await page.goto(`${BASE}/operations/pos`, { waitUntil: 'networkidle' });
 		await attempt('S10', 'the draft opens with no customer', async () => {
-			const text = await page.locator('.cust-trigger').innerText();
-			return { ok: text.trim() === 'No customer', detail: text };
+			const text = await customerTrigger(page).innerText();
+			// With no customer attached the trigger shows the picker's own
+			// prompt instead of a name.
+			return { ok: text.trim() === 'Choose a customer', detail: text };
 		});
 
 		// The POS opened the draft on load; asking the API again returns that
@@ -233,22 +257,22 @@ async function customerShows(page, name) {
 		}));
 
 		await attempt('S10', 'search by name finds the customer', async () => {
-			await page.locator('.cust-trigger').click();
-			await page.locator('.cust-panel input').fill(ANA);
-			const row = page.locator('.cust-panel .cust-option', { hasText: ANA }).first();
+			await customerTrigger(page).click();
+			await customerSearchBox(page).fill(ANA);
+			const row = customerOption(page, ANA);
 			await row.waitFor({ state: 'visible', timeout: 15000 });
 			return { ok: true, detail: '' };
 		});
 
 		await attempt('S10', 'search by document finds the customer', async () => {
-			await page.locator('.cust-panel input').fill(ANA_DOC);
-			const row = page.locator('.cust-panel .cust-option', { hasText: ANA }).first();
+			await customerSearchBox(page).fill(ANA_DOC);
+			const row = customerOption(page, ANA);
 			await row.waitFor({ state: 'visible', timeout: 15000 });
 			return { ok: true, detail: '' };
 		});
 
 		await attempt('S10', 'attaching shows the customer next to the ticket total', async () => {
-			await page.locator('.cust-panel .cust-option', { hasText: ANA }).first().click();
+			await customerOption(page, ANA).click();
 			await customerShows(page, ANA);
 			const totals = await page.locator('.totals').innerText();
 			return { ok: totals.includes(ANA) && totals.includes('Total'), detail: totals };
@@ -266,9 +290,9 @@ async function customerShows(page, name) {
 		});
 
 		await attempt('S10', 'the "No customer" option clears the selection', async () => {
-			await page.locator('.cust-trigger').click();
-			await page.locator('.cust-panel .cust-none').click();
-			await customerShows(page, 'No customer');
+			await customerTrigger(page).click();
+			await customerPanel(page).getByRole('button', { name: 'No customer' }).click();
+			await customerShows(page, 'Choose a customer');
 			const sale = await api(page, `/api/v1/sales/${saleId}`);
 			return {
 				ok: sale.status === 200 && sale.body?.customer_id === null,
@@ -277,9 +301,9 @@ async function customerShows(page, name) {
 		});
 
 		await attempt('S10', 'a second customer replaces the first', async () => {
-			await page.locator('.cust-trigger').click();
-			await page.locator('.cust-panel input').fill(BOB);
-			const row = page.locator('.cust-panel .cust-option', { hasText: BOB }).first();
+			await customerTrigger(page).click();
+			await customerSearchBox(page).fill(BOB);
+			const row = customerOption(page, BOB);
 			await row.waitFor({ state: 'visible', timeout: 15000 });
 			await row.click();
 			await customerShows(page, BOB);
@@ -290,9 +314,9 @@ async function customerShows(page, name) {
 		await attempt('S4', 'a customer deactivated in another tab is refused', async () => {
 			// The picker keeps the row it already loaded, so the cashier can
 			// still click it after another tab deactivated the customer.
-			await page.locator('.cust-trigger').click();
-			await page.locator('.cust-panel input').fill(ANA);
-			const row = page.locator('.cust-panel .cust-option', { hasText: ANA }).first();
+			await customerTrigger(page).click();
+			await customerSearchBox(page).fill(ANA);
+			const row = customerOption(page, ANA);
 			await row.waitFor({ state: 'visible', timeout: 15000 });
 			const off = await api(page, `/api/v1/customers/${anaId}/deactivate`, {
 				method: 'POST'
@@ -313,16 +337,18 @@ async function customerShows(page, name) {
 
 		await attempt('S4', 'the refused attach leaves the previous customer intact', async () => {
 			const sale = await api(page, `/api/v1/sales/${saleId}`);
-			const trigger = (await page.locator('.cust-trigger').innerText()).trim();
-			// Dismiss the picker the way a cashier would before charging.
-			await page.locator('.cust-trigger').click();
+			const trigger = (await customerTrigger(page).innerText()).trim();
+			// Nothing is left to dismiss: the shared picker closes itself when the
+			// choice is made, so a refusal lands on the cart, not on an open panel.
+			const panelOpen = await customerPanel(page).isVisible();
 			return {
 				ok:
 					sale.status === 200 &&
 					sale.body?.customer_id === bobId &&
 					sale.body?.customer_name === BOB &&
-					trigger === BOB,
-				detail: `api=${JSON.stringify(sale.body)} trigger=${trigger}`
+					trigger === BOB &&
+					!panelOpen,
+				detail: `api=${JSON.stringify(sale.body)} trigger=${trigger} panelOpen=${panelOpen}`
 			};
 		});
 
@@ -381,8 +407,8 @@ async function customerShows(page, name) {
 
 		await attempt('S10', 'a purchase with no customer shows a dash', async () => {
 			await page.goto(`${BASE}/operations/pos`, { waitUntil: 'networkidle' });
-			const trigger = (await page.locator('.cust-trigger').innerText()).trim();
-			if (trigger !== 'No customer') return { ok: false, detail: `trigger=${trigger}` };
+			const trigger = (await customerTrigger(page).innerText()).trim();
+			if (trigger !== 'Choose a customer') return { ok: false, detail: `trigger=${trigger}` };
 			const fresh = await api(page, '/api/v1/sales/draft', { method: 'POST' });
 			const anonymousId = fresh.body?.id;
 			await page.locator('button.tile', { hasText: PRODUCT }).first().click();
