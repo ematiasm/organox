@@ -769,6 +769,54 @@ where
     }))
 }
 
+/// The same state, with every product row a shared-cost write can touch locked
+/// in ONE statement.
+///
+/// The predicate covers the edited product and every member of `group_id`, and
+/// the engine takes the row locks in the ascending `id` order S13 fixes (S34).
+/// The single statement is the point: locking the edited row on its own first and
+/// the members afterwards would let two crossing moves each hold a row the other
+/// asks for, and the engine aborts one with `40P01`. A move therefore takes this
+/// statement without ever holding the group it leaves.
+///
+/// The member set is stable while the caller holds the `product_groups` row: a
+/// create, a move in and a group policy write all take that row first. A member
+/// that leaves while this statement waits no longer matches the predicate and is
+/// skipped by the READ COMMITTED re-check, so the old group's rewrite never
+/// resurrects it.
+pub async fn lock_product_cost_state_and_members<'e, E>(
+    executor: E,
+    id: Uuid,
+    group_id: Uuid,
+) -> Result<Option<ProductCostState>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let rows = sqlx::query!(
+        r#"
+        SELECT id, kind AS "kind: ProductKind", cost, price, group_id
+        FROM products
+        WHERE id = $1 OR group_id = $2
+        ORDER BY id
+        FOR UPDATE
+        "#,
+        id,
+        group_id,
+    )
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .find(|r| r.id == id)
+        .map(|r| ProductCostState {
+            kind: r.kind,
+            cost: r.cost,
+            price: r.price,
+            group_id: r.group_id,
+        }))
+}
+
 pub struct ProductUpdate<'a> {
     pub sku: Option<&'a str>,
     pub name: Option<&'a str>,
@@ -1173,15 +1221,18 @@ pub struct LockedGroup {
 /// Lock a group row until commit, returning `None` when no group has that id.
 ///
 /// Every write that can read or change a member's cost or its membership calls
-/// this **before any `products` row** (S13, S33). It is the one serialization
-/// point for a group's cost: two transactions that both want to write the same
-/// group's costs queue here instead of meeting later on its product rows in an
-/// arbitrary order, which is what would deadlock them.
+/// this **before any `products` row** (S13, S33), and at most one group row is
+/// taken per transaction: the group the product belongs to after the write
+/// (S34). It is the one serialization point for a group's cost: two
+/// transactions that both want to write the same group's costs queue here
+/// instead of meeting later on its product rows in an arbitrary order, which is
+/// what would deadlock them.
 ///
-/// A transaction that reads or rewrites more than one group — a move leaves one
-/// group and joins another — takes each of them with its own statement, in
-/// ascending id order, so two crossing moves cannot each hold the row the other
-/// needs (S31).
+/// A move takes the destination only. PostgreSQL keeps a row lock until commit,
+/// so holding the group being left as well would freeze a cost edit on the
+/// variants that stay behind; the product rows are locked in ascending id order
+/// instead, which is what excludes the crossing moves' `40P01`
+/// ([`lock_product_cost_state_and_members`]).
 pub async fn lock_group<'e, E>(executor: E, id: Uuid) -> Result<Option<LockedGroup>, RepoError>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,

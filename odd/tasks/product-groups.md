@@ -188,6 +188,19 @@ of grouped variants no longer queue behind an in-flight shared-cost write. `docs
 states this scope and that by design a shared-cost write serializes that one group for the
 duration of its member rewrite (bounded by the group size, not by an invented cap).
 
+S34. (Supersedes the source-group lock of S31.) A move must not hold the group it leaves.
+PostgreSQL has no row unlock — a row lock lives until commit or rollback — so the deadlock is
+prevented by lock ORDER at product granularity instead of by holding two group rows: a
+transaction takes at most ONE `product_groups` row (the destination when the request assigns
+one, otherwise the product's current group) and then locks, in a single statement ordered by
+`id`, its own product row plus — when that group shares costs and its member set matters — every
+member of that group. Two crossing moves therefore request product rows in the same global order
+and one waits for the other at the first shared row instead of forming a cycle. The member set is
+stable while the destination group row is held (a create, a move in and a group policy write all
+take it), and a member that leaves during the wait no longer matches the member predicate and is
+skipped by READ COMMITTED re-checking, so the old group's rewrite never resurrects it. `docs/catalog.md`
+states that a move no longer freezes the group it leaves.
+
 ## Decisions
 
 D1. Tri-state membership is `group_id: Option<Option<Uuid>>` in the PATCH DTO with a
@@ -237,6 +250,7 @@ for propagation.
 | T7 | S27, S29 | parent | verification only, no commit |
 | T8 | S31 | gentle-ai-worker | `fix(catalog): order the group locks a crossing move takes` |
 | T9 | S32, S33 | gentle-ai-worker | `fix(catalog): scope the group lock and the membership guard to cost writes` |
+| T10 | S34, S31 | gentle-ai-worker | `fix(catalog): order product locks instead of holding the source group` |
 
 Delivery: T1 -> T2 -> T3 -> T4 (backend, each with its `tests/catalog.rs` coverage and
 `make prepare` refresh) -> T5 -> T6 (frontend) -> T7 (`make check`).
@@ -475,3 +489,14 @@ L4 (verbatim correction):
 
 Resolved as: fix the three non-blocking native-review advisories first (S31-S33, T8-T9), then
 resume the remaining verifications.
+
+L5 (verbatim correction):
+
+    segui con Advisory con sustancia: que un move retenga el grupo que deja durante toda la transacción. Se arregla soltando el lock del origen antes de propagar al destino, o con un
+    lock advisory sobre el par ordenado. Es follow-up, no bloquea nada.
+
+Resolved as: the literal first option is not implementable (PostgreSQL has no row unlock; a row
+lock lives until commit or rollback), and the advisory-lock variant adds machinery while still
+serializing two groups. Implemented instead as S34: a move never takes the source group row and
+both crossing transactions request product rows in one ascending-by-id statement, which removes
+the deadlock by lock order rather than by holding the leaving group.

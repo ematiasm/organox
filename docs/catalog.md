@@ -234,14 +234,20 @@ Propagation reaches **inactive members too**, so reactivating a variant never
 resurrects a stale cost. A member without a prior cost keeps its price: there is
 no ratio to preserve.
 
-### Lock ordering: the group rows come first
+### Lock ordering: one group row, then the product rows by id
 
-A transaction that can read or change a group's shared cost takes the
-`product_groups` rows it will read or rewrite **before any `products` row**:
+A transaction that can read or change a group's shared cost takes the single
+`product_groups` row the product will belong to **before any `products` row**:
 
 ```sql
 SELECT ... FROM product_groups WHERE id = $1 FOR UPDATE;
 ```
+
+It is always the group the product belongs to **after** the write: the
+destination when the request assigns one, and the product's current group when it
+stays where it is. A request that clears membership (`group_id: null`) takes no
+group row at all, because the product ends up standalone. At most one
+`product_groups` row is ever locked by one transaction.
 
 That is exactly three cases: a product edit that supplies a `cost`, a product
 edit that assigns or moves `group_id`, and `PATCH /api/v1/product-groups/{id}`
@@ -250,25 +256,34 @@ edit that assigns or moves `group_id`, and `PATCH /api/v1/product-groups/{id}`
 only its own `products` row. It has no shared-cost decision to take, so it never
 queues behind an in-flight shared-cost write of its group.
 
-A cost write on a product that stays in its group locks that one row. A move
-locks two: the group it leaves and the group it joins, deduplicated, each with
-its own `SELECT ... FOR UPDATE`, in ascending id order. Two products crossing
-between two `share_cost` groups therefore queue on the lower id instead of each
-holding a product row the other needs, which is the `40P01` the order exists to
-prevent. At most two `product_groups` rows are ever locked by one transaction.
+Then come the product rows, in **one** statement ordered by `id`: the edited row
+plus, only when that group has `share_cost = true` (the one case where the member
+set decides an inheritance or a rewrite), every member of the group.
 
-The destination's policy (`share_cost`, its existence, its `is_active` flag)
-comes from the destination's own lock result; the row of the group being left is
-locked only for serialization. Then comes the edited product's row, and inside a
-propagation the group's products in ascending `id` order. Two cost edits that
-arrive from different variants of one group queue on that group row instead of
-meeting later on each other's product rows in an order neither controls.
+```sql
+SELECT ... FROM products WHERE id = $1 OR group_id = $2 ORDER BY id FOR UPDATE;
+```
 
-A shared-cost write therefore serializes its one group for the duration of its
-member rewrite, and a move holds both groups it touches: the group being left
-stays locked until commit even though only the destination's members are
-rewritten, so a cost edit on any other member of the group being left queues
-behind that move. Both waits are bounded by the group size — an operator who
+A group that does not share its cost locks the edited row alone. The ascending
+order is global: two products crossing between two `share_cost` groups ask for
+their rows in the same order, so one waits at the first shared row instead of
+each holding a row the other needs, which is the `40P01` the order exists to
+prevent. Two cost edits that arrive from different variants of one group queue
+on that group row instead of meeting later on each other's product rows in an
+order neither controls.
+
+A move therefore never holds the group it leaves. PostgreSQL cannot release a
+row lock before commit, so a move that also took its source group would freeze
+every cost edit on the variants staying behind until its destination rewrite
+finished — possibly behind the very lock the destination is waiting for. The
+product lock order replaces that second group row. The member set a rewrite
+touches is stable while the destination group row is held, because a create, a
+move in and a group policy write all take that row first, and a member that
+leaves during the wait no longer matches the predicate (READ COMMITTED re-checks
+the row after the wait), so the group it left never rewrites it again.
+
+A shared-cost write still serializes its one group for the duration of its
+member rewrite, and that wait is bounded by the group size — an operator who
 shares a cost across 40 variants serializes those 40 rows — and deliberately
 uncapped: there is no invented member limit, because the group size is the cost
 of the feature, not a runaway loop.
