@@ -341,6 +341,24 @@ authority created, so the two risk-carrying commits were reviewed in their own w
   the two follow-up commits. Those rest on the independent verifier (0 blocking findings) and the
   full gate.
 
+Follow-up `94fac9d` `fix(catalog): order product locks instead of holding the source group`
+(S34, superseding the source-group lock of S31; the literal "release the source lock" route is
+impossible because PostgreSQL has no row unlock): a move now takes only the destination group row
+and locks its own row together with the destination's members in one `ORDER BY id ... FOR UPDATE`
+statement, so the deadlock is excluded by product lock order instead of by freezing the group being
+left. RED observed on the pre-fix tree (`a_move_does_not_block_the_group_it_leaves` timed out at
+11.3s), GREEN after, 78 catalog tests, `make check` green. Native review (risk + resilience):
+**approved**, authority burned (`review-d2802009db32b5f5`), with two suggestions:
+
+- `R4-member-lock-before-guard`: a cost write that the guard is going to reject now takes the whole
+  member set before rejecting. Accepted as-is: the transaction rolls back, the harm is bounded, and
+  a pre-check would duplicate the authoritative guard (divergence risk for an error path).
+- `R4-move-test-direction-not-enforced`: the regression test only bites when the source group id
+  sorts below the destination, and it relied on uuid timing luck. Fixed by deciding the roles from
+  the created ids (both groups share costs, lower id = source). Verified by mutation: the test
+  fails against the pre-S34 code and passes against this one, `src/catalog` restored clean after
+the experiment.
+
 The three advisories were fixed in `ebe685f`
 `fix(catalog): scope the group lock to cost writes and serialize crossing moves`
 (S31-S33; RED observed for all three new tests, then 76 catalog tests green): group rows are
