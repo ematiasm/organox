@@ -1,0 +1,205 @@
+name: Browser probes
+
+# The sixteen Playwright probes under `frontend/e2e/` are the only automated proof
+# of behaviour that needs a real browser: the rail, the locale switch, the counter,
+# the drawers, purchases, sales. They are not part of `make check`, which stays fast
+# and database-free, so they run here instead — on demand, against a throwaway
+# database, with their own output kept when a step fails (issue #227).
+#
+# Adding a probe to `frontend/e2e/` is enough: the loop runs every `*.cjs` in that
+# directory, and a probe that is not wired fails the run instead of being forgotten.
+
+on:
+  workflow_dispatch:
+    inputs:
+      probe:
+        description: 'Run a single probe (file name without .cjs); empty runs all'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Compile from the committed `.sqlx/` cache, like the other jobs: the database
+  # below is for the server the probes talk to, not for the build.
+  SQLX_OFFLINE: 'true'
+
+jobs:
+  probes:
+    name: Browser probes
+    runs-on: ubuntu-latest
+    # The suite is slow by design: sixteen probes, each driving a real browser
+    # through a real screen.
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: organox
+          POSTGRES_PASSWORD: organox
+          POSTGRES_DB: organox
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U organox -d organox"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # Test-only credentials for a throwaway container, never a real secret. The
+      # same pair is handed to the probes, so the operator they log in as is the one
+      # this run created.
+      DATABASE_URL: postgres://organox:organox@localhost:5432/organox
+      APP_COOKIE_SECURE: 'false'
+      APP_BIND_ADDR: 127.0.0.1:3000
+      APP_FRONTEND_DIR: frontend/build
+      E2E_EMAIL: owner@pyme.com
+      E2E_PASSWORD: probe-owner-password
+      E2E_BASE: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-e2e-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-e2e-
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build the frontend
+        working-directory: frontend
+        run: npm run build
+
+      # The probes drive Chromium, which `npm ci` does not fetch. Caching the binary
+      # keeps an on-demand suite from paying a download on every dispatch.
+      - name: Cache the browser
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ hashFiles('frontend/package-lock.json') }}
+
+      - name: Install Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Apply the migrations
+        run: cargo run --quiet --bin migrate
+
+      # `APP_COOKIE_SECURE=false` above is what makes this work over plain http:
+      # a Secure cookie is never sent back to `http://localhost`, and every probe
+      # would fail at the login form with a 401 on the next request.
+      - name: Create the operator the probes log in as
+        run: |
+          printf '%s' "$E2E_PASSWORD" | cargo run --quiet --bin create-user -- \
+            --email "$E2E_EMAIL" --role owner --password-stdin --upsert
+
+      # Build before launching: `cargo run` would fold the compile into the startup
+      # poll, leave `server.pid` naming a wrapper, and turn a build error into a
+      # "the server never answered" message.
+      - name: Build the server
+        run: cargo build --quiet --bin organox
+
+      - name: Start the server
+        run: |
+          ./target/debug/organox > server.log 2>&1 &
+          echo $! > server.pid
+          for attempt in $(seq 1 60); do
+            if curl -sf -o /dev/null http://localhost:3000/login; then
+              echo "server up after $(((attempt - 1) * 5))s"
+              exit 0
+            fi
+            # A server that already exited is a final answer: do not spend the
+            # whole budget waiting for a port nothing will open.
+            if ! kill -0 "$(cat server.pid)" 2>/dev/null; then
+              echo "::error::the server exited during startup"
+              tail -50 server.log
+              exit 1
+            fi
+            sleep 5
+          done
+          echo "::error::the server never answered on http://localhost:3000/login"
+          tail -50 server.log
+          exit 1
+
+      # Every script in the directory runs, so a new probe is wired by existing.
+      # A probe's own output is its report: it names the rule and the step that
+      # failed, which is what the artifact below keeps.
+      - name: Run the probes
+        shell: bash
+        # The dispatch input arrives as an environment variable, never spliced
+        # into the script: a `${{ inputs.* }}` inside a bash parameter expansion
+        # is a fatal `bad substitution`, and an unquoted splice is an injection.
+        env:
+          PROBE_INPUT: ${{ inputs.probe }}
+        run: |
+          # A piped probe exits with `tee`'s status, not its own, unless the
+          # pipeline is checked as a whole: without this a failing probe would
+          # report success and the job would go green with every screen broken.
+          set -o pipefail
+          mkdir -p probe-logs
+          shopt -s nullglob
+          probes=(frontend/e2e/*.cjs)
+          if [ -n "${PROBE_INPUT}" ]; then
+            # Accept the name with or without the extension: a typo that matches
+            # nothing must fail here instead of passing zero probes.
+            probes=("frontend/e2e/${PROBE_INPUT%.cjs}.cjs")
+          fi
+          if [ ${#probes[@]} -eq 0 ]; then
+            echo "::error::no probe matched; frontend/e2e holds no *.cjs"
+            exit 1
+          fi
+          failed=()
+          for probe in "${probes[@]}"; do
+            name="$(basename "$probe" .cjs)"
+            echo "::group::$name"
+            if node "$probe" 2>&1 | tee "probe-logs/$name.log"; then
+              echo "✔ $name"
+            else
+              echo "::error::$name failed"
+              failed+=("$name")
+            fi
+            echo "::endgroup::"
+          done
+          if [ ${#failed[@]} -gt 0 ]; then
+            echo "::error::${#failed[@]} probe(s) failed: ${failed[*]}"
+            exit 1
+          fi
+          echo "all ${#probes[@]} probes passed"
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: probe-logs
+          path: |
+            probe-logs/
+            server.log
+            /tmp/e2e-*.png
+          if-no-files-found: ignore
+
+      - name: Stop the server
+        if: always()
+        run: |
+          if [ -f server.pid ]; then kill "$(cat server.pid)" 2>/dev/null || true; fi
+          # `cargo run` is a wrapper: the binary that owns the port is its child.
+          pkill -f 'target/debug/organox' 2>/dev/null || true

@@ -409,16 +409,29 @@ Open `http://localhost:3000`. Interactive API documentation is at
 
 `make fe-check` runs `svelte-kit sync` + `svelte-check`; it is part of
 `make check`, so a type error in a component fails the same gate as a clippy
-warning. There is no frontend unit-test runner yet: the behavior that matters
-lives in the Rust integration tests, and the behavior only a browser can prove
-lives in manual Playwright probes under `frontend/e2e/` — `nav-shell.cjs` for
-navigation, `drawer.cjs` for the product drawer and the sheet geometry every
-drawer shares, `payments.cjs` for wallets and
-methods, `sales.cjs` for the checkout and its credit notes, `pos-customer.cjs`
-for the customer at the counter, `customers.cjs` for the registry screen,
-`users.cjs` for users and credential rotation, `purchase-returns.cjs` for
-supplier returns and `purchase-searchers.cjs` for the supplier and product
-searchers a purchase draft mounts. They are not part of `make check`.
+warning. Behavior that needs a real browser lives in the Playwright probes under
+`frontend/e2e/`, one per screen: `nav-shell.cjs` (navigation and the rail
+geometry), `drawer.cjs` (the product drawer and the sheet every drawer shares),
+`customers.cjs`, `suppliers` through `accounts-164.cjs` and `account-actions.cjs`
+(registry screens and the account panel), `products` and `product-groups.cjs`
+(the catalog), `payments.cjs` (wallets, methods and a charged sale), `sales.cjs`
+(checkout and credit notes), `pos-customer.cjs` and `pos-equivalents.cjs` (the
+counter, its customer and its group equivalents), `purchases` through
+`purchase-searchers.cjs`, `purchase-payments.cjs` and `purchase-returns.cjs`,
+`report-search.cjs` (the reports), `i18n.cjs` (the two locales) and `users.cjs`
+(users and credential rotation).
+
+They are not part of `make check`, which stays fast and needs no browser. The
+whole directory runs on demand in the **Browser probes** workflow
+(`.github/workflows/e2e.yml`): dispatch it with `gh workflow run e2e.yml` (or from
+the Actions tab), optionally naming one probe with `-f probe=drawer`. It boots a
+Postgres service container, applies the migrations, creates the operator below,
+serves the built frontend and runs every `*.cjs` in the directory, so a probe that
+is added and not wired is visible. Its logs, the server output and the probes'
+failure screenshots are kept as the `probe-logs` artifact.
+
+Every probe must seed what it reads and cancel what it opens: the suite runs
+against a fresh database and a probe cannot rely on another one having run.
 
 `playwright` is a dev dependency, so `npm ci` provides the module. The browser
 binary is a separate one-time download that `npm` does not run:
@@ -437,12 +450,16 @@ probe). `E2E_BASE` defaults to `http://localhost:3000`, the built app that
 `make run` serves; pass `E2E_BASE=http://localhost:5173` when the probe should
 hit the Vite dev server instead.
 
-Two probes change state the next run notices. `users.cjs` rotates the password
-of the account it signs in with (P7), so run it last or reset that account with
-`make dev-user` before the next probe; without the reset, a rejected login is
-the rotation and not a regression. `sales.cjs` and `pos-customer.cjs` cancel the
-open POS draft a previous run may have left behind, so the cart they measure is
-their own.
+To reproduce a CI failure locally, run the same probe with the same environment:
+`E2E_EMAIL=... E2E_PASSWORD=... E2E_BASE=http://localhost:3000 node
+e2e/<name>.cjs`. The artifact's `probe-logs/<name>.log` is the probe's own
+output, so the rule that failed and the step that broke are the same lines you
+see locally.
+
+`users.cjs` rotates the password of the account it signs in with and restores it
+before it finishes (R), so it no longer has to run last. `sales.cjs` and
+`pos-customer.cjs` cancel the open POS draft a previous run may have left behind,
+so the cart they measure is their own.
 
 When an API type changes, regenerate instead of editing: `make fe-schema`
 runs the OpenAPI generator and then `openapi-typescript`. `schema.d.ts` is
