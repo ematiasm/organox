@@ -34,20 +34,24 @@ ones.
 
 T1 | S5 | inline | `lib/picker.ts` + `lib/picker.test.ts`: debounced, sequence-guarded
 search state machine shared by both pickers (term, results, stale-drop, empty/error
-states) and the option rows for parties and products.
+states) and the option rows for parties and products. Commit b3d229b.
 T2 | S2, S5 | inline | `lib/components/party-picker.svelte`: trigger plus searchable
 panel over `listCustomers`/`listSuppliers`, one component for customer and supplier.
+Commit b3d229b.
 T3 | S2, S5 | inline | `lib/components/product-picker.svelte`: searchable product
 choice over `searchCatalog`, showing name, SKU and stock, filtered by term.
+Commit b3d229b.
 T4 | S1, S5 | writer | Purchases drafts: the supplier `<select>` and the product
-`<select>` both become the shared pickers; the loader's 200-row prefetch stops being
-the only source.
+`<select>` both become the shared pickers; the loader's 200-row product prefetch stops
+being the only source. Commit b3d229b.
 T5 | S2, S3 | writer | POS swaps its ad-hoc customer dialog and product box for the
 same two components, preserving Enter-to-add, F2 focus, group rows and the cart's
-server-echoed state.
+server-echoed state. Commit d3ad07a.
 T6 | S6 | inline | i18n keys for both catalogs (`en.ts` shape, `es.ts` satisfies) and
 e2e: purchases searcher probe, POS probes updated to the shared components.
-T7 | S4 | inline | Two work-unit commits on `fix/nav-rail-viewport-bound`.
+Commit b3d229b (purchases probe, catalogs) and d3ad07a (POS probe).
+T7 | S4 | inline | Two work-unit commits on `fix/nav-rail-viewport-bound`: b3d229b and
+d3ad07a.
 
 ## Log
 
@@ -67,3 +71,15 @@ L3. Decision: the party question ("unify POS now or stage it") was offered and
 cancelled, so it is decided here on the user's own words — S3 asks both flows to share
 the searchers — delivered in two commits: the shared components plus purchases first,
 then POS adopting them, so each commit is reviewable on its own (S4).
+
+L4. Slice boundary: b3d229b is the shared searchers plus the purchases mounting
+(~1100 lines with its probe); d3ad07a is the POS mounting (103 added, 250 removed, a
+refactor that shrinks the file). The branch is past the ~400-line slice, so delivery
+shape is a decision for the human when publishing.
+
+L5. Verification gap, recorded rather than assumed: `make fe-check` is clean and
+`make fe-test` runs 48 tests (8 new in `picker.test.ts`), but the three browser probes
+(`purchase-searchers.cjs`, `pos-customer.cjs`, `pos-equivalents.cjs`) were never
+executed — this session cannot read `.env` for `E2E_EMAIL`/`E2E_PASSWORD`. Their
+selectors are derived from the components' rendered markup, so a first real run may
+need an adjustment.
