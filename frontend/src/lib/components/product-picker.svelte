@@ -14,7 +14,7 @@
 	import { Label } from '$lib/components/ui/label';
 	import { createCatalogSearch } from '$lib/catalog-search.svelte.ts';
 	import { t, tp } from '$lib/i18n/index.svelte.ts';
-	import { inStock, posRows, type PosRow } from '$lib/pos.ts';
+	import { posRows, type PosRow } from '$lib/pos.ts';
 
 	let {
 		selected = null,
@@ -39,10 +39,15 @@
 
 	const rows = $derived<PosRow[]>(catalog.settled ? posRows(catalog.settled) : []);
 
-	/** The stock a hit shows; a service has none, and an empty shelf says so. */
+	/** The stock a hit shows; a service has none, and an empty shelf says so.
+	 *
+	 * It is information, never a gate: a purchase is how an empty shelf gets
+	 * filled, so a product with no stock must stay selectable. */
 	function stockLabel(product: Product): string {
 		if (product.stock === null || product.stock === undefined) return t('common.none');
-		return inStock(product) ? tp('common.unitCount', Number(product.stock)) : t('pos.outOfStockBadge');
+		return Number(product.stock) > 0
+			? tp('common.unitCount', Number(product.stock))
+			: t('pos.outOfStockBadge');
 	}
 
 	function pick(product: Product) {
@@ -103,7 +108,7 @@
 						role="option"
 						aria-selected={selected?.id === row.product.id}
 						class="flex w-full items-center justify-between gap-2 px-2 py-1.5 text-left text-sm hover:bg-accent disabled:opacity-50"
-						disabled={disabled || !inStock(row.product)}
+						disabled={disabled}
 						onclick={() => pick(row.product)}
 					>
 						<span class="truncate">{row.product.name}</span>
@@ -126,7 +131,7 @@
 								role="option"
 								aria-selected={selected?.id === member.id}
 								class="flex w-full items-center justify-between gap-2 rounded-sm px-2 py-1 text-left text-sm hover:bg-accent disabled:opacity-50"
-								disabled={disabled || !inStock(member)}
+								disabled={disabled}
 								onclick={() => pick(member)}
 							>
 								<span class="truncate">{member.name}</span>
