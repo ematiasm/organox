@@ -342,11 +342,20 @@ pub async fn count_products(
 ///    after the page keeps them proportional to the page instead of the match
 ///    set.
 ///
+/// `kind` and `include_inactive` are the catalogue's own filters
+/// ([`list_products`]), so a client that needs a narrower offer than "everything
+/// active" does not have to filter the page it receives: a caller asking for
+/// services gets no group at all, because a group hit is made of product
+/// variants; `include_inactive` drops every `is_active` test, the member
+/// lookups included.
+///
 /// The SQL `ORDER BY` is what places items by name then id and members by name
 /// then id; assembly below only groups the loaded rows under their item, so it
 /// never reorders across a page boundary.
 pub async fn search_catalog(
     pool: &PgPool,
+    kind: Option<ProductKind>,
+    include_inactive: bool,
     pattern: Option<&str>,
     limit: i64,
     offset: i64,
@@ -367,28 +376,31 @@ pub async fn search_catalog(
                     SELECT m.id
                     FROM products m
                     WHERE m.group_id = pg.id
-                      AND m.is_active
+                      AND ($2::bool OR m.is_active)
                       AND (
-                          m.name ILIKE $1::text ESCAPE E'\\'
-                          OR m.sku ILIKE $1::text ESCAPE E'\\'
+                          m.name ILIKE $3::text ESCAPE E'\\'
+                          OR m.sku ILIKE $3::text ESCAPE E'\\'
                       )
                     ORDER BY m.name, m.id
                     LIMIT 1
                 ) AS matched_product_id
             FROM product_groups pg
-            WHERE pg.is_active
+            WHERE ($2::bool OR pg.is_active)
+              -- A group is a catalog item made of product variants, so a
+              -- caller asking for services rules every group out.
+              AND $1::product_kind IS DISTINCT FROM 'service'::public.product_kind
               AND (
-                  $1::text IS NULL
-                  OR pg.name ILIKE $1::text ESCAPE E'\\'
+                  $3::text IS NULL
+                  OR pg.name ILIKE $3::text ESCAPE E'\\'
                   -- A group is a catalog item: its variants make it findable.
                   OR EXISTS (
                       SELECT 1
                       FROM products m
                       WHERE m.group_id = pg.id
-                        AND m.is_active
+                        AND ($2::bool OR m.is_active)
                         AND (
-                            m.name ILIKE $1::text ESCAPE E'\\'
-                            OR m.sku ILIKE $1::text ESCAPE E'\\'
+                            m.name ILIKE $3::text ESCAPE E'\\'
+                            OR m.sku ILIKE $3::text ESCAPE E'\\'
                         )
                   )
               )
@@ -402,12 +414,13 @@ pub async fn search_catalog(
                 false AS share_cost,
                 NULL::uuid AS matched_product_id
             FROM products p
-            WHERE p.is_active
+            WHERE ($2::bool OR p.is_active)
               AND p.group_id IS NULL
+              AND ($1::product_kind IS NULL OR p.kind = $1::product_kind)
               AND (
-                  $1::text IS NULL
-                  OR p.name ILIKE $1::text ESCAPE E'\\'
-                  OR p.sku ILIKE $1::text ESCAPE E'\\'
+                  $3::text IS NULL
+                  OR p.name ILIKE $3::text ESCAPE E'\\'
+                  OR p.sku ILIKE $3::text ESCAPE E'\\'
               )
         )
         SELECT
@@ -419,8 +432,10 @@ pub async fn search_catalog(
             COUNT(*) OVER () AS "total!"
         FROM matched
         ORDER BY item_name, item_id
-        LIMIT $2 OFFSET $3
+        LIMIT $4 OFFSET $5
         "#,
+        kind as Option<ProductKind>,
+        include_inactive,
         pattern,
         limit,
         offset,
@@ -432,7 +447,7 @@ pub async fn search_catalog(
     // end is a real case once a client pages by `offset`. Re-count so a stale
     // page link reports the real number of matches instead of zero.
     if rows.is_empty() {
-        let total = count_catalog_items(pool, pattern).await?;
+        let total = count_catalog_items(pool, kind, include_inactive, pattern).await?;
         return Ok((Vec::new(), total));
     }
 
@@ -450,6 +465,8 @@ pub async fn search_catalog(
 
     // (2) The full rows, for the page's ids only. `is_active` is what keeps an
     // inactive sibling out of `members`: a POS must never offer one for sale.
+    // The catalogue's `include_inactive` drops that rule with the others, for a
+    // caller that is editing the catalog rather than selling from it.
     let loaded = sqlx::query!(
         r#"
         SELECT
@@ -493,10 +510,11 @@ pub async fn search_catalog(
             FROM stock_movements m
             WHERE m.product_id = p.id
         ) s ON true
-        WHERE p.is_active
-          AND (p.id = ANY($1::uuid[]) OR p.group_id = ANY($2::uuid[]))
+        WHERE ($1::bool OR p.is_active)
+          AND (p.id = ANY($2::uuid[]) OR p.group_id = ANY($3::uuid[]))
         ORDER BY p.name, p.id
         "#,
+        include_inactive,
         &product_ids,
         &group_ids,
     )
@@ -581,40 +599,49 @@ pub async fn search_catalog(
 /// Only the empty-page case of [`search_catalog`] needs it, for the reason
 /// documented on [`count_products`]: the matched set is in the CTE, the page is
 /// not, so the same filters have to be stated again.
-async fn count_catalog_items(pool: &PgPool, pattern: Option<&str>) -> Result<i64, RepoError> {
+async fn count_catalog_items(
+    pool: &PgPool,
+    kind: Option<ProductKind>,
+    include_inactive: bool,
+    pattern: Option<&str>,
+) -> Result<i64, RepoError> {
     let total = sqlx::query!(
         r#"
         WITH matched AS (
             SELECT pg.id
             FROM product_groups pg
-            WHERE pg.is_active
+            WHERE ($2::bool OR pg.is_active)
+              AND $1::product_kind IS DISTINCT FROM 'service'::public.product_kind
               AND (
-                  $1::text IS NULL
-                  OR pg.name ILIKE $1::text ESCAPE E'\\'
+                  $3::text IS NULL
+                  OR pg.name ILIKE $3::text ESCAPE E'\\'
                   OR EXISTS (
                       SELECT 1
                       FROM products m
                       WHERE m.group_id = pg.id
-                        AND m.is_active
+                        AND ($2::bool OR m.is_active)
                         AND (
-                            m.name ILIKE $1::text ESCAPE E'\\'
-                            OR m.sku ILIKE $1::text ESCAPE E'\\'
+                            m.name ILIKE $3::text ESCAPE E'\\'
+                            OR m.sku ILIKE $3::text ESCAPE E'\\'
                         )
                   )
               )
             UNION ALL
             SELECT p.id
             FROM products p
-            WHERE p.is_active
+            WHERE ($2::bool OR p.is_active)
               AND p.group_id IS NULL
+              AND ($1::product_kind IS NULL OR p.kind = $1::product_kind)
               AND (
-                  $1::text IS NULL
-                  OR p.name ILIKE $1::text ESCAPE E'\\'
-                  OR p.sku ILIKE $1::text ESCAPE E'\\'
+                  $3::text IS NULL
+                  OR p.name ILIKE $3::text ESCAPE E'\\'
+                  OR p.sku ILIKE $3::text ESCAPE E'\\'
               )
         )
         SELECT COUNT(*) AS "count!" FROM matched
         "#,
+        kind as Option<ProductKind>,
+        include_inactive,
         pattern,
     )
     .fetch_one(pool)

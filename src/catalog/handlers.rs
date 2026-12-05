@@ -176,6 +176,13 @@ pub struct SearchCatalogQuery {
     /// Matches a group name, a variant name, or a SKU, case-insensitively.
     /// Blank means every active group and every active standalone item.
     pub search: Option<String>,
+    /// Only items of this kind. A group is made of product variants, so
+    /// `service` returns no group at all; `product` drops standalone services.
+    pub kind: Option<ProductKind>,
+    /// Include deactivated items. Absent, only active groups and active items
+    /// are returned, and a group lists active variants only.
+    #[serde(default)]
+    pub include_inactive: bool,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -372,8 +379,12 @@ async fn list_products(
 /// stock, so an operator can pick an in-stock alternative in one step. A
 /// standalone catalog item is its own hit and carries no members.
 ///
-/// Only active groups and active items are returned, and `members` lists active
-/// variants only. `total` counts every match, not the page.
+/// `kind` and `include_inactive` are the catalogue's own filters: `kind` narrows
+/// to products or services, and `include_inactive` offers deactivated items too.
+/// `kind=service` never returns a group, because a group hit is made of product
+/// variants. Absent both, only active groups and active items are returned, and
+/// `members` lists active variants only. `total` counts every match, not the
+/// page.
 #[utoipa::path(
     get,
     operation_id = "catalog_search_products",
@@ -394,8 +405,15 @@ async fn search_products(
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let (items, total) =
-        service::search_catalog(&state.pool, query.search.as_deref(), limit, offset).await?;
+    let (items, total) = service::search_catalog(
+        &state.pool,
+        query.kind,
+        query.include_inactive,
+        query.search.as_deref(),
+        limit,
+        offset,
+    )
+    .await?;
 
     Ok(Json(CatalogSearchResponse {
         items: items.into_iter().map(to_catalog_item_response).collect(),
