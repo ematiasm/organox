@@ -1,7 +1,7 @@
 # Ledger logs: keyset paging (#137)
 
 Objective: Replace `offset` with a cursor on the five ledger logs in GitHub issue #137, so paging to a ledger's oldest row costs a bounded index probe per page instead of a scan proportional to the offset.
-Branch: `refactor/137-ledger-keyset-paging` | Base: `9d47465` | Delivery: pending user decision | Runner: `cargo test` (`make migrate`, `make prepare`, `make check`)
+Branch: `refactor/137-ledger-keyset-paging` | Base: `9d47465` | Delivery: merged in main (issue closed) | Runner: `cargo test` (`make migrate`, `make prepare`, `make check`)
 
 ## Specs
 
@@ -76,3 +76,10 @@ L8. First native review, and the shape it changed (2026-11-28): the review appro
 L9. T6 done (2026-11-28): all five logs migrated to the revised shape with real RED — seven new assertions failed against the old statements (three stale `offset` requests answered `200`, four foreign-log cursors returned a page) and pass after the rewrite. The full suite stays at 607 with no count change because the assertions were added to existing walk tests. The cursor probe is a fifth statement per page: bounded, primary-key, and the thing that makes both the foreign-cursor answer and the plan-mode guarantee possible.
 
 L10. Advisory closed (2026-11-28): the two adjustments logs got the same seven-row walk the other three have, so every log now proves chaining past a page boundary on its own implementation. Teeth checked by flipping the cursor comparison in the customer adjustments query: the walk failed with `["70.00", "60.00", "50.00", "70.00", "60.00"]` — a repeat, which is exactly what its failure message names — and passed again once reverted. Suite 609.
+
+## Reconciliation (2026-12-05)
+
+`Delivery: pending user decision` was stale. Every commit this document lists is an
+ancestor of `main` (`git merge-base --is-ancestor`), the GitHub issue is closed, and
+the work landed through merged pull requests. Nothing in this feature is waiting on a
+decision; the note above records the delivery state instead.

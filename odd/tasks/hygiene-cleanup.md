@@ -1,7 +1,7 @@
 # Repository, schema and Docker hygiene (#119)
 
 Objective: Close the five hygiene findings in GitHub issue #119 — an unused dev-dependency, a leftover directory, unbounded text columns, stale comments, and an unpinned Rust image — without touching business behavior.
-Branch: `chore/119-hygiene-cleanup` | Base: `1b41c94` | Delivery: pending user decision | Runner: `cargo test` (`make migrate`, `make prepare`, `make check`)
+Branch: `chore/119-hygiene-cleanup` | Base: `1b41c94` | Delivery: merged in main (issue closed) | Runner: `cargo test` (`make migrate`, `make prepare`, `make check`)
 
 ## Specs
 
@@ -40,3 +40,10 @@ L4. T1 done (2026-11-28): both bounds observed RED first — a 600-character pur
 L5. T2 done (2026-11-28): the first attempt at the `purchase_returns` header named the wrong counterparty ("the sales side"); reading `Lock 1` showed the deadlock it guards against is with `supplier_accounts::record_payment` and its `FOR KEY SHARE` foreign-key lock. The header now says that. Fixing a comment with a wrong comment is the same defect one layer up.
 L6. T3 done (2026-11-28): Dockerfile pinned to `rust:1.98-bookworm`; the empty `src/db/` directory is gone from the working tree, and since git never tracked it there is no commit entry for it.
 L7. Closed as not applicable (2026-11-28): two items of the issue do not apply on this base. `reqwest` is used at four sites in the `#[cfg(test)]` module of `src/main.rs` (`:187`, `:190`, `:235`, `:241`), so removing it breaks the build. The two migration comments (`migrations/0003_catalog.sql:21`, `migrations/0002_auth.sql:42-44`) stay: `sqlx::migrate!` validates a checksum per applied migration, so editing an applied file fails every deployed database at startup. An English `COMMENT ON` in a new migration is the compatible way to change them, and that is a delivery decision, not hygiene.
+
+## Reconciliation (2026-12-05)
+
+`Delivery: pending user decision` was stale. Every commit this document lists is an
+ancestor of `main` (`git merge-base --is-ancestor`), the GitHub issue is closed, and
+the work landed through merged pull requests. Nothing in this feature is waiting on a
+decision; the note above records the delivery state instead.
