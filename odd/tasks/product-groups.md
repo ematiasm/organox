@@ -275,7 +275,36 @@ contradicted its own fixture (one sibling was seeded with stock).
 Slice note: T2 is an oversized work unit (~1.7k changed lines incl. generated spec/TS and
 796 test lines; ~950 authored source lines), past the ~400-line slice. The delivery shape for
 publishing (chained PRs or slices) is a publishing decision for the human; recorded here so the
-boundary is not lost. Branch total: 6 work-unit commits, T2 the largest.
+boundary is not lost. Branch total: 7 work-unit commits, T2 the largest.
+
+Native review (RDD; the aggregate branch exceeded the reviewer lens context budget with no
+authority created, so the two risk-carrying commits were reviewed in their own worktrees):
+
+- `25a38d8` migration — approved, authority burned (lineage `review-5dc1d85dd2ce3475`, lenses
+  risk + readability). Non-blocking advisory: applying 0005 requires the `pg_trgm` contrib
+  module and a role allowed to `CREATE EXTENSION`; confirm once on the deploy cluster (official
+  PostgreSQL images ship contrib).
+- `67453a6` share_cost propagation — approved, authority burned (lineage
+  `review-b1ccaadfd451565c`, lenses risk + resilience + reliability). The group capture hit the
+  relay timeout once; bound STATUS reoffered the slots and each was captured individually.
+  Non-blocking advisories (verbatim claims are in the review record):
+  1. `R1-cross-group-unify-deadlock` (warning): two PATCHes that each move a product into the
+     other's `share_cost` group with a conflicting cost and `confirm_group_sync` can deadlock;
+     PostgreSQL aborts one and the client gets the internal-error response instead of the
+     documented 204/409/422. No data loss: the failed transaction rolls back.
+  2. `R4-d6-guard-rejects-non-cost-edits` (suggestion): the concurrent-membership 409 also
+     rejects edits that cannot propagate a cost (name, sku, min_stock, is_active, price-only),
+     so such a request needs one client retry under a concurrent membership change.
+  3. `R4-unbounded-group-serialization` (warning): a confirmed unification holds the group row
+     plus every member row through the whole rewrite loop, and every grouped PATCH takes the
+     group row first, so one slow or stalled client serializes all writes of that group with no
+     configured bound.
+- By explicit user decision, not natively reviewed: T2 CRUD, T4 search, the frontend commits and
+  the two follow-up commits. Those rest on the independent verifier (0 blocking findings) and the
+  full gate.
+
+The three advisories are follow-up work, not corrections to this feature: the reviews closed
+approved and no correction transition was offered.
 
 Filled in as later tasks land: commit per work unit, checks observed, and the tests that pin each
 spec.
