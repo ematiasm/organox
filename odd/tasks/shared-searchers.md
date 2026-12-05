@@ -95,3 +95,14 @@ between the party picker and the catalog module, the lost inactive-supplier
 marker on the trigger, the new "Choose a customer" trigger copy, the silent empty
 product box, and the missing `kind`/`include_inactive` constraints on the
 purchase candidate query.
+
+L7. Browser verification, run against a live app on :3000 with a built bundle:
+`purchase-searchers.cjs` 8/8 (the last check pins L6's correction: a product with
+no stock movement renders pickable, says it is out of stock, and writes the draft
+line), `pos-customer.cjs` all checks, `pos-equivalents.cjs` all checks,
+`nav-shell.cjs` 26/26, `make check` green. Running the purchase probe for the first
+time found two defects: the party panel threw `props_invalid_value` on open
+(binding a `$state` initialised to `undefined` to a `$ref` with a fallback) and the
+probe's own narrowing term was not a substring of the names it created. Both fixed
+in 32ecc63. Delivery: four stacked PRs (#221 rail, #222 searchers + purchases,
+#223 the till, #224 review fixes), all CI green.
