@@ -84,10 +84,11 @@ fn probe_input_is_never_spliced_into_the_script() {
         yml.contains("PROBE_INPUT: ${{ inputs.probe }}"),
         "the dispatch input must arrive as an environment variable"
     );
-    assert!(
-        !yml.contains("${inputs."),
-        "`${{ inputs.* }}` belongs to the runner, not to bash: inside a parameter \
-         expansion such as `${{ inputs.probe%.cjs }}` the runner leaves it alone and \
-         bash dies with a fatal bad substitution before any probe runs."
+    assert_eq!(
+        yml.matches("inputs.probe").count(),
+        1,
+        "the dispatch input must appear exactly once, in the step's env, so bash never \
+         reads `${{ inputs.probe }}` as a parameter expansion (a fatal bad substitution) \
+         and a crafted value cannot be spliced into the script."
     );
 }
