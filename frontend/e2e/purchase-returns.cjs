@@ -192,20 +192,43 @@ async function login(page) {
 		});
 
 		// Return #2: remaining 1 unit ($25.00) with wallet_refund -> refunds $25.00 to wallet.
-		await page.locator(`#return-qty-${product.body.id}`).fill('1');
-		await page.locator('#surplus-mode-wallet').check();
-		await page.locator('#return-reason').fill(REASON_WALLET);
-		await page.locator('button[type=submit]').click();
-
 		await attempt('S5', 'return with wallet_refund refunds wallet and marks line fully returned', async () => {
+			await page.locator(`#return-qty-${product.body.id}`).fill('1');
+			await page.locator('#surplus-mode-wallet').check();
+			await page.locator('#return-reason').fill(REASON_WALLET);
+
+			// The banner is component state: it renders the moment the POST answers,
+			// while the page data still carries the summary from before this return
+			// (`busy` even keeps the quantity input disabled meanwhile). The row below
+			// is therefore read only after the refresh the form issues once the POST
+			// returns has landed, and the history table holding this return's reason is
+			// that refresh rendered.
+			const posted = page.waitForResponse(
+				(response) =>
+					response.url().includes(`/purchases/${purchaseId}/returns`) &&
+					response.request().method() === 'POST',
+				{ timeout: 20000 }
+			);
+			const refreshed = page.waitForResponse(
+				(response) =>
+					response.url().includes(`/purchases/${purchaseId}/returns`) &&
+					response.request().method() === 'GET',
+				{ timeout: 20000 }
+			);
+			await page.locator('button[type=submit]').click();
+			const issued = await posted;
+			if (!issued.ok()) {
+				return { ok: false, detail: `POST answered ${issued.status()}` };
+			}
+			await refreshed;
 			await page.waitForFunction(
-				(walletName) => {
-					const el = document.querySelector('.issued');
-					return el && el.textContent && el.textContent.includes(walletName);
-				},
-				WALLET,
+				(reason) =>
+					document.querySelector('#purchase-returns-table')?.textContent?.includes(reason) ===
+					true,
+				REASON_WALLET,
 				{ timeout: 10000 }
 			);
+
 			const bannerText = await page.locator('.issued').innerText();
 			const disabled = await page.locator(`#return-qty-${product.body.id}`).isDisabled();
 			const rowText = await page.locator(`#return-line-${product.body.id}`).innerText();
