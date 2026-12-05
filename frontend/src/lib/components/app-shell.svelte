@@ -296,6 +296,22 @@
 		padding: 0.85rem 0.6rem;
 		transition: width 160ms ease;
 		min-width: 0;
+		/* Bounded by the viewport, not by the page: a long listing must never
+		   stretch the rail past the screen. Sticky keeps it visible while the
+		   document scrolls instead of scrolling away with the content. */
+		position: sticky;
+		top: 0;
+		align-self: start;
+		height: 100vh;
+		height: 100dvh;
+		overflow: hidden;
+	}
+
+	/* The fixed parts keep their size; the nav takes the remaining height. */
+	.rail-head,
+	.rail-toggle,
+	.rail-foot {
+		flex: none;
 	}
 
 	.rail-head {
@@ -387,6 +403,19 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.15rem;
+		/* A long item list scrolls inside the rail: `min-height: 0` lets this
+		   flex item shrink below its content instead of stretching the rail. */
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+	}
+
+	/* Rows keep their height: without this they would absorb the overflow by
+	   compressing (40px rows down to ~19px) instead of the nav scrolling. */
+	nav a,
+	.group {
+		flex: none;
 	}
 
 	.group {

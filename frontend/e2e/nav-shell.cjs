@@ -4,6 +4,7 @@
  * R2: Start a sale from the rail, not a page link.
  * R3: The expanded rail shows icons and labels and persists across navigation.
  * R4: Sign out lives in the user menu and ends the session.
+ * R5: The rail never grows past the viewport and stays visible while the page scrolls.
  * Usage: node e2e/nav-shell.cjs (requires `vite dev` on :3000 and E2E_EMAIL/E2E_PASSWORD)
  */
 const { chromium } = require('playwright');
@@ -127,6 +128,65 @@ async function login(page) {
 		} else {
 			check('R3', 'the rail has an expand control', false, 'no button with aria-controls');
 		}
+
+		// R5: the rail is bounded by the viewport. A long listing makes the page
+		// taller than the screen; the rail must not stretch with it, and it must
+		// stay visible instead of scrolling away.
+		const railGeometry = () =>
+			page.locator('aside').first().evaluate((el) => {
+				const box = el.getBoundingClientRect();
+				const nav = el.querySelector('nav');
+				return {
+					top: Math.round(box.top),
+					bottom: Math.round(box.bottom),
+					height: Math.round(box.height),
+					viewport: window.innerHeight,
+					navScrolls: nav ? nav.scrollHeight > nav.clientHeight + 1 : false
+				};
+			});
+
+		// A short screen plus a long listing is the reported break: the rail's own
+		// items already exceed the viewport, and the page grows further.
+		await page.setViewportSize({ width: 1440, height: 520 });
+		await page.goto(`${BASE}/products`, { waitUntil: 'networkidle' });
+		await page.evaluate(() => {
+			const spacer = document.createElement('div');
+			spacer.id = 'e2e-tall-listing';
+			spacer.style.height = '3000px';
+			document.querySelector('main').appendChild(spacer);
+		});
+		await page.waitForTimeout(200);
+
+		const railTop = await railGeometry();
+		check('R5', 'the rail fits the viewport', railTop.height <= railTop.viewport + 1, `rail ${railTop.height}px > viewport ${railTop.viewport}px`);
+		check('R5', 'the rail nav scrolls instead of growing', railTop.navScrolls, 'the nav does not scroll: the rail absorbed the extra height');
+		// Bounded alone is not enough: the rows must keep their size instead of
+		// compressing to absorb the overflow, or the rail stops being usable.
+		const rowHeight = await page.locator('aside nav a').first().evaluate((el) => Math.round(el.getBoundingClientRect().height));
+		check('R5', 'nav rows keep their size instead of compressing', rowHeight >= 39, `row ${rowHeight}px`);
+
+		await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+		await page.waitForTimeout(200);
+		const railBottom = await railGeometry();
+		check('R5', 'the rail stays visible while the page scrolls', railBottom.top >= -1 && railBottom.bottom <= railBottom.viewport + 1, `rail ${railBottom.top}..${railBottom.bottom} of ${railBottom.viewport}`);
+		const userMenuBottom = await page
+			.locator('aside button[aria-haspopup="menu"]')
+			.first()
+			.evaluate((el) => Math.round(el.getBoundingClientRect().bottom));
+		check('R5', 'the user menu stays reachable', userMenuBottom <= railBottom.viewport + 1, `user button bottom ${userMenuBottom}px of ${railBottom.viewport}`);
+
+		// The collapsed rail (icons only) is bounded the same way.
+		const toggleRail = page.locator('aside button[aria-controls]').first();
+		await toggleRail.click();
+		await page.waitForTimeout(250);
+		const collapsedRail = await railGeometry();
+		check('R5', 'the collapsed rail fits the viewport', collapsedRail.height <= collapsedRail.viewport + 1, `rail ${collapsedRail.height}px > viewport ${collapsedRail.viewport}px`);
+		check('R5', 'the collapsed rail nav scrolls', collapsedRail.navScrolls, 'the collapsed nav does not scroll: rows compressed');
+		await toggleRail.click();
+		await page.waitForTimeout(250);
+
+		await page.evaluate(() => document.getElementById('e2e-tall-listing')?.remove());
+		await page.setViewportSize({ width: 1440, height: 900 });
 
 		// R4 actual sign out
 		await page.goto(`${BASE}/products`, { waitUntil: 'networkidle' });
