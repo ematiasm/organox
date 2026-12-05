@@ -353,11 +353,24 @@ export const api = {
 			method: 'POST'
 		}),
 
-	/** Group-aware catalog search: a hit carries its group equivalents. */
-	searchCatalog: (params: { search?: string; limit?: number; offset?: number }) =>
+	/**
+	 * Group-aware catalog search: a hit carries its group equivalents. It also
+	 * takes the catalogue's own filters: `kind` narrows to products or services
+	 * (a group is made of product variants, so `service` returns no group) and
+	 * `includeInactive` offers deactivated items too.
+	 */
+	searchCatalog: (params: {
+		search?: string;
+		kind?: ProductKind;
+		includeInactive?: boolean;
+		limit?: number;
+		offset?: number;
+	}) =>
 		request<CatalogSearch>('/api/v1/products/search', {
 			query: {
 				search: params.search,
+				kind: params.kind,
+				include_inactive: params.includeInactive,
 				limit: params.limit,
 				offset: params.offset
 			}

@@ -18,10 +18,8 @@ export const PICKER_LIMIT = 20;
 export interface PickerRow {
 	id: string;
 	label: string;
-	/** The document or the SKU: what tells two same-named records apart. */
+	/** The document: what tells two same-named records apart. */
 	detail: string | null;
-	/** Raw stock as the API sends it; `null` for a party or a service. */
-	stock: string | null;
 }
 
 /** A landed search, tagged with the term it answers. */
@@ -49,20 +47,7 @@ export function partyPickerRows(
 	return parties.map((party) => ({
 		id: party.id,
 		label: party.name,
-		detail: party.tax_id ?? null,
-		stock: null
-	}));
-}
-
-/** Rows for a product list: the name, then the SKU and the stock. */
-export function productPickerRows(
-	products: readonly { id: string; name: string; sku?: string | null; stock?: string | null }[]
-): PickerRow[] {
-	return products.map((product) => ({
-		id: product.id,
-		label: product.name,
-		detail: product.sku ?? null,
-		stock: product.stock ?? null
+		detail: party.tax_id ?? null
 	}));
 }
 

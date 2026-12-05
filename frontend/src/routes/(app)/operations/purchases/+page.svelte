@@ -74,15 +74,20 @@
 	});
 
 	// The supplier trigger shows the draft's own name: it is the server's echo, so
-	// it also names a supplier deactivated after it was attached to the draft.
+	// it also names a supplier deactivated after it was attached to the draft. The
+	// registry read is what tells us it is inactive now, and the trigger says so
+	// the way the select it replaced did.
+	const supplierName = $derived(
+		draft.supplier_name ?? selectedSupplier?.name ?? t('purchases.inactiveSupplierName')
+	);
+	const supplierInactive = $derived(selectedSupplier !== null && !selectedSupplier.is_active);
 	const supplierChoice = $derived(
 		draft.supplier_id
 			? {
 					id: draft.supplier_id,
-					name:
-						draft.supplier_name ??
-						selectedSupplier?.name ??
-						t('purchases.inactiveSupplierName')
+					name: supplierInactive
+						? t('purchases.inactiveSupplier', { name: supplierName })
+						: supplierName
 				}
 			: null
 	);

@@ -1,26 +1,25 @@
 <script lang="ts">
 	/**
 	 * The party searcher both flows share: a customer in the point of sale, a
-	 * supplier in a purchase draft (odd/tasks/shared-searchers.md, T2).
+	 * supplier in a purchase draft (odd/tasks/shared-searchers.md, T2;
+	 * odd/tasks/searcher-followups.md, T1 #216 and T2 #218).
 	 *
 	 * The registry is searched server-side by name or document, so a party far
 	 * past any prefetched page is still findable. The panel opens on the first
-	 * page, follows the box at the shared pace, and never renders an answer that
-	 * stopped answering the term on screen.
+	 * page, follows the box at the shared pace through `term-search.svelte.ts`,
+	 * and never renders an answer that stopped answering the term on screen.
+	 *
+	 * The trigger states the state of the draft and the panel states the action:
+	 * an empty draft reads "No customer", the panel offers "Choose a customer"
+	 * and clears with "Remove customer".
 	 */
-	import { api, ApiError } from '$lib/api/client';
+	import { api, ApiError, type Customer, type Supplier } from '$lib/api/client';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import { t } from '$lib/i18n/index.svelte.ts';
-	import {
-		currentRows,
-		moveHighlight,
-		partyPickerRows,
-		PICKER_DEBOUNCE_MS,
-		PICKER_LIMIT,
-		type PickerRow
-	} from '$lib/picker.ts';
+	import { moveHighlight, partyPickerRows, PICKER_LIMIT } from '$lib/picker.ts';
+	import { createTermSearch } from '$lib/term-search.svelte.ts';
 
 	let {
 		party,
@@ -43,73 +42,57 @@
 		onPick: (partyId: string | null) => void | Promise<void>;
 	} = $props();
 
+	/** The trigger states the draft; the panel states the action. */
+	const stateLabel = $derived(party === 'customer' ? t('pickers.noCustomer') : t('pickers.noSupplier'));
 	const chooseLabel = $derived(
 		party === 'customer' ? t('pickers.chooseCustomer') : t('pickers.chooseSupplier')
+	);
+	const removeLabel = $derived(
+		party === 'customer' ? t('pickers.removeCustomer') : t('pickers.removeSupplier')
 	);
 	const searchLabel = $derived(
 		party === 'customer' ? t('pickers.searchCustomers') : t('pickers.searchSuppliers')
 	);
-	const clearLabel = $derived(party === 'customer' ? t('pickers.noCustomer') : t('pickers.noSupplier'));
 	const loadFailedLabel = $derived(
 		party === 'customer' ? t('pickers.customersLoadFailed') : t('pickers.suppliersLoadFailed')
 	);
 
+	const searcher = createTermSearch<Customer | Supplier>({
+		loadEmpty: true,
+		describeError: (e) => (e instanceof ApiError ? e.message : loadFailedLabel),
+		fetchTerm: async (term) => {
+			const params = { search: term || undefined, limit: PICKER_LIMIT };
+			const list =
+				party === 'customer' ? await api.listCustomers(params) : await api.listSuppliers(params);
+			return list.items;
+		}
+	});
+
 	let open = $state(false);
-	let term = $state('');
-	let answer = $state<{ term: string; rows: PickerRow[] } | null>(null);
-	let failure = $state<string | null>(null);
 	let highlighted = $state(-1);
 	let box: HTMLInputElement | null = $state(null);
-	let seq = 0;
-	let timer: ReturnType<typeof setTimeout> | undefined;
 
-	const rows = $derived(currentRows(term, answer));
-	/** Whether the answer on screen still answers the term in the box. Until it
-	 * does, the panel says it is searching instead of claiming no match. */
-	const landed = $derived(answer !== null && answer.term === term.trim());
+	/** The rows still answering the term in the box. */
+	const rows = $derived(searcher.settled ? partyPickerRows(searcher.settled) : []);
 
 	$effect(() => {
 		if (open) box?.focus();
 	});
 
-	/** Load the term's page; a slower answer for an older term is dropped. */
-	async function load(value: string) {
-		const asked = value.trim();
-		const mine = ++seq;
-		try {
-			const list =
-				party === 'customer'
-					? await api.listCustomers({ search: asked || undefined, limit: PICKER_LIMIT })
-					: await api.listSuppliers({ search: asked || undefined, limit: PICKER_LIMIT });
-			if (mine !== seq) return;
-			const loaded = partyPickerRows(list.items);
-			answer = { term: asked, rows: loaded };
-			failure = null;
-			highlighted = loaded.length > 0 ? 0 : -1;
-		} catch (e) {
-			if (mine !== seq) return;
-			answer = null;
-			failure = e instanceof ApiError ? e.message : loadFailedLabel;
-			highlighted = -1;
-		}
-	}
-
-	function onInput(value: string) {
-		term = value;
-		clearTimeout(timer);
-		timer = setTimeout(() => void load(value), PICKER_DEBOUNCE_MS);
-	}
+	// A landed answer starts the keyboard at its first row; an empty one clears it.
+	$effect(() => {
+		highlighted = rows.length > 0 ? 0 : -1;
+	});
 
 	function openPanel() {
 		open = true;
-		term = '';
-		void load('');
+		searcher.reset();
+		void searcher.reload();
 	}
 
 	function close() {
 		open = false;
-		clearTimeout(timer);
-		seq += 1;
+		searcher.reset();
 	}
 
 	function toggle() {
@@ -146,12 +129,12 @@
 		type="button"
 		variant="outline"
 		class="w-full justify-start font-normal"
-		disabled={disabled}
+		{disabled}
 		aria-expanded={open}
 		aria-haspopup="dialog"
 		onclick={toggle}
 	>
-		<span class="truncate">{selected?.name ?? chooseLabel}</span>
+		<span class="truncate" class:text-muted-foreground={!selected}>{selected?.name ?? stateLabel}</span>
 	</Button>
 
 	{#if open}
@@ -164,18 +147,19 @@
 				bind:ref={box}
 				type="search"
 				class="mb-2"
+				value={searcher.term}
 				placeholder={searchLabel}
 				aria-label={searchLabel}
-				oninput={(e) => onInput(e.currentTarget.value)}
+				oninput={(e) => searcher.onInput(e.currentTarget.value)}
 				onkeydown={onKey}
 			/>
 			<button
 				type="button"
 				class="w-full rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
-				disabled={disabled}
+				{disabled}
 				onclick={() => void pick(null)}
 			>
-				{clearLabel}
+				{removeLabel}
 			</button>
 			<div class="max-h-64 overflow-y-auto" role="listbox" aria-label={chooseLabel}>
 				{#each rows as row, index (row.id)}
@@ -185,7 +169,7 @@
 						aria-selected={index === highlighted}
 						class="flex w-full items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
 						class:bg-accent={index === highlighted}
-						disabled={disabled}
+						{disabled}
 						onclick={() => void pick(row.id)}
 					>
 						<span class="truncate">{row.label}</span>
@@ -195,18 +179,16 @@
 					</button>
 				{/each}
 			</div>
-			{#if failure}
-				<p class="px-2 py-1.5 text-xs text-destructive" role="alert">{failure}</p>
-			{:else if rows.length === 0}
+			{#if searcher.error}
+				<p class="px-2 py-1.5 text-xs text-destructive" role="alert">{searcher.error}</p>
+			{:else if rows.length === 0 && searcher.wanted}
 				<p class="px-2 py-1.5 text-xs text-muted-foreground">
-					{#if !landed}
+					{#if searcher.settled === null}
 						{t('pos.searching')}
-					{:else if term.trim()}
-						{party === 'customer'
-							? t('pickers.noCustomerMatch', { term: term.trim() })
-							: t('pickers.noSupplierMatch', { term: term.trim() })}
 					{:else}
-						{clearLabel}
+						{party === 'customer'
+							? t('pickers.noCustomerMatch', { term: searcher.wanted })
+							: t('pickers.noSupplierMatch', { term: searcher.wanted })}
 					{/if}
 				</p>
 			{/if}

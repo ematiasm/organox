@@ -7,6 +7,11 @@
 	 * single-select: the shared catalog search answers by term, a group hit
 	 * shows its members because only a member is purchasable, and the picked
 	 * product stays visible until the draft clears it.
+	 *
+	 * The field asks for active physical products only (odd/tasks/
+	 * searcher-followups.md, T4 #220): a purchase of a service, or of a
+	 * deactivated item, is something the server would refuse, so it is not
+	 * offered here.
 	 */
 	import type { Product } from '$lib/api/client';
 	import { Badge } from '$lib/components/ui/badge';
@@ -34,7 +39,9 @@
 	} = $props();
 
 	const catalog = createCatalogSearch({
-		describeError: (e) => (e instanceof Error && e.message ? e.message : t('pickers.productSearchFailed'))
+		describeError: (e) => (e instanceof Error && e.message ? e.message : t('pickers.productSearchFailed')),
+		kind: 'product',
+		includeInactive: false
 	});
 
 	const rows = $derived<PosRow[]>(catalog.settled ? posRows(catalog.settled) : []);
@@ -151,5 +158,7 @@
 		<p class="text-xs text-muted-foreground">{t('pos.searching')}</p>
 	{:else if catalog.wanted && catalog.settled}
 		<p class="text-xs text-muted-foreground">{t('pickers.noProductMatch', { term: catalog.wanted })}</p>
+	{:else if !catalog.wanted}
+		<p class="text-xs text-muted-foreground">{t('pickers.searchHint')}</p>
 	{/if}
 </div>
