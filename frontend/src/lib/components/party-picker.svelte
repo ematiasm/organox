@@ -57,7 +57,6 @@
 	let open = $state(false);
 	let term = $state('');
 	let answer = $state<{ term: string; rows: PickerRow[] } | null>(null);
-	let loading = $state(false);
 	let failure = $state<string | null>(null);
 	let highlighted = $state(-1);
 	let box: HTMLInputElement | null = $state(null);
@@ -65,6 +64,9 @@
 	let timer: ReturnType<typeof setTimeout> | undefined;
 
 	const rows = $derived(currentRows(term, answer));
+	/** Whether the answer on screen still answers the term in the box. Until it
+	 * does, the panel says it is searching instead of claiming no match. */
+	const landed = $derived(answer !== null && answer.term === term.trim());
 
 	$effect(() => {
 		if (open) box?.focus();
@@ -74,7 +76,6 @@
 	async function load(value: string) {
 		const asked = value.trim();
 		const mine = ++seq;
-		loading = true;
 		try {
 			const list =
 				party === 'customer'
@@ -90,8 +91,6 @@
 			answer = null;
 			failure = e instanceof ApiError ? e.message : loadFailedLabel;
 			highlighted = -1;
-		} finally {
-			if (mine === seq) loading = false;
 		}
 	}
 
@@ -200,7 +199,7 @@
 				<p class="px-2 py-1.5 text-xs text-destructive" role="alert">{failure}</p>
 			{:else if rows.length === 0}
 				<p class="px-2 py-1.5 text-xs text-muted-foreground">
-					{#if loading}
+					{#if !landed}
 						{t('pos.searching')}
 					{:else if term.trim()}
 						{party === 'customer'
