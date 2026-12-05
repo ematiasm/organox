@@ -93,6 +93,14 @@ jobs:
         working-directory: frontend
         run: npm run build
 
+      # The probes drive Chromium, which `npm ci` does not fetch. Caching it keeps an
+      # on-demand suite from paying a browser download on every dispatch.
+      - name: Cache the browser
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ hashFiles('frontend/package-lock.json') }}
+
       # `npm ci` does not download the browser, and the probes drive Chromium.
       - name: Install Chromium
         working-directory: frontend
@@ -117,6 +125,13 @@ jobs:
             if curl -sf -o /dev/null http://localhost:3000/login; then
               echo "server up after $((attempt * 5))s"
               exit 0
+            fi
+            # A server that already exited is a final answer: do not spend the
+            # whole budget waiting for a port nothing will open.
+            if ! kill -0 "$(cat server.pid)" 2>/dev/null; then
+              echo "::error::the server exited during startup"
+              tail -50 server.log
+              exit 1
             fi
             sleep 5
           done

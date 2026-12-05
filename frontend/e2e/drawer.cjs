@@ -126,7 +126,7 @@ async function login(page) {
 			'seed a product row'
 		);
 		await page.goto(`${BASE}/products`, { waitUntil: 'networkidle' });
-		const seededRows = await page.locator('tbody tr').count();
+		const seededRows = await productRows(page).count();
 		check('D0', 'the products table holds a row to open', seededRows > 0, `rows=${seededRows}`);
 
 		const sheet = page.locator('[data-slot="sheet-content"]');
