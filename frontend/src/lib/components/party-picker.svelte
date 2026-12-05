@@ -60,7 +60,7 @@
 	let loading = $state(false);
 	let failure = $state<string | null>(null);
 	let highlighted = $state(-1);
-	let box: HTMLInputElement | undefined = $state();
+	let box: HTMLInputElement | null = $state(null);
 	let seq = 0;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 

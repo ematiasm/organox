@@ -29,9 +29,9 @@ if (!EMAIL || !PASSWORD) {
 const stamp = Date.now().toString(36);
 // Two suppliers share the stamp: the shared token narrows to both, the longer
 // one narrows to a single record.
-const SUPPLIER_ALPHA = `Searchers supplier Alpha ${stamp}`;
+const SUPPLIER_ALPHA = `Searchers ${stamp} supplier Alpha`;
 const SUPPLIER_ALPHA_DOC = `SA-${stamp}`;
-const SUPPLIER_BETA = `Searchers supplier Beta ${stamp}`;
+const SUPPLIER_BETA = `Searchers ${stamp} supplier Beta`;
 const PRODUCT = `Searchers product Oil ${stamp}`;
 const SKU = `SPO-${stamp}`;
 const OTHER_PRODUCT = `Searchers product Filter ${stamp}`;
@@ -155,7 +155,7 @@ async function main() {
 	// operator's unrelated draft is not this script's to touch.
 	const previousSuppliers = await api(page, '/api/v1/suppliers?include_inactive=true&limit=200');
 	for (const supplier of previousSuppliers.body?.items ?? []) {
-		if (!supplier.name.startsWith('Searchers supplier ')) continue;
+		if (!supplier.name.startsWith('Searchers ')) continue;
 		const stale = await api(page, `/api/v1/purchases?status=draft&supplier_id=${supplier.id}`);
 		for (const purchase of stale.body?.items ?? []) {
 			await api(page, `/api/v1/purchases/${purchase.id}/cancel`, { method: 'POST' });
@@ -210,7 +210,7 @@ async function main() {
 	// --- S1: the supplier field searches instead of listing ---------------
 	await attempt('S1', 'typing a supplier name narrows the options', async () => {
 		await supplierTrigger.click();
-		await search(page, supplierBox, `Searchers supplier ${stamp}`, '/api/v1/suppliers');
+		await search(page, supplierBox, `Searchers ${stamp}`, '/api/v1/suppliers');
 		const rows = await rowsWhen(page, SUPPLIER_OPTIONS, 2);
 		const alpha = rows.filter((row) => row.includes(SUPPLIER_ALPHA)).length;
 		const beta = rows.filter((row) => row.includes(SUPPLIER_BETA)).length;
@@ -221,7 +221,7 @@ async function main() {
 	});
 
 	await attempt('S1', 'picking a supplier attaches it to the draft', async () => {
-		await search(page, supplierBox, `Alpha ${stamp}`, '/api/v1/suppliers');
+		await search(page, supplierBox, `${stamp} supplier Alpha`, '/api/v1/suppliers');
 		const rows = await rowsWhen(page, SUPPLIER_OPTIONS, 1);
 		const only = (rows[0] ?? '').includes(SUPPLIER_ALPHA);
 		await page.locator(SUPPLIER_OPTIONS).first().click();
