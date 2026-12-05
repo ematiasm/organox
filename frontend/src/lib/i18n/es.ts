@@ -458,6 +458,23 @@ export const es = {
 		equivalents_other: '{count} equivalentes',
 		matched: 'Coincide'
 	},
+	pickers: {
+		chooseCustomer: 'Elige un cliente',
+		chooseSupplier: 'Elige un proveedor',
+		searchCustomers: 'Buscar clientes',
+		searchSuppliers: 'Buscar proveedores',
+		noCustomer: 'Sin cliente',
+		noSupplier: 'Sin proveedor',
+		noCustomerMatch: 'Ningún cliente coincide con «{term}».',
+		noSupplierMatch: 'Ningún proveedor coincide con «{term}».',
+		customersLoadFailed: 'No se pudieron cargar los clientes.',
+		suppliersLoadFailed: 'No se pudieron cargar los proveedores.',
+		searchProducts: 'Buscar productos',
+		noProductMatch: 'Ningún producto coincide con «{term}».',
+		productSearchFailed: 'No se pudo buscar en el catálogo.',
+		noProductChosen: 'Sin producto elegido',
+		clearProduct: 'Quitar el producto elegido'
+	},
 	sales: {
 		title: 'Ventas',
 		description:

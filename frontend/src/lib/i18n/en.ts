@@ -459,6 +459,23 @@ export const en = {
 		equivalents_other: '{count} equivalents',
 		matched: 'Match'
 	},
+	pickers: {
+		chooseCustomer: 'Choose a customer',
+		chooseSupplier: 'Choose a supplier',
+		searchCustomers: 'Search customers',
+		searchSuppliers: 'Search suppliers',
+		noCustomer: 'No customer',
+		noSupplier: 'No supplier',
+		noCustomerMatch: 'No customer matches “{term}”.',
+		noSupplierMatch: 'No supplier matches “{term}”.',
+		customersLoadFailed: 'Could not load customers.',
+		suppliersLoadFailed: 'Could not load suppliers.',
+		searchProducts: 'Search products',
+		noProductMatch: 'No product matches “{term}”.',
+		productSearchFailed: 'Could not search the catalog.',
+		noProductChosen: 'No product chosen',
+		clearProduct: 'Clear the chosen product'
+	},
 	sales: {
 		title: 'Sales',
 		description:
