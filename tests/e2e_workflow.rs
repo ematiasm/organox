@@ -75,3 +75,19 @@ fn create_user_invocation_matches_the_bin() {
          reading it from there"
     );
 }
+
+/// The dispatch input must reach bash through the environment, not spliced in.
+#[test]
+fn probe_input_is_never_spliced_into_the_script() {
+    let yml = workflow();
+    assert!(
+        yml.contains("PROBE_INPUT: ${{ inputs.probe }}"),
+        "the dispatch input must arrive as an environment variable"
+    );
+    assert!(
+        !yml.contains("${inputs."),
+        "`${{ inputs.* }}` belongs to the runner, not to bash: inside a parameter \
+         expansion such as `${{ inputs.probe%.cjs }}` the runner leaves it alone and \
+         bash dies with a fatal bad substitution before any probe runs."
+    );
+}

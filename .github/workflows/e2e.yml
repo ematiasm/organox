@@ -129,6 +129,11 @@ jobs:
       # failed, which is what the artifact below keeps.
       - name: Run the probes
         shell: bash
+        # The dispatch input arrives as an environment variable, never spliced
+        # into the script: a `${{ inputs.* }}` inside a bash parameter expansion
+        # is a fatal `bad substitution`, and an unquoted splice is an injection.
+        env:
+          PROBE_INPUT: ${{ inputs.probe }}
         run: |
           # A piped probe exits with `tee`'s status, not its own, unless the
           # pipeline is checked as a whole: without this a failing probe would
@@ -137,11 +142,10 @@ jobs:
           mkdir -p probe-logs
           shopt -s nullglob
           probes=(frontend/e2e/*.cjs)
-          if [ -n "${{ inputs.probe }}" ]; then
+          if [ -n "${PROBE_INPUT}" ]; then
             # Accept the name with or without the extension: a typo that matches
             # nothing must fail here instead of passing zero probes.
-            wanted="${inputs.probe%.cjs}"
-            probes=("frontend/e2e/${wanted}.cjs")
+            probes=("frontend/e2e/${PROBE_INPUT%.cjs}.cjs")
           fi
           if [ ${#probes[@]} -eq 0 ]; then
             echo "::error::no probe matched; frontend/e2e holds no *.cjs"
