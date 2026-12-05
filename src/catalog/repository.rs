@@ -24,6 +24,9 @@ pub enum RepoError {
     #[error("the SKU is already in use")]
     SkuTaken,
 
+    #[error("the barcode is already in use")]
+    BarcodeTaken,
+
     #[error("the product has movements: deactivate it instead of deleting it")]
     HasMovements,
 
@@ -39,6 +42,7 @@ struct ProductRow {
     id: Uuid,
     kind: ProductKind,
     sku: Option<String>,
+    barcode: Option<String>,
     name: String,
     description: Option<String>,
     cost: Option<Decimal>,
@@ -56,6 +60,7 @@ impl From<ProductRow> for Product {
             id: row.id,
             kind: row.kind,
             sku: row.sku,
+            barcode: row.barcode,
             name: row.name,
             description: row.description,
             cost: row.cost,
@@ -89,6 +94,7 @@ fn group_summary(
 pub struct NewProduct<'a> {
     pub kind: ProductKind,
     pub sku: Option<&'a str>,
+    pub barcode: Option<&'a str>,
     pub name: &'a str,
     pub description: Option<&'a str>,
     pub cost: Option<Decimal>,
@@ -107,12 +113,13 @@ where
 
     sqlx::query!(
         r#"
-        INSERT INTO products (id, kind, sku, name, description, cost, price, min_stock, group_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        INSERT INTO products (id, kind, sku, barcode, name, description, cost, price, min_stock, group_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
         "#,
         id,
         new.kind as ProductKind,
         new.sku,
+        new.barcode,
         new.name,
         new.description,
         new.cost,
@@ -125,6 +132,8 @@ where
     .map_err(|err| {
         if is_sku_violation(&err) {
             RepoError::SkuTaken
+        } else if is_barcode_violation(&err) {
+            RepoError::BarcodeTaken
         } else {
             RepoError::Database(err)
         }
@@ -135,6 +144,10 @@ where
 
 fn is_sku_violation(err: &sqlx::Error) -> bool {
     matches!(err, sqlx::Error::Database(db_err) if db_err.constraint() == Some("products_sku_unique"))
+}
+
+fn is_barcode_violation(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db_err) if db_err.constraint() == Some("products_barcode_unique"))
 }
 
 /// Catalog query with calculated stock.
@@ -171,6 +184,7 @@ pub async fn list_products(
             p.id,
             p.kind AS "kind: ProductKind",
             p.sku,
+            p.barcode,
             p.name,
             p.description,
             p.cost,
@@ -227,6 +241,7 @@ pub async fn list_products(
               $3::text IS NULL
               OR p.name ILIKE $3::text ESCAPE E'\\'
               OR p.sku ILIKE $3::text ESCAPE E'\\'
+              OR p.barcode ILIKE $3::text ESCAPE E'\\'
               OR g.name ILIKE $3::text ESCAPE E'\\'
           )
           AND ($4::uuid IS NULL OR p.group_id = $4::uuid)
@@ -257,6 +272,7 @@ pub async fn list_products(
                 id: r.id,
                 kind,
                 sku: r.sku,
+                barcode: r.barcode,
                 name: r.name,
                 description: r.description,
                 cost: r.cost,
@@ -311,6 +327,7 @@ pub async fn count_products(
               $3::text IS NULL
               OR p.name ILIKE $3::text ESCAPE E'\\'
               OR p.sku ILIKE $3::text ESCAPE E'\\'
+              OR p.barcode ILIKE $3::text ESCAPE E'\\'
               OR g.name ILIKE $3::text ESCAPE E'\\'
           )
           AND ($4::uuid IS NULL OR p.group_id = $4::uuid)
@@ -380,6 +397,7 @@ pub async fn search_catalog(
                       AND (
                           m.name ILIKE $3::text ESCAPE E'\\'
                           OR m.sku ILIKE $3::text ESCAPE E'\\'
+                          OR m.barcode ILIKE $3::text ESCAPE E'\\'
                       )
                     ORDER BY m.name, m.id
                     LIMIT 1
@@ -401,6 +419,7 @@ pub async fn search_catalog(
                         AND (
                             m.name ILIKE $3::text ESCAPE E'\\'
                             OR m.sku ILIKE $3::text ESCAPE E'\\'
+                            OR m.barcode ILIKE $3::text ESCAPE E'\\'
                         )
                   )
               )
@@ -421,6 +440,7 @@ pub async fn search_catalog(
                   $3::text IS NULL
                   OR p.name ILIKE $3::text ESCAPE E'\\'
                   OR p.sku ILIKE $3::text ESCAPE E'\\'
+                  OR p.barcode ILIKE $3::text ESCAPE E'\\'
               )
         )
         SELECT
@@ -473,6 +493,7 @@ pub async fn search_catalog(
             p.id,
             p.kind AS "kind: ProductKind",
             p.sku,
+            p.barcode,
             p.name,
             p.description,
             p.cost,
@@ -533,6 +554,7 @@ pub async fn search_catalog(
             id: row.id,
             kind,
             sku: row.sku,
+            barcode: row.barcode,
             name: row.name,
             description: row.description,
             cost: row.cost,
@@ -623,6 +645,7 @@ async fn count_catalog_items(
                         AND (
                             m.name ILIKE $3::text ESCAPE E'\\'
                             OR m.sku ILIKE $3::text ESCAPE E'\\'
+                            OR m.barcode ILIKE $3::text ESCAPE E'\\'
                         )
                   )
               )
@@ -636,6 +659,7 @@ async fn count_catalog_items(
                   $3::text IS NULL
                   OR p.name ILIKE $3::text ESCAPE E'\\'
                   OR p.sku ILIKE $3::text ESCAPE E'\\'
+                  OR p.barcode ILIKE $3::text ESCAPE E'\\'
               )
         )
         SELECT COUNT(*) AS "count!" FROM matched
@@ -657,6 +681,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             p.id,
             p.kind AS "kind: ProductKind",
             p.sku,
+            p.barcode,
             p.name,
             p.description,
             p.cost,
@@ -708,6 +733,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             id: r.id,
             kind,
             sku: r.sku,
+            barcode: r.barcode,
             name: r.name,
             description: r.description,
             cost: r.cost,
@@ -846,6 +872,12 @@ where
 
 pub struct ProductUpdate<'a> {
     pub sku: Option<&'a str>,
+    /// Whether the request states a new barcode at all. `false` leaves the
+    /// stored `barcode` untouched, which is what an omitted field means.
+    pub barcode_changed: bool,
+    /// The new barcode when `barcode_changed`: `None` clears it (an explicit
+    /// `null` or blank string), `Some` sets or updates it.
+    pub barcode_value: Option<&'a str>,
     pub name: Option<&'a str>,
     pub description: Option<&'a str>,
     pub cost: Option<Decimal>,
@@ -869,10 +901,11 @@ pub struct ProductUpdate<'a> {
 /// `price` is written here even when the request did not name it: the service
 /// derives it from a new `cost` so the row keeps its margin.
 ///
-/// Membership cannot use `COALESCE`: it has three states (unchanged, cleared,
-/// assigned) and "cleared" is a `NULL` value, which `COALESCE` would read as
-/// "do not touch". The pair `group_id_changed`/`group_id_value` states all three
-/// explicitly instead.
+/// Membership and `barcode` cannot use `COALESCE`: both have three states
+/// (unchanged, cleared, assigned) and "cleared" is a `NULL` value, which
+/// `COALESCE` would read as "do not touch" (operators must be able to clear a
+/// wrongly scanned barcode and free its unique slot). The `*_changed`/`*_value`
+/// pairs state all three explicitly instead.
 pub async fn update_product<'e, E>(
     executor: E,
     id: Uuid,
@@ -885,6 +918,7 @@ where
         r#"
         UPDATE products
         SET sku         = COALESCE($2, sku),
+            barcode     = CASE WHEN $11::bool THEN $12::text ELSE barcode END,
             name        = COALESCE($3, name),
             description = COALESCE($4, description),
             cost        = COALESCE($5, cost),
@@ -904,12 +938,16 @@ where
         update.is_active,
         update.group_id_changed,
         update.group_id_value,
+        update.barcode_changed,
+        update.barcode_value,
     )
     .execute(executor)
     .await
     .map_err(|err| {
         if is_sku_violation(&err) {
             RepoError::SkuTaken
+        } else if is_barcode_violation(&err) {
+            RepoError::BarcodeTaken
         } else {
             RepoError::Database(err)
         }
@@ -1442,6 +1480,7 @@ pub async fn list_group_members(
             p.id,
             p.kind AS "kind: ProductKind",
             p.sku,
+            p.barcode,
             p.name,
             p.description,
             p.cost,
@@ -1496,6 +1535,7 @@ pub async fn list_group_members(
                 id: r.id,
                 kind,
                 sku: r.sku,
+                barcode: r.barcode,
                 name: r.name,
                 description: r.description,
                 cost: r.cost,
@@ -1540,5 +1580,13 @@ mod tests {
     #[test]
     fn sku_taken_names_the_sku() {
         assert_eq!(RepoError::SkuTaken.to_string(), "the SKU is already in use");
+    }
+
+    #[test]
+    fn barcode_taken_names_the_barcode() {
+        assert_eq!(
+            RepoError::BarcodeTaken.to_string(),
+            "the barcode is already in use"
+        );
     }
 }

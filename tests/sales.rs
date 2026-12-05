@@ -40,6 +40,7 @@ async fn seed_product(pool: &PgPool, name: &str, price: Decimal) -> Uuid {
         CreateProductInput {
             kind: ProductKind::Product,
             sku: None,
+            barcode: None,
             name: name.to_string(),
             description: None,
             cost: None,
@@ -58,6 +59,7 @@ async fn seed_service(pool: &PgPool, name: &str, price: Decimal) -> Uuid {
         CreateProductInput {
             kind: ProductKind::Service,
             sku: None,
+            barcode: None,
             name: name.to_string(),
             description: None,
             cost: None,
@@ -297,6 +299,7 @@ async fn price_change_does_not_alter_an_open_draft(pool: PgPool) {
         product,
         catalog::UpdateProductInput {
             sku: None,
+            barcode: None,
             name: None,
             description: None,
             cost: None,

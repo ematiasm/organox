@@ -36,6 +36,7 @@ async fn seed_product(
         CreateProductInput {
             kind,
             sku: None,
+            barcode: None,
             name: name.to_string(),
             description: None,
             cost: None,
@@ -105,6 +106,7 @@ async fn service_cannot_have_min_stock(pool: PgPool) {
         CreateProductInput {
             kind: ProductKind::Service,
             sku: None,
+            barcode: None,
             name: "Delivery".into(),
             description: None,
             cost: None,
@@ -132,6 +134,7 @@ async fn duplicate_sku_is_rejected_without_partial_insert(pool: PgPool) {
         CreateProductInput {
             kind: ProductKind::Product,
             sku: Some("HAR-001".into()),
+            barcode: None,
             name: "Flour".into(),
             description: None,
             cost: None,
@@ -148,6 +151,7 @@ async fn duplicate_sku_is_rejected_without_partial_insert(pool: PgPool) {
         CreateProductInput {
             kind: ProductKind::Product,
             sku: Some("HAR-001".into()),
+            barcode: None,
             name: "Another flour".into(),
             description: None,
             cost: None,
@@ -357,6 +361,7 @@ async fn update_changes_only_provided_fields(pool: PgPool) {
         product,
         service::UpdateProductInput {
             sku: None,
+            barcode: None,
             name: Some("Flour 0000".into()),
             description: None,
             cost: None,
@@ -1248,6 +1253,7 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
         CreateProductInput {
             kind: ProductKind::Product,
             sku: None,
+            barcode: None,
             name: "Harina".into(),
             description: None,
             cost: Some(dec!(700)),
@@ -1270,6 +1276,8 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
         product,
         ProductUpdate {
             sku: None,
+            barcode_changed: false,
+            barcode_value: None,
             name: None,
             description: None,
             cost: None,
@@ -1291,6 +1299,7 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
             product,
             service::UpdateProductInput {
                 sku: None,
+                barcode: None,
                 name: None,
                 description: None,
                 cost: Some(dec!(1400)),
@@ -1372,6 +1381,7 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
         product,
         service::UpdateProductInput {
             sku: None,
+            barcode: None,
             name: None,
             description: None,
             cost: Some(dec!(1800)),
@@ -1886,6 +1896,7 @@ async fn update_rejects_min_stock_on_a_service(pool: PgPool) {
         service_id,
         service::UpdateProductInput {
             sku: None,
+            barcode: None,
             name: Some("Delivery far".into()),
             description: None,
             cost: None,
@@ -1917,6 +1928,7 @@ async fn update_sku_conflict_is_sku_taken_and_writes_nothing(pool: PgPool) {
         first,
         service::UpdateProductInput {
             sku: Some("HAR-001".into()),
+            barcode: None,
             name: None,
             description: None,
             cost: None,
@@ -1934,6 +1946,7 @@ async fn update_sku_conflict_is_sku_taken_and_writes_nothing(pool: PgPool) {
         second,
         service::UpdateProductInput {
             sku: Some("HAR-001".into()),
+            barcode: None,
             name: Some("Rice 2".into()),
             description: None,
             cost: None,
@@ -1959,6 +1972,7 @@ async fn update_unknown_product_is_not_found(pool: PgPool) {
         Uuid::now_v7(),
         service::UpdateProductInput {
             sku: None,
+            barcode: None,
             name: Some("Nope".into()),
             description: None,
             cost: None,
@@ -3693,6 +3707,7 @@ async fn concurrent_sibling_cost_edits_serialize_on_the_group_lock(pool: PgPool)
                 CreateProductInput {
                     kind: ProductKind::Product,
                     sku: Some(sku.into()),
+                    barcode: None,
                     name: name.into(),
                     description: None,
                     cost: Some(dec!(100)),
@@ -3742,6 +3757,7 @@ async fn concurrent_sibling_cost_edits_serialize_on_the_group_lock(pool: PgPool)
                 pid,
                 service::UpdateProductInput {
                     sku: None,
+                    barcode: None,
                     name: None,
                     description: None,
                     cost: Some(cost),
@@ -3837,6 +3853,7 @@ async fn a_membership_change_during_the_wait_aborts_with_conflict(pool: PgPool) 
         CreateProductInput {
             kind: ProductKind::Product,
             sku: None,
+            barcode: None,
             name: "Probe item".into(),
             description: None,
             cost: Some(dec!(100)),
@@ -3863,6 +3880,7 @@ async fn a_membership_change_during_the_wait_aborts_with_conflict(pool: PgPool) 
             product,
             service::UpdateProductInput {
                 sku: None,
+                barcode: None,
                 name: None,
                 description: None,
                 cost: Some(dec!(140)),
@@ -5054,4 +5072,307 @@ async fn catalog_search_defaults_keep_the_active_catalog(pool: PgPool) {
         ["Default group", "Default item", "Default service"]
     );
     assert_eq!(member_names(&bare["items"][0]), ["Default variant"]);
+}
+
+// --- Product barcodes ---------------------------------------------------
+
+#[sqlx::test]
+async fn product_barcode_create_preserves_leading_zeros_trims_and_rejects_duplicates(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    // Leading zeros and surrounding whitespace are preserved/trimmed.
+    let (status, created) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Yerba Mate 1kg",
+            "barcode": "  007790895000997  ",
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "create with barcode: {created}"
+    );
+    let id = created["id"].as_str().expect("id");
+
+    let (status, fetched) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products/{id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fetched["barcode"], "007790895000997");
+
+    // Duplicate barcode is rejected with 409 Conflict.
+    let (status, conflict) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Duplicate Barcode Item",
+            "barcode": "007790895000997",
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "duplicate barcode: {conflict}"
+    );
+
+    // Blank barcode normalizes to null, so multiple products without a barcode coexist.
+    let (status, first_blank) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Loose Sugar",
+            "barcode": "   ",
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "first blank barcode: {first_blank}"
+    );
+    let first_blank_id = first_blank["id"].as_str().expect("id");
+    let (_, fetched_blank) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products/{first_blank_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(fetched_blank["barcode"], Value::Null);
+
+    let (status, second_blank) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Loose Flour",
+            "barcode": "",
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "second blank barcode: {second_blank}"
+    );
+}
+
+#[sqlx::test]
+async fn product_barcode_patch_supports_tri_state_update_and_clear(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let (status, first) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Alpha",
+            "barcode": "7790001000001",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let first_id = first["id"].as_str().expect("id");
+
+    let (status, second) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Beta",
+            "barcode": "7790001000002",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let second_id = second["id"].as_str().expect("id");
+
+    // Omitting `barcode` keeps the stored value untouched.
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/products/{first_id}"),
+        &cookie,
+        Some(json!({ "name": "Alpha Renamed" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, fetched) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products/{first_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(fetched["barcode"], "7790001000001");
+
+    // Updating to another product's barcode returns 409 Conflict.
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/products/{first_id}"),
+        &cookie,
+        Some(json!({ "barcode": "7790001000002" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Explicit `null` clears the barcode and frees it for reuse.
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/products/{first_id}"),
+        &cookie,
+        Some(json!({ "barcode": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, fetched) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products/{first_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(fetched["barcode"], Value::Null);
+
+    // Another product can now claim the freed barcode.
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/products/{second_id}"),
+        &cookie,
+        Some(json!({ "barcode": " 7790001000001 " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, fetched) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products/{second_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(fetched["barcode"], "7790001000001");
+
+    // Blank string also clears the barcode.
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/products/{second_id}"),
+        &cookie,
+        Some(json!({ "barcode": "   " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, fetched) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products/{second_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(fetched["barcode"], Value::Null);
+}
+
+#[sqlx::test]
+async fn product_barcode_is_searchable_in_list_and_catalog_search(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let group = create_group(&pool, &cookie, "Spark Plugs", false).await;
+
+    let (status, variant) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "NGK BKR6E",
+            "sku": "NGK-6E",
+            "barcode": "0087295169629",
+            "group_id": group,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let variant_id = variant["id"].as_str().expect("id");
+
+    let (status, standalone) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Brake Cleaner",
+            "barcode": "7798123456789",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let standalone_id = standalone["id"].as_str().expect("id");
+
+    // List endpoint matches by barcode.
+    let (status, list) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/products?search=7798123456789",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["total"], 1);
+    assert_eq!(list["items"][0]["id"], standalone_id);
+    assert_eq!(list["items"][0]["barcode"], "7798123456789");
+
+    // Group-aware catalog search matches standalone item by barcode.
+    let by_standalone = catalog_search(&pool, &cookie, "?search=7798123456789").await;
+    assert_eq!(by_standalone["total"], 1);
+    assert_eq!(by_standalone["items"][0]["kind"], "product");
+    assert_eq!(by_standalone["items"][0]["product"]["id"], standalone_id);
+
+    // Group-aware catalog search matches group by variant barcode and names `matched_product_id`.
+    let by_variant = catalog_search(&pool, &cookie, "?search=0087295169629").await;
+    assert_eq!(by_variant["total"], 1);
+    assert_eq!(by_variant["items"][0]["kind"], "group");
+    assert_eq!(by_variant["items"][0]["group"]["id"], group.to_string());
+    assert_eq!(by_variant["items"][0]["matched_product_id"], variant_id);
+    assert_eq!(
+        by_variant["items"][0]["members"][0]["barcode"],
+        "0087295169629"
+    );
 }

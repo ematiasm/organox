@@ -19,6 +19,9 @@ pub enum ValidationError {
     #[error("the SKU exceeds {max} characters")]
     SkuTooLong { max: usize },
 
+    #[error("the barcode exceeds {max} characters")]
+    BarcodeTooLong { max: usize },
+
     #[error("the price cannot be negative")]
     PriceNegative,
 
@@ -111,6 +114,7 @@ pub enum ValidationError {
 
 pub const MAX_NAME_LEN: usize = 200;
 pub const MAX_SKU_LEN: usize = 64;
+pub const MAX_BARCODE_LEN: usize = 64;
 /// The shared bound: see `crate::text`, which owns text limits.
 pub use crate::text::MAX_NOTE_LEN;
 
@@ -159,6 +163,22 @@ pub fn validate_sku(raw: Option<&str>) -> Result<Option<String>, ValidationError
     }
     if trimmed.chars().count() > MAX_SKU_LEN {
         return Err(ValidationError::SkuTooLong { max: MAX_SKU_LEN });
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+/// An empty barcode becomes `None`: "" and NULL must not be two ways of saying
+/// "no barcode", or the partial unique index treats them differently.
+pub fn validate_barcode(raw: Option<&str>) -> Result<Option<String>, ValidationError> {
+    let Some(raw) = raw else { return Ok(None) };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_BARCODE_LEN {
+        return Err(ValidationError::BarcodeTooLong {
+            max: MAX_BARCODE_LEN,
+        });
     }
     Ok(Some(trimmed.to_string()))
 }
@@ -288,6 +308,23 @@ mod tests {
         assert_eq!(validate_sku(Some("   ")).unwrap(), None);
         assert_eq!(validate_sku(None).unwrap(), None);
         assert_eq!(validate_sku(Some(" HAR-1 ")).unwrap(), Some("HAR-1".into()));
+    }
+
+    #[test]
+    fn barcode_trims_preserves_leading_zeros_and_enforces_max_len() {
+        assert_eq!(validate_barcode(Some("   ")).unwrap(), None);
+        assert_eq!(validate_barcode(None).unwrap(), None);
+        assert_eq!(
+            validate_barcode(Some(" 007790895000997 ")).unwrap(),
+            Some("007790895000997".into())
+        );
+        let too_long = "9".repeat(MAX_BARCODE_LEN + 1);
+        assert_eq!(
+            validate_barcode(Some(&too_long)).unwrap_err(),
+            ValidationError::BarcodeTooLong {
+                max: MAX_BARCODE_LEN
+            }
+        );
     }
 
     #[test]

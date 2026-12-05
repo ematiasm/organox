@@ -212,8 +212,8 @@ pub struct CatalogItem {
     /// The matched standalone item. Present exactly when
     /// [`CatalogItem::kind`] is [`CatalogItemKind::Product`].
     pub product: Option<ProductWithStock>,
-    /// The variant whose name or SKU matched. `None` for a standalone item and
-    /// for a group matched only by its own name.
+    /// The variant whose name, SKU, or barcode matched. `None` for a standalone
+    /// item and for a group matched only by its own name.
     pub matched_product_id: Option<Uuid>,
     /// The group's active equivalents, each with calculated stock and pricing.
     /// Empty for a standalone item.
@@ -229,6 +229,7 @@ pub struct Product {
     pub id: Uuid,
     pub kind: ProductKind,
     pub sku: Option<String>,
+    pub barcode: Option<String>,
     pub name: String,
     pub description: Option<String>,
     pub cost: Option<Decimal>,
@@ -366,6 +367,7 @@ mod tests {
             id: Uuid::now_v7(),
             kind: ProductKind::Product,
             sku: None,
+            barcode: None,
             name: "Harina".into(),
             description: None,
             cost: Some(dec!(100)),
@@ -400,6 +402,7 @@ mod tests {
             id: Uuid::now_v7(),
             kind: ProductKind::Product,
             sku: None,
+            barcode: None,
             name: "Harina".into(),
             description: None,
             cost: Some(dec!(80)),

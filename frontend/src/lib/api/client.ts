@@ -263,6 +263,7 @@ export const api = {
 		kind: ProductKind;
 		name: string;
 		sku?: string;
+		barcode?: string;
 		description?: string;
 		cost?: string;
 		price?: string;
@@ -287,6 +288,7 @@ export const api = {
 		body: {
 			name?: string;
 			sku?: string;
+			barcode?: string | null;
 			description?: string;
 			cost?: string;
 			price?: string;

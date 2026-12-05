@@ -25,7 +25,7 @@ export type PosRow =
 			kind: 'group';
 			key: string;
 			group: { id: string; name: string };
-			/** The variant whose name or SKU matched the search, when one did. */
+			/** The variant whose name, SKU, or barcode matched the search, when one did. */
 			matchedProductId: string | null;
 			members: Product[];
 	  };
@@ -76,9 +76,10 @@ export function posRows(items: readonly CatalogItem[]): PosRow[] {
 /**
  * The product a scanner's Enter adds.
  *
- * A scanned code names one SKU: that member wins wherever it sits, even when it
- * is the out-of-stock one, because scanning it is an explicit choice the search
- * text only reflects. Without an exact SKU the fallback offers the first item
+ * A scanned code names one barcode (or SKU): that member wins wherever it sits,
+ * even when it is the out-of-stock one, because scanning it is an explicit
+ * choice the search text only reflects. Exact barcode matches take precedence
+ * over exact SKU matches; without either, the fallback offers the first item
  * still in stock, never an unavailable one.
  */
 export function scanTarget(rows: readonly PosRow[], term: string): Product | null {
@@ -86,7 +87,9 @@ export function scanTarget(rows: readonly PosRow[], term: string): Product | nul
 	if (!wanted) return null;
 
 	const products = rows.flatMap((row) => (row.kind === 'product' ? [row.product] : row.members));
-	const exact = products.find((product) => (product.sku ?? '').toLowerCase() === wanted);
+	const exact =
+		products.find((product) => (product.barcode ?? '').toLowerCase() === wanted) ??
+		products.find((product) => (product.sku ?? '').toLowerCase() === wanted);
 	if (exact) return exact;
 	return products.find(inStock) ?? null;
 }
