@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { api, ApiError, type Movement, type Product, type ProductKind } from '$lib/api/client';
+	import { api, ApiError, type Movement, type Product, type ProductGroup, type ProductKind } from '$lib/api/client';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -23,16 +23,22 @@
 		scalePrice
 	} from '$lib/money';
 	import { MOVEMENT_REASON_LABEL, PRODUCT_KIND_LABEL, activeLabelKey, labelKey } from '$lib/i18n/enums.ts';
-	import { formatDateTime, formatMoney, t } from '$lib/i18n/index.svelte.ts';
+	import { formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
+	import { groupSyncConfirmation } from '$lib/product-groups.ts';
+
+	/** The select value for "belongs to no group". A uuid never equals it. */
+	const NO_GROUP = 'none';
 
 	let {
 		open,
 		creating,
 		product,
 		movements,
+		groups,
 		onClose,
 		onSaved,
-		onCreated
+		onCreated,
+		onOpenProduct
 	}: {
 		/** Driven by `?id=` in the URL: true whenever a product is selected. */
 		open: boolean;
@@ -40,12 +46,16 @@
 		creating: boolean;
 		product: Product | null;
 		movements: Movement[];
+		/** The first page of groups; the selector offers the active ones. */
+		groups: ProductGroup[];
 		/** Close the drawer: the page navigates the `?id`/`?new` params away. */
 		onClose: () => void;
 		/** A mutation landed: the page invalidates its load data. */
 		onSaved: () => Promise<void>;
 		/** Create landed: the page replaces `?new` with `?id=<uuid>`. */
 		onCreated: (id: string) => void;
+		/** A sibling variant was picked: the page opens it through the same `?id`. */
+		onOpenProduct: (id: string) => void;
 	} = $props();
 
 	/** A wire value becomes a label key, so the catalog owns every visible word. */
@@ -87,6 +97,8 @@
 		price: string;
 		markup: string;
 		min_stock: string;
+		/** The group the product belongs to, or `NO_GROUP`. */
+		group_id: string;
 	};
 
 	let editing = $state(false);
@@ -96,6 +108,13 @@
 	let confirmDeactivate = $state(false);
 	let formError = $state<string | null>(null);
 	let form = $state<Form>(emptyForm());
+
+	/** The sibling count the operator still has to consent to, or `null`. */
+	let pendingGroupSync = $state<number | null>(null);
+	/** The loaded members of the product's group, keyed by the group they belong
+	 * to so a stale response cannot be read as the current group's members. */
+	let loadedGroup = $state<{ id: string; members: Product[] } | null>(null);
+	let variantsFailed = $state(false);
 
 	/** Which pricing fields the operator touched, so an untouched save changes
 	 * nothing: renaming a product must never move its price. */
@@ -118,7 +137,8 @@
 			cost: '',
 			price: '',
 			markup: '',
-			min_stock: ''
+			min_stock: '',
+			group_id: NO_GROUP
 		};
 	}
 
@@ -132,7 +152,8 @@
 			cost: product.cost ?? '',
 			price: product.price ?? '',
 			markup: product.markup_percent ?? '',
-			min_stock: product.min_stock ?? ''
+			min_stock: product.min_stock ?? '',
+			group_id: product.group_id ?? NO_GROUP
 		};
 	}
 
@@ -143,15 +164,42 @@
 		open && product?.id;
 		editing = false;
 		confirmDeactivate = false;
+		pendingGroupSync = null;
 		formError = null;
 		form = product && !creating ? seededForm(product) : emptyForm();
 		clearPricingTouches();
+	});
+
+	// The siblings live in the group detail, not in the product response: load it
+	// once the drawer shows a grouped product. A failure is shown, never hidden:
+	// "no other variant" and "could not load" are different facts.
+	$effect(() => {
+		const groupId = product?.group_id ?? '';
+		// `updated_at` is part of the key so a save reloads the siblings: a shared
+		// cost edit moves their margin-linked prices too.
+		product?.updated_at;
+		loadedGroup = null;
+		variantsFailed = false;
+		if (!open || creating || !groupId) return;
+		let cancelled = false;
+		api
+			.getProductGroup(groupId)
+			.then((detail) => {
+				if (!cancelled) loadedGroup = { id: detail.group.id, members: detail.members };
+			})
+			.catch(() => {
+				if (!cancelled) variantsFailed = true;
+			});
+		return () => {
+			cancelled = true;
+		};
 	});
 
 	function startEdit() {
 		if (!product) return;
 		form = seededForm(product);
 		formError = null;
+		pendingGroupSync = null;
 		clearPricingTouches();
 		editing = true;
 	}
@@ -160,6 +208,7 @@
 		if (!product) return;
 		form = seededForm(product);
 		formError = null;
+		pendingGroupSync = null;
 		clearPricingTouches();
 		editing = false;
 	}
@@ -224,6 +273,9 @@
 	 */
 	function editCost(raw: string) {
 		costTouched = true;
+		// A different number is a different question: never carry the previous
+		// sibling count into a confirmation for the new one.
+		pendingGroupSync = null;
 		form.cost = raw;
 		const cost = parseCents(raw);
 		if (cost === null || cost <= 0n) return;
@@ -270,13 +322,96 @@
 		form.price = formatCents(priceFromMarkup(cost, markup));
 	}
 
-	async function saveEdit() {
+	/**
+	 * The group the request names: tri-state, with the three meanings kept apart.
+	 *
+	 * `undefined` omits the field (leave membership as stored), `null` clears it,
+	 * a uuid assigns or moves it. An unchanged selection is an omission, and a
+	 * cleared selection is `null` that travels as `null`: the two must never
+	 * collapse into one another. A service cannot join a group (the server
+	 * rejects it with 422), so its selection never travels.
+	 */
+	function groupMembership(kind: ProductKind): string | null | undefined {
+		const stored = product?.group_id ?? null;
+		const next = kind === 'service' || form.group_id === NO_GROUP ? null : form.group_id;
+		if (next === stored) return undefined;
+		return next;
+	}
+
+	/** The group label, marking an inactive one: it keeps its members but cannot
+	 * receive new ones, so it cannot be picked for a product it does not hold. */
+	function groupLabel(id: string): string {
+		const option = groupOptions.find((candidate) => candidate.id === id);
+		if (!option) return t('productGroups.noGroup');
+		return option.is_active ? option.name : t('productGroups.inactiveOption', { name: option.name });
+	}
+
+	/** The options the selector offers: every active group, plus the one the
+	 * product already belongs to, so an inactive membership stays visible. A group
+	 * can be off the first page; the product's own summary still names it. */
+	let groupOptions = $derived.by((): { id: string; name: string; is_active: boolean }[] => {
+		const options = groups
+			.filter((group) => group.is_active || group.id === product?.group_id)
+			.map((group) => ({ id: group.id, name: group.name, is_active: group.is_active }));
+		const current = product?.group;
+		if (current && !options.some((option) => option.id === current.id)) {
+			options.push({ id: current.id, name: current.name, is_active: true });
+		}
+		return options;
+	});
+
+	/** The group's members, once the load belongs to the group on screen. */
+	let groupMembers = $derived(
+		loadedGroup && loadedGroup.id === product?.group_id ? loadedGroup.members : null
+	);
+
+	/** Every variant of the group except the one on screen. */
+	let siblings = $derived(
+		(groupMembers ?? []).filter((member) => member.id !== product?.id)
+	);
+
+	/**
+	 * How many variants a shared-cost edit would rewrite.
+	 *
+	 * The group detail is authoritative (it includes inactive members). Until it
+	 * arrives, the group's `member_count` from the list answers the same question;
+	 * when neither is available the count is unknown (`null`) and the save is sent
+	 * unconfirmed, which the server then refuses with its own 409 detail. Falling
+	 * back to a guess would be worse than letting the server be the guard.
+	 */
+	let siblingCount = $derived.by((): number | null => {
+		const groupId = product?.group_id;
+		if (!groupId) return 0;
+		if (groupMembers) return siblings.length;
+		const listed = groups.find((group) => group.id === groupId);
+		return listed ? Math.max(0, listed.member_count - 1) : null;
+	});
+
+	async function saveEdit(confirmed = false) {
 		if (!product) return;
 		formError = null;
 		const prices = pricing();
 		if (prices === null) return;
 		const minStockValue = minStock(product.kind);
 		if (minStockValue === null) return;
+		const membership = groupMembership(product.kind);
+
+		// A cost edit inside a group that shares one cost rewrites its siblings too,
+		// so the operator sees how many before anything is sent (S23). The rule
+		// lives in `product-groups.ts`, where the unit tests pin it.
+		const pending = groupSyncConfirmation({
+			shareCost: product.group?.share_cost,
+			siblingCount,
+			storedCost: product.cost ?? null,
+			nextCost: prices.cost,
+			staysInGroup: membership === undefined,
+			confirmed
+		});
+		if (pending !== null) {
+			pendingGroupSync = pending;
+			return;
+		}
+
 		saving = true;
 		try {
 			await api.updateProduct(product.id, {
@@ -287,8 +422,12 @@
 				// PATCH): an empty input leaves them unchanged instead of pretending
 				// to clear.
 				...prices,
-				min_stock: minStockValue
+				min_stock: minStockValue,
+				group_id: membership,
+				// Consent travels only when it was given.
+				...(confirmed ? { confirm_group_sync: true } : {})
 			});
+			pendingGroupSync = null;
 			editing = false;
 			await onSaved();
 		} catch (error) {
@@ -312,7 +451,10 @@
 				sku: form.sku || undefined,
 				description: form.description || undefined,
 				...prices,
-				min_stock: minStockValue
+				min_stock: minStockValue,
+				// A create has no stored membership to preserve: omitting the field is
+				// "standalone", and a service never names a group.
+				group_id: form.kind === 'service' || form.group_id === NO_GROUP ? undefined : form.group_id
 			});
 			onCreated(id);
 		} catch (error) {
@@ -426,6 +568,27 @@
 							placeholder={t('common.optional')}
 						/>
 					</div>
+
+					{#if form.kind !== 'service'}
+						<div class="grid gap-2">
+							<Label for="group">{t('productGroups.group')}</Label>
+							<!-- Only an active group can receive variants; the one the product
+							     already belongs to stays listed even when it was deactivated. -->
+							<Select.Root type="single" bind:value={form.group_id}>
+								<Select.Trigger id="group" class="w-full">
+									{groupLabel(form.group_id)}
+								</Select.Trigger>
+								<Select.Content>
+									<Select.Item value={NO_GROUP} label={t('productGroups.noGroup')} />
+									{#each groupOptions as option (option.id)}
+										<Select.Item value={option.id} label={groupLabel(option.id)} />
+									{/each}
+								</Select.Content>
+							</Select.Root>
+						</div>
+					{:else}
+						<p class="text-xs text-muted-foreground">{t('productGroups.servicesNoGroup')}</p>
+					{/if}
 				</section>
 
 				<section class="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5">
@@ -511,6 +674,28 @@
 							focus-visible:ring-2 focus-visible:ring-ring/50"
 					></textarea>
 				</section>
+
+				{#if pendingGroupSync !== null}
+					<div class="rounded-lg border border-destructive/40 bg-destructive/5 p-3" role="alert">
+						<p class="text-sm font-medium">{t('productGroups.costSyncTitle')}</p>
+						<p class="mt-1 text-xs">{tp('productGroups.costSyncWarning', pendingGroupSync)}</p>
+						<div class="mt-2.5 flex justify-end gap-2">
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								onclick={() => (pendingGroupSync = null)}>{t('common.cancel')}</Button
+							>
+							<Button
+								type="button"
+								variant="destructive"
+								size="sm"
+								disabled={saving}
+								onclick={() => saveEdit(true)}>{t('productGroups.costSyncConfirm')}</Button
+							>
+						</div>
+					</div>
+				{/if}
 
 				{#if formError}
 					<p class="text-xs text-destructive" role="alert">{formError}</p>
@@ -607,6 +792,28 @@
 
 						<div class="border-t border-border pt-2.5">
 							<h3 class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+								{t('productGroups.group')}
+							</h3>
+							{#if product.group}
+								<p class="flex flex-wrap items-center gap-1.5 text-xs">
+									<span class="font-medium">{product.group.name}</span>
+									<Badge variant={product.group.share_cost ? 'outline' : 'secondary'}>
+										{product.group.share_cost
+											? t('productGroups.costShared')
+											: t('productGroups.costIndependent')}
+									</Badge>
+								</p>
+							{:else}
+								<p class="text-xs text-muted-foreground">
+									{product.kind === 'service'
+										? t('productGroups.servicesNoGroup')
+										: t('productGroups.noGroup')}
+								</p>
+							{/if}
+						</div>
+
+						<div class="border-t border-border pt-2.5">
+							<h3 class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
 								{t('common.pricing')}
 							</h3>
 							<dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-4">
@@ -679,6 +886,59 @@
 					</p>
 				</div>
 			</SheetHeader>
+
+			{#if product.group}
+				<section class="grid gap-3 px-4 pb-6">
+					<h2 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+						{t('productGroups.variants')}
+					</h2>
+					{#if variantsFailed}
+						<div class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
+							{t('common.serverUnreachable')}
+						</div>
+					{:else if groupMembers === null}
+						<div class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
+							{t('productGroups.loadingVariants')}
+						</div>
+					{:else if siblings.length === 0}
+						<div class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
+							{t('productGroups.onlyVariant')}
+						</div>
+					{:else}
+						<ul
+							class="divide-y divide-border overflow-hidden rounded-lg border border-border bg-muted/20"
+						>
+							{#each siblings as sibling (sibling.id)}
+								<li>
+									<!-- A real button so the sibling is reachable by keyboard; the page
+									     opens it through the same `?id`, so Back returns here. -->
+									<button
+										type="button"
+										class="flex w-full items-start justify-between gap-3 px-3 py-2 text-left hover:bg-muted/50"
+										aria-label={t('productGroups.openVariant', { name: sibling.name })}
+										onclick={() => onOpenProduct(sibling.id)}
+									>
+										<span class="min-w-0">
+											<span class="block truncate text-sm font-medium">{sibling.name}</span>
+											<span class="block truncate text-[11px] text-muted-foreground">
+												{sibling.sku ?? t('common.none')}
+											</span>
+										</span>
+										<span class="shrink-0 text-right text-[11px] text-muted-foreground">
+											<span class="block tabular-nums font-medium text-foreground">
+												{formatMoney(sibling.price)}
+											</span>
+											<span class="block tabular-nums">
+												{t('common.stock')}: {stockOf(sibling)}
+											</span>
+										</span>
+									</button>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				</section>
+			{/if}
 
 			<section class="grid gap-3 px-4 pb-6">
 				<h2 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">

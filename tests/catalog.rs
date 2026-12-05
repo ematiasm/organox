@@ -755,7 +755,7 @@ async fn deactivate_hides_from_default_list_but_keeps_history(pool: PgPool) {
 
     service::deactivate_product(&pool, product).await.unwrap();
 
-    let visible = service::list_products(&pool, None, false, None, 50, 0)
+    let visible = service::list_products(&pool, None, false, None, None, 50, 0)
         .await
         .unwrap();
     assert!(
@@ -764,7 +764,7 @@ async fn deactivate_hides_from_default_list_but_keeps_history(pool: PgPool) {
     );
     assert_eq!(visible.1, 0, "the hidden product is not counted");
 
-    let all = service::list_products(&pool, None, true, None, 50, 0)
+    let all = service::list_products(&pool, None, true, None, None, 50, 0)
         .await
         .unwrap();
     assert_eq!(all.0.len(), 1);
@@ -791,22 +791,24 @@ async fn filters_by_kind_and_search(pool: PgPool) {
     seed_product(&pool, ProductKind::Product, "Sugar", None).await;
     seed_product(&pool, ProductKind::Service, "Flour: milling", None).await;
 
-    let products = service::list_products(&pool, Some(ProductKind::Product), false, None, 50, 0)
-        .await
-        .unwrap();
+    let products =
+        service::list_products(&pool, Some(ProductKind::Product), false, None, None, 50, 0)
+            .await
+            .unwrap();
     assert_eq!(products.0.len(), 2);
     assert_eq!(products.1, 2, "the total uses the same filters as the page");
 
-    let services = service::list_products(&pool, Some(ProductKind::Service), false, None, 50, 0)
-        .await
-        .unwrap();
+    let services =
+        service::list_products(&pool, Some(ProductKind::Service), false, None, None, 50, 0)
+            .await
+            .unwrap();
     assert_eq!(services.0.len(), 1);
     assert_eq!(services.1, 1, "a service is counted under its own kind");
     assert_eq!(services.0[0].stock, None);
 
     // Search is case-insensitive, not accent-insensitive: ILIKE handles case,
     // which is what is promised.
-    let found = service::list_products(&pool, None, false, Some("flour"), 50, 0)
+    let found = service::list_products(&pool, None, false, Some("flour"), None, 50, 0)
         .await
         .unwrap();
     assert_eq!(found.0.len(), 2);
@@ -1274,6 +1276,8 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
             price: Some(dec!(1500)),
             min_stock: None,
             is_active: None,
+            group_id_changed: false,
+            group_id_value: None,
         },
     )
     .await;
@@ -1547,25 +1551,25 @@ async fn search_treats_the_wildcards_literally(pool: PgPool) {
     seed_product(&pool, ProductKind::Product, "under_score", None).await;
     seed_product(&pool, ProductKind::Product, "underXscore", None).await;
 
-    let (percent, total) = service::list_products(&pool, None, false, Some("%"), 50, 0)
+    let (percent, total) = service::list_products(&pool, None, false, Some("%"), None, 50, 0)
         .await
         .expect("search");
     assert_eq!(total, 1, "a bare % must not match every product");
     assert_eq!(percent[0].product.name, "Kiosco 50% Off");
 
-    let (prefixed, _) = service::list_products(&pool, None, false, Some("50%"), 50, 0)
+    let (prefixed, _) = service::list_products(&pool, None, false, Some("50%"), None, 50, 0)
         .await
         .expect("search");
     assert_eq!(prefixed.len(), 1);
     assert_eq!(prefixed[0].product.name, "Kiosco 50% Off");
 
-    let (underscore, _) = service::list_products(&pool, None, false, Some("_"), 50, 0)
+    let (underscore, _) = service::list_products(&pool, None, false, Some("_"), None, 50, 0)
         .await
         .expect("search");
     assert_eq!(underscore.len(), 1, "a bare _ must not match every name");
     assert_eq!(underscore[0].product.name, "under_score");
 
-    let (plain, _) = service::list_products(&pool, None, false, Some("off"), 50, 0)
+    let (plain, _) = service::list_products(&pool, None, false, Some("off"), None, 50, 0)
         .await
         .expect("search");
     assert_eq!(
@@ -1582,7 +1586,7 @@ async fn search_finds_a_literal_backslash(pool: PgPool) {
     seed_product(&pool, ProductKind::Product, "Ruta C:\\Proveedores", None).await;
     seed_product(&pool, ProductKind::Product, "Ruta C:/Proveedores", None).await;
 
-    let (found, total) = service::list_products(&pool, None, false, Some("C:\\"), 50, 0)
+    let (found, total) = service::list_products(&pool, None, false, Some("C:\\"), None, 50, 0)
         .await
         .expect("search");
     assert_eq!(
@@ -1597,7 +1601,7 @@ async fn a_page_past_the_end_recounts_with_the_escaped_pattern(pool: PgPool) {
     seed_product(&pool, ProductKind::Product, "Kiosco 50% Off", None).await;
     seed_product(&pool, ProductKind::Product, "Plain Shop", None).await;
 
-    let (empty, total) = service::list_products(&pool, None, false, Some("%"), 50, 99)
+    let (empty, total) = service::list_products(&pool, None, false, Some("%"), None, 50, 99)
         .await
         .expect("page");
     assert!(empty.is_empty());
@@ -2029,7 +2033,7 @@ async fn list_exposes_the_last_completed_purchase_cost(pool: PgPool) {
         .await
         .unwrap();
 
-    let (items, total) = service::list_products(&pool, None, false, Some("Harina"), 50, 0)
+    let (items, total) = service::list_products(&pool, None, false, Some("Harina"), None, 50, 0)
         .await
         .unwrap();
     assert_eq!(total, 1);
@@ -2075,7 +2079,7 @@ async fn list_exposes_the_last_completed_purchase_cost(pool: PgPool) {
     .await
     .unwrap();
 
-    let (items, _) = service::list_products(&pool, None, false, Some("Harina"), 50, 0)
+    let (items, _) = service::list_products(&pool, None, false, Some("Harina"), None, 50, 0)
         .await
         .unwrap();
     assert_eq!(
@@ -2083,4 +2087,2619 @@ async fn list_exposes_the_last_completed_purchase_cost(pool: PgPool) {
         Some(dec!(160)),
         "the greater id must win an equal completed_at tie in the list too"
     );
+}
+
+// --- Product groups -----------------------------------------------------
+
+/// One HTTP call returning both the status and the decoded body.
+///
+/// The group routes are new, so their tests drive them through the public API
+/// exactly as a client does: a missing route shows up as a `404` instead of
+/// being hidden behind a service call that does not exist yet.
+async fn request_json(
+    pool: &PgPool,
+    method: &str,
+    uri: &str,
+    cookie: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("cookie", format!("session={cookie}"));
+    let body = match body {
+        Some(value) => {
+            builder = builder.header("content-type", "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+
+    let response = app(pool.clone())
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).expect("json")
+    };
+    (status, value)
+}
+
+async fn create_group(pool: &PgPool, cookie: &str, name: &str, share_cost: bool) -> Uuid {
+    let (status, body) = request_json(
+        pool,
+        "POST",
+        "/api/v1/product-groups",
+        cookie,
+        Some(json!({ "name": name, "share_cost": share_cost })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create group: {body}");
+    body["id"].as_str().expect("id").parse().expect("uuid")
+}
+
+async fn create_product_json(
+    pool: &PgPool,
+    cookie: &str,
+    name: &str,
+    group_id: Option<Uuid>,
+) -> Uuid {
+    let (status, body) = request_json(
+        pool,
+        "POST",
+        "/api/v1/products",
+        cookie,
+        Some(json!({
+            "kind": "product",
+            "name": name,
+            "price": "100.00",
+            "group_id": group_id,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create product: {body}");
+    body["id"].as_str().expect("id").parse().expect("uuid")
+}
+
+/// A product created with the two numbers the cost rules read, so a test can
+/// state the stored pair instead of deriving it from the read contract.
+async fn create_priced_product(
+    pool: &PgPool,
+    cookie: &str,
+    name: &str,
+    group_id: Option<Uuid>,
+    cost: Option<&str>,
+    price: Option<&str>,
+) -> Uuid {
+    let (status, body) = request_json(
+        pool,
+        "POST",
+        "/api/v1/products",
+        cookie,
+        Some(json!({
+            "kind": "product",
+            "name": name,
+            "cost": cost,
+            "price": price,
+            "group_id": group_id,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create product: {body}");
+    body["id"].as_str().expect("id").parse().expect("uuid")
+}
+
+/// PATCH a product through the API, returning the status and the decoded body.
+async fn patch_product(
+    pool: &PgPool,
+    cookie: &str,
+    product: Uuid,
+    body: Value,
+) -> (StatusCode, Value) {
+    request_json(
+        pool,
+        "PATCH",
+        &format!("/api/v1/products/{product}"),
+        cookie,
+        Some(body),
+    )
+    .await
+}
+
+/// The stored `cost` and `price` of a product, read straight from the table.
+///
+/// The propagation rules are about what the rows hold, and `products.cost` is
+/// the read contract (S12): asserting on storage keeps a response change from
+/// hiding a propagation bug.
+async fn stored_pair(pool: &PgPool, product: Uuid) -> (Option<Decimal>, Option<Decimal>) {
+    sqlx::query_as::<_, (Option<Decimal>, Option<Decimal>)>(
+        "SELECT cost, price FROM products WHERE id = $1",
+    )
+    .bind(product)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// The stored `cost` alone, for the tests where only the shared number matters
+/// and the price each variant derives from it does not.
+async fn stored_cost(pool: &PgPool, product: Uuid) -> Decimal {
+    stored_pair(pool, product)
+        .await
+        .0
+        .expect("the shared cost a group edit stored")
+}
+
+async fn product_json(pool: &PgPool, cookie: &str, id: Uuid) -> Value {
+    let (status, body) =
+        request_json(pool, "GET", &format!("/api/v1/products/{id}"), cookie, None).await;
+    assert_eq!(status, StatusCode::OK, "product {id}: {body}");
+    body
+}
+
+async fn group_detail(pool: &PgPool, cookie: &str, id: Uuid) -> Value {
+    let (status, body) = request_json(
+        pool,
+        "GET",
+        &format!("/api/v1/product-groups/{id}"),
+        cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "group {id}: {body}");
+    body
+}
+
+/// A completed purchase line: the only thing that sets
+/// `last_purchase_unit_cost`. Seeded directly because the group detail is what
+/// this pins, not the purchase flow.
+async fn record_purchase_unit_cost(pool: &PgPool, actor: Uuid, product: Uuid, unit_cost: Decimal) {
+    let supplier = Uuid::now_v7();
+    sqlx::query("INSERT INTO suppliers (id, name) VALUES ($1, 'Molino')")
+        .bind(supplier)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let purchase = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO purchases (id, supplier_id, supplier_name, created_by)\n         VALUES ($1, $2, 'Molino', $3)",
+    )
+    .bind(purchase)
+    .bind(supplier)
+    .bind(actor)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n         VALUES ($1, $2, $3, 1, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(purchase)
+    .bind(product)
+    .bind(unit_cost)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE purchases\n            SET status = 'completed', total = $2, completed_at = now(), completed_by = $3\n          WHERE id = $1",
+    )
+    .bind(purchase)
+    .bind(unit_cost)
+    .bind(actor)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test]
+async fn product_group_routes_require_authentication(pool: PgPool) {
+    // The same rule as the product routes: reading or writing the catalog is
+    // operational work, never anonymous.
+    for (method, uri) in [
+        ("GET", "/api/v1/product-groups"),
+        ("POST", "/api/v1/product-groups"),
+        (
+            "GET",
+            "/api/v1/product-groups/00000000-0000-0000-0000-000000000000",
+        ),
+        (
+            "PATCH",
+            "/api/v1/product-groups/00000000-0000-0000-0000-000000000000",
+        ),
+        (
+            "POST",
+            "/api/v1/product-groups/00000000-0000-0000-0000-000000000000/deactivate",
+        ),
+    ] {
+        let response = app(pool.clone())
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{method} {uri} must require a session"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn creates_lists_and_searches_product_groups(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let oil = create_group(&pool, &cookie, "Oil Filter VW/Audi", false).await;
+    create_group(&pool, &cookie, "Gomitas Mogul Ositos", true).await;
+    let promo = create_group(&pool, &cookie, "Promo 50%", false).await;
+
+    create_product_json(&pool, &cookie, "Bosch 0986B00018", Some(oil)).await;
+    create_product_json(&pool, &cookie, "Wega WO-370", Some(oil)).await;
+
+    let (status, list) = request_json(&pool, "GET", "/api/v1/product-groups", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK, "list: {list}");
+    assert_eq!(list["total"], 3);
+    assert_eq!(list["limit"], 50);
+    assert_eq!(list["offset"], 0);
+
+    // Alphabetical by name, and every item carries its member count.
+    let names: Vec<&str> = list["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(
+        names,
+        ["Gomitas Mogul Ositos", "Oil Filter VW/Audi", "Promo 50%"]
+    );
+
+    let oil_item = &list["items"][1];
+    assert_eq!(oil_item["id"], oil.to_string());
+    assert_eq!(oil_item["member_count"], 2);
+    assert_eq!(oil_item["share_cost"], false);
+    assert_eq!(oil_item["is_active"], true);
+    assert_eq!(oil_item["description"], Value::Null);
+    assert!(oil_item["created_at"].is_string(), "created_at: {oil_item}");
+    assert!(oil_item["updated_at"].is_string(), "updated_at: {oil_item}");
+    assert_eq!(list["items"][0]["member_count"], 0);
+    assert_eq!(list["items"][0]["share_cost"], true);
+
+    // The search matches the group name, case-insensitively.
+    let (_, found) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/product-groups?search=GOMITAS",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(found["total"], 1);
+    assert_eq!(found["items"][0]["name"], "Gomitas Mogul Ositos");
+
+    // `crate::search::contains` escapes the operator's text: a percent sign is
+    // a literal character, not "match every group".
+    let (_, escaped) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/product-groups?search=%25",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(
+        escaped["total"], 1,
+        "a literal % must match a literal %, not every group"
+    );
+    assert_eq!(escaped["items"][0]["id"], promo.to_string());
+
+    // Same clamps as the products list.
+    let (_, clamped) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/product-groups?limit=0&offset=-3",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(clamped["limit"], 1);
+    assert_eq!(clamped["offset"], 0);
+    let (_, capped) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/product-groups?limit=1000",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(capped["limit"], 200);
+}
+
+#[sqlx::test]
+async fn group_detail_lists_members_with_stock_and_last_purchase_cost(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let group = create_group(&pool, &cookie, "Oil Filter VW/Audi", true).await;
+    let bosch = create_product_json(&pool, &cookie, "Bosch 0986B00018", Some(group)).await;
+    let wega = create_product_json(&pool, &cookie, "Wega WO-370", Some(group)).await;
+    let first_clone = create_product_json(&pool, &cookie, "Clone", Some(group)).await;
+    let second_clone = create_product_json(&pool, &cookie, "Clone", Some(group)).await;
+    // A standalone product is not a member of anything.
+    create_product_json(&pool, &cookie, "Harina 000", None).await;
+
+    move_stock(&pool, actor, bosch, MovementReason::Purchase, dec!(4))
+        .await
+        .unwrap();
+    record_purchase_unit_cost(&pool, actor, bosch, dec!(120)).await;
+    // An inactive member stays in the detail: a variant is hidden from the
+    // catalog, not forgotten by its group.
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/products/{wega}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let detail = group_detail(&pool, &cookie, group).await;
+    assert_eq!(detail["group"]["id"], group.to_string());
+    assert_eq!(detail["group"]["name"], "Oil Filter VW/Audi");
+    assert_eq!(detail["group"]["share_cost"], true);
+    assert_eq!(detail["group"]["member_count"], 4);
+
+    let members = detail["members"].as_array().expect("members");
+    let names: Vec<&str> = members
+        .iter()
+        .map(|member| member["name"].as_str().expect("name"))
+        .collect();
+    // Ordered by name, then by id, so same-named variants keep a stable order.
+    assert_eq!(names, ["Bosch 0986B00018", "Clone", "Clone", "Wega WO-370"]);
+    let clone_ids: Vec<Uuid> = members[1..3]
+        .iter()
+        .map(|member| member["id"].as_str().expect("id").parse().expect("uuid"))
+        .collect();
+    assert!(
+        clone_ids[0] < clone_ids[1],
+        "same-named members are ordered by id: {clone_ids:?}"
+    );
+    assert!(clone_ids.contains(&first_clone) && clone_ids.contains(&second_clone));
+
+    assert_eq!(members[0]["stock"], "4");
+    assert_eq!(members[0]["price"], "100.00");
+    assert_eq!(members[0]["last_purchase_unit_cost"], "120.00");
+    assert_eq!(members[0]["group_id"], group.to_string());
+    assert_eq!(members[0]["group"]["name"], "Oil Filter VW/Audi");
+
+    assert_eq!(members[3]["id"], wega.to_string());
+    assert_eq!(members[3]["stock"], "0");
+    assert_eq!(members[3]["is_active"], false);
+    assert_eq!(members[3]["last_purchase_unit_cost"], Value::Null);
+
+    let ghost = Uuid::now_v7();
+    let (missing, _) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/product-groups/{ghost}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn group_patch_updates_only_the_fields_sent(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let group = create_group(&pool, &cookie, "Oil Filter", false).await;
+    let uri = format!("/api/v1/product-groups/{group}");
+
+    let (status, body) = request_json(
+        &pool,
+        "PATCH",
+        &uri,
+        &cookie,
+        Some(json!({ "share_cost": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "patch: {body}");
+
+    let detail = group_detail(&pool, &cookie, group).await;
+    assert_eq!(detail["group"]["share_cost"], true);
+    assert_eq!(detail["group"]["name"], "Oil Filter");
+    assert_eq!(detail["group"]["description"], Value::Null);
+    assert_eq!(detail["group"]["is_active"], true);
+
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &uri,
+        &cookie,
+        Some(json!({
+            "name": "  Oil Filter VW/Audi  ",
+            "description": "Cross-reference equivalents",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let detail = group_detail(&pool, &cookie, group).await;
+    assert_eq!(detail["group"]["name"], "Oil Filter VW/Audi");
+    assert_eq!(
+        detail["group"]["description"],
+        "Cross-reference equivalents"
+    );
+    // Omitted: unchanged.
+    assert_eq!(detail["group"]["share_cost"], true);
+
+    // A blank name is the product-name rule: rejected, and nothing is written.
+    let (status, body) = request_json(
+        &pool,
+        "PATCH",
+        &uri,
+        &cookie,
+        Some(json!({ "name": "   " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["detail"], "the name cannot be blank");
+    let detail = group_detail(&pool, &cookie, group).await;
+    assert_eq!(detail["group"]["name"], "Oil Filter VW/Audi");
+
+    let ghost = Uuid::now_v7();
+    let (missing, _) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/product-groups/{ghost}"),
+        &cookie,
+        Some(json!({ "name": "Nowhere" })),
+    )
+    .await;
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn group_deactivate_is_idempotent_and_hides_from_the_default_list(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let retired = create_group(&pool, &cookie, "Retired", false).await;
+    create_group(&pool, &cookie, "Current", false).await;
+    let uri = format!("/api/v1/product-groups/{retired}/deactivate");
+
+    let (status, _) = request_json(&pool, "POST", &uri, &cookie, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // Idempotent: deactivating an inactive group is still a success.
+    let (status, _) = request_json(&pool, "POST", &uri, &cookie, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (_, active) = request_json(&pool, "GET", "/api/v1/product-groups", &cookie, None).await;
+    assert_eq!(active["total"], 1);
+    assert_eq!(active["items"][0]["name"], "Current");
+
+    let (_, all) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/product-groups?include_inactive=true",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(all["total"], 2);
+    let retired_item = all["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["id"] == retired.to_string())
+        .expect("the deactivated group");
+    assert_eq!(retired_item["is_active"], false);
+
+    let ghost = Uuid::now_v7();
+    let (missing, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/product-groups/{ghost}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn an_inactive_group_cannot_receive_products(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let group = create_group(&pool, &cookie, "Retired", false).await;
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/product-groups/{group}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Wega WO-370",
+            "price": "100.00",
+            "group_id": group,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "create: {body}");
+    assert_eq!(
+        body["detail"],
+        "the product group is inactive: reactivate it before assigning products"
+    );
+
+    let standalone = create_product_json(&pool, &cookie, "Harina 000", None).await;
+    let (status, body) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/products/{standalone}"),
+        &cookie,
+        Some(json!({ "group_id": group })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "patch: {body}");
+    assert_eq!(
+        body["detail"],
+        "the product group is inactive: reactivate it before assigning products"
+    );
+
+    // Neither rejected request left a trace.
+    assert_eq!(
+        product_json(&pool, &cookie, standalone).await["group_id"],
+        Value::Null
+    );
+    let (_, list) = request_json(&pool, "GET", "/api/v1/products", &cookie, None).await;
+    assert_eq!(list["total"], 1, "the rejected create must not persist");
+}
+
+#[sqlx::test]
+async fn a_service_cannot_join_a_group(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let group = create_group(&pool, &cookie, "Oil Filter", false).await;
+
+    let (status, body) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "service",
+            "name": "Delivery",
+            "price": "500.00",
+            "group_id": group,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "create: {body}");
+    assert_eq!(body["detail"], "a service cannot belong to a product group");
+    let (_, list) = request_json(&pool, "GET", "/api/v1/products", &cookie, None).await;
+    assert_eq!(list["total"], 0, "the rejected create must not persist");
+
+    let service = seed_product(&pool, ProductKind::Service, "Delivery", None).await;
+    let (status, body) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/products/{service}"),
+        &cookie,
+        Some(json!({ "group_id": group })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "patch: {body}");
+    assert_eq!(body["detail"], "a service cannot belong to a product group");
+    assert_eq!(
+        product_json(&pool, &cookie, service).await["group_id"],
+        Value::Null
+    );
+    assert!(actor != Uuid::nil());
+}
+
+#[sqlx::test]
+async fn an_unknown_group_is_rejected_with_422(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let ghost = Uuid::now_v7();
+
+    let (status, body) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Wega WO-370",
+            "price": "100.00",
+            "group_id": ghost,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "create: {body}");
+    assert_eq!(body["detail"], "the product group was not found");
+
+    let standalone = create_product_json(&pool, &cookie, "Harina 000", None).await;
+    let (status, body) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/products/{standalone}"),
+        &cookie,
+        Some(json!({ "group_id": ghost })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "patch: {body}");
+    assert_eq!(body["detail"], "the product group was not found");
+    assert_eq!(
+        product_json(&pool, &cookie, standalone).await["group_id"],
+        Value::Null
+    );
+}
+
+#[sqlx::test]
+async fn products_carry_their_group_and_can_be_filtered_by_it(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let oil = create_group(&pool, &cookie, "Oil Filter", true).await;
+    let candy = create_group(&pool, &cookie, "Gomitas", false).await;
+
+    let wega = create_product_json(&pool, &cookie, "Wega WO-370", Some(oil)).await;
+    create_product_json(&pool, &cookie, "Bosch 0986B00018", Some(oil)).await;
+    let loose = create_product_json(&pool, &cookie, "Harina 000", None).await;
+
+    let detail = product_json(&pool, &cookie, wega).await;
+    assert_eq!(detail["group_id"], oil.to_string());
+    assert_eq!(detail["group"]["id"], oil.to_string());
+    assert_eq!(detail["group"]["name"], "Oil Filter");
+    assert_eq!(detail["group"]["share_cost"], true);
+
+    let loose_detail = product_json(&pool, &cookie, loose).await;
+    assert_eq!(loose_detail["group_id"], Value::Null);
+    assert_eq!(loose_detail["group"], Value::Null);
+
+    // The list carries the same membership fields as the detail view.
+    let (_, list) = request_json(&pool, "GET", "/api/v1/products", &cookie, None).await;
+    assert_eq!(list["total"], 3);
+    let listed = list["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["id"] == wega.to_string())
+        .expect("the grouped product");
+    assert_eq!(listed["group_id"], oil.to_string());
+    assert_eq!(listed["group"]["name"], "Oil Filter");
+    assert_eq!(listed["group"]["share_cost"], true);
+
+    let (_, filtered) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products?group_id={oil}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(filtered["total"], 2);
+    let names: Vec<&str> = filtered["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(names, ["Bosch 0986B00018", "Wega WO-370"]);
+
+    // A group with no members is an empty page with a real total.
+    let (_, none) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products?group_id={candy}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(none["total"], 0);
+    assert_eq!(none["items"].as_array().expect("items").len(), 0);
+
+    // An offset past the end still reports the filtered total.
+    let (_, past) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products?group_id={oil}&offset=9"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(past["total"], 2);
+    assert_eq!(past["items"].as_array().expect("items").len(), 0);
+}
+
+#[sqlx::test]
+async fn patching_group_membership_is_tri_state(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let first = create_group(&pool, &cookie, "First", false).await;
+    let second = create_group(&pool, &cookie, "Second", false).await;
+    let product = create_product_json(&pool, &cookie, "Wega WO-370", Some(first)).await;
+    let uri = format!("/api/v1/products/{product}");
+
+    // Omitted: membership survives an edit of another field.
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &uri,
+        &cookie,
+        Some(json!({ "name": "Wega WO-3700" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let detail = product_json(&pool, &cookie, product).await;
+    assert_eq!(detail["name"], "Wega WO-3700");
+    assert_eq!(detail["group_id"], first.to_string());
+
+    // A uuid moves the product to another group.
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &uri,
+        &cookie,
+        Some(json!({ "group_id": second })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let detail = product_json(&pool, &cookie, product).await;
+    assert_eq!(detail["group_id"], second.to_string());
+    assert_eq!(detail["group"]["name"], "Second");
+
+    // An explicit null clears membership.
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &uri,
+        &cookie,
+        Some(json!({ "group_id": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let detail = product_json(&pool, &cookie, product).await;
+    assert_eq!(detail["group_id"], Value::Null);
+    assert_eq!(detail["group"], Value::Null);
+
+    // Null on a standalone product is a no-op, not an error.
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &uri,
+        &cookie,
+        Some(json!({ "group_id": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        product_json(&pool, &cookie, product).await["group_id"],
+        Value::Null
+    );
+
+    // And a cleared product can join a group again.
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &uri,
+        &cookie,
+        Some(json!({ "group_id": first })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        product_json(&pool, &cookie, product).await["group_id"],
+        first.to_string()
+    );
+}
+
+// --- Shared cost --------------------------------------------------------
+
+#[sqlx::test]
+async fn a_cost_edit_stays_local_when_the_group_does_not_share_costs(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let group = create_group(&pool, &cookie, "Oil Filter", false).await;
+    let edited = create_priced_product(
+        &pool,
+        &cookie,
+        "Bosch 0986B00018",
+        Some(group),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+    let sibling = create_priced_product(
+        &pool,
+        &cookie,
+        "Wega WO-370",
+        Some(group),
+        Some("100.00"),
+        Some("150.00"),
+    )
+    .await;
+
+    // No shared cost means no group rule: the edit is an ordinary cost edit,
+    // repriced from this variant's own margin, and needs no confirmation.
+    let (status, body) = patch_product(&pool, &cookie, edited, json!({ "cost": "200.00" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "patch: {body}");
+
+    assert_eq!(
+        stored_pair(&pool, edited).await,
+        (Some(dec!(200)), Some(dec!(270)))
+    );
+    assert_eq!(
+        stored_pair(&pool, sibling).await,
+        (Some(dec!(100)), Some(dec!(150)))
+    );
+}
+
+#[sqlx::test]
+async fn an_unconfirmed_shared_cost_edit_is_rejected_and_a_confirmed_one_propagates(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let group = create_group(&pool, &cookie, "Oil Filter", true).await;
+
+    let edited = create_priced_product(
+        &pool,
+        &cookie,
+        "Bosch 0986B00018",
+        Some(group),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+    let sibling = create_priced_product(
+        &pool,
+        &cookie,
+        "Wega WO-370",
+        Some(group),
+        Some("100.00"),
+        Some("150.00"),
+    )
+    .await;
+    let inactive = create_priced_product(
+        &pool,
+        &cookie,
+        "Mann-Filter W 719/5",
+        Some(group),
+        Some("100.00"),
+        Some("200.00"),
+    )
+    .await;
+    // A variant with no cost yet: a first cost is data entry, not a repricing.
+    // Seeded directly, because the API gives every member of a `share_cost`
+    // group the group's cost on creation.
+    let uncosted = create_priced_product(
+        &pool,
+        &cookie,
+        "Mahle OC 47",
+        Some(group),
+        Some("100.00"),
+        Some("90.00"),
+    )
+    .await;
+    sqlx::query("UPDATE products SET cost = NULL WHERE id = $1")
+        .bind(uncosted)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/products/{inactive}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Three siblings share the cost: the guard names how many rows an
+    // unconfirmed edit would rewrite, and writes nothing.
+    let (status, body) = patch_product(&pool, &cookie, edited, json!({ "cost": "200.00" })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "unconfirmed: {body}");
+    let detail = body["detail"].as_str().expect("detail");
+    assert!(
+        detail.contains('3'),
+        "the detail must name the sibling count: {detail}"
+    );
+    for (product, expected) in [
+        (edited, (Some(dec!(100)), Some(dec!(135)))),
+        (sibling, (Some(dec!(100)), Some(dec!(150)))),
+        (inactive, (Some(dec!(100)), Some(dec!(200)))),
+        (uncosted, (None, Some(dec!(90)))),
+    ] {
+        assert_eq!(
+            stored_pair(&pool, product).await,
+            expected,
+            "a rejected edit must not write {product}"
+        );
+    }
+
+    let (status, body) = patch_product(
+        &pool,
+        &cookie,
+        edited,
+        json!({ "cost": "200.00", "confirm_group_sync": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "confirmed: {body}");
+
+    // The edited variant keeps its own 100 -> 135 margin: 200 -> 270.
+    assert_eq!(
+        stored_pair(&pool, edited).await,
+        (Some(dec!(200)), Some(dec!(270)))
+    );
+    // Every sibling gets the cost and keeps its own margin ratio: 100 -> 150.
+    assert_eq!(
+        stored_pair(&pool, sibling).await,
+        (Some(dec!(200)), Some(dec!(300)))
+    );
+    // Inactive members are updated too (S14), so reactivating one cannot
+    // resurrect a stale cost.
+    assert_eq!(
+        stored_pair(&pool, inactive).await,
+        (Some(dec!(200)), Some(dec!(400)))
+    );
+    // A sibling with no prior cost gains it and keeps its price (D5).
+    assert_eq!(
+        stored_pair(&pool, uncosted).await,
+        (Some(dec!(200)), Some(dec!(90)))
+    );
+
+    // An edit that keeps the stored cost needs no confirmation and touches
+    // nothing else.
+    let (status, body) = patch_product(&pool, &cookie, edited, json!({ "cost": "200.00" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "unchanged cost: {body}");
+    assert_eq!(
+        stored_pair(&pool, sibling).await,
+        (Some(dec!(200)), Some(dec!(300)))
+    );
+}
+
+#[sqlx::test]
+async fn price_and_markup_edits_stay_local_in_a_shared_cost_group(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let group = create_group(&pool, &cookie, "Oil Filter", true).await;
+    let edited = create_priced_product(
+        &pool,
+        &cookie,
+        "Bosch 0986B00018",
+        Some(group),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+    let sibling = create_priced_product(
+        &pool,
+        &cookie,
+        "Wega WO-370",
+        Some(group),
+        Some("100.00"),
+        Some("150.00"),
+    )
+    .await;
+
+    // The sale price is a per-variant decision even when the cost is shared.
+    let (status, body) = patch_product(&pool, &cookie, edited, json!({ "price": "200.00" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "price: {body}");
+    assert_eq!(
+        stored_pair(&pool, edited).await,
+        (Some(dec!(100)), Some(dec!(200)))
+    );
+    assert_eq!(
+        stored_pair(&pool, sibling).await,
+        (Some(dec!(100)), Some(dec!(150)))
+    );
+
+    // So is a markup, which only restates the price.
+    let (status, body) =
+        patch_product(&pool, &cookie, edited, json!({ "markup_percent": "20.00" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "markup: {body}");
+    assert_eq!(
+        stored_pair(&pool, edited).await,
+        (Some(dec!(100)), Some(dec!(120)))
+    );
+    assert_eq!(
+        stored_pair(&pool, sibling).await,
+        (Some(dec!(100)), Some(dec!(150)))
+    );
+}
+
+#[sqlx::test]
+async fn enabling_share_cost_rejects_divergent_costs_and_unifies_them_with_a_cost(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let group = create_group(&pool, &cookie, "Oil Filter", false).await;
+    let uri = format!("/api/v1/product-groups/{group}");
+
+    let cheap = create_priced_product(
+        &pool,
+        &cookie,
+        "Bosch",
+        Some(group),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+    let dear = create_priced_product(
+        &pool,
+        &cookie,
+        "Wega",
+        Some(group),
+        Some("150.00"),
+        Some("300.00"),
+    )
+    .await;
+    let inactive = create_priced_product(
+        &pool,
+        &cookie,
+        "Mann",
+        Some(group),
+        Some("150.00"),
+        Some("450.00"),
+    )
+    .await;
+    // A member with no cost never blocks enabling: there is nothing to disagree
+    // with.
+    let uncosted =
+        create_priced_product(&pool, &cookie, "Mahle", Some(group), None, Some("90.00")).await;
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/products/{inactive}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Two distinct non-null costs and no target: nothing to agree on.
+    let (status, body) = request_json(
+        &pool,
+        "PATCH",
+        &uri,
+        &cookie,
+        Some(json!({ "share_cost": true })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "divergent: {body}"
+    );
+    let detail = body["detail"].as_str().expect("detail");
+    assert!(
+        detail.contains("100.00") && detail.contains("150.00"),
+        "the detail must name the divergence: {detail}"
+    );
+    assert_eq!(
+        group_detail(&pool, &cookie, group).await["group"]["share_cost"],
+        false,
+        "a rejected enable must not flip the flag"
+    );
+
+    // A target cost unifies every member, inactive ones included, keeping each
+    // one's own margin.
+    let (status, body) = request_json(
+        &pool,
+        "PATCH",
+        &uri,
+        &cookie,
+        Some(json!({ "share_cost": true, "cost": "200.00" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "unify: {body}");
+    assert_eq!(
+        stored_pair(&pool, cheap).await,
+        (Some(dec!(200)), Some(dec!(270)))
+    );
+    assert_eq!(
+        stored_pair(&pool, dear).await,
+        (Some(dec!(200)), Some(dec!(400)))
+    );
+    assert_eq!(
+        stored_pair(&pool, inactive).await,
+        (Some(dec!(200)), Some(dec!(600)))
+    );
+    assert_eq!(
+        stored_pair(&pool, uncosted).await,
+        (Some(dec!(200)), Some(dec!(90)))
+    );
+    assert_eq!(
+        group_detail(&pool, &cookie, group).await["group"]["share_cost"],
+        true
+    );
+
+    // Members that already agree enable the policy without a cost and without
+    // touching a row.
+    let agreed = create_group(&pool, &cookie, "Gomitas", false).await;
+    let osito = create_priced_product(
+        &pool,
+        &cookie,
+        "Osito",
+        Some(agreed),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+    let extreme = create_priced_product(
+        &pool,
+        &cookie,
+        "Osito Extreme",
+        Some(agreed),
+        Some("100.00"),
+        Some("100.00"),
+    )
+    .await;
+    let (status, body) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/product-groups/{agreed}"),
+        &cookie,
+        Some(json!({ "share_cost": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "agreed: {body}");
+    assert_eq!(
+        stored_pair(&pool, osito).await,
+        (Some(dec!(100)), Some(dec!(135)))
+    );
+    assert_eq!(
+        stored_pair(&pool, extreme).await,
+        (Some(dec!(100)), Some(dec!(100)))
+    );
+
+    // A cost with no policy has no rule to apply.
+    let (status, body) = request_json(
+        &pool,
+        "PATCH",
+        &uri,
+        &cookie,
+        Some(json!({ "share_cost": false, "cost": "200.00" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "cost without policy: {body}"
+    );
+    assert!(
+        body["detail"]
+            .as_str()
+            .expect("detail")
+            .contains("share_cost"),
+        "the detail must name the missing policy: {body}"
+    );
+    assert_eq!(
+        stored_pair(&pool, cheap).await,
+        (Some(dec!(200)), Some(dec!(270))),
+        "a rejected group patch must not write a member"
+    );
+}
+
+#[sqlx::test]
+async fn assigning_a_product_inherits_the_shared_cost_or_unifies_the_target_group(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let oil = create_group(&pool, &cookie, "Oil Filter", true).await;
+    let promo = create_group(&pool, &cookie, "Promo", false).await;
+
+    let bosch = create_priced_product(
+        &pool,
+        &cookie,
+        "Bosch",
+        Some(oil),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+    let wega = create_priced_product(
+        &pool,
+        &cookie,
+        "Wega",
+        Some(promo),
+        Some("50.00"),
+        Some("75.00"),
+    )
+    .await;
+    let mann = create_priced_product(
+        &pool,
+        &cookie,
+        "Mann",
+        Some(promo),
+        Some("50.00"),
+        Some("75.00"),
+    )
+    .await;
+    let old_sibling = create_priced_product(
+        &pool,
+        &cookie,
+        "Mahle",
+        Some(promo),
+        Some("50.00"),
+        Some("75.00"),
+    )
+    .await;
+
+    // An omitted cost inherits the group's, keeping this variant's margin:
+    // 50 -> 75 becomes 100 -> 150.
+    let (status, body) = patch_product(&pool, &cookie, wega, json!({ "group_id": oil })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "inherit: {body}");
+    assert_eq!(
+        stored_pair(&pool, wega).await,
+        (Some(dec!(100)), Some(dec!(150)))
+    );
+    assert_eq!(
+        product_json(&pool, &cookie, wega).await["group_id"],
+        oil.to_string()
+    );
+    // Inheritance writes nothing but the moved row.
+    assert_eq!(
+        stored_pair(&pool, old_sibling).await,
+        (Some(dec!(50)), Some(dec!(75)))
+    );
+
+    // A conflicting explicit cost is a create-time conflict: 422, naming the
+    // group's cost, and nothing moves.
+    let (status, body) = patch_product(
+        &pool,
+        &cookie,
+        mann,
+        json!({ "group_id": oil, "cost": "120.00" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "conflict: {body}");
+    let detail = body["detail"].as_str().expect("detail");
+    assert!(
+        detail.contains("100.00"),
+        "the detail must name the group's cost: {detail}"
+    );
+    assert_eq!(
+        product_json(&pool, &cookie, mann).await["group_id"],
+        promo.to_string()
+    );
+    assert_eq!(
+        stored_pair(&pool, mann).await,
+        (Some(dec!(50)), Some(dec!(75)))
+    );
+
+    // Confirmed: the whole target group is unified atomically, and the group
+    // being left is never touched.
+    let (status, body) = patch_product(
+        &pool,
+        &cookie,
+        mann,
+        json!({ "group_id": oil, "cost": "120.00", "confirm_group_sync": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "unify: {body}");
+    assert_eq!(
+        stored_pair(&pool, mann).await,
+        (Some(dec!(120)), Some(dec!(180)))
+    );
+    // 100 -> 135 keeps a 35% markup: 120 -> 162.
+    assert_eq!(
+        stored_pair(&pool, bosch).await,
+        (Some(dec!(120)), Some(dec!(162)))
+    );
+    // 100 -> 150 keeps a 50% markup: 120 -> 180.
+    assert_eq!(
+        stored_pair(&pool, wega).await,
+        (Some(dec!(120)), Some(dec!(180)))
+    );
+    assert_eq!(
+        stored_pair(&pool, old_sibling).await,
+        (Some(dec!(50)), Some(dec!(75))),
+        "propagation follows the target group only"
+    );
+}
+
+#[sqlx::test]
+async fn creating_a_product_inherits_the_shared_cost_or_is_rejected(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let oil = create_group(&pool, &cookie, "Oil Filter", true).await;
+    let bosch = create_priced_product(
+        &pool,
+        &cookie,
+        "Bosch",
+        Some(oil),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+
+    // Omitted cost: the new variant takes the group's cost and keeps the price
+    // the request states.
+    let (status, body) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Wega WO-370",
+            "price": "75.00",
+            "group_id": oil,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "inherit: {body}");
+    let wega: Uuid = body["id"].as_str().expect("id").parse().expect("uuid");
+    assert_eq!(
+        stored_pair(&pool, wega).await,
+        (Some(dec!(100)), Some(dec!(75)))
+    );
+
+    // A create never propagates: a different cost is rejected, never unified.
+    let (status, body) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Mann-Filter W 719/5",
+            "cost": "120.00",
+            "price": "200.00",
+            "group_id": oil,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "conflict: {body}");
+    let detail = body["detail"].as_str().expect("detail");
+    assert!(
+        detail.contains("100.00"),
+        "the detail must name the group's cost: {detail}"
+    );
+
+    // Neither create rewrote a sibling, and the rejected one left no row.
+    assert_eq!(
+        stored_pair(&pool, bosch).await,
+        (Some(dec!(100)), Some(dec!(135)))
+    );
+    let (_, list) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products?group_id={oil}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(list["total"], 2, "the rejected create must not persist");
+}
+
+/// A shared-cost edit queues on the `product_groups` row before it writes (S13).
+///
+/// The blocker holds the group row `FOR UPDATE`. A second connection queues
+/// behind it first, because that is what makes the table identifiable in
+/// `pg_locks`: a single waiter waits on the holder's `transactionid`, while the
+/// next one queues on the tuple lock and that row is not granted (see
+/// `record_movement_waits_for_product_lock` for the single-waiter shape).
+///
+/// What this pins is that the request waits on the group row and writes nothing
+/// while it does. It cannot pin the order against the `products` row: an
+/// uncontended `FOR UPDATE` on a product leaves no granted tuple lock to look
+/// at, so a product-first implementation passes here too.
+/// `concurrent_sibling_cost_edits_serialize_on_the_group_lock` is the test that
+/// proves the order: two editors of one group deadlock when a `products` row is
+/// taken first, and only the group-first order survives it.
+#[sqlx::test]
+async fn a_confirmed_shared_cost_edit_waits_for_the_group_lock(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let group = create_group(&pool, &cookie, "Oil Filter", true).await;
+    let edited = create_priced_product(
+        &pool,
+        &cookie,
+        "Bosch 0986B00018",
+        Some(group),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+    let sibling = create_priced_product(
+        &pool,
+        &cookie,
+        "Wega WO-370",
+        Some(group),
+        Some("100.00"),
+        Some("150.00"),
+    )
+    .await;
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM product_groups WHERE id = $1 FOR UPDATE")
+        .bind(group)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+
+    // The first waiter ends its transaction as soon as it acquires the lock, so
+    // releasing the blocker lets both queued requests finish.
+    let waiter_pool = pool.clone();
+    let (pid_tx, pid_rx) = tokio::sync::oneshot::channel();
+    let waiter = tokio::spawn(async move {
+        let mut tx = waiter_pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        pid_tx.send(pid).expect("the test needs the waiter pid");
+        let acquired = sqlx::query("SELECT id FROM product_groups WHERE id = $1 FOR UPDATE")
+            .bind(group)
+            .fetch_one(&mut *tx)
+            .await;
+        // Dropping the transaction rolls it back, releasing the row.
+        drop(tx);
+        acquired.is_ok()
+    });
+    let waiter_pid = pid_rx.await.expect("the first waiter must report its pid");
+
+    let mut queued = false;
+    for _ in 0..100 {
+        queued = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks \
+             WHERE pid = $1 AND locktype = 'tuple' AND granted \
+               AND relation = 'product_groups'::regclass)",
+        )
+        .bind(waiter_pid)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+        if queued {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(queued, "the first waiter never queued on the group row");
+
+    let request_pool = pool.clone();
+    let request_cookie = cookie.clone();
+    let handle = tokio::spawn(async move {
+        patch_product(
+            &request_pool,
+            &request_cookie,
+            edited,
+            json!({ "cost": "200.00", "confirm_group_sync": true }),
+        )
+        .await
+    });
+
+    let mut pending: Option<i32> = None;
+    for _ in 0..100 {
+        pending = sqlx::query_scalar(
+            "SELECT pid FROM pg_locks \
+             WHERE NOT granted AND locktype = 'tuple' \
+               AND relation = 'product_groups'::regclass \
+               AND pid <> pg_backend_pid() AND pid <> $1 \
+             LIMIT 1",
+        )
+        .bind(waiter_pid)
+        .fetch_optional(&mut *blocker)
+        .await
+        .unwrap();
+        if pending.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let pending = pending
+        .expect("the request never queued for the group row, so the group lock is not taken first");
+
+    assert!(
+        !handle.is_finished(),
+        "the request completed while the group row lock is held"
+    );
+    // The blocked pid is the request itself, waiting for the group row: its
+    // current statement is the group lock. This is what makes the wait above
+    // attributable to the group lock rather than to any other row lock.
+    let query: Option<String> = sqlx::query_scalar(
+        "SELECT query FROM pg_stat_activity \
+         WHERE pid = $1 AND wait_event_type = 'Lock'",
+    )
+    .bind(pending)
+    .fetch_optional(&mut *blocker)
+    .await
+    .unwrap();
+    let query = query.expect("the queued backend must be a request blocked on a lock");
+    assert!(
+        query.contains("product_groups") && query.contains("FOR UPDATE"),
+        "the queued request must be waiting for the group row: {query}"
+    );
+    // Nothing is written while it waits.
+    assert_eq!(
+        stored_pair(&pool, edited).await,
+        (Some(dec!(100)), Some(dec!(135)))
+    );
+    assert_eq!(
+        stored_pair(&pool, sibling).await,
+        (Some(dec!(100)), Some(dec!(150)))
+    );
+
+    // Once the group lock is released the edit lands on both variants.
+    blocker.commit().await.unwrap();
+    assert!(
+        waiter.await.unwrap(),
+        "the first waiter must acquire the lock once it is released"
+    );
+    let (status, body) = handle.await.unwrap();
+    assert_eq!(status, StatusCode::NO_CONTENT, "after the lock: {body}");
+    assert_eq!(
+        stored_pair(&pool, edited).await,
+        (Some(dec!(200)), Some(dec!(270)))
+    );
+    assert_eq!(
+        stored_pair(&pool, sibling).await,
+        (Some(dec!(200)), Some(dec!(300)))
+    );
+}
+
+/// S13 under contention: two coworkers editing different variants of one group
+/// at the same time serialize, they never deadlock.
+///
+/// The hazard is a lock order that takes the `products` row first. Edit A then
+/// holds one variant and asks for the shared group row, edit B holds that row
+/// and asks for A's variant, and Postgres kills one request with `40P01`.
+/// Taking the group row first makes both queue there, so they run one after the
+/// other and the group still ends up carrying one cost.
+///
+/// Both waits are *observed* in `pg_locks`, the way
+/// `record_movement_waits_for_product_lock` does it: a sleep would also pass if
+/// the second task had not started yet.
+#[sqlx::test]
+async fn concurrent_sibling_cost_edits_serialize_on_the_group_lock(pool: PgPool) {
+    let group = service::create_group(
+        &pool,
+        service::CreateGroupInput {
+            name: "Oil Filter".into(),
+            description: None,
+            share_cost: true,
+        },
+    )
+    .await
+    .unwrap();
+    let gid = group.group.id;
+    let mut ids = Vec::new();
+    for (name, sku) in [("Alpha", "A-1"), ("Beta", "B-1")] {
+        ids.push(
+            service::create_product_with_group(
+                &pool,
+                CreateProductInput {
+                    kind: ProductKind::Product,
+                    sku: Some(sku.into()),
+                    name: name.into(),
+                    description: None,
+                    cost: Some(dec!(100)),
+                    price: None,
+                    markup_percent: Some(dec!(35)),
+                    min_stock: None,
+                },
+                Some(gid),
+            )
+            .await
+            .unwrap(),
+        );
+    }
+    let (p1, p2) = (ids[0], ids[1]);
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM product_groups WHERE id = $1 FOR UPDATE")
+        .bind(gid)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+
+    // Dummy first waiter: backends behind it wait on a tuple lock, which is
+    // what `pg_locks` can observe. It releases as soon as it acquires.
+    let dummy_pool = pool.clone();
+    let (pid_tx, pid_rx) = tokio::sync::oneshot::channel::<i32>();
+    let dummy = tokio::spawn(async move {
+        let mut tx = dummy_pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        pid_tx.send(pid).expect("test needs the dummy pid");
+        let _ = sqlx::query("SELECT id FROM product_groups WHERE id = $1 FOR UPDATE")
+            .bind(gid)
+            .fetch_one(&mut *tx)
+            .await;
+        drop(tx); // rolls back and releases as soon as the blocker commits
+    });
+    let dummy_pid = pid_rx.await.unwrap();
+
+    let edit = |pid, cost: Decimal| {
+        let pool = pool.clone();
+        async move {
+            service::update_product_with_group(
+                &pool,
+                pid,
+                service::UpdateProductInput {
+                    sku: None,
+                    name: None,
+                    description: None,
+                    cost: Some(cost),
+                    price: None,
+                    markup_percent: None,
+                    min_stock: None,
+                    is_active: None,
+                },
+                None,
+                true,
+            )
+            .await
+        }
+    };
+
+    let a = tokio::spawn(edit(p1, dec!(200)));
+    wait_pending(&mut blocker, 1, dummy_pid)
+        .await
+        .expect("edit A queued");
+    let b = tokio::spawn(edit(p2, dec!(300)));
+    wait_pending(&mut blocker, 2, dummy_pid)
+        .await
+        .expect("edit B queued");
+
+    blocker.commit().await.unwrap();
+    dummy.await.unwrap();
+    let ra = a.await.unwrap();
+    let rb = b.await.unwrap();
+    // A product-first lock order deadlocks here (one edit errors with 40P01);
+    // the group-first order serializes both onto the committed values.
+    assert!(
+        ra.is_ok() && rb.is_ok(),
+        "the sibling edits deadlocked: {ra:?}, {rb:?}"
+    );
+    let (c1, c2) = (stored_cost(&pool, p1).await, stored_cost(&pool, p2).await);
+    assert_eq!(c1, c2, "the group still shares one cost after both edits");
+}
+
+/// Wait until `want` foreign backends besides `skip` wait on the group row.
+async fn wait_pending(blocker: &mut sqlx::PgConnection, want: usize, skip: i32) -> Option<i32> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        let rows: Vec<i32> = sqlx::query_scalar(
+            "SELECT DISTINCT pid FROM pg_locks \
+             WHERE NOT granted AND locktype = 'tuple' \
+               AND relation = 'product_groups'::regclass \
+               AND pid <> pg_backend_pid() AND pid <> $1",
+        )
+        .bind(skip)
+        .fetch_all(&mut *blocker)
+        .await
+        .unwrap();
+        if rows.len() >= want {
+            return rows.last().copied();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    None
+}
+
+/// D6: the membership a request decided on can move while it waits for the row
+/// it is about to write. Writing then would spread a cost to variants that are
+/// no longer siblings, so the transaction aborts with `409 Conflict` instead of
+/// guessing.
+///
+/// The blocker holds the product row, so the patch parks behind it. The blocker
+/// itself moves the product to another group and commits: the patch then wakes
+/// up with a row whose group is no longer the one it locked.
+#[sqlx::test]
+async fn a_membership_change_during_the_wait_aborts_with_conflict(pool: PgPool) {
+    let first = service::create_group(
+        &pool,
+        service::CreateGroupInput {
+            name: "First".into(),
+            description: None,
+            share_cost: false,
+        },
+    )
+    .await
+    .unwrap();
+    let second = service::create_group(
+        &pool,
+        service::CreateGroupInput {
+            name: "Second".into(),
+            description: None,
+            share_cost: false,
+        },
+    )
+    .await
+    .unwrap();
+    let product = service::create_product_with_group(
+        &pool,
+        CreateProductInput {
+            kind: ProductKind::Product,
+            sku: None,
+            name: "Probe item".into(),
+            description: None,
+            cost: Some(dec!(100)),
+            price: None,
+            markup_percent: Some(dec!(35)),
+            min_stock: None,
+        },
+        Some(first.group.id),
+    )
+    .await
+    .unwrap();
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM products WHERE id = $1 FOR UPDATE")
+        .bind(product)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+
+    let worker = pool.clone();
+    let handle = tokio::spawn(async move {
+        service::update_product_with_group(
+            &worker,
+            product,
+            service::UpdateProductInput {
+                sku: None,
+                name: None,
+                description: None,
+                cost: Some(dec!(140)),
+                price: None,
+                markup_percent: None,
+                min_stock: None,
+                is_active: None,
+            },
+            None,
+            false,
+        )
+        .await
+    });
+
+    // Wait until the patch queues on the product row (a first-in-line row-lock
+    // waiter shows in `pg_stat_activity`, not as a tuple lock in `pg_locks`).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut pending = false;
+    while std::time::Instant::now() < deadline {
+        sqlx::query("SELECT pg_stat_clear_snapshot()")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        pending = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid() \
+               AND wait_event_type = 'Lock' AND query LIKE '%products%FOR UPDATE%')",
+        )
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+        if pending {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(pending, "the patch never queued on the product row");
+
+    // The blocker itself moves the membership, then releases the row.
+    sqlx::query("UPDATE products SET group_id = $2 WHERE id = $1")
+        .bind(product)
+        .bind(second.group.id)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    blocker.commit().await.unwrap();
+
+    match handle.await.unwrap() {
+        Err(CatalogError::GroupChangedConcurrently) => {}
+        other => panic!("expected the concurrent-membership conflict, got {other:?}"),
+    }
+}
+
+// --- Group lock scope ---------------------------------------------------
+
+/// Wait until at least `want` foreign backends are blocked on a lock, and
+/// return their pids. The wait is read from `pg_stat_activity`, so the test
+/// fails when the request never queues instead of passing on a lucky sleep.
+async fn wait_lock_waiters(blocker: &mut sqlx::PgConnection, want: usize) -> Vec<i32> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut pids: Vec<i32> = Vec::new();
+    while std::time::Instant::now() < deadline {
+        // `pg_stat_activity` is a statistics view: inside one transaction it
+        // answers from the snapshot of its first read, so a miss on the first
+        // sample would repeat for the whole window. Dropping the snapshot makes
+        // every sample fresh.
+        sqlx::query("SELECT pg_stat_clear_snapshot()")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        pids = sqlx::query_scalar(
+            "SELECT pid FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid() \
+               AND wait_event_type = 'Lock' \
+             ORDER BY pid",
+        )
+        .fetch_all(&mut *blocker)
+        .await
+        .unwrap();
+        if pids.len() >= want {
+            return pids;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    pids
+}
+
+/// The stored membership of a product, read straight from the row.
+async fn stored_group(pool: &PgPool, product: Uuid) -> Option<Uuid> {
+    sqlx::query_scalar("SELECT group_id FROM products WHERE id = $1")
+        .bind(product)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// S31: two products crossing between two `share_cost` groups serialize.
+///
+/// Each move reads or rewrites two group rows — the one it leaves and the one it
+/// joins — so a move that locks only its destination makes the two moves hold
+/// the rows the other needs: A holds its own product row and asks for B's while
+/// B holds its own and asks for A's, and Postgres aborts one with `40P01`.
+/// Locking every affected group row in ascending id order makes them queue
+/// instead.
+///
+/// The blocker holds both product rows so both requests are queued before
+/// either moves: the collision then happens on a schedule the test controls
+/// rather than by luck.
+#[sqlx::test]
+async fn crossing_moves_between_shared_cost_groups_do_not_deadlock(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let first = create_group(&pool, &cookie, "First", true).await;
+    let second = create_group(&pool, &cookie, "Second", true).await;
+    let alpha = create_priced_product(
+        &pool,
+        &cookie,
+        "Alpha",
+        Some(first),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+    let beta = create_priced_product(
+        &pool,
+        &cookie,
+        "Beta",
+        Some(second),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+
+    let mut blocker = pool.begin().await.unwrap();
+    for product in [alpha, beta] {
+        sqlx::query("SELECT id FROM products WHERE id = $1 FOR UPDATE")
+            .bind(product)
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+    }
+
+    // Each move states a cost that conflicts with the destination's shared
+    // cost and accepts the rewrite, so both transactions reach the sibling
+    // rewrite instead of stopping at the confirmation guard.
+    let move_a = {
+        let (pool, cookie) = (pool.clone(), cookie.clone());
+        tokio::spawn(async move {
+            patch_product(
+                &pool,
+                &cookie,
+                alpha,
+                json!({ "group_id": second, "cost": "150.00", "confirm_group_sync": true }),
+            )
+            .await
+        })
+    };
+    let move_b = {
+        let (pool, cookie) = (pool.clone(), cookie.clone());
+        tokio::spawn(async move {
+            patch_product(
+                &pool,
+                &cookie,
+                beta,
+                json!({ "group_id": first, "cost": "150.00", "confirm_group_sync": true }),
+            )
+            .await
+        })
+    };
+
+    let waiters = wait_lock_waiters(&mut blocker, 2).await;
+    assert!(
+        waiters.len() >= 2,
+        "both crossing moves must be queued before the blocker releases them, saw {waiters:?}"
+    );
+
+    blocker.commit().await.unwrap();
+    let (status_a, body_a) = move_a.await.unwrap();
+    let (status_b, body_b) = move_b.await.unwrap();
+    // A deadlock is an internal error here, so the crossing moves must both
+    // report the success the request deserves.
+    assert_eq!(status_a, StatusCode::NO_CONTENT, "move A: {body_a}");
+    assert_eq!(status_b, StatusCode::NO_CONTENT, "move B: {body_b}");
+
+    assert_eq!(
+        stored_group(&pool, alpha).await,
+        Some(second),
+        "A must end in the group it joined"
+    );
+    assert_eq!(
+        stored_group(&pool, beta).await,
+        Some(first),
+        "B must end in the group it joined"
+    );
+}
+
+/// S32: a rename does not depend on the group the product belonged to when the
+/// request started, so a membership move during the wait must not reject it.
+///
+/// The blocker holds the product row and itself moves the variant to another
+/// group. A name edit only writes that one row and leaves `group_id` alone, so
+/// it completes and the variant keeps its new membership; a cost edit would
+/// have to abort (`a_membership_change_during_the_wait_aborts_with_conflict`).
+#[sqlx::test]
+async fn a_non_cost_edit_proceeds_when_membership_moved(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let first = create_group(&pool, &cookie, "First", false).await;
+    let second = create_group(&pool, &cookie, "Second", false).await;
+    let product = create_priced_product(
+        &pool,
+        &cookie,
+        "Probe item",
+        Some(first),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM products WHERE id = $1 FOR UPDATE")
+        .bind(product)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+
+    let handle = {
+        let (pool, cookie) = (pool.clone(), cookie.clone());
+        tokio::spawn(async move {
+            patch_product(&pool, &cookie, product, json!({ "name": "Renamed" })).await
+        })
+    };
+
+    // The patch parks on the product row, which is the row it writes.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut pending = false;
+    while std::time::Instant::now() < deadline {
+        sqlx::query("SELECT pg_stat_clear_snapshot()")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        pending = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid() \
+               AND wait_event_type = 'Lock' AND query LIKE '%products%FOR UPDATE%')",
+        )
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+        if pending {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(pending, "the patch never queued on the product row");
+
+    // The blocker itself moves the membership, then releases the row.
+    sqlx::query("UPDATE products SET group_id = $2 WHERE id = $1")
+        .bind(product)
+        .bind(second)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    blocker.commit().await.unwrap();
+
+    let (status, body) = handle.await.unwrap();
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "a rename cannot depend on the group: {body}"
+    );
+    assert_eq!(
+        stored_group(&pool, product).await,
+        Some(second),
+        "a rename must leave the membership alone"
+    );
+    let name: String = sqlx::query_scalar("SELECT name FROM products WHERE id = $1")
+        .bind(product)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(name, "Renamed");
+}
+
+/// S33: only a cost write or a membership assignment takes the
+/// `product_groups` row lock, so a rename never queues behind an in-flight
+/// shared-cost write.
+///
+/// The blocker holds the group row. The rename must finish while it is still
+/// open — it has no shared-cost decision to take — and the cost edit that
+/// follows must queue behind it, because the group row is what serializes
+/// shared-cost writes.
+#[sqlx::test]
+async fn a_name_edit_does_not_queue_behind_the_group_row(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let group = create_group(&pool, &cookie, "Oil Filter", false).await;
+    let product = create_priced_product(
+        &pool,
+        &cookie,
+        "Bosch 0986B00018",
+        Some(group),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM product_groups WHERE id = $1 FOR UPDATE")
+        .bind(group)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+
+    let rename = {
+        let (pool, cookie) = (pool.clone(), cookie.clone());
+        tokio::spawn(async move {
+            patch_product(&pool, &cookie, product, json!({ "name": "Renamed" })).await
+        })
+    };
+    let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(10), rename)
+        .await
+        .expect("a rename must not wait for the group row lock")
+        .unwrap();
+    assert_eq!(status, StatusCode::NO_CONTENT, "rename: {body}");
+    let name: String = sqlx::query_scalar("SELECT name FROM products WHERE id = $1")
+        .bind(product)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    assert_eq!(
+        name, "Renamed",
+        "the rename landed while the group was held"
+    );
+
+    // A cost edit *does* depend on the group and parks on its row, even when
+    // the group does not share its cost: the lock is what a concurrent
+    // `share_cost` enable serializes with.
+    let reprice = {
+        let (pool, cookie) = (pool.clone(), cookie.clone());
+        tokio::spawn(async move {
+            patch_product(&pool, &cookie, product, json!({ "cost": "150.00" })).await
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut queued = false;
+    while std::time::Instant::now() < deadline {
+        sqlx::query("SELECT pg_stat_clear_snapshot()")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        queued = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid() \
+               AND wait_event_type = 'Lock' \
+               AND query LIKE '%product_groups%FOR UPDATE%')",
+        )
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+        if queued {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(queued, "a cost edit must queue for the group row");
+    assert!(
+        !reprice.is_finished(),
+        "the cost edit completed while the group row lock is held"
+    );
+
+    blocker.commit().await.unwrap();
+    let (status, body) = reprice.await.unwrap();
+    assert_eq!(status, StatusCode::NO_CONTENT, "reprice: {body}");
+    assert_eq!(stored_cost(&pool, product).await, dec!(150));
+}
+
+// --- Group-aware catalog search -----------------------------------------
+
+/// A catalog item created through the API with the SKU and group a search test
+/// needs. Created the way an operator creates it, so the membership rules run.
+async fn create_search_item(
+    pool: &PgPool,
+    cookie: &str,
+    name: &str,
+    sku: Option<&str>,
+    group_id: Option<Uuid>,
+) -> Uuid {
+    let (status, body) = request_json(
+        pool,
+        "POST",
+        "/api/v1/products",
+        cookie,
+        Some(json!({
+            "kind": "product",
+            "name": name,
+            "sku": sku,
+            "price": "250.00",
+            "group_id": group_id,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create item: {body}");
+    body["id"].as_str().expect("id").parse().expect("uuid")
+}
+
+/// The group-aware search, with the query string as the caller writes it
+/// (`?search=oil&limit=2`). The status is asserted here because every assertion
+/// below is about the body of a `200`.
+async fn catalog_search(pool: &PgPool, cookie: &str, query: &str) -> Value {
+    let uri = format!("/api/v1/products/search{query}");
+    let (status, body) = request_json(pool, "GET", &uri, cookie, None).await;
+    assert_eq!(status, StatusCode::OK, "search {uri}: {body}");
+    body
+}
+
+fn names_in(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|item| item["name"].as_str().expect("name").to_string())
+        .collect()
+}
+
+fn item_names(body: &Value) -> Vec<String> {
+    body["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| {
+            match item["kind"].as_str() {
+                Some("group") => item["group"]["name"].as_str(),
+                _ => item["product"]["name"].as_str(),
+            }
+            .expect("item name")
+            .to_string()
+        })
+        .collect()
+}
+
+fn member_names(item: &Value) -> Vec<String> {
+    names_in(&item["members"])
+}
+
+/// `name -> stock` for a group item's members, so a test can state what each
+/// equivalent carries without depending on their order.
+fn member_stock(item: &Value) -> Vec<(String, String)> {
+    item["members"]
+        .as_array()
+        .expect("members")
+        .iter()
+        .map(|member| {
+            (
+                member["name"].as_str().expect("name").to_string(),
+                member["stock"].as_str().expect("stock").to_string(),
+            )
+        })
+        .collect()
+}
+
+/// S19: the existing product list matches a group name, so searching the group
+/// surfaces every variant. The page and the total keep the convention the list
+/// already documents.
+#[sqlx::test]
+async fn searching_a_group_name_lists_its_variants(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let oil = create_group(&pool, &cookie, "Oil Filter VW/Audi", false).await;
+    create_search_item(&pool, &cookie, "Bosch 0986B00018", None, Some(oil)).await;
+    create_search_item(&pool, &cookie, "Wega WO-370", Some("WO-370"), Some(oil)).await;
+    create_search_item(&pool, &cookie, "Mann-Filter W 719/5", None, Some(oil)).await;
+    create_search_item(&pool, &cookie, "Harina 000", None, None).await;
+
+    let (status, page) =
+        request_json(&pool, "GET", "/api/v1/products?search=oil", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK, "list: {page}");
+    assert_eq!(
+        page["total"], 3,
+        "the group name matches its three variants"
+    );
+    assert_eq!(
+        names_in(&page["items"]),
+        ["Bosch 0986B00018", "Mann-Filter W 719/5", "Wega WO-370"],
+        "every variant of the group, ordered by name"
+    );
+    for item in page["items"].as_array().expect("items") {
+        assert_eq!(item["group_id"], oil.to_string());
+    }
+
+    // The total stays the number of matches, not the page size.
+    let (_, half) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/products?search=oil&limit=2",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(half["items"].as_array().expect("items").len(), 2);
+    assert_eq!(half["total"], 3);
+
+    let (_, last) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/products?search=oil&limit=2&offset=2",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(last["items"].as_array().expect("items").len(), 1);
+    assert_eq!(last["total"], 3);
+
+    // Preserved behavior: a name still matches by itself, and a SKU does too
+    // (S19), case-insensitively, with the same escaped pattern.
+    let (_, by_name) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/products?search=harina",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(by_name["total"], 1);
+    assert_eq!(names_in(&by_name["items"]), ["Harina 000"]);
+
+    let (_, by_sku) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/products?search=wo-370",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(by_sku["total"], 1);
+    assert_eq!(names_in(&by_sku["items"]), ["Wega WO-370"]);
+}
+
+/// S20, D2: a group name is one hit carrying the group and its equivalents,
+/// each with the live stock and price a point of sale needs.
+#[sqlx::test]
+async fn catalog_search_by_group_name_returns_the_group_with_its_members(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let oil = create_group(&pool, &cookie, "Oil Filter VW/Audi", false).await;
+    let bosch = create_search_item(&pool, &cookie, "Bosch 0986B00018", None, Some(oil)).await;
+    let wega = create_search_item(&pool, &cookie, "Wega WO-370", None, Some(oil)).await;
+    let mann = create_search_item(&pool, &cookie, "Mann-Filter W 719/5", None, Some(oil)).await;
+    move_stock(&pool, actor, bosch, MovementReason::Purchase, dec!(4))
+        .await
+        .unwrap();
+    move_stock(&pool, actor, wega, MovementReason::Purchase, dec!(7))
+        .await
+        .unwrap();
+    move_stock(&pool, actor, mann, MovementReason::Purchase, dec!(2))
+        .await
+        .unwrap();
+
+    let body = catalog_search(&pool, &cookie, "?search=oil").await;
+    assert_eq!(body["total"], 1, "the group is one catalog item");
+    let items = body["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+
+    assert_eq!(item["kind"], "group");
+    assert_eq!(item["group"]["id"], oil.to_string());
+    assert_eq!(item["group"]["name"], "Oil Filter VW/Audi");
+    assert_eq!(item["group"]["share_cost"], false);
+    assert_eq!(item["product"], Value::Null, "a group carries no product");
+    assert_eq!(
+        item["matched_product_id"],
+        Value::Null,
+        "only the group name matched"
+    );
+
+    assert_eq!(
+        member_names(item),
+        ["Bosch 0986B00018", "Mann-Filter W 719/5", "Wega WO-370"]
+    );
+    assert_eq!(
+        member_stock(item),
+        [
+            ("Bosch 0986B00018".to_string(), "4".to_string()),
+            ("Mann-Filter W 719/5".to_string(), "2".to_string()),
+            ("Wega WO-370".to_string(), "7".to_string()),
+        ]
+    );
+    for member in item["members"].as_array().expect("members") {
+        // Members are the same shape as the group detail members.
+        assert_eq!(member["price"], "250.00");
+        assert_eq!(member["group_id"], oil.to_string());
+        assert_eq!(member["group"]["name"], "Oil Filter VW/Audi");
+        assert_eq!(member["group"]["share_cost"], false);
+    }
+}
+
+/// S20: a variant name or a SKU is a hit on its group, and the response names
+/// the variant that matched so the client can point at it.
+#[sqlx::test]
+async fn catalog_search_by_variant_name_or_sku_names_the_matched_variant(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let oil = create_group(&pool, &cookie, "Oil Filter VW/Audi", false).await;
+    let bosch = create_search_item(
+        &pool,
+        &cookie,
+        "Bosch 0986B00018",
+        Some("0986B00018"),
+        Some(oil),
+    )
+    .await;
+    let wega = create_search_item(&pool, &cookie, "Wega WO-370", Some("WO-370"), Some(oil)).await;
+    let mann = create_search_item(
+        &pool,
+        &cookie,
+        "Mann-Filter W 719/5",
+        Some("W 719/5"),
+        Some(oil),
+    )
+    .await;
+    for (product, quantity) in [(bosch, dec!(1)), (wega, dec!(9)), (mann, dec!(3))] {
+        move_stock(&pool, actor, product, MovementReason::Purchase, quantity)
+            .await
+            .unwrap();
+    }
+
+    // By SKU: the exact case the spec names.
+    let by_sku = catalog_search(&pool, &cookie, "?search=WO-370").await;
+    assert_eq!(by_sku["total"], 1);
+    let item = &by_sku["items"][0];
+    assert_eq!(item["kind"], "group");
+    assert_eq!(item["group"]["id"], oil.to_string());
+    assert_eq!(item["matched_product_id"], wega.to_string());
+    assert_eq!(
+        member_stock(item),
+        [
+            ("Bosch 0986B00018".to_string(), "1".to_string()),
+            ("Mann-Filter W 719/5".to_string(), "3".to_string()),
+            ("Wega WO-370".to_string(), "9".to_string()),
+        ],
+        "the siblings come with their own stock"
+    );
+
+    // By variant name: the same group, pointing at the variant typed.
+    let by_name = catalog_search(&pool, &cookie, "?search=bosch").await;
+    assert_eq!(by_name["total"], 1);
+    let item = &by_name["items"][0];
+    assert_eq!(item["kind"], "group");
+    assert_eq!(item["matched_product_id"], bosch.to_string());
+    assert_eq!(member_names(item).len(), 3);
+}
+
+/// A standalone catalog item is its own hit: `kind: "product"`, no group, no
+/// members.
+#[sqlx::test]
+async fn catalog_search_finds_a_standalone_product_without_members(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let oil = create_group(&pool, &cookie, "Oil Filter", false).await;
+    create_search_item(&pool, &cookie, "Wega WO-370", None, Some(oil)).await;
+    let harina = create_search_item(&pool, &cookie, "Harina 000", None, None).await;
+
+    let body = catalog_search(&pool, &cookie, "?search=harina").await;
+    assert_eq!(body["total"], 1);
+    let item = &body["items"][0];
+    assert_eq!(item["kind"], "product");
+    assert_eq!(item["group"], Value::Null);
+    assert_eq!(item["product"]["id"], harina.to_string());
+    assert_eq!(item["product"]["name"], "Harina 000");
+    assert_eq!(item["product"]["group_id"], Value::Null);
+    assert_eq!(item["matched_product_id"], Value::Null);
+    assert_eq!(
+        member_names(item).len(),
+        0,
+        "a standalone item has no members"
+    );
+}
+
+/// S21: `limit`/`offset` step through the matched set, and `total` is the
+/// number of matches on every page — including one past the end.
+#[sqlx::test]
+async fn catalog_search_paginates_the_matched_set_with_a_constant_total(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    for (group, variant) in [
+        ("Alpha group", "Alpha variant"),
+        ("Bravo group", "Bravo variant"),
+        ("Charlie group", "Charlie variant"),
+    ] {
+        let id = create_group(&pool, &cookie, group, false).await;
+        create_search_item(&pool, &cookie, variant, None, Some(id)).await;
+    }
+    for standalone in ["Delta item", "Echo item", "Foxtrot item"] {
+        create_search_item(&pool, &cookie, standalone, None, None).await;
+    }
+
+    // A blank box means no filter: every active group plus every standalone
+    // item, which is the whole matched set here.
+    let all = catalog_search(&pool, &cookie, "").await;
+    assert_eq!(all["total"], 6);
+    let expected = item_names(&all);
+    assert_eq!(
+        expected,
+        [
+            "Alpha group",
+            "Bravo group",
+            "Charlie group",
+            "Delta item",
+            "Echo item",
+            "Foxtrot item",
+        ]
+    );
+
+    let mut stepped = Vec::new();
+    for offset in [0, 2, 4] {
+        let page = catalog_search(&pool, &cookie, &format!("?limit=2&offset={offset}")).await;
+        assert_eq!(page["total"], 6, "the total is the match count at {offset}");
+        assert_eq!(page["items"].as_array().expect("items").len(), 2);
+        stepped.extend(item_names(&page));
+    }
+    assert_eq!(stepped, expected, "the pages partition the matched set");
+
+    let past = catalog_search(&pool, &cookie, "?limit=2&offset=6").await;
+    assert_eq!(past["total"], 6, "an empty page still reports the total");
+    assert_eq!(past["items"].as_array().expect("items").len(), 0);
+
+    // A group hit still carries its members on a later page.
+    let grouped = catalog_search(&pool, &cookie, "?limit=1&offset=1").await;
+    assert_eq!(grouped["items"][0]["kind"], "group");
+    assert_eq!(member_names(&grouped["items"][0]), ["Bravo variant"]);
+}
+
+/// The escaping rule of `src/search.rs` reaches the new query too: `%` and `_`
+/// typed by an operator are characters, in a product name and in a group name.
+#[sqlx::test]
+async fn catalog_search_treats_the_wildcards_literally(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    create_search_item(&pool, &cookie, "Kiosco 50% Off", None, None).await;
+    create_search_item(&pool, &cookie, "50X Off", None, None).await;
+    create_search_item(&pool, &cookie, "under_score", None, None).await;
+    create_search_item(&pool, &cookie, "underXscore", None, None).await;
+    let group = create_group(&pool, &cookie, "Percent 100% Box", false).await;
+    create_search_item(&pool, &cookie, "Inner plain", None, Some(group)).await;
+
+    let percent = catalog_search(&pool, &cookie, "?search=%").await;
+    assert_eq!(percent["total"], 2, "a bare % must not match everything");
+    assert_eq!(item_names(&percent), ["Kiosco 50% Off", "Percent 100% Box"]);
+
+    let prefixed = catalog_search(&pool, &cookie, "?search=50%").await;
+    assert_eq!(prefixed["total"], 1);
+    assert_eq!(item_names(&prefixed), ["Kiosco 50% Off"]);
+
+    let underscore = catalog_search(&pool, &cookie, "?search=_").await;
+    assert_eq!(underscore["total"], 1, "a bare _ must not match every name");
+    assert_eq!(item_names(&underscore), ["under_score"]);
+
+    // The re-count of an empty page uses the same escaped pattern.
+    let past = catalog_search(&pool, &cookie, "?search=%&offset=9").await;
+    assert_eq!(past["items"].as_array().expect("items").len(), 0);
+    assert_eq!(past["total"], 2);
+}
+
+/// Only active catalog items are offered, and `members` lists active variants
+/// only: a point of sale must never show an inactive equivalent.
+#[sqlx::test]
+async fn catalog_search_hides_inactive_groups_items_and_members(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let visible = create_group(&pool, &cookie, "Visible group", false).await;
+    let alpha = create_search_item(&pool, &cookie, "Alpha variant", None, Some(visible)).await;
+    let bravo = create_search_item(&pool, &cookie, "Bravo variant", None, Some(visible)).await;
+    let hidden = create_search_item(&pool, &cookie, "Hidden variant", None, Some(visible)).await;
+
+    let retired = create_group(&pool, &cookie, "Retired group", false).await;
+    let retired_variant =
+        create_search_item(&pool, &cookie, "Retired variant", None, Some(retired)).await;
+
+    let gone = create_search_item(&pool, &cookie, "Gone item", None, None).await;
+
+    for (uri, id) in [
+        ("/api/v1/products", hidden),
+        ("/api/v1/products", gone),
+        ("/api/v1/products", retired_variant),
+    ] {
+        let (status, body) = request_json(
+            &pool,
+            "POST",
+            &format!("{uri}/{id}/deactivate"),
+            &cookie,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "deactivate {id}: {body}");
+    }
+    let (status, body) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/product-groups/{retired}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "deactivate group: {body}");
+
+    let all = catalog_search(&pool, &cookie, "").await;
+    assert_eq!(all["total"], 1, "only the active group is offered");
+    let item = &all["items"][0];
+    assert_eq!(item["group"]["id"], visible.to_string());
+    assert_eq!(
+        member_names(item),
+        ["Alpha variant", "Bravo variant"],
+        "inactive variants are not equivalents"
+    );
+    assert!(alpha != bravo);
+    assert_eq!(
+        member_stock(item),
+        [
+            ("Alpha variant".to_string(), "0".to_string()),
+            ("Bravo variant".to_string(), "0".to_string()),
+        ]
+    );
+
+    for query in [
+        "?search=gone",
+        "?search=retired%20variant",
+        "?search=hidden",
+    ] {
+        let body = catalog_search(&pool, &cookie, query).await;
+        assert_eq!(body["total"], 0, "{query} must return nothing: {body}");
+        assert_eq!(body["items"].as_array().expect("items").len(), 0);
+    }
 }

@@ -143,6 +143,83 @@ impl FromStr for MovementReason {
     }
 }
 
+/// A product group as stored in the DB.
+///
+/// One row above `products` (1:N), so variants of one retail item or the
+/// cross-reference equivalents of one part share a name without a variant
+/// table: `products` stays the atomic sellable/stockable SKU. The only group
+/// policy is [`ProductGroup::share_cost`]; the sale price stays per product.
+#[derive(Debug, Clone)]
+pub struct ProductGroup {
+    pub id: Uuid,
+    pub name: String,
+    pub description: Option<String>,
+    /// When true the group's members share one cost. Enforced by the cost
+    /// propagation rules, never by a stored cost on this row.
+    pub share_cost: bool,
+    pub is_active: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A group plus how many products belong to it.
+///
+/// `member_count` is a query result, never a stored column: a counter would
+/// have to be kept in step with every assignment.
+#[derive(Debug, Clone)]
+pub struct ProductGroupWithMemberCount {
+    pub group: ProductGroup,
+    pub member_count: i64,
+}
+
+/// The group a product belongs to, in the shape a product response carries it.
+///
+/// Deliberately small: enough to render membership (and the shared-cost badge)
+/// without a second request.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct ProductGroupSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub share_cost: bool,
+}
+
+/// What a catalog search hit is.
+///
+/// Flat, beside the hit's payload fields, so the OpenAPI and TypeScript types
+/// stay simple (D2): a client discriminates on this instead of on which of the
+/// payload fields is null.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogItemKind {
+    /// A group together with its equivalent variants.
+    Group,
+    /// A standalone catalog item: a product or a service in no group.
+    Product,
+}
+
+/// One hit of the catalog search: a group with its equivalents, or a standalone
+/// catalog item.
+///
+/// The two shapes share one flat type because a client renders the same card
+/// for both; `group` and `product` are the payload of each kind and
+/// `matched_product_id` says which variant the operator's text hit.
+#[derive(Debug, Clone)]
+pub struct CatalogItem {
+    pub kind: CatalogItemKind,
+    /// The matched group. Present exactly when [`CatalogItem::kind`] is
+    /// [`CatalogItemKind::Group`].
+    pub group: Option<ProductGroupSummary>,
+    /// The matched standalone item. Present exactly when
+    /// [`CatalogItem::kind`] is [`CatalogItemKind::Product`].
+    pub product: Option<ProductWithStock>,
+    /// The variant whose name or SKU matched. `None` for a standalone item and
+    /// for a group matched only by its own name.
+    pub matched_product_id: Option<Uuid>,
+    /// The group's active equivalents, each with calculated stock and pricing.
+    /// Empty for a standalone item.
+    pub members: Vec<ProductWithStock>,
+}
+
 /// Catalog item as stored in the DB. No stock field: stock is calculated.
 ///
 /// `cost` and `price` are the two numbers an operator edits. There is no stored
@@ -157,6 +234,9 @@ pub struct Product {
     pub cost: Option<Decimal>,
     pub price: Option<Decimal>,
     pub min_stock: Option<Decimal>,
+    /// The group this variant belongs to. `None` for a standalone product and
+    /// for every service: a group never mixes stockable products with services.
+    pub group_id: Option<Uuid>,
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -194,6 +274,9 @@ pub struct ProductWithStock {
     /// manual [`Product::cost`] is never written from a purchase, so this is
     /// what the UI compares it against to warn about a drifted cost.
     pub last_purchase_unit_cost: Option<Decimal>,
+    /// The joined group summary, present exactly when [`Product::group_id`] is:
+    /// the foreign key guarantees the group row exists.
+    pub group: Option<ProductGroupSummary>,
 }
 
 /// Whether the product is below the minimum.
@@ -288,6 +371,7 @@ mod tests {
             cost: Some(dec!(100)),
             price: Some(dec!(135)),
             min_stock: None,
+            group_id: None,
             is_active: true,
             created_at: Utc::now(),
             updated_at: Utc::now(),
@@ -321,6 +405,7 @@ mod tests {
             cost: Some(dec!(80)),
             price: Some(dec!(100)),
             min_stock: None,
+            group_id: None,
             is_active: true,
             created_at: Utc::now(),
             updated_at: Utc::now(),

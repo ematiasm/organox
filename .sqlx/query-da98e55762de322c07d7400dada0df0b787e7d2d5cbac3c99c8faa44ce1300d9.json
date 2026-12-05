@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id,\n            p.kind AS \"kind: ProductKind\",\n            p.sku,\n            p.name,\n            p.description,\n            p.cost,\n            p.price,\n            p.min_stock,\n            p.is_active,\n            p.created_at,\n            p.updated_at,\n            s.stock,\n            (\n                SELECT pi.unit_cost\n                FROM purchase_items pi\n                JOIN purchases pu ON pu.id = pi.purchase_id\n                WHERE pi.product_id = p.id\n                  AND pu.status = 'completed'\n                ORDER BY pu.completed_at DESC, pu.id DESC\n                LIMIT 1\n            ) AS last_purchase_unit_cost\n        FROM products p\n        LEFT JOIN LATERAL (\n            SELECT COALESCE(SUM(\n                CASE m.reason\n                    WHEN 'purchase'        THEN m.quantity\n                    WHEN 'return'          THEN m.quantity\n                    WHEN 'adjustment'      THEN m.quantity\n                    WHEN 'sale'            THEN -m.quantity\n                    WHEN 'purchase_return' THEN -m.quantity\n                    WHEN 'loss'            THEN -m.quantity\n                END\n            ), 0) AS stock\n            FROM stock_movements m\n            WHERE m.product_id = p.id\n        ) s ON true\n        WHERE p.id = $1\n        ",
+  "query": "\n        SELECT\n            p.id,\n            p.kind AS \"kind: ProductKind\",\n            p.sku,\n            p.name,\n            p.description,\n            p.cost,\n            p.price,\n            p.min_stock,\n            p.group_id,\n            g.name AS \"group_name?\",\n            g.share_cost AS \"group_share_cost?\",\n            p.is_active,\n            p.created_at,\n            p.updated_at,\n            s.stock,\n            (\n                SELECT pi.unit_cost\n                FROM purchase_items pi\n                JOIN purchases pu ON pu.id = pi.purchase_id\n                WHERE pi.product_id = p.id\n                  AND pu.status = 'completed'\n                ORDER BY pu.completed_at DESC, pu.id DESC\n                LIMIT 1\n            ) AS last_purchase_unit_cost\n        FROM products p\n        LEFT JOIN public.product_groups g ON g.id = p.group_id\n        LEFT JOIN LATERAL (\n            SELECT COALESCE(SUM(\n                CASE m.reason\n                    WHEN 'purchase'        THEN m.quantity\n                    WHEN 'return'          THEN m.quantity\n                    WHEN 'adjustment'      THEN m.quantity\n                    WHEN 'sale'            THEN -m.quantity\n                    WHEN 'purchase_return' THEN -m.quantity\n                    WHEN 'loss'            THEN -m.quantity\n                END\n            ), 0) AS stock\n            FROM stock_movements m\n            WHERE m.product_id = p.id\n        ) s ON true\n        WHERE p.group_id = $1\n        ORDER BY p.name, p.id\n        ",
   "describe": {
     "columns": [
       {
@@ -103,6 +103,39 @@
       },
       {
         "ordinal": 8,
+        "name": "group_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "group_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "group_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "product_groups",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "group_share_cost?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "product_groups",
+            "name": "share_cost"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
         "name": "is_active",
         "type_info": "Bool",
         "origin": {
@@ -113,7 +146,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 12,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -124,7 +157,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 13,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -135,13 +168,13 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 14,
         "name": "stock",
         "type_info": "Numeric",
         "origin": "Expression"
       },
       {
-        "ordinal": 12,
+        "ordinal": 15,
         "name": "last_purchase_unit_cost",
         "type_info": "Numeric",
         "origin": "Expression"
@@ -161,6 +194,9 @@
       true,
       true,
       true,
+      true,
+      false,
+      false,
       false,
       false,
       false,
@@ -168,5 +204,5 @@
       null
     ]
   },
-  "hash": "041a22ca0942129711df20976a428e11ec24ed38818930f2356d6ec138a7c96e"
+  "hash": "da98e55762de322c07d7400dada0df0b787e7d2d5cbac3c99c8faa44ce1300d9"
 }

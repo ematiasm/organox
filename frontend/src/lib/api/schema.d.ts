@@ -348,6 +348,82 @@ export interface paths {
         patch: operations["payments_update_payment_method"];
         trace?: never;
     };
+    "/api/v1/product-groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List product groups with their member counts.
+         * @description A group is a name above a set of variants: the member count is what tells a
+         *     client whether the group is already in use.
+         */
+        get: operations["catalog_list_product_groups"];
+        put?: never;
+        /**
+         * Create a product group.
+         * @description A product can belong to one group at a time; creating a group does not move
+         *     any product into it.
+         */
+        post: operations["catalog_create_product_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/product-groups/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Group details with its member variants.
+         * @description Members carry calculated `stock`, `price`, `cost` and
+         *     `last_purchase_unit_cost`, so the operator can compare equivalents in one
+         *     request. Inactive members are listed too.
+         */
+        get: operations["catalog_get_product_group"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update only the fields sent.
+         * @description Enabling `share_cost` on members whose costs disagree is rejected with `422`
+         *     unless the request also sends the `cost` that unifies them. Members with no
+         *     cost recorded are unified by that cost and never block it.
+         */
+        patch: operations["catalog_update_product_group"];
+        trace?: never;
+    };
+    "/api/v1/product-groups/{id}/deactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Soft deactivate a group. Idempotent, and never deletes: a product keeps its
+         *     group history.
+         * @description Products already in the group keep their membership; an inactive group
+         *     simply cannot receive new ones.
+         */
+        post: operations["catalog_deactivate_product_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/products": {
         parameters: {
             query?: never;
@@ -363,6 +439,32 @@ export interface paths {
          * @description A service does not track stock: `min_stock` is rejected with 422.
          */
         post: operations["catalog_create_product"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/products/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Group-aware catalog search.
+         * @description A hit is a catalog item, not a row: a group name and a variant name or SKU
+         *     all surface the group with its equivalent variants, each carrying calculated
+         *     stock, so an operator can pick an in-stock alternative in one step. A
+         *     standalone catalog item is its own hit and carries no members.
+         *
+         *     Only active groups and active items are returned, and `members` lists active
+         *     variants only. `total` counts every match, not the page.
+         */
+        get: operations["catalog_search_products"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -386,7 +488,18 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Update only the fields sent. */
+        /**
+         * Update only the fields sent.
+         * @description A cost edit inside a group with `share_cost = true` is a group write: every
+         *     other variant shares that cost, so it needs `confirm_group_sync`. Without
+         *     it the request is rejected with `409` and a detail naming how many variants
+         *     would be updated. Editing only `price` or `markup_percent` always stays on
+         *     this variant.
+         *
+         *     Moving the product into a group that already shares a cost inherits that
+         *     cost when `cost` is omitted, and rejects a conflicting one with `422` unless
+         *     `confirm_group_sync` unifies the whole target group.
+         */
         patch: operations["catalog_update_product"];
         trace?: never;
     };
@@ -1169,6 +1282,56 @@ export interface components {
             /** @example 25.00 */
             days_90_plus: string;
         };
+        /**
+         * @description What a catalog search hit is.
+         *
+         *     Flat, beside the hit's payload fields, so the OpenAPI and TypeScript types
+         *     stay simple (D2): a client discriminates on this instead of on which of the
+         *     payload fields is null.
+         * @enum {string}
+         */
+        CatalogItemKind: "group" | "product";
+        /**
+         * @description One hit of the group-aware catalog search.
+         *
+         *     Flat by decision (D2): `kind` says which payload is present, and `members`
+         *     carries the group's equivalents so a client can render the hit and its
+         *     alternatives in one response. Each member reuses [`ProductResponse`], so it
+         *     arrives with calculated `stock`, `price`, `cost` and
+         *     `last_purchase_unit_cost`, exactly as the group detail returns it.
+         */
+        CatalogItemResponse: {
+            group?: components["schemas"]["ProductGroupSummary"] | null;
+            /**
+             * @description `group` for a group with its variants, `product` for a standalone
+             *     catalog item that belongs to no group.
+             */
+            kind: components["schemas"]["CatalogItemKind"];
+            /**
+             * Format: uuid
+             * @description The variant whose name or SKU matched. `null` for a standalone item and
+             *     for a group matched only by its own name.
+             */
+            matched_product_id?: string | null;
+            /**
+             * @description The group's active equivalents, ordered by name then id. Empty for a
+             *     standalone item. Inactive variants are never listed: a point of sale must
+             *     not offer them.
+             */
+            members: components["schemas"]["ProductResponse"][];
+            product?: components["schemas"]["ProductResponse"] | null;
+        };
+        CatalogSearchResponse: {
+            /** @description Matched catalog items ordered by name then id. */
+            items: components["schemas"]["CatalogItemResponse"][];
+            /**
+             * Format: int64
+             * @description How many catalog items the search matches in total, ignoring the page.
+             *     Computed before `LIMIT`/`OFFSET`, so it stays the number of matches on a
+             *     full page, on the last one, and on a page past the end.
+             */
+            total: number;
+        };
         ChangePasswordRequest: {
             current_password: string;
             new_password: string;
@@ -1290,10 +1453,21 @@ export interface components {
             /** Format: uuid */
             wallet_id: string;
         };
+        CreateProductGroupRequest: {
+            description?: string | null;
+            name: string;
+            share_cost?: boolean;
+        };
         CreateProductRequest: {
             /** @example 1000.00 */
             cost?: string | null;
             description?: string | null;
+            /**
+             * Format: uuid
+             * @description Group the new product joins. A service cannot belong to a group and an
+             *     inactive or unknown group is rejected: both are 422.
+             */
+            group_id?: string | null;
             kind: components["schemas"]["ProductKind"];
             /**
              * @description The other way to state the sale price: `price = cost * (1 + markup/100)`.
@@ -1737,6 +1911,69 @@ export interface components {
             type: string;
         };
         /**
+         * @description A group and its member variants.
+         *
+         *     Members reuse [`ProductResponse`], so each one carries calculated `stock`,
+         *     `price`, `cost` and `last_purchase_unit_cost`: the detail route is enough to
+         *     compare a group's variants.
+         */
+        ProductGroupDetailResponse: {
+            group: components["schemas"]["ProductGroupResponse"];
+            /** @description Every member, inactive ones included, ordered by name then id. */
+            members: components["schemas"]["ProductResponse"][];
+        };
+        ProductGroupListResponse: {
+            items: components["schemas"]["ProductGroupResponse"][];
+            /**
+             * Format: int64
+             * @description Page size actually applied (the request defaults to 50, is capped at 200).
+             */
+            limit: number;
+            /**
+             * Format: int64
+             * @description Offset of `items[0]` in the filtered set.
+             */
+            offset: number;
+            /**
+             * Format: int64
+             * @description How many groups the filters match in total, ignoring the page.
+             */
+            total: number;
+        };
+        ProductGroupResponse: {
+            /** Format: date-time */
+            created_at: string;
+            description?: string | null;
+            /** Format: uuid */
+            id: string;
+            is_active: boolean;
+            /**
+             * Format: int64
+             * @description How many products belong to the group, active or not.
+             */
+            member_count: number;
+            name: string;
+            /**
+             * @description When true the group's variants share one cost. The sale price stays
+             *     independent per variant.
+             */
+            share_cost: boolean;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /**
+         * @description The group a product belongs to, in the shape a product response carries it.
+         *
+         *     Deliberately small: enough to render membership (and the shared-cost badge)
+         *     without a second request.
+         */
+        ProductGroupSummary: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            share_cost: boolean;
+        };
+        /**
          * @description A catalog item may or may not track stock.
          * @enum {string}
          */
@@ -1766,6 +2003,13 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             description?: string | null;
+            group?: components["schemas"]["ProductGroupSummary"] | null;
+            /**
+             * Format: uuid
+             * @description The group this variant belongs to. `null` for a standalone product and
+             *     for every service: a group never mixes stockable products with services.
+             */
+            group_id?: string | null;
             /** Format: uuid */
             id: string;
             is_active: boolean;
@@ -2502,13 +2746,42 @@ export interface components {
              */
             wallet_id?: string | null;
         };
+        UpdateProductGroupRequest: {
+            /**
+             * @description Optional unifying cost. Every member, inactive ones included, receives
+             *     it and keeps its own margin ratio in its sale price. Rejected with `422`
+             *     when the resulting `share_cost` is `false`: a cost nothing keeps in step
+             *     is not a policy.
+             * @example 1000.00
+             */
+            cost?: string | null;
+            /** @description `null` leaves the description as it is, never clears it. */
+            description?: string | null;
+            is_active?: boolean | null;
+            name?: string | null;
+            share_cost?: boolean | null;
+        };
         UpdateProductRequest: {
+            /**
+             * @description Consent to rewriting every other variant of the group. A product in a
+             *     group with `share_cost = true` shares one cost, so changing that cost
+             *     changes its siblings' price too: without this flag the request is
+             *     rejected with `409` and a detail naming how many variants would change.
+             *     Omitted means `false`.
+             */
+            confirm_group_sync?: boolean;
             /**
              * @description Recomputes `price` so the item keeps the margin it already had.
              * @example 1000.00
              */
             cost?: string | null;
             description?: string | null;
+            /**
+             * Format: uuid
+             * @description Tri-state membership: omitted leaves it as stored, `null` removes the
+             *     product from its group, a uuid assigns it or moves it to that group.
+             */
+            group_id?: string | null;
             is_active?: boolean | null;
             /**
              * @description Recomputes `price` from the stored (or newly sent) `cost`.
@@ -3517,12 +3790,227 @@ export interface operations {
             };
         };
     };
+    catalog_list_product_groups: {
+        parameters: {
+            query?: {
+                /** @description Matches the group name, case-insensitively. */
+                search?: string;
+                /** @description Include deactivated groups. Absent, the list shows only active ones. */
+                include_inactive?: boolean;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Group page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductGroupListResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_create_product_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProductGroupRequest"];
+            };
+        };
+        responses: {
+            /** @description Group created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductGroupResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_get_product_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product group ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Group and its members */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductGroupDetailResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_update_product_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product group ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProductGroupRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_deactivate_product_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product group ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deactivated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     catalog_list_products: {
         parameters: {
             query?: {
                 kind?: components["schemas"]["ProductKind"];
                 include_inactive?: boolean;
                 search?: string;
+                /**
+                 * @description Only the members of this group. Combining it with `search` and `kind`
+                 *     narrows the same page, and `total` still counts every match.
+                 */
+                group_id?: string;
                 limit?: number;
                 offset?: number;
             };
@@ -3594,6 +4082,43 @@ export interface operations {
             };
             /** @description Invalid input */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_search_products: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Matches a group name, a variant name, or a SKU, case-insensitively.
+                 *     Blank means every active group and every active standalone item.
+                 */
+                search?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matched catalog items with their equivalents */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogSearchResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3678,6 +4203,15 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Shared cost change needs confirm_group_sync, or the group changed concurrently */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

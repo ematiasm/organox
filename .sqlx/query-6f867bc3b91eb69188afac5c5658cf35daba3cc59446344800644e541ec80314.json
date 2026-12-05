@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH matched AS (\n            SELECT pg.id\n            FROM product_groups pg\n            WHERE pg.is_active\n              AND (\n                  $1::text IS NULL\n                  OR pg.name ILIKE $1::text ESCAPE E'\\\\'\n                  OR EXISTS (\n                      SELECT 1\n                      FROM products m\n                      WHERE m.group_id = pg.id\n                        AND m.is_active\n                        AND (\n                            m.name ILIKE $1::text ESCAPE E'\\\\'\n                            OR m.sku ILIKE $1::text ESCAPE E'\\\\'\n                        )\n                  )\n              )\n            UNION ALL\n            SELECT p.id\n            FROM products p\n            WHERE p.is_active\n              AND p.group_id IS NULL\n              AND (\n                  $1::text IS NULL\n                  OR p.name ILIKE $1::text ESCAPE E'\\\\'\n                  OR p.sku ILIKE $1::text ESCAPE E'\\\\'\n              )\n        )\n        SELECT COUNT(*) AS \"count!\" FROM matched\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6f867bc3b91eb69188afac5c5658cf35daba3cc59446344800644e541ec80314"
+}

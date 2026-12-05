@@ -239,6 +239,50 @@ export const en = {
 		notFound: 'Product not found',
 		notFoundDescription: 'This product does not exist. The link may be stale.'
 	},
+	productGroups: {
+		title: 'Product groups',
+		description:
+			'Variants of one item share a name. A group can share one cost; sale prices stay independent.',
+		new: 'New group',
+		create: 'Create group',
+		edit: 'Edit group',
+		empty: 'No product groups yet.',
+		total_one: '{count} group',
+		total_other: '{count} groups',
+		firstPage_one: 'Showing the first {shown} of {count} group: this panel loads the first page only.',
+		firstPage_other:
+			'Showing the first {shown} of {count} groups: this panel loads the first page only.',
+		members_one: '{count} variant',
+		members_other: '{count} variants',
+		memberCount: 'Members',
+		shareCost: 'Shared cost',
+		shareCostHint:
+			'Each variant keeps its own sale price. A shared cost means the group owns the number.',
+		costShared: 'Shared',
+		costIndependent: 'Independent',
+		unifyingCost: 'Unifying cost',
+		unifyingCostHint:
+			'Every variant, inactive ones included, receives this cost and keeps its own margin in its sale price. Leave it empty when the members already share one cost; a group whose member costs differ needs it.',
+		createDescription:
+			'The group name joins the variants of one item. Membership is set per product, in the product drawer.',
+		editDescription:
+			'Renaming a group keeps its members. The active state decides whether variants can still join.',
+		activeHint: 'An inactive group keeps its members but cannot receive new ones.',
+		group: 'Group',
+		noGroup: 'No group (standalone)',
+		inactiveOption: '{name} (inactive)',
+		servicesNoGroup: 'A service cannot join a group.',
+		variants: 'Variants in this group',
+		onlyVariant: 'This is the only variant in its group.',
+		loadingVariants: 'Loading the group variants…',
+		openVariant: 'Open {name}',
+		costSyncTitle: 'This cost belongs to the whole group',
+		costSyncWarning_one:
+			'The group shares one cost: saving also sets the cost of {count} other variant and recalculates its sale price from its own margin.',
+		costSyncWarning_other:
+			'The group shares one cost: saving also sets the cost of {count} other variants and recalculates their sale prices from their own margins.',
+		costSyncConfirm: 'Update every variant'
+	},
 	customers: {
 		title: 'Customers',
 		new: 'New customer',
@@ -408,7 +452,12 @@ export const en = {
 		chargeFailed: 'Could not charge the sale.',
 		cancelFailed: 'Could not cancel.',
 		customersLoadFailed: 'Could not load customers.',
-		customerSetFailed: 'Could not set the customer.'
+		customerSetFailed: 'Could not set the customer.',
+		searching: 'Searching…',
+		searchFailed: 'Could not search the catalog.',
+		equivalents_one: '{count} equivalent',
+		equivalents_other: '{count} equivalents',
+		matched: 'Match'
 	},
 	sales: {
 		title: 'Sales',

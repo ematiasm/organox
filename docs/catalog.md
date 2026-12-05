@@ -158,6 +158,199 @@ history remains intact. A product without history could be deleted, but the
 only exposed operation is `deactivate`—less surface area, and an accidental
 catalog deletion cannot be undone by definition.
 
+## Product groups
+
+`product_groups` sits **above** `products`, one group to N products. `products`
+stays the atomic sellable/stockable SKU: every variant keeps its own SKU, sale
+price, stock ledger and `min_stock`, and `stock_movements`, `sale_items`,
+`purchase_items`, `credit_note_items` and `purchase_return_items` are untouched.
+The group only names the relationship and states one policy.
+
+```sql
+CREATE TABLE public.product_groups (
+    id          uuid PRIMARY KEY,
+    name        text NOT NULL CHECK (btrim(name) <> ''),
+    description text,
+    share_cost  boolean NOT NULL DEFAULT false,
+    is_active   boolean NOT NULL DEFAULT true,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
+```
+
+`products.group_id` is **nullable** and `ON DELETE RESTRICT`: a standalone
+product and every service have `group_id = NULL`, and a group that still has
+members cannot be deleted (groups are deactivated, never deleted). Two shapes
+both work:
+
+| Shape | Example |
+|---|---|
+| Retail variants | `"Gomitas Mogul Ositos"` -> `Osito`, `Osito Extreme`, `Ositos Frutal` |
+| Cross-reference equivalents | `"Oil Filter VW/Audi ..."` -> `Bosch 0986B00018`, `Wega WO-370`, `Mann-Filter W 719/5`, `Mahle OC 47` |
+
+A service never belongs to a group: `CHECK (kind <> 'service' OR group_id IS
+NULL)`. Mixing a delivery service into a group of stockable equivalents would
+make "which variants can I sell from stock?" unanswerable.
+
+The membership index is **partial**, because most rows do not carry the column:
+
+```sql
+CREATE INDEX products_group_id_idx ON public.products (group_id)
+    WHERE group_id IS NOT NULL;
+```
+
+### Substring search and its trigram indexes
+
+The migration enables `pg_trgm` and indexes the three texts every search reads
+with `gin_trgm_ops`. Without them, `ILIKE '%text%'` cannot use a B-tree: a
+leading wildcard turns every search into a sequential scan.
+
+| Index | Serves |
+|---|---|
+| `products (name)` | product and variant name search |
+| `products (sku) WHERE sku IS NOT NULL` | SKU search (partial: `NULL` SKUs are never searched) |
+| `product_groups (name)` | group name search |
+
+### `share_cost`
+
+The only group policy is `share_cost`, default `false`. The sale `price` is
+**always** independent per variant; there is no `share_price`. `products.cost`
+stays the read contract, so no read uses `COALESCE` to look up a group cost:
+a group's shared cost is derived from its members (the single distinct non-null
+member cost when they agree), never stored on the group row.
+
+| Rule | Behavior |
+|---|---|
+| `share_cost = false` | Cost edits stay on the edited product, exactly as before groups existed |
+| `share_cost = true`, edit with `confirm_group_sync: false` | `409 Conflict`; the detail names how many other variants would change |
+| `share_cost = true`, edit with `confirm_group_sync: true` | The new cost is written to every member, inactive ones included |
+| Editing only `price` or `markup_percent` | Never propagates: only a cost is shared |
+| Enabling on divergent members, no `cost` | `422`: there is no single cost to agree on |
+| Enabling with `cost` | Every member receives it atomically, inactive ones included, each keeping its own margin ratio |
+| Creating/joining a shared-cost group with no `cost` | The group's cost is inherited and the pricing rule is applied to that product |
+| Creating/joining with a conflicting `cost` | `422`: a create or an assign cannot propagate, only a confirmed PATCH can |
+
+Propagation reaches **inactive members too**, so reactivating a variant never
+resurrects a stale cost. A member without a prior cost keeps its price: there is
+no ratio to preserve.
+
+### Lock ordering: the group rows come first
+
+A transaction that can read or change a group's shared cost takes the
+`product_groups` rows it will read or rewrite **before any `products` row**:
+
+```sql
+SELECT ... FROM product_groups WHERE id = $1 FOR UPDATE;
+```
+
+That is exactly three cases: a product edit that supplies a `cost`, a product
+edit that assigns or moves `group_id`, and `PATCH /api/v1/product-groups/{id}`
+(the policy patch). Any other product edit — a rename, a SKU, a description, a
+`min_stock` or `is_active` toggle, a price-only or markup-only change — locks
+only its own `products` row. It has no shared-cost decision to take, so it never
+queues behind an in-flight shared-cost write of its group.
+
+A cost write on a product that stays in its group locks that one row. A move
+locks two: the group it leaves and the group it joins, deduplicated, each with
+its own `SELECT ... FOR UPDATE`, in ascending id order. Two products crossing
+between two `share_cost` groups therefore queue on the lower id instead of each
+holding a product row the other needs, which is the `40P01` the order exists to
+prevent. At most two `product_groups` rows are ever locked by one transaction.
+
+The destination's policy (`share_cost`, its existence, its `is_active` flag)
+comes from the destination's own lock result; the row of the group being left is
+locked only for serialization. Then comes the edited product's row, and inside a
+propagation the group's products in ascending `id` order. Two cost edits that
+arrive from different variants of one group queue on that group row instead of
+meeting later on each other's product rows in an order neither controls.
+
+A shared-cost write therefore serializes its one group for the duration of its
+member rewrite, and a move holds both groups it touches: the group being left
+stays locked until commit even though only the destination's members are
+rewritten, so a cost edit on any other member of the group being left queues
+behind that move. Both waits are bounded by the group size — an operator who
+shares a cost across 40 variants serializes those 40 rows — and deliberately
+uncapped: there is no invented member limit, because the group size is the cost
+of the feature, not a runaway loop.
+
+The membership is read before the lock and can change while the transaction
+waits for it. After taking the lock the handler re-reads `group_id`; if it no
+longer matches, a request that supplies `cost` or states a membership is aborted
+with `409 Conflict` ("the product group changed concurrently; retry the request")
+instead of retrying in a loop. A request that does neither depends on no group:
+it writes its one row, the repository keeps `group_id` untouched when the request
+does not assign it, and it succeeds with the membership the concurrent write
+left behind.
+
+### Searching a catalog of groups
+
+Both searches escape the operator's text through `src/search.rs`, so `%` and `_`
+are characters to find, never wildcards.
+
+`GET /api/v1/products` keeps its response shape and matches the text against
+`products.name`, `products.sku` **and** the name of the product's group. A group
+name therefore lists its variants in the flat product list, with `total`
+counting every matching variant.
+
+`GET /api/v1/products/search` returns catalog **items** instead of rows:
+
+```json
+{"items": [{"kind": "group",
+             "group": {"id": "...", "name": "Oil Filter VW/Audi", "share_cost": false},
+             "product": null,
+             "matched_product_id": "...",
+             "members": [/* ProductResponse, the equivalents */]}],
+ "total": 1}
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | `group` for a group with its variants, `product` for a standalone catalog item |
+| `group` | The matched group summary; `null` for a standalone item |
+| `product` | The matched standalone catalog item; `null` for a group |
+| `matched_product_id` | The variant whose name or SKU matched; `null` for a standalone item and for a group matched only by its own name |
+| `members` | The group's active equivalents, each a `ProductResponse` with calculated `stock`, `price`, `cost` and `last_purchase_unit_cost`; empty for a standalone item |
+
+Searching a SKU or a variant name surfaces the group **and** its equivalents,
+which is what lets a point of sale offer an in-stock alternative in one step.
+
+Only active groups and active catalog items are returned, and `members` lists
+active variants only: an inactive variant is never offered for sale. Inactive
+members also never make their group findable.
+
+The query is two stages, and this is deliberate:
+
+1. One statement builds the **matched set** — one row per matching active group
+   (its own name, or an active member's name/SKU) plus one row per active
+   standalone item matching its own name/SKU — and paginates it.
+   `COUNT(*) OVER ()` is computed after the filters and **before**
+   `LIMIT`/`OFFSET`, so `total` counts matches, not the page.
+2. Only the ids that page kept are expanded into full product rows, with the
+   stock `LATERAL` and the `last_purchase_unit_cost` subquery. Those
+   per-product reads are what makes a catalog search expensive, and running them
+   after the page keeps them proportional to the page instead of to the match
+   set.
+
+An offset past the end returns an empty page and re-counts the matched set, so a
+stale page link reports the real number of matches instead of `0`.
+
+### Group endpoints
+
+| Method | Route | Description |
+|---|---|---|
+| GET | `/api/v1/product-groups` | Paginated list (`search`, `include_inactive`, `limit`, `offset`) with `member_count` and `total` |
+| POST | `/api/v1/product-groups` | Create a group (`name`, `description`, `share_cost`); `201`, `422` on invalid input |
+| GET | `/api/v1/product-groups/{id}` | Group plus its members with stock and last purchase cost; `404` when unknown |
+| PATCH | `/api/v1/product-groups/{id}` | Update `name`, `description`, `share_cost`, `is_active` and the optional unifying `cost`; `204`, `404`, `422` on divergent costs without a `cost` |
+| POST | `/api/v1/product-groups/{id}/deactivate` | Idempotent soft-deactivate; `204`, `404` |
+| GET | `/api/v1/products/search` | Group-aware search (`search`, `limit`, `offset`); `200` |
+
+A product's `group_id` is tri-state on `PATCH /api/v1/products/{id}`: omitted
+leaves membership unchanged, `null` removes the product from its group, and a
+uuid assigns or moves it. `GET /api/v1/products` accepts an optional `group_id`
+filter. Assigning a service, an inactive group or an unknown group to a product
+is `422`.
+
 ## Money and quantities in JSON: strings, not numbers
 
 Every decimal travels as a **string**:
@@ -186,20 +379,28 @@ operational work: `owner` and `manager` can do it.
 
 | Method | Route | Description |
 |---|---|---|
-| GET | `/api/v1/products` | List with calculated stock. Filters: `kind`, `search`, `include_inactive`, `limit`, `offset` |
+| GET | `/api/v1/products` | List with calculated stock. Filters: `kind`, `search`, `include_inactive`, `group_id`, `limit`, `offset` |
+| GET | `/api/v1/products/search` | Group-aware search: a group name, variant name or SKU returns the group with its equivalents (`search`, `limit`, `offset`) |
 | POST | `/api/v1/products` | Create |
 | GET | `/api/v1/products/{id}` | Details with stock |
 | PATCH | `/api/v1/products/{id}` | Updates only the fields supplied |
 | POST | `/api/v1/products/{id}/deactivate` | Soft-deactivate, idempotent |
 | GET | `/api/v1/products/{id}/movements` | History, newest first |
 | POST | `/api/v1/products/{id}/movements` | Records a movement |
+| GET | `/api/v1/product-groups` | List product groups with their member counts |
+| POST | `/api/v1/product-groups` | Create a product group |
+| GET | `/api/v1/product-groups/{id}` | Group details with its member variants |
+| PATCH | `/api/v1/product-groups/{id}` | Updates only the fields supplied |
+| POST | `/api/v1/product-groups/{id}/deactivate` | Soft-deactivate, idempotent |
 
 `limit` is capped at 200: a `limit` of 10 million is a DoS by query.
 
-`search` is a case-insensitive substring match on the name, and the text is
-escaped before it becomes a `LIKE` pattern (`src/search.rs`): `%` and `_` typed by
-an operator are characters to find, not wildcards, so a product whose name
-contains one is searchable like any other.
+`search` is a case-insensitive substring match on the name, the SKU, and the
+name of the product's group, and the text is escaped before it becomes a `LIKE`
+pattern (`src/search.rs`): `%` and `_` typed by an operator are characters to
+find, not wildcards, so a product whose name contains one is searchable like any
+other. A group name therefore lists its variants in this flat list; see
+[Product groups](#product-groups) for the equivalents endpoint.
 
 The list response is `{ items, limit, offset, total }`. `total` is how many
 products the filters match **ignoring the page**, computed with

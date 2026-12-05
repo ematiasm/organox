@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COUNT(*) AS \"count!\"\n        FROM product_groups g\n        WHERE ($1::bool OR g.is_active)\n          AND ($2::text IS NULL OR g.name ILIKE $2::text ESCAPE E'\\\\')\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d95af3abfc920a70c52a14b21262c32aeb1e6cc4febf43c72ab5adf0ce29c363"
+}

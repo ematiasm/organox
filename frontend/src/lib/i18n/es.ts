@@ -235,6 +235,51 @@ export const es = {
 		notFound: 'Producto no encontrado',
 		notFoundDescription: 'Este producto no existe. El enlace puede estar desactualizado.'
 	},
+	productGroups: {
+		title: 'Grupos de productos',
+		description:
+			'Las variantes de un mismo artículo comparten nombre. Un grupo puede compartir un costo; los precios de venta siguen siendo independientes.',
+		new: 'Grupo nuevo',
+		create: 'Crear grupo',
+		edit: 'Editar grupo',
+		empty: 'Aún no hay grupos de productos.',
+		total_one: '{count} grupo',
+		total_other: '{count} grupos',
+		firstPage_one:
+			'Mostrando el primer {shown} de {count} grupo: este panel carga solo la primera página.',
+		firstPage_other:
+			'Mostrando los primeros {shown} de {count} grupos: este panel carga solo la primera página.',
+		members_one: '{count} variante',
+		members_other: '{count} variantes',
+		memberCount: 'Variantes',
+		shareCost: 'Costo compartido',
+		shareCostHint:
+			'Cada variante mantiene su precio de venta. El costo compartido significa que el grupo manda ese número.',
+		costShared: 'Compartido',
+		costIndependent: 'Independiente',
+		unifyingCost: 'Costo unificador',
+		unifyingCostHint:
+			'Cada variante, incluidas las inactivas, recibe este costo y mantiene su propio margen en el precio de venta. Déjalo vacío cuando los miembros ya comparten un costo; un grupo con costos distintos lo necesita.',
+		createDescription:
+			'El nombre del grupo reúne las variantes de un mismo artículo. La pertenencia se define por producto, en el panel del producto.',
+		editDescription:
+			'Cambiar el nombre conserva los miembros. El estado activo decide si todavía pueden sumarse variantes.',
+		activeHint: 'Un grupo inactivo conserva sus miembros pero no puede recibir variantes nuevas.',
+		group: 'Grupo',
+		noGroup: 'Sin grupo (independiente)',
+		inactiveOption: '{name} (inactivo)',
+		servicesNoGroup: 'Un servicio no puede pertenecer a un grupo.',
+		variants: 'Variantes del grupo',
+		onlyVariant: 'Es la única variante del grupo.',
+		loadingVariants: 'Cargando las variantes del grupo…',
+		openVariant: 'Abrir {name}',
+		costSyncTitle: 'Este costo es de todo el grupo',
+		costSyncWarning_one:
+			'El grupo comparte un costo: al guardar también se fija el costo de {count} variante más y su precio de venta se recalcula con su propio margen.',
+		costSyncWarning_other:
+			'El grupo comparte un costo: al guardar también se fija el costo de {count} variantes más y sus precios de venta se recalculan con su propio margen.',
+		costSyncConfirm: 'Actualizar todas las variantes'
+	},
 	customers: {
 		title: 'Clientes',
 		new: 'Nuevo cliente',
@@ -406,7 +451,12 @@ export const es = {
 		chargeFailed: 'No se pudo cobrar la venta.',
 		cancelFailed: 'No se pudo cancelar.',
 		customersLoadFailed: 'No se pudieron cargar los clientes.',
-		customerSetFailed: 'No se pudo asignar el cliente.'
+		customerSetFailed: 'No se pudo asignar el cliente.',
+		searching: 'Buscando…',
+		searchFailed: 'No se pudo buscar en el catálogo.',
+		equivalents_one: '{count} equivalente',
+		equivalents_other: '{count} equivalentes',
+		matched: 'Coincide'
 	},
 	sales: {
 		title: 'Ventas',

@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH matched AS (\n            SELECT\n                'group'::text AS kind,\n                pg.id AS item_id,\n                pg.name AS item_name,\n                pg.share_cost,\n                -- The member the operator's text hit, so the client can point\n                -- at the variant it searched for. `NULL` when only the group\n                -- name matched. A membership-index probe, not the stock work,\n                -- so it is cheap on every matched group.\n                (\n                    SELECT m.id\n                    FROM products m\n                    WHERE m.group_id = pg.id\n                      AND m.is_active\n                      AND (\n                          m.name ILIKE $1::text ESCAPE E'\\\\'\n                          OR m.sku ILIKE $1::text ESCAPE E'\\\\'\n                      )\n                    ORDER BY m.name, m.id\n                    LIMIT 1\n                ) AS matched_product_id\n            FROM product_groups pg\n            WHERE pg.is_active\n              AND (\n                  $1::text IS NULL\n                  OR pg.name ILIKE $1::text ESCAPE E'\\\\'\n                  -- A group is a catalog item: its variants make it findable.\n                  OR EXISTS (\n                      SELECT 1\n                      FROM products m\n                      WHERE m.group_id = pg.id\n                        AND m.is_active\n                        AND (\n                            m.name ILIKE $1::text ESCAPE E'\\\\'\n                            OR m.sku ILIKE $1::text ESCAPE E'\\\\'\n                        )\n                  )\n              )\n            UNION ALL\n            -- Standalone items (products and services) are their own hit: no\n            -- group, so no equivalents to offer.\n            SELECT\n                'product'::text AS kind,\n                p.id AS item_id,\n                p.name AS item_name,\n                false AS share_cost,\n                NULL::uuid AS matched_product_id\n            FROM products p\n            WHERE p.is_active\n              AND p.group_id IS NULL\n              AND (\n                  $1::text IS NULL\n                  OR p.name ILIKE $1::text ESCAPE E'\\\\'\n                  OR p.sku ILIKE $1::text ESCAPE E'\\\\'\n              )\n        )\n        SELECT\n            kind AS \"kind!\",\n            item_id AS \"item_id!\",\n            item_name AS \"item_name!\",\n            share_cost AS \"share_cost!\",\n            matched_product_id,\n            COUNT(*) OVER () AS \"total!\"\n        FROM matched\n        ORDER BY item_name, item_id\n        LIMIT $2 OFFSET $3\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "item_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "item_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "share_cost!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "matched_product_id",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "5495997e983b3422c5dc35a67c543bb58dc0ba3dafa503cef7bca63dc69950ae"
+}
