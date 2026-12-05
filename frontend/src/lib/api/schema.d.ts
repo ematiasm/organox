@@ -459,8 +459,12 @@ export interface paths {
          *     stock, so an operator can pick an in-stock alternative in one step. A
          *     standalone catalog item is its own hit and carries no members.
          *
-         *     Only active groups and active items are returned, and `members` lists active
-         *     variants only. `total` counts every match, not the page.
+         *     `kind` and `include_inactive` are the catalogue's own filters: `kind` narrows
+         *     to products or services, and `include_inactive` offers deactivated items too.
+         *     `kind=service` never returns a group, because a group hit is made of product
+         *     variants. Absent both, only active groups and active items are returned, and
+         *     `members` lists active variants only. `total` counts every match, not the
+         *     page.
          */
         get: operations["catalog_search_products"];
         put?: never;
@@ -4099,6 +4103,16 @@ export interface operations {
                  *     Blank means every active group and every active standalone item.
                  */
                 search?: string;
+                /**
+                 * @description Only items of this kind. A group is made of product variants, so
+                 *     `service` returns no group at all; `product` drops standalone services.
+                 */
+                kind?: components["schemas"]["ProductKind"];
+                /**
+                 * @description Include deactivated items. Absent, only active groups and active items
+                 *     are returned, and a group lists active variants only.
+                 */
+                include_inactive?: boolean;
                 limit?: number;
                 offset?: number;
             };

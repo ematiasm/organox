@@ -192,10 +192,15 @@ pub async fn list_products(
 ///
 /// Same search semantics as the product list: the text is trimmed, a blank box
 /// means no filter, and it is escaped once into a literal pattern so `%` and `_`
-/// typed by an operator are characters, not wildcards. The two-stage query that
-/// keeps the per-product stock work on the page lives in the repository.
+/// typed by an operator are characters, not wildcards. `kind` and
+/// `include_inactive` are the product list's filters, with the one difference
+/// the hit shape forces: a group is made of product variants, so asking for
+/// services returns no group. The two-stage query that keeps the per-product
+/// stock work on the page lives in the repository.
 pub async fn search_catalog(
     pool: &PgPool,
+    kind: Option<ProductKind>,
+    include_inactive: bool,
     search: Option<&str>,
     limit: i64,
     offset: i64,
@@ -207,9 +212,16 @@ pub async fn search_catalog(
     let search = search.map(str::trim).filter(|s| !s.is_empty());
     let pattern = search.map(crate::search::contains);
 
-    repository::search_catalog(pool, pattern.as_deref(), limit, offset)
-        .await
-        .map_err(map_repo_error)
+    repository::search_catalog(
+        pool,
+        kind,
+        include_inactive,
+        pattern.as_deref(),
+        limit,
+        offset,
+    )
+    .await
+    .map_err(map_repo_error)
 }
 
 pub async fn get_product(pool: &PgPool, id: Uuid) -> Result<ProductWithStock, CatalogError> {
