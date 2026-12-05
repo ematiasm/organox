@@ -133,7 +133,7 @@ async function login(page) {
 		await sheet.waitFor({ state: 'hidden', timeout: 5000 });
 
 		// --- D1: row click opens the drawer ---------------------------------
-		const firstRowButton = page.locator('tbody tr button').first();
+		const firstRowButton = productRows(page).locator('button').first();
 		const firstRowName = await firstRowButton.textContent();
 		await firstRowButton.click();
 		try {

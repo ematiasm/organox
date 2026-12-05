@@ -12,7 +12,8 @@
  * Requires a running app and E2E_EMAIL/E2E_PASSWORD for an owner or manager
  * account. The probe seeds its own product with stock through the API, so a
  * fresh database (or a solo run) is enough: it never leans on another probe's
- * leftovers for the till to have something to charge.
+ * leftovers for the till to have something to charge, and it cancels the cart it
+ * leaves so the next probe starts from an empty one.
  */
 const { chromium } = require('playwright');
 
@@ -71,6 +72,14 @@ function must(call, what) {
 	return call.body;
 }
 
+/**
+ * Money is never compared as a float: `Number('9.90') !== Number('19.90') - 10`
+ * in IEEE-754, so every amount is read as integer cents first.
+ */
+function cents(value) {
+	return Math.round(Number(value) * 100);
+}
+
 /** Read the wallet list exactly as the browser's session sees it. */
 async function wallets(page) {
 	const body = await page.evaluate(() =>
@@ -86,6 +95,21 @@ async function login(page) {
 	await inputs.nth(1).fill(PASSWORD);
 	await page.locator('button[type=submit]').first().click();
 	await page.waitForURL(/\/(products|operations)/, { timeout: 15000 });
+}
+
+/**
+ * Narrow the shelf to this probe's own product and return its tile.
+ *
+ * The shelf is a paged catalog, so the seeded product is not guaranteed to be
+ * on the page that rendered: searching for its stamped name is what makes the
+ * tile below this probe's own instead of whichever product sorts first, and
+ * keeps the check from depending on another probe's rows.
+ */
+async function seededTile(page) {
+	await page.locator('.scan input').fill(PRODUCT);
+	const tile = page.locator('button.tile', { hasText: PRODUCT }).first();
+	await tile.waitFor({ state: 'visible', timeout: 15000 });
+	return tile;
 }
 
 /** Pick an option from the shadcn Select whose trigger is `triggerId`. */
@@ -133,13 +157,15 @@ async function selectOption(page, triggerId, name) {
 		await page.goto(`${BASE}/operations/pos`, { waitUntil: 'networkidle' });
 		// A product with no stock renders a disabled tile, which the two flows
 		// below skip over; the shelf therefore has to offer one that is clickable.
-		await page.locator('button.tile').first().waitFor({ state: 'visible', timeout: 15000 });
-		const clickable = await page.locator('button.tile:not([disabled])').count();
+		// The seeded product is the one this probe stocked, so it is the tile that
+		// answers the question instead of whatever the first page holds.
+		const tile = await seededTile(page);
+		const clickable = await tile.isEnabled();
 		check(
 			'P0',
 			'a product in stock is offered as a clickable tile',
-			clickable > 0,
-			`clickable=${clickable}`
+			clickable,
+			`enabled=${clickable}`
 		);
 
 		// --- P1: create the wallet ------------------------------------------
@@ -176,7 +202,7 @@ async function selectOption(page, triggerId, name) {
 
 		// --- P3: the POS will not charge without a method --------------------
 		await page.goto(`${BASE}/operations/pos`, { waitUntil: 'networkidle' });
-		await page.locator('button.tile:not([disabled])').first().click();
+		await (await seededTile(page)).click();
 		await page.waitForFunction(
 			() => document.querySelectorAll('.lines .line').length > 0,
 			{ timeout: 10000 }
@@ -209,7 +235,7 @@ async function selectOption(page, triggerId, name) {
 		check(
 			'P4',
 			'the wallet balance grew by the sale total',
-			afterCharge !== null && Number(afterCharge.balance) === Number(total),
+			afterCharge !== null && cents(afterCharge.balance) === cents(total),
 			`balance=${afterCharge?.balance} total=${total}`
 		);
 
@@ -228,7 +254,7 @@ async function selectOption(page, triggerId, name) {
 		check(
 			'P5',
 			'the expense lowered the balance',
-			afterExpense !== null && Number(afterExpense.balance) === Number(total) - 10,
+			afterExpense !== null && cents(afterExpense.balance) === cents(total) - cents('10.00'),
 			`balance=${afterExpense?.balance} total=${total}`
 		);
 
@@ -248,7 +274,7 @@ async function selectOption(page, triggerId, name) {
 		);
 
 		await page.goto(`${BASE}/operations/pos`, { waitUntil: 'networkidle' });
-		await page.locator('button.tile:not([disabled])').first().click();
+		await (await seededTile(page)).click();
 		// A cart with a line is what needs a method; an empty cart has nothing to
 		// charge and says so instead. Wait for the line, exactly as P3 does.
 		await page.waitForFunction(
@@ -285,6 +311,15 @@ async function selectOption(page, triggerId, name) {
 			await page.getByRole('button', { name: /^Charge$/ }).isDisabled(),
 			'enabled'
 		);
+
+		// The till opens the shop's current cart, so the line this probe added is
+		// cancelled with the API, exactly as the purchase probes cancel their
+		// drafts: the next probe starts from an empty cart instead of this one.
+		const cart = must(
+			await api(page, '/api/v1/sales/draft', { method: 'POST' }),
+			'read the POS draft'
+		);
+		await api(page, `/api/v1/sales/${cart.id}/cancel`, { method: 'POST' });
 
 		check('X', 'no page errors', errors.length === 0, errors.join(' | '));
 	} finally {

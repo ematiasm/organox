@@ -13,6 +13,8 @@
  *     page and leaves the session working.
  * P7: a successful self change signs out an owner context opened earlier while
  *     the context that performed it still works.
+ * R:  the rotation is put back before the probe ends, so the suite no longer
+ *     depends on `users` sorting last: a probe that runs after it still signs in.
  *
  * Usage: E2E_BASE=http://localhost:5173 E2E_EMAIL=owner@example.com \
  *   E2E_PASSWORD=... node e2e/users.cjs
@@ -291,7 +293,7 @@ async function openChangePassword(page) {
 		});
 
 		// --- P7: self change keeps this session, kills the other one --------
-		await attempt('P7', 'self change succeeds and reports the other sessions ended', async () => {
+		const rotated = await attempt('P7', 'self change succeeds and reports the other sessions ended', async () => {
 			const dialog = await openChangePassword(page);
 			await dialog.locator('#current-password').fill(PASSWORD);
 			await dialog.locator('#new-password').fill(OWNER_NEW);
@@ -322,6 +324,32 @@ async function openChangePassword(page) {
 				detail: `me=${me.status} email=${me.email} path=${path}`
 			};
 		});
+
+		// --- R: the shared password is not left rotated ----------------------
+		//
+		// The suite signs in as one owner, so a rotation that stays behind is a
+		// trap: every probe that sorts after this one would get a 401. The change
+		// is undone the same way it was made, with the API. A rejected restore is
+		// only acceptable when the rotation itself never landed, which `rotated`
+		// reports; otherwise the original password is gone and it is a failure.
+		const restored = await page.evaluate(
+			async ({ current, next }) => {
+				const response = await fetch('/api/v1/auth/password', {
+					method: 'POST',
+					credentials: 'same-origin',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ current_password: current, new_password: next })
+				});
+				return { status: response.status, body: await response.text() };
+			},
+			{ current: OWNER_NEW, next: PASSWORD }
+		);
+		check(
+			'R',
+			"the owner's original password is usable again",
+			restored.status === 204 || (restored.status === 401 && !rotated),
+			`status=${restored.status} rotated=${rotated} body=${restored.body.slice(0, 160)}`
+		);
 
 		// Revoked sessions make the browser log expected 401s, so console errors
 		// are printed as context, not turned into an extra verdict.

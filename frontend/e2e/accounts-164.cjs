@@ -16,7 +16,9 @@
  *
  * Requires a running app. Every name is stamped so repeated runs against the
  * development database stay independent. The POS shares one open draft across
- * sessions, so the probe cancels whatever draft is there before it starts.
+ * sessions, so the probe cancels whatever sales draft is there before it starts,
+ * and it cancels the purchase draft it fills before it ends: a leftover line is
+ * not for a later probe to read as its own total.
  */
 const { chromium } = require('playwright');
 const { randomBytes } = require('node:crypto');
@@ -39,6 +41,11 @@ const WALLET = `Payment legs wallet ${stamp}`;
 const METHOD = `Payment legs method ${stamp}`;
 const SUPPLIER = `Payment legs supplier ${stamp}`;
 const OTHER = `Payment legs other ${stamp}`;
+
+/** The searchers the purchases screen mounts, as the components render them. */
+const SUPPLIER_PANEL = '[role=dialog][aria-label="Choose a supplier"]';
+const SUPPLIER_OPTIONS = `${SUPPLIER_PANEL} [role=option]`;
+const PRODUCT_OPTIONS = '[role=listbox][aria-label="Search products"] [role=option]';
 
 const results = [];
 function check(rule, name, ok, detail) {
@@ -80,6 +87,69 @@ async function send(page, method, path, body) {
 		},
 		{ method, path, body }
 	);
+}
+
+/**
+ * Type into a searcher and wait for the request that term asked for.
+ *
+ * The panel only renders the answer that still answers the term on screen, so a
+ * check that reads the list before the request lands would read the previous
+ * one. The empty-term page the panel loads when it opens carries no `search`
+ * parameter and is not mistaken for an answer.
+ */
+async function search(page, box, term, urlFragment) {
+	const answered = page.waitForResponse(
+		(response) => response.url().includes(urlFragment) && response.url().includes('search='),
+		{ timeout: 15000 }
+	);
+	await box.fill(term);
+	const response = await answered;
+	if (response.status() >= 400) {
+		throw new Error(`search "${term}" answered ${response.status()}`);
+	}
+}
+
+/** Wait until `selector` matches exactly `count` rows. */
+async function rowsWhen(page, selector, count) {
+	await page.waitForFunction(
+		([selector, count]) => document.querySelectorAll(selector).length === count,
+		[selector, count],
+		{ timeout: 15000 }
+	);
+}
+
+/**
+ * Pick the draft's supplier from its searcher.
+ *
+ * The field is the shared `PartyPicker`, not a `<select>`: the trigger states
+ * the draft and opens a panel that searches the registry server-side, so the
+ * supplier posted above is findable even though the loader never prefetched it.
+ */
+async function pickSupplier(page, name) {
+	await page.locator('#draft-supplier').click();
+	await search(page, page.locator(SUPPLIER_PANEL).getByRole('searchbox'), name, '/api/v1/suppliers');
+	await rowsWhen(page, SUPPLIER_OPTIONS, 1);
+	await page.locator(SUPPLIER_OPTIONS).first().click();
+	// The trigger names the draft's supplier once the round trip lands.
+	await page.waitForFunction(
+		(expected) => document.querySelector('#draft-supplier')?.textContent?.trim() === expected,
+		name,
+		{ timeout: 15000 }
+	);
+}
+
+/**
+ * Pick the add-item product from its searcher.
+ *
+ * The field is the shared `ProductPicker`: a search box over the server-side
+ * catalog, and the picked product stays named with its SKU until the draft
+ * clears it.
+ */
+async function pickProduct(page, name, sku) {
+	await search(page, page.locator('#add-product'), name, '/api/v1/products/search');
+	await rowsWhen(page, PRODUCT_OPTIONS, 1);
+	await page.locator(PRODUCT_OPTIONS).first().click();
+	await page.getByText(sku, { exact: true }).first().waitFor({ timeout: 10000 });
 }
 
 (async () => {
@@ -149,7 +219,7 @@ async function send(page, method, path, body) {
 			'the supplier',
 			await send(page, 'POST', '/api/v1/suppliers', { name: SUPPLIER })
 		);
-		const other = mustCreate(
+		mustCreate(
 			'the second supplier',
 			await send(page, 'POST', '/api/v1/suppliers', { name: OTHER })
 		);
@@ -177,7 +247,12 @@ async function send(page, method, path, body) {
 		await page.goto(`${BASE}/operations/pos`, { waitUntil: 'networkidle' });
 		const emptyCart = await page.locator('.lines .line').count();
 		check('Z1', 'the POS starts from an empty cart', emptyCart === 0, `lines=${emptyCart}`);
+		// The shelf is a paged catalog (by name, past the first page on a busy
+		// database), so the product this probe created a moment ago is found by
+		// searching its stamped name instead of trusting what rendered.
+		await page.locator('.scan input').fill(FREE);
 		const tile = page.locator('button.tile', { hasText: FREE }).first();
+		await tile.waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
 		check('Z1', 'the free product is offered on the POS', (await tile.count()) > 0, 'tile missing');
 		await tile.click();
 		await page.waitForFunction(() => document.querySelectorAll('.lines .line').length > 0, {
@@ -196,12 +271,26 @@ async function send(page, method, path, body) {
 		check('Z3', 'no money was routed to a wallet', !done.includes('Paid'), done);
 
 		// --- P: stale cash legs are cleared --------------------------------
+		// The screen opens the shop's current draft; capture it so the item added
+		// below is cancelled before this probe ends. A leftover 60.00 line would be
+		// read as the next probe's total instead of its own.
+		const purchaseRef = await send(page, 'POST', '/api/v1/purchases/draft');
+		if (purchaseRef.status !== 200 && purchaseRef.status !== 201) {
+			throw new Error(`open purchase draft -> ${purchaseRef.status}`);
+		}
 		await page.goto(`${BASE}/operations/purchases`, { waitUntil: 'networkidle' });
-		await page.selectOption('#draft-supplier', supplier.id);
-		await page.selectOption('#add-product', goods.id);
+		await pickSupplier(page, SUPPLIER);
+		await pickProduct(page, GOODS, GOODS_SKU);
 		await page.fill('#add-qty', '1');
 		await page.fill('#add-cost', '60.00');
+		const added = page.waitForResponse(
+			(response) =>
+				response.url().includes(`/purchases/${purchaseRef.body.id}/items`) &&
+				response.request().method() === 'POST',
+			{ timeout: 20000 }
+		);
 		await page.getByRole('button', { name: 'Add item' }).click();
+		await added;
 
 		// The cash legs only exist once a supplier and a positive total are both
 		// set, so their appearing is the readiness signal.
@@ -216,7 +305,7 @@ async function send(page, method, path, body) {
 		check('P1', 'Use credit clears the cash legs typed before it', afterCredit === '', afterCredit);
 
 		await amountField().fill('10.00');
-		await page.selectOption('#draft-supplier', other.id);
+		await pickSupplier(page, OTHER);
 		// The reset happens after the draft round-trip; the empty field is the
 		// observable proof, so wait for it and then read it.
 		await page
@@ -230,6 +319,17 @@ async function send(page, method, path, body) {
 			.catch(() => {});
 		const afterSupplier = await amountField().inputValue();
 		check('P2', 'changing the supplier clears the cash legs too', afterSupplier === '', afterSupplier);
+
+		// The draft this probe filled is cancelled, so the next probe's screen opens
+		// an empty one instead of reading 60.00 that is not its own.
+		const cancelledDraft = await send(
+			page,
+			'POST',
+			`/api/v1/purchases/${purchaseRef.body.id}/cancel`
+		);
+		if (cancelledDraft.status !== 204) {
+			throw new Error(`cancel the draft this probe filled -> ${cancelledDraft.status}`);
+		}
 
 		check('X', 'no page errors', errors.length === 0, errors.join(' | '));
 	} finally {
