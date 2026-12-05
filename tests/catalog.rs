@@ -4240,6 +4240,167 @@ async fn a_name_edit_does_not_queue_behind_the_group_row(pool: PgPool) {
     assert_eq!(stored_cost(&pool, product).await, dec!(150));
 }
 
+/// S34: a move holds only the group it joins, so a shared-cost edit on a
+/// variant that stays behind is not frozen by it.
+///
+/// The blocker holds the *destination* group row. The move queues there while
+/// holding nothing else, and the confirmed cost edit on the variant left in the
+/// source group must finish while the blocker is still open — it locks the
+/// source group row, which the move never asks for. A move that also holds the
+/// group it leaves parks that edit behind the destination lock and the timeout
+/// below fires.
+///
+/// The direction matters: a two-row lock is taken in ascending group id order,
+/// so only `source < target` makes the move hold the source row while it waits
+/// for the destination. Group ids are `uuid::Uuid::now_v7()`, whose milliseconds
+/// come from the clock, so the ids are taken one millisecond apart instead of
+/// relying on two insert round trips not landing in the same one.
+#[sqlx::test]
+async fn a_move_does_not_block_the_group_it_leaves(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    // Both groups share costs so the roles can be decided by id: the source has
+    // to sort below the destination, because a regression that reintroduces the
+    // source-group lock takes the lower id first and would then hold it while it
+    // waits for the destination. Deciding by id keeps this test discriminating
+    // instead of depending on whether two uuid v7 draws landed in the same
+    // millisecond.
+    let first = create_group(&pool, &cookie, "First", true).await;
+    let second = create_group(&pool, &cookie, "Second", true).await;
+    let (source, target) = if first < second {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let moving = create_priced_product(
+        &pool,
+        &cookie,
+        "Alpha",
+        Some(source),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+    let staying = create_priced_product(
+        &pool,
+        &cookie,
+        "Gamma",
+        Some(source),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM product_groups WHERE id = $1 FOR UPDATE")
+        .bind(target)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+
+    let move_away = {
+        let (pool, cookie) = (pool.clone(), cookie.clone());
+        tokio::spawn(async move {
+            patch_product(
+                &pool,
+                &cookie,
+                moving,
+                json!({ "group_id": target, "cost": "150.00", "confirm_group_sync": true }),
+            )
+            .await
+        })
+    };
+    let waiters = wait_lock_waiters(&mut blocker, 1).await;
+    assert!(
+        !waiters.is_empty(),
+        "the move must queue on the destination group row, saw {waiters:?}"
+    );
+
+    let edit_staying = {
+        let (pool, cookie) = (pool.clone(), cookie.clone());
+        tokio::spawn(async move {
+            patch_product(
+                &pool,
+                &cookie,
+                staying,
+                json!({ "cost": "200.00", "confirm_group_sync": true }),
+            )
+            .await
+        })
+    };
+    let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(10), edit_staying)
+        .await
+        .expect("a move must not freeze the group it leaves")
+        .unwrap();
+    assert_eq!(status, StatusCode::NO_CONTENT, "cost edit: {body}");
+    assert_eq!(
+        stored_cost(&pool, staying).await,
+        dec!(200),
+        "the edit must have written the variant that stayed"
+    );
+    assert!(
+        !move_away.is_finished(),
+        "the move cannot have finished while the destination group is held"
+    );
+
+    blocker.commit().await.unwrap();
+    let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(10), move_away)
+        .await
+        .expect("the move must finish once the destination is released")
+        .unwrap();
+    assert_eq!(status, StatusCode::NO_CONTENT, "move: {body}");
+    assert_eq!(stored_group(&pool, moving).await, Some(target));
+}
+
+/// S34: the group a variant left never rewrites it again. The old group's cost
+/// write reaches the members of that group only, and a moved-out variant is not
+/// one of them.
+#[sqlx::test]
+async fn a_moved_out_variant_is_not_rewritten_by_its_old_group(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let source = create_group(&pool, &cookie, "First", true).await;
+    let target = create_group(&pool, &cookie, "Second", false).await;
+    let moved = create_priced_product(
+        &pool,
+        &cookie,
+        "Alpha",
+        Some(source),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+    let staying = create_priced_product(
+        &pool,
+        &cookie,
+        "Gamma",
+        Some(source),
+        Some("100.00"),
+        Some("135.00"),
+    )
+    .await;
+
+    let (status, body) = patch_product(&pool, &cookie, moved, json!({ "group_id": target })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "move: {body}");
+    assert_eq!(stored_group(&pool, moved).await, Some(target));
+
+    let (status, body) = patch_product(
+        &pool,
+        &cookie,
+        staying,
+        json!({ "cost": "200.00", "confirm_group_sync": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "cost edit: {body}");
+
+    assert_eq!(stored_cost(&pool, staying).await, dec!(200));
+    assert_eq!(
+        stored_pair(&pool, moved).await,
+        (Some(dec!(100)), Some(dec!(135))),
+        "the group the variant left must not rewrite it"
+    );
+}
+
 // --- Group-aware catalog search -----------------------------------------
 
 /// A catalog item created through the API with the SKU and group a search test
