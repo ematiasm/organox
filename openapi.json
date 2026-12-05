@@ -1680,7 +1680,7 @@
           "catalog"
         ],
         "summary": "Group-aware catalog search.",
-        "description": "A hit is a catalog item, not a row: a group name and a variant name or SKU\nall surface the group with its equivalent variants, each carrying calculated\nstock, so an operator can pick an in-stock alternative in one step. A\nstandalone catalog item is its own hit and carries no members.\n\nOnly active groups and active items are returned, and `members` lists active\nvariants only. `total` counts every match, not the page.",
+        "description": "A hit is a catalog item, not a row: a group name and a variant name or SKU\nall surface the group with its equivalent variants, each carrying calculated\nstock, so an operator can pick an in-stock alternative in one step. A\nstandalone catalog item is its own hit and carries no members.\n\n`kind` and `include_inactive` are the catalogue's own filters: `kind` narrows\nto products or services, and `include_inactive` offers deactivated items too.\n`kind=service` never returns a group, because a group hit is made of product\nvariants. Absent both, only active groups and active items are returned, and\n`members` lists active variants only. `total` counts every match, not the\npage.",
         "operationId": "catalog_search_products",
         "parameters": [
           {
@@ -1690,6 +1690,24 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Only items of this kind. A group is made of product variants, so\n`service` returns no group at all; `product` drops standalone services.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ProductKind"
+            }
+          },
+          {
+            "name": "include_inactive",
+            "in": "query",
+            "description": "Include deactivated items. Absent, only active groups and active items\nare returned, and a group lists active variants only.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           },
           {

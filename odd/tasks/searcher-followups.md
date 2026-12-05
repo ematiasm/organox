@@ -36,17 +36,22 @@ the manual-probe gap already recorded in `shared-searchers.md` L5/L7.
 
 ## Tasks
 
-T1 | S1, S5 | #215 + #216 in one unit: the product picker renders through the shared
-row mapper (or the mapper goes), and the party panel uses the shared searcher instead
-of its own debounce and sequence guard.
+T1 | S1, S5 | #215 + #216 in one unit: one `term-search.svelte.ts` owns the debounce and
+the guard, both searchers are configurations of it, and the dead `productPickerRows`
+plus `PickerRow.stock` are gone. Commit f2b4814.
 T2 | S1, S2 | #218: the trigger states the state, the panel states the action, in both
-catalogs and both probes.
-T3 | S1, S3 | #219: one hint line in the purchase product field.
+catalogs. Commit f2b4814.
+T3 | S1, S3 | #219: one hint line in the purchase product field. Commit f2b4814.
 T4 | S1, S4 | #220: `kind` and `include_inactive` on `GET /products/search`, the
 purchase field asking for active physical products, generated artifacts refreshed.
-T5 | S1, S6 | #217: the inactive supplier marker on the purchase draft.
-T6 | S7 | Checks: Rust tests, `make check`, the three probes against a running app.
-T7 | S7 | Delivery: chained PRs, one per intent cluster, each closing its issues.
+Commit 73c8bc9.
+T5 | S1, S6 | #217: the inactive supplier marker on the purchase draft, decided by the
+registry's `is_active`. Commit f2b4814.
+T6 | S7 | Checks: `cargo test --test catalog` 81/81, `make check` green (47 frontend
+tests), and the three probes on a live server: purchase-searchers 8/8, pos-customer
+23/23, pos-equivalents 5/5.
+T7 | S7 | Delivery: two chained PRs — `refactor/picker-followups` (#215-#219) and
+`feat/catalog-search-filters` (#220) on top of it.
 
 ## Log
 
@@ -58,3 +63,11 @@ cliente"/"Sin proveedor", panel "Elegir un cliente" + limpiar con un verbo propi
 L3. Decision (#219): "Sólo un hint de una línea".
 
 L4. Decision (#220): "Extender el endpoint (backend + schema)".
+
+L5. Verification, observed: three new catalogue tests went RED first (the service
+still appeared with `kind=product`; the inactive group and item were missing with
+`include_inactive=true`), then `cargo test --test catalog` 81/81. `make check` green.
+The probes were run against a rebuilt bundle — the first attempt failed on
+`ERR_CONNECTION_REFUSED` because the local server was down, not because of the code —
+and `pos-customer.cjs` needed its two copy expectations moved to L2's decision:
+23/23 after that. No assertion was weakened.

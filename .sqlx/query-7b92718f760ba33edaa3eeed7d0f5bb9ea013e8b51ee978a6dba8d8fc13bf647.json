@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id,\n            p.kind AS \"kind: ProductKind\",\n            p.sku,\n            p.name,\n            p.description,\n            p.cost,\n            p.price,\n            p.min_stock,\n            p.group_id,\n            g.name AS \"group_name?\",\n            g.share_cost AS \"group_share_cost?\",\n            p.is_active,\n            p.created_at,\n            p.updated_at,\n            s.stock,\n            (\n                SELECT pi.unit_cost\n                FROM purchase_items pi\n                JOIN purchases pu ON pu.id = pi.purchase_id\n                WHERE pi.product_id = p.id\n                  AND pu.status = 'completed'\n                ORDER BY pu.completed_at DESC, pu.id DESC\n                LIMIT 1\n            ) AS last_purchase_unit_cost\n        FROM products p\n        LEFT JOIN public.product_groups g ON g.id = p.group_id\n        LEFT JOIN LATERAL (\n            SELECT COALESCE(SUM(\n                CASE m.reason\n                    WHEN 'purchase'        THEN m.quantity\n                    WHEN 'return'          THEN m.quantity\n                    WHEN 'adjustment'      THEN m.quantity\n                    WHEN 'sale'            THEN -m.quantity\n                    WHEN 'purchase_return' THEN -m.quantity\n                    WHEN 'loss'            THEN -m.quantity\n                END\n            ), 0) AS stock\n            FROM stock_movements m\n            WHERE m.product_id = p.id\n        ) s ON true\n        WHERE p.is_active\n          AND (p.id = ANY($1::uuid[]) OR p.group_id = ANY($2::uuid[]))\n        ORDER BY p.name, p.id\n        ",
+  "query": "\n        SELECT\n            p.id,\n            p.kind AS \"kind: ProductKind\",\n            p.sku,\n            p.name,\n            p.description,\n            p.cost,\n            p.price,\n            p.min_stock,\n            p.group_id,\n            g.name AS \"group_name?\",\n            g.share_cost AS \"group_share_cost?\",\n            p.is_active,\n            p.created_at,\n            p.updated_at,\n            s.stock,\n            (\n                SELECT pi.unit_cost\n                FROM purchase_items pi\n                JOIN purchases pu ON pu.id = pi.purchase_id\n                WHERE pi.product_id = p.id\n                  AND pu.status = 'completed'\n                ORDER BY pu.completed_at DESC, pu.id DESC\n                LIMIT 1\n            ) AS last_purchase_unit_cost\n        FROM products p\n        LEFT JOIN public.product_groups g ON g.id = p.group_id\n        LEFT JOIN LATERAL (\n            SELECT COALESCE(SUM(\n                CASE m.reason\n                    WHEN 'purchase'        THEN m.quantity\n                    WHEN 'return'          THEN m.quantity\n                    WHEN 'adjustment'      THEN m.quantity\n                    WHEN 'sale'            THEN -m.quantity\n                    WHEN 'purchase_return' THEN -m.quantity\n                    WHEN 'loss'            THEN -m.quantity\n                END\n            ), 0) AS stock\n            FROM stock_movements m\n            WHERE m.product_id = p.id\n        ) s ON true\n        WHERE ($1::bool OR p.is_active)\n          AND (p.id = ANY($2::uuid[]) OR p.group_id = ANY($3::uuid[]))\n        ORDER BY p.name, p.id\n        ",
   "describe": {
     "columns": [
       {
@@ -182,6 +182,7 @@
     ],
     "parameters": {
       "Left": [
+        "Bool",
         "UuidArray",
         "UuidArray"
       ]
@@ -205,5 +206,5 @@
       null
     ]
   },
-  "hash": "9480ae7bda740211719d61b47fc5d4b421a1bde28ecea622c93e9053e1bf7ec8"
+  "hash": "7b92718f760ba33edaa3eeed7d0f5bb9ea013e8b51ee978a6dba8d8fc13bf647"
 }

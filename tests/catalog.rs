@@ -4864,3 +4864,194 @@ async fn catalog_search_hides_inactive_groups_items_and_members(pool: PgPool) {
         assert_eq!(body["items"].as_array().expect("items").len(), 0);
     }
 }
+
+/// A standalone service created through the API, the way an operator creates
+/// it: a service tracks no stock and cannot join a group.
+async fn create_search_service(pool: &PgPool, cookie: &str, name: &str) -> Uuid {
+    let (status, body) = request_json(
+        pool,
+        "POST",
+        "/api/v1/products",
+        cookie,
+        Some(json!({ "kind": "service", "name": name, "price": "250.00" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create service: {body}");
+    body["id"].as_str().expect("id").parse().expect("uuid")
+}
+
+/// Deactivate a catalog item or a group through its own route.
+async fn deactivate_catalog_item(pool: &PgPool, cookie: &str, path: &str) {
+    let (status, body) = request_json(pool, "POST", path, cookie, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "deactivate {path}: {body}");
+}
+
+/// S4 (#220): `kind` reaches the catalog search. A group hit is a catalog item
+/// made of product variants, so `kind=service` returns no group at all, while
+/// `kind=product` keeps the groups and drops every standalone service.
+#[sqlx::test]
+async fn catalog_search_filters_by_kind(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let filters = create_group(&pool, &cookie, "Bosch filters", false).await;
+    create_search_item(&pool, &cookie, "Bosch 0986B00018", None, Some(filters)).await;
+    create_search_item(&pool, &cookie, "Bosch wiper", None, None).await;
+    create_search_service(&pool, &cookie, "Bosch installation").await;
+
+    // Omitted: the whole active catalog, the service included.
+    let all = catalog_search(&pool, &cookie, "?search=bosch").await;
+    assert_eq!(
+        all["total"], 3,
+        "the group plus both standalone items: {all}"
+    );
+    assert_eq!(
+        item_names(&all),
+        ["Bosch filters", "Bosch installation", "Bosch wiper"]
+    );
+
+    // `kind=product`: the group stays, because its variants are products, and
+    // the standalone service is gone.
+    let products = catalog_search(&pool, &cookie, "?search=bosch&kind=product").await;
+    assert_eq!(products["total"], 2, "no service: {products}");
+    assert_eq!(item_names(&products), ["Bosch filters", "Bosch wiper"]);
+    assert_eq!(
+        member_names(&products["items"][0]),
+        ["Bosch 0986B00018"],
+        "a group hit still carries its equivalents"
+    );
+
+    // `kind=service`: no group rows, and only the service is left.
+    let services = catalog_search(&pool, &cookie, "?search=bosch&kind=service").await;
+    assert_eq!(services["total"], 1, "no group is a service: {services}");
+    assert_eq!(item_names(&services), ["Bosch installation"]);
+    assert_eq!(services["items"][0]["kind"], "product");
+    assert_eq!(services["items"][0]["product"]["kind"], "service");
+
+    // The re-count of an empty page states the same filters, not only the text.
+    let past = catalog_search(&pool, &cookie, "?search=bosch&kind=service&offset=9").await;
+    assert_eq!(past["items"].as_array().expect("items").len(), 0);
+    assert_eq!(past["total"], 1, "the recount keeps the kind filter");
+}
+
+/// S4 (#220): `include_inactive` reaches the catalog search. Omitted it keeps
+/// the active-only result a point of sale already relies on; `true` offers the
+/// deactivated items, groups and members too.
+#[sqlx::test]
+async fn catalog_search_can_include_inactive_items(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let visible = create_group(&pool, &cookie, "Widget group", false).await;
+    create_search_item(&pool, &cookie, "Widget variant", None, Some(visible)).await;
+    let retired_variant = create_search_item(
+        &pool,
+        &cookie,
+        "Widget retired variant",
+        None,
+        Some(visible),
+    )
+    .await;
+    let gone = create_search_item(&pool, &cookie, "Widget gone", None, None).await;
+    let retired = create_group(&pool, &cookie, "Retired widget", false).await;
+    create_search_item(
+        &pool,
+        &cookie,
+        "Widget in the retired group",
+        None,
+        Some(retired),
+    )
+    .await;
+
+    deactivate_catalog_item(
+        &pool,
+        &cookie,
+        &format!("/api/v1/products/{gone}/deactivate"),
+    )
+    .await;
+    deactivate_catalog_item(
+        &pool,
+        &cookie,
+        &format!("/api/v1/products/{retired_variant}/deactivate"),
+    )
+    .await;
+    deactivate_catalog_item(
+        &pool,
+        &cookie,
+        &format!("/api/v1/product-groups/{retired}/deactivate"),
+    )
+    .await;
+
+    let default = catalog_search(&pool, &cookie, "?search=widget").await;
+    assert_eq!(default["total"], 1, "only the active group: {default}");
+    assert_eq!(item_names(&default), ["Widget group"]);
+    assert_eq!(
+        member_names(&default["items"][0]),
+        ["Widget variant"],
+        "an inactive variant is not an equivalent"
+    );
+
+    let all = catalog_search(&pool, &cookie, "?search=widget&include_inactive=true").await;
+    assert_eq!(
+        all["total"], 3,
+        "the inactive group and item come back: {all}"
+    );
+    assert_eq!(
+        item_names(&all),
+        ["Retired widget", "Widget gone", "Widget group"]
+    );
+    assert_eq!(
+        member_names(&all["items"][0]),
+        ["Widget in the retired group"],
+        "the inactive group keeps its variant"
+    );
+    assert_eq!(
+        member_names(&all["items"][2]),
+        ["Widget retired variant", "Widget variant"],
+        "with `include_inactive` the members list the retired variant too"
+    );
+
+    // A page past the end re-counts with the same filters.
+    let past = catalog_search(
+        &pool,
+        &cookie,
+        "?search=widget&include_inactive=true&offset=9",
+    )
+    .await;
+    assert_eq!(past["items"].as_array().expect("items").len(), 0);
+    assert_eq!(past["total"], 3, "the recount keeps the inactive items");
+}
+
+/// S4 (#220), preserved behavior: the filters are opt-in. Omitting both is
+/// exactly `include_inactive=false` with no `kind`, so the bare search the point
+/// of sale already calls answers what it answered before.
+#[sqlx::test]
+async fn catalog_search_defaults_keep_the_active_catalog(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+
+    let group = create_group(&pool, &cookie, "Default group", false).await;
+    create_search_item(&pool, &cookie, "Default variant", None, Some(group)).await;
+    create_search_item(&pool, &cookie, "Default item", None, None).await;
+    create_search_service(&pool, &cookie, "Default service").await;
+    let gone = create_search_item(&pool, &cookie, "Default gone", None, None).await;
+    deactivate_catalog_item(
+        &pool,
+        &cookie,
+        &format!("/api/v1/products/{gone}/deactivate"),
+    )
+    .await;
+
+    let bare = catalog_search(&pool, &cookie, "").await;
+    let explicit = catalog_search(&pool, &cookie, "?include_inactive=false").await;
+    assert_eq!(
+        bare, explicit,
+        "the default is the documented active-only search"
+    );
+    assert_eq!(bare["total"], 3, "group, item and service: {bare}");
+    assert_eq!(
+        item_names(&bare),
+        ["Default group", "Default item", "Default service"]
+    );
+    assert_eq!(member_names(&bare["items"][0]), ["Default variant"]);
+}

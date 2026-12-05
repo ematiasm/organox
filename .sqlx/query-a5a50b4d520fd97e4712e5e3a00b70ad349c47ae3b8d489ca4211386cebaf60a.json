@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH matched AS (\n            SELECT pg.id\n            FROM product_groups pg\n            WHERE ($2::bool OR pg.is_active)\n              AND $1::product_kind IS DISTINCT FROM 'service'::public.product_kind\n              AND (\n                  $3::text IS NULL\n                  OR pg.name ILIKE $3::text ESCAPE E'\\\\'\n                  OR EXISTS (\n                      SELECT 1\n                      FROM products m\n                      WHERE m.group_id = pg.id\n                        AND ($2::bool OR m.is_active)\n                        AND (\n                            m.name ILIKE $3::text ESCAPE E'\\\\'\n                            OR m.sku ILIKE $3::text ESCAPE E'\\\\'\n                        )\n                  )\n              )\n            UNION ALL\n            SELECT p.id\n            FROM products p\n            WHERE ($2::bool OR p.is_active)\n              AND p.group_id IS NULL\n              AND ($1::product_kind IS NULL OR p.kind = $1::product_kind)\n              AND (\n                  $3::text IS NULL\n                  OR p.name ILIKE $3::text ESCAPE E'\\\\'\n                  OR p.sku ILIKE $3::text ESCAPE E'\\\\'\n              )\n        )\n        SELECT COUNT(*) AS \"count!\" FROM matched\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "product_kind",
+            "kind": {
+              "Enum": [
+                "product",
+                "service"
+              ]
+            }
+          }
+        },
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a5a50b4d520fd97e4712e5e3a00b70ad349c47ae3b8d489ca4211386cebaf60a"
+}

@@ -329,9 +329,17 @@ counting every matching variant.
 Searching a SKU or a variant name surfaces the group **and** its equivalents,
 which is what lets a point of sale offer an in-stock alternative in one step.
 
-Only active groups and active catalog items are returned, and `members` lists
-active variants only: an inactive variant is never offered for sale. Inactive
-members also never make their group findable.
+By default only active groups and active catalog items are returned, and
+`members` lists active variants only: an inactive variant is never offered for
+sale, and inactive members never make their group findable. `include_inactive`
+lifts every one of those filters for maintenance screens; the point of sale never
+asks for it.
+
+`kind` narrows the hit set the way it does on `GET /api/v1/products`: a group is a
+catalogue item made of physical variants, so `kind=service` never returns a group,
+and a standalone service appears only when `kind` is omitted or `service`. A
+purchase asks for `kind=product&include_inactive=false`, because a line can only
+name a physical product that is still sellable.
 
 The query is two stages, and this is deliberate:
 
@@ -358,7 +366,7 @@ stale page link reports the real number of matches instead of `0`.
 | GET | `/api/v1/product-groups/{id}` | Group plus its members with stock and last purchase cost; `404` when unknown |
 | PATCH | `/api/v1/product-groups/{id}` | Update `name`, `description`, `share_cost`, `is_active` and the optional unifying `cost`; `204`, `404`, `422` on divergent costs without a `cost` |
 | POST | `/api/v1/product-groups/{id}/deactivate` | Idempotent soft-deactivate; `204`, `404` |
-| GET | `/api/v1/products/search` | Group-aware search (`search`, `limit`, `offset`); `200` |
+| GET | `/api/v1/products/search` | Group-aware search (`search`, `kind`, `include_inactive`, `limit`, `offset`); `200` |
 
 A product's `group_id` is tri-state on `PATCH /api/v1/products/{id}`: omitted
 leaves membership unchanged, `null` removes the product from its group, and a
@@ -395,7 +403,7 @@ operational work: `owner` and `manager` can do it.
 | Method | Route | Description |
 |---|---|---|
 | GET | `/api/v1/products` | List with calculated stock. Filters: `kind`, `search`, `include_inactive`, `group_id`, `limit`, `offset` |
-| GET | `/api/v1/products/search` | Group-aware search: a group name, variant name or SKU returns the group with its equivalents (`search`, `limit`, `offset`) |
+| GET | `/api/v1/products/search` | Group-aware search: a group name, variant name or SKU returns the group with its equivalents (`search`, `kind`, `include_inactive`, `limit`, `offset`) |
 | POST | `/api/v1/products` | Create |
 | GET | `/api/v1/products/{id}` | Details with stock |
 | PATCH | `/api/v1/products/{id}` | Updates only the fields supplied |
