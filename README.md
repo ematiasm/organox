@@ -416,8 +416,9 @@ navigation, `drawer.cjs` for the product drawer and the sheet geometry every
 drawer shares, `payments.cjs` for wallets and
 methods, `sales.cjs` for the checkout and its credit notes, `pos-customer.cjs`
 for the customer at the counter, `customers.cjs` for the registry screen,
-`users.cjs` for users and credential rotation and `purchase-returns.cjs` for
-supplier returns. They are not part of `make check`.
+`users.cjs` for users and credential rotation, `purchase-returns.cjs` for
+supplier returns and `purchase-searchers.cjs` for the supplier and product
+searchers a purchase draft mounts. They are not part of `make check`.
 
 `playwright` is a dev dependency, so `npm ci` provides the module. The browser
 binary is a separate one-time download that `npm` does not run:

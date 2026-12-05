@@ -5,10 +5,13 @@
 		api,
 		ApiError,
 		type CompletedPurchase,
+		type Product,
 		type Purchase,
 		type PurchasePayment,
 		type Supplier
 	} from '$lib/api/client';
+	import PartyPicker from '$lib/components/party-picker.svelte';
+	import ProductPicker from '$lib/components/product-picker.svelte';
 	import { formatCents, minCents, normalizeDecimalInput, parseCents } from '$lib/money';
 	import { formatDateTime, formatMoney, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { Badge } from '$lib/components/ui/badge';
@@ -45,7 +48,7 @@
 	} | null>(null);
 
 	// Add-item inputs
-	let selectedProductId = $state('');
+	let selectedProduct = $state<Product | null>(null);
 	let addQuantity = $state('1');
 	let addUnitCost = $state('');
 
@@ -69,6 +72,20 @@
 		draft = data.draft;
 		selectedSupplier = data.selectedSupplier;
 	});
+
+	// The supplier trigger shows the draft's own name: it is the server's echo, so
+	// it also names a supplier deactivated after it was attached to the draft.
+	const supplierChoice = $derived(
+		draft.supplier_id
+			? {
+					id: draft.supplier_id,
+					name:
+						draft.supplier_name ??
+						selectedSupplier?.name ??
+						t('purchases.inactiveSupplierName')
+				}
+			: null
+	);
 
 	// --- On-account & payment preview (exact integer cents) ---
 	//
@@ -168,15 +185,20 @@
 		return qs ? `/operations/purchases?${qs}` : '/operations/purchases';
 	}
 
-	async function onSupplierChange(event: Event) {
-		const value = (event.target as HTMLSelectElement).value;
+	/**
+	 * Attach or clear the draft's supplier.
+	 *
+	 * The searcher already resolved the party to an id, so the whole registry is
+	 * reachable, not only the loader's first page.
+	 */
+	async function onSupplierPick(supplierId: string | null) {
 		busy = true;
 		error = null;
 		try {
-			await api.setPurchaseSupplier(draft.id, value || null);
+			await api.setPurchaseSupplier(draft.id, supplierId);
 			const [nextDraft, nextSupplier] = await Promise.all([
 				api.getPurchase(draft.id),
-				value ? api.getSupplier(value) : Promise.resolve(null)
+				supplierId ? api.getSupplier(supplierId) : Promise.resolve(null)
 			]);
 			draft = nextDraft;
 			selectedSupplier = nextSupplier;
@@ -192,7 +214,8 @@
 
 	async function onAddItem(event: Event) {
 		event.preventDefault();
-		if (!selectedProductId) {
+		const product = selectedProduct;
+		if (!product) {
 			error = t('purchases.selectProductFirst');
 			return;
 		}
@@ -206,8 +229,8 @@
 		error = null;
 		completedBanner = null;
 		try {
-			draft = await api.addPurchaseItem(draft.id, selectedProductId, quantity, unitCost);
-			selectedProductId = '';
+			draft = await api.addPurchaseItem(draft.id, product.id, quantity, unitCost);
+			selectedProduct = null;
 			addQuantity = '1';
 			addUnitCost = '';
 		} catch (err) {
@@ -428,28 +451,14 @@
 
 	<!-- Supplier selection -->
 	<div class="mb-4 grid gap-2 sm:max-w-md">
-		<Label for="draft-supplier">{t('purchases.supplier')}</Label>
-		<select
+		<PartyPicker
+			party="supplier"
 			id="draft-supplier"
-			class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-			value={draft.supplier_id ?? ''}
+			label={t('purchases.supplier')}
+			selected={supplierChoice}
 			disabled={busy}
-			onchange={onSupplierChange}
-		>
-			<option value="">{t('purchases.selectSupplier')}</option>
-			{#if draft.supplier_id && !data.suppliers.some((s) => s.id === draft.supplier_id)}
-				<option value={draft.supplier_id}>
-					{t('purchases.inactiveSupplier', {
-						name: draft.supplier_name ?? t('purchases.inactiveSupplierName')
-					})}
-				</option>
-			{/if}
-			{#each data.suppliers as s (s.id)}
-				<option value={s.id}>
-					{s.name}{s.tax_id ? ` (${s.tax_id})` : ''}
-				</option>
-			{/each}
-		</select>
+			onPick={onSupplierPick}
+		/>
 		{#if data.suppliers.length === 0}
 			<p class="text-xs text-muted-foreground">
 				{t('purchases.noSuppliers')}
@@ -461,22 +470,15 @@
 
 	<!-- Add item form -->
 	<form class="mb-4 grid gap-3 sm:grid-cols-[1fr_7rem_9rem_auto] sm:items-end" onsubmit={onAddItem}>
-		<div class="grid gap-1.5">
-			<Label for="add-product">{t('common.product')}</Label>
-			<select
-				id="add-product"
-				class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-				bind:value={selectedProductId}
-				disabled={busy}
-			>
-				<option value="">{t('purchases.selectProduct')}</option>
-				{#each data.products as p (p.id)}
-					<option value={p.id}>
-						{p.name}{p.sku ? ` · ${p.sku}` : ''}
-					</option>
-				{/each}
-			</select>
-		</div>
+		<ProductPicker
+			id="add-product"
+			label={t('common.product')}
+			selected={selectedProduct}
+			disabled={busy}
+			onPick={(product) => {
+				selectedProduct = product;
+			}}
+		/>
 
 		<div class="grid gap-1.5">
 			<Label for="add-qty">{t('common.quantity')}</Label>

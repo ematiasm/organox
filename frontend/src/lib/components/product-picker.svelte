@@ -1,0 +1,132 @@
+<script lang="ts">
+	/**
+	 * The catalog searcher the point of sale uses, as a single-product field
+	 * (odd/tasks/shared-searchers.md, T3).
+	 *
+	 * A purchase draft adds one concrete product per line, so this field is
+	 * single-select: the shared catalog search answers by term, a group hit
+	 * shows its members because only a member is purchasable, and the picked
+	 * product stays visible until the draft clears it.
+	 */
+	import type { Product } from '$lib/api/client';
+	import { Badge } from '$lib/components/ui/badge';
+	import { Input } from '$lib/components/ui/input';
+	import { Label } from '$lib/components/ui/label';
+	import { createCatalogSearch } from '$lib/catalog-search.svelte.ts';
+	import { t, tp } from '$lib/i18n/index.svelte.ts';
+	import { inStock, posRows, type PosRow } from '$lib/pos.ts';
+
+	let {
+		selected = null,
+		disabled = false,
+		label = undefined,
+		id = undefined,
+		onPick
+	}: {
+		/** The product the draft line will carry, if one was picked. */
+		selected?: Product | null;
+		disabled?: boolean;
+		label?: string;
+		/** Put on the search box so `<Label for>` and tests can reach it. */
+		id?: string;
+		onPick: (product: Product) => void | Promise<void>;
+	} = $props();
+
+	const catalog = createCatalogSearch({
+		describeError: (e) => (e instanceof Error && e.message ? e.message : t('pickers.productSearchFailed'))
+	});
+
+	const rows = $derived<PosRow[]>(catalog.settled ? posRows(catalog.settled) : []);
+
+	/** The stock a hit shows; a service has none, and an empty shelf says so. */
+	function stockLabel(product: Product): string {
+		if (product.stock === null || product.stock === undefined) return t('common.none');
+		return inStock(product) ? tp('common.unitCount', Number(product.stock)) : t('pos.outOfStockBadge');
+	}
+
+	function pick(product: Product) {
+		catalog.reset();
+		void onPick(product);
+	}
+</script>
+
+<div class="grid gap-1.5">
+	{#if label}
+		<Label for={id}>{label}</Label>
+	{/if}
+	<Input
+		{id}
+		type="search"
+		{disabled}
+		value={catalog.term}
+		placeholder={t('pickers.searchProducts')}
+		aria-label={t('pickers.searchProducts')}
+		oninput={(e) => catalog.onInput(e.currentTarget.value)}
+	/>
+
+	{#if selected}
+		<div class="flex items-center justify-between gap-2 rounded-md border border-border px-2 py-1.5 text-sm">
+			<span class="flex min-w-0 items-center gap-2">
+				<span class="truncate font-medium">{selected.name}</span>
+				{#if selected.sku}
+					<span class="shrink-0 text-xs text-muted-foreground tabular-nums">{selected.sku}</span>
+				{/if}
+			</span>
+			<Badge variant="secondary">{stockLabel(selected)}</Badge>
+		</div>
+	{/if}
+
+	{#if rows.length > 0}
+		<div class="max-h-64 overflow-y-auto rounded-md border border-border" role="listbox" aria-label={t('pickers.searchProducts')}>
+			{#each rows as row (row.key)}
+				{#if row.kind === 'product'}
+					<button
+						type="button"
+						role="option"
+						aria-selected={selected?.id === row.product.id}
+						class="flex w-full items-center justify-between gap-2 px-2 py-1.5 text-left text-sm hover:bg-accent disabled:opacity-50"
+						disabled={disabled || !inStock(row.product)}
+						onclick={() => pick(row.product)}
+					>
+						<span class="truncate">{row.product.name}</span>
+						<span class="flex shrink-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
+							{#if row.product.sku}<span>{row.product.sku}</span>{/if}
+							<span>{stockLabel(row.product)}</span>
+						</span>
+					</button>
+				{:else}
+					<!-- A group is not purchasable itself: each member is, so the line
+					     names the variant actually being bought. -->
+					<div class="border-t border-border px-2 py-1.5" role="group" aria-label={row.group.name}>
+						<div class="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+							<span class="truncate font-medium">{row.group.name}</span>
+							<span>{tp('pos.equivalents', row.members.length)}</span>
+						</div>
+						{#each row.members as member (member.id)}
+							<button
+								type="button"
+								role="option"
+								aria-selected={selected?.id === member.id}
+								class="flex w-full items-center justify-between gap-2 rounded-sm px-2 py-1 text-left text-sm hover:bg-accent disabled:opacity-50"
+								disabled={disabled || !inStock(member)}
+								onclick={() => pick(member)}
+							>
+								<span class="truncate">{member.name}</span>
+								<span class="flex shrink-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
+									{#if member.sku}<span>{member.sku}</span>{/if}
+									<span>{stockLabel(member)}</span>
+								</span>
+							</button>
+						{/each}
+					</div>
+				{/if}
+			{/each}
+		</div>
+	{:else if catalog.error}
+		<p class="text-xs text-destructive" role="alert">{catalog.error}</p>
+	{:else if catalog.pending && catalog.wanted}
+		<p class="text-xs text-muted-foreground">{t('pos.searching')}</p>
+	{:else if catalog.wanted && catalog.settled}
+		<p class="text-xs text-muted-foreground">{t('pickers.noProductMatch', { term: catalog.wanted })}</p>
+	{/if}
+</div>

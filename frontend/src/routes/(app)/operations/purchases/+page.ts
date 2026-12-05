@@ -2,7 +2,6 @@ import {
 	api,
 	ApiError,
 	type PaymentMethod,
-	type Product,
 	type Purchase,
 	type PurchaseStatus,
 	type Supplier
@@ -22,7 +21,7 @@ export async function load({ url }: { url: URL }) {
 	const statusTab = rawStatus === 'all' ? 'all' : (statusFilter ?? 'completed');
 	const page = Math.max(1, Number(url.searchParams.get('page') ?? '1') || 1);
 
-	const [draftRef, history, suppliersList, productsList, methods] = await Promise.all([
+	const [draftRef, history, suppliersList, methods] = await Promise.all([
 		api.openPurchaseDraft(),
 		api.listPurchases({
 			status: statusFilter,
@@ -30,7 +29,6 @@ export async function load({ url }: { url: URL }) {
 			offset: (page - 1) * PAGE_SIZE
 		}),
 		api.listSuppliers({ includeInactive: false, limit: 200, offset: 0 }),
-		api.listProducts({ kind: 'product', includeInactive: false, limit: 200, offset: 0 }),
 		api.listPaymentMethods(false)
 	]);
 
@@ -60,7 +58,6 @@ export async function load({ url }: { url: URL }) {
 		total,
 		lastPage: Math.max(1, Math.ceil(total / (history.limit ?? PAGE_SIZE))),
 		suppliers: suppliersList.items ?? [],
-		products: productsList.items ?? [],
 		methods: methods.filter((method) => method.is_active && method.wallet_is_active)
 	} satisfies {
 		draft: Purchase;
@@ -73,7 +70,6 @@ export async function load({ url }: { url: URL }) {
 		total: number;
 		lastPage: number;
 		suppliers: Supplier[];
-		products: Product[];
 		methods: PaymentMethod[];
 	};
 }
