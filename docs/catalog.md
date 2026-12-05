@@ -234,25 +234,50 @@ Propagation reaches **inactive members too**, so reactivating a variant never
 resurrects a stale cost. A member without a prior cost keeps its price: there is
 no ratio to preserve.
 
-### Lock ordering: the group row comes first
+### Lock ordering: the group rows come first
 
-Every transaction that touches a group's costs or membership takes the
-`product_groups` row before any `products` row:
+A transaction that can read or change a group's shared cost takes the
+`product_groups` rows it will read or rewrite **before any `products` row**:
 
 ```sql
 SELECT ... FROM product_groups WHERE id = $1 FOR UPDATE;
 ```
 
-Then it locks the group's products in ascending `id` order, and it locks **at
-most one group row per transaction**. Two cost edits that arrive from different
-variants of one group therefore queue on the group row instead of meeting later
-on each other's product rows in an order neither controls, which is what would
-deadlock them.
+That is exactly three cases: a product edit that supplies a `cost`, a product
+edit that assigns or moves `group_id`, and `PATCH /api/v1/product-groups/{id}`
+(the policy patch). Any other product edit — a rename, a SKU, a description, a
+`min_stock` or `is_active` toggle, a price-only or markup-only change — locks
+only its own `products` row. It has no shared-cost decision to take, so it never
+queues behind an in-flight shared-cost write of its group.
+
+A cost write on a product that stays in its group locks that one row. A move
+locks two: the group it leaves and the group it joins, deduplicated, each with
+its own `SELECT ... FOR UPDATE`, in ascending id order. Two products crossing
+between two `share_cost` groups therefore queue on the lower id instead of each
+holding a product row the other needs, which is the `40P01` the order exists to
+prevent. At most two `product_groups` rows are ever locked by one transaction.
+
+The destination's policy (`share_cost`, its existence, its `is_active` flag)
+comes from the destination's own lock result; the row of the group being left is
+locked only for serialization. Then comes the edited product's row, and inside a
+propagation the group's products in ascending `id` order. Two cost edits that
+arrive from different variants of one group queue on that group row instead of
+meeting later on each other's product rows in an order neither controls.
+
+A shared-cost write therefore serializes its one group for the duration of its
+member rewrite. That is bounded by the group size — an operator who shares a cost
+across 40 variants serializes those 40 rows — and deliberately uncapped: there is
+no invented member limit, because the group size is the cost of the feature, not
+a runaway loop.
 
 The membership is read before the lock and can change while the transaction
 waits for it. After taking the lock the handler re-reads `group_id`; if it no
-longer matches, the request is aborted with `409 Conflict` ("the product group
-changed concurrently; retry the request") instead of retrying in a loop.
+longer matches, a request that supplies `cost` or states a membership is aborted
+with `409 Conflict` ("the product group changed concurrently; retry the request")
+instead of retrying in a loop. A request that does neither depends on no group:
+it writes its one row, the repository keeps `group_id` untouched when the request
+does not assign it, and it succeeds with the membership the concurrent write
+left behind.
 
 ### Searching a catalog of groups
 

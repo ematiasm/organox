@@ -166,6 +166,28 @@ cleanly.
 S30. Language convention (`AGENTS.md`): every artifact is English; the only Spanish prose is
 `frontend/src/lib/i18n/es.ts`. Verbatim user quotes recorded in `odd/tasks/*.md` stay as written.
 
+S31. (Fixes advisory `R1-cross-group-unify-deadlock`.) A transaction that moves a product out of a
+`share_cost` group and into another must not deadlock with the symmetric move. Every affected
+`product_groups` row this transaction will read or rewrite (the source it is leaving and the
+destination it is joining) is locked before any `products` row, in ascending group id order, so
+two crossing moves serialize instead of each holding a product row the other needs. At most two
+group rows per transaction; a product that is not moving locks only its own group.
+
+S32. (Fixes advisory `R4-d6-guard-rejects-non-cost-edits`.) The concurrent-membership abort
+(`409 Conflict`) fires only for edits whose meaning depends on the group the product belonged to
+when the request started: a patch that supplies `cost`, or that assigns/moves the product. A
+name, SKU, description, `min_stock`, `is_active`, price-only or markup-only edit whose membership
+moved while it waited proceeds (it writes exactly one product row and never reads or rewrites a
+group), because the repository keeps `group_id` untouched unless the request assigns it.
+
+S33. (Fixes advisory `R4-unbounded-group-serialization`.) The `product_groups` row lock is taken
+only by transactions that can read or change the shared cost: a patch that supplies `cost`, a
+patch that assigns/moves the product, and the group policy patch. Any other product edit locks
+only its own row, so renames, SKU changes, `min_stock`/`is_active` toggles and price/markup edits
+of grouped variants no longer queue behind an in-flight shared-cost write. `docs/catalog.md`
+states this scope and that by design a shared-cost write serializes that one group for the
+duration of its member rewrite (bounded by the group size, not by an invented cap).
+
 ## Decisions
 
 D1. Tri-state membership is `group_id: Option<Option<Uuid>>` in the PATCH DTO with a
@@ -213,6 +235,8 @@ for propagation.
 | T5 | S22-S23, S25 | gentle-ai-worker | `feat(frontend): manage product groups in the catalog` |
 | T6 | S24, S25, S28 | gentle-ai-worker | `feat(frontend): offer group equivalents in the point of sale` |
 | T7 | S27, S29 | parent | verification only, no commit |
+| T8 | S31 | gentle-ai-worker | `fix(catalog): order the group locks a crossing move takes` |
+| T9 | S32, S33 | gentle-ai-worker | `fix(catalog): scope the group lock and the membership guard to cost writes` |
 
 Delivery: T1 -> T2 -> T3 -> T4 (backend, each with its `tests/catalog.rs` coverage and
 `make prepare` refresh) -> T5 -> T6 (frontend) -> T7 (`make check`).
@@ -427,3 +451,10 @@ L1 (verbatim request):
       - Search by group name, product name, and SKU returning group equivalents with accurate pagination totals.
     - Add frontend tests (unit + e2e covering group creation, shared cost confirmation warning, and POS equivalent lookup).
     - Run `make fe-schema`, `make prepare`, and `make check` (`cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `fe-test`, `fe-check`) and verify everything passes cleanly.
+
+L4 (verbatim correction):
+
+    continua con losarreglos los advisory primero
+
+Resolved as: fix the three non-blocking native-review advisories first (S31-S33, T8-T9), then
+resume the remaining verifications.

@@ -717,8 +717,9 @@ pub struct ProductCostState {
 
 /// Read that state **without** a lock.
 ///
-/// Only the lock order makes this safe: the answer decides which group to lock
-/// first, and the row is re-read under its own lock before anything is written.
+/// Only the lock order makes this safe: the answer decides which group rows to
+/// lock first, and the row is re-read under its own lock before anything is
+/// written.
 pub async fn product_cost_state<'e, E>(
     executor: E,
     id: Uuid,
@@ -1171,11 +1172,16 @@ pub struct LockedGroup {
 
 /// Lock a group row until commit, returning `None` when no group has that id.
 ///
-/// Every write that can touch a member's cost or its membership calls this
-/// **first** (S13). It is the one serialization point for a group's cost: two
-/// transactions that both want to write the same group's costs queue here
-/// instead of meeting later on its product rows in an arbitrary order, which is
-/// what would deadlock them.
+/// Every write that can read or change a member's cost or its membership calls
+/// this **before any `products` row** (S13, S33). It is the one serialization
+/// point for a group's cost: two transactions that both want to write the same
+/// group's costs queue here instead of meeting later on its product rows in an
+/// arbitrary order, which is what would deadlock them.
+///
+/// A transaction that reads or rewrites more than one group — a move leaves one
+/// group and joins another — takes each of them with its own statement, in
+/// ascending id order, so two crossing moves cannot each hold the row the other
+/// needs (S31).
 pub async fn lock_group<'e, E>(executor: E, id: Uuid) -> Result<Option<LockedGroup>, RepoError>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,

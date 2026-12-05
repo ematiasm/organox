@@ -250,9 +250,15 @@ pub async fn update_product(
 /// rewrites the siblings too (S15, S16).
 ///
 /// Lock order, which is the whole point of this function: the (unlocked) read
-/// that learns the group, then the **group** row, then the product row. A
-/// product-first transaction would meet a propagation from the other side and
-/// deadlock, so the group lock is taken before any `products` row (S13).
+/// that learns the group, then every **group** row this transaction reads or
+/// rewrites (ascending by id), then the product row. A product-first
+/// transaction would meet a propagation from the other side and deadlock, so
+/// the group locks are taken before any `products` row (S13, S31).
+///
+/// Only a cost write or a membership assignment takes them at all: a rename, a
+/// SKU, a `min_stock` or `is_active` toggle and a price or markup edit write one
+/// product row and never queue behind an in-flight shared-cost write (S32,
+/// S33).
 pub async fn update_product_with_group(
     pool: &PgPool,
     id: Uuid,
@@ -291,48 +297,75 @@ pub async fn update_product_with_group(
     // Omitted is "unchanged"; an explicit null is "clear". Assigning a group
     // states a target; anything else keeps the group the product has now.
     let assigning = group_id.is_some();
-    let assigning_target = matches!(group_id, Some(Some(_)));
+    let assigning_target = match group_id {
+        Some(Some(target)) => Some(target),
+        _ => None,
+    };
     let new_group_id = match group_id {
         Some(value) => value,
         None => preview.group_id,
     };
 
-    // (2) The group row FIRST (S13): the target when the request assigns one,
-    // else the group the product is in (which a clear is about to leave). At
-    // most one group per transaction, and a standalone product locks none.
-    let lock_target = match group_id {
-        Some(Some(target)) => Some(target),
-        _ => preview.group_id,
-    };
-    let group = match lock_target {
-        Some(target) if assigning_target => {
-            Some(lock_group_to_join(&mut tx, preview.kind, target).await?)
-        }
-        Some(current) => Some(
-            repository::lock_group(&mut *tx, current)
+    // A supplied cost and a stated membership are the only two things whose
+    // meaning depends on the group, and the only two that can read or rewrite
+    // its shared cost (S32, S33). Everything else is one product row.
+    let cost_write = input_cost.is_some() || assigning;
+
+    // (2) The group rows FIRST (S13, S31): every `product_groups` row this
+    // transaction will read or rewrite, deduplicated and in ascending id order,
+    // each under its own `FOR UPDATE`, and all of them before any `products`
+    // row. A move out of one shared-cost group and into another therefore locks
+    // both, so crossing moves serialize instead of each holding the product row
+    // the other needs. Two rows at most: an edit that assigns nothing locks the
+    // group it is in, and a move locks that group plus its destination.
+    let mut lock_ids: Vec<Uuid> = Vec::new();
+    if cost_write {
+        lock_ids.extend(preview.group_id);
+        lock_ids.extend(assigning_target);
+        lock_ids.sort_unstable();
+        lock_ids.dedup();
+    }
+    let mut locked_groups: Vec<(Uuid, repository::LockedGroup)> =
+        Vec::with_capacity(lock_ids.len());
+    for gid in lock_ids {
+        // The destination's policy comes from its own lock result, with its
+        // exists/active/service rules; the group the product is leaving is
+        // locked only so a move and a write that still targets that group
+        // cannot interleave.
+        let locked = if assigning_target == Some(gid) {
+            lock_group_to_join(&mut tx, preview.kind, gid).await?
+        } else {
+            repository::lock_group(&mut *tx, gid)
                 .await
                 .map_err(map_repo_error)?
-                .ok_or(ValidationError::GroupNotFound)?,
-        ),
-        None => None,
-    };
+                .ok_or(ValidationError::GroupNotFound)?
+        };
+        locked_groups.push((gid, locked));
+    }
 
     // (3) Lock the row this transaction writes and re-read the membership the
     // decision above was taken from: it can have moved while this transaction
-    // waited for the group (D6). Writing then would propagate the cost to
-    // variants that are no longer siblings, so abort instead of guessing.
+    // waited for the group (D6). A cost write or an assignment derived from
+    // that membership would propagate to variants that are no longer siblings,
+    // so abort instead of guessing. Any other edit does not depend on the group
+    // at all: it writes this one row and leaves `group_id` untouched (S32).
     let locked = repository::lock_product_cost_state(&mut *tx, id)
         .await
         .map_err(map_repo_error)?
         .ok_or(CatalogError::NotFound)?;
-    if locked.group_id != preview.group_id {
+    if cost_write && locked.group_id != preview.group_id {
         return Err(CatalogError::GroupChangedConcurrently);
     }
 
-    // The policy that applies after the write. `None` when the product ends up
-    // standalone: a clear leaves a group whose siblings are never rewritten.
-    let shares_cost = new_group_id.is_some() && group.as_ref().is_some_and(|g| g.share_cost);
-    let moved = assigning_target && new_group_id != preview.group_id;
+    // The policy that applies after the write, read from the destination's own
+    // lock result. `None` when the product ends up standalone (a clear leaves a
+    // group whose siblings are never rewritten) and `None` when this
+    // transaction took no group lock: with no group row there is no shared-cost
+    // decision, no confirmation guard and no propagation (S33).
+    let shares_cost = new_group_id
+        .and_then(|gid| locked_groups.iter().find(|(id, _)| *id == gid))
+        .is_some_and(|(_, group)| group.share_cost);
+    let moved = assigning_target.is_some() && new_group_id != preview.group_id;
 
     // (4) The writes. The stored pair decides what a lone cost edit means: it
     // either keeps the margin this row already had or leaves the price alone.
@@ -409,8 +442,10 @@ pub async fn update_product_with_group(
 
     if let Some(target_cost) = unify {
         // The edited product is already written and now belongs to the target
-        // group, so it is excluded from the members rewritten here. The old
-        // group is never touched: this transaction did not lock it (S13).
+        // group, so it is excluded from the members rewritten here. The group
+        // the product left is never rewritten: those variants are not its
+        // siblings any more. This single group stays serialized for the whole
+        // member rewrite, bounded by the group size and deliberately uncapped.
         let destination = new_group_id.expect("a shared-cost destination is a group");
         propagate_group_cost(&mut tx, destination, Some(id), target_cost).await?;
     }
