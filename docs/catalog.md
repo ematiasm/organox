@@ -265,10 +265,13 @@ arrive from different variants of one group queue on that group row instead of
 meeting later on each other's product rows in an order neither controls.
 
 A shared-cost write therefore serializes its one group for the duration of its
-member rewrite. That is bounded by the group size — an operator who shares a cost
-across 40 variants serializes those 40 rows — and deliberately uncapped: there is
-no invented member limit, because the group size is the cost of the feature, not
-a runaway loop.
+member rewrite, and a move holds both groups it touches: the group being left
+stays locked until commit even though only the destination's members are
+rewritten, so a cost edit on any other member of the group being left queues
+behind that move. Both waits are bounded by the group size — an operator who
+shares a cost across 40 variants serializes those 40 rows — and deliberately
+uncapped: there is no invented member limit, because the group size is the cost
+of the feature, not a runaway loop.
 
 The membership is read before the lock and can change while the transaction
 waits for it. After taking the lock the handler re-reads `group_id`; if it no

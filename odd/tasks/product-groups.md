@@ -327,8 +327,25 @@ authority created, so the two risk-carrying commits were reviewed in their own w
   the two follow-up commits. Those rest on the independent verifier (0 blocking findings) and the
   full gate.
 
-The three advisories are follow-up work, not corrections to this feature: the reviews closed
-approved and no correction transition was offered.
+The three advisories were fixed in `ebe685f`
+`fix(catalog): scope the group lock to cost writes and serialize crossing moves`
+(S31-S33; RED observed for all three new tests, then 76 catalog tests green): group rows are
+locked ascending before any product row and a move takes the group it leaves plus its
+destination, so crossing moves serialize instead of deadlocking; the concurrent-membership 409
+is scoped to requests that supply `cost` or assign a membership; and a patch that does neither
+takes no group lock at all, so renames, SKU, `min_stock`/`is_active` and price/markup edits of
+grouped variants no longer queue behind a shared-cost write. That commit was natively reviewed
+(risk + resilience) and **approved**, authority burned (`review-981c5a5b05ec9c63`), with two
+non-blocking suggestions:
+
+- `R4-move-holds-source-group-across-destination-rewrite`: a move now holds the group it leaves
+  for the whole transaction, so cost edits on members of that group wait behind the move's
+  destination rewrite — required for S31, and understated by "its one group" in the docs.
+  Addressed by the documentation correction (a move serializes both groups it touches).
+- `R4-vanished-source-group-reports-group-not-found`: a source group destroyed between the
+  preview read and its lock would answer 422 `GroupNotFound` where the baseline answered the
+  retryable 409. Accepted as-is: unreachable with `ON DELETE RESTRICT` keeping referenced groups
+  alive, and the abort is safe and retryable in principle.
 
 Filled in as later tasks land: commit per work unit, checks observed, and the tests that pin each
 spec.
