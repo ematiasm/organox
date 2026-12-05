@@ -4259,8 +4259,19 @@ async fn a_name_edit_does_not_queue_behind_the_group_row(pool: PgPool) {
 async fn a_move_does_not_block_the_group_it_leaves(pool: PgPool) {
     let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
     let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
-    let source = create_group(&pool, &cookie, "First", true).await;
-    let target = create_group(&pool, &cookie, "Second", false).await;
+    // Both groups share costs so the roles can be decided by id: the source has
+    // to sort below the destination, because a regression that reintroduces the
+    // source-group lock takes the lower id first and would then hold it while it
+    // waits for the destination. Deciding by id keeps this test discriminating
+    // instead of depending on whether two uuid v7 draws landed in the same
+    // millisecond.
+    let first = create_group(&pool, &cookie, "First", true).await;
+    let second = create_group(&pool, &cookie, "Second", true).await;
+    let (source, target) = if first < second {
+        (first, second)
+    } else {
+        (second, first)
+    };
     let moving = create_priced_product(
         &pool,
         &cookie,
