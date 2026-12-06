@@ -102,7 +102,7 @@ Development and production use separate compose files (`compose.yaml` runs Postg
 
 ```bash
 cp .env.prod.example .env
-# Set a URL-safe POSTGRES_PASSWORD (e.g. openssl rand -base64 24 | tr -d '/+=' | head -c 32)
+# Set a URL-safe POSTGRES_PASSWORD (e.g. openssl rand -base64 32 | tr -d '/+=' | head -c 32)
 # Keep APP_COOKIE_SECURE=false while serving over plain HTTP (LAN / Tailscale).
 
 docker compose -f compose.prod.yaml build

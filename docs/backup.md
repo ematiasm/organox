@@ -57,8 +57,9 @@ by an interruption is never mistaken for a backup.
 ### Retention
 
 - **Daily**: `organox-YYYY-MM-DD.dump`, last 14.
-- **Monthly**: `organox-YYYY-MM.dump`, last 12. Created by copying the dump from
-  the first of each month, so the daily policy can expire the original.
+- **Monthly**: `organox-YYYY-MM.dump`, last 12. Created by copying the first
+  successful dump of each month (so a machine off on the 1st still keeps a
+  monthly snapshot), letting the daily policy expire the original.
 
 Retention is computed from what is **in the directory**, never from a remembered
 list. That is what makes changing the destination safe.
@@ -68,23 +69,22 @@ list. That is what makes changing the destination safe.
 Into a fresh deployment:
 
 ```bash
-# 1. Deploy as usual, and let the migrations run.
-docker compose -f compose.prod.yaml up -d
+# 1. Start only Postgres and wait until it is healthy (do not start `app` yet).
+docker compose -f compose.prod.yaml up -d --wait db
 
-# 2. Stop the app so nothing writes during the restore.
-docker compose -f compose.prod.yaml stop app
-
-# 3. Restore over the empty database.
+# 2. Restore the dump into the database.
 docker compose -f compose.prod.yaml exec -T db \
   pg_restore -U organox -d organox --no-owner --clean --if-exists \
   < ~/organox-backups/organox-2026-11-05.dump
 
-# 4. Start the app again.
-docker compose -f compose.prod.yaml start app
+# 3. Bring up the rest of the stack (`migrate` applies any newer migrations
+#    before `app` starts).
+docker compose -f compose.prod.yaml up -d
 ```
 
-`--clean --if-exists` drops the existing objects first, which is what makes this
-work over a database the migrations already created.
+Restoring before starting `app` avoids briefly exposing `/setup` on an empty
+database and guarantees `migrate` runs over the restored schema if the backup
+came from an earlier release.
 
 After restoring, **log in and look at the data**. A restore that "succeeded" and
 an empty screen is the failure this document exists to prevent.
@@ -194,10 +194,9 @@ a successful dump.
 `scripts/install-timer.sh` writes a systemd **user** timer (Linux only) and enables
 lingering so it runs without an open session.
 
-Why a user timer and not a system unit: a system unit runs as root, and to reach
-the Docker socket root would need `docker` group membership — which is
-unrestricted root on the host. The user timer runs as you, with the access you
-already have.
+Why a user timer and not a system unit: the backup runs unprivileged as the
+operator user who owns `$HOME/organox-backups`, avoiding root-owned dumps and
+unnecessary root privileges.
 
 ```
 OnCalendar=*-*-* 03:00:00
@@ -240,10 +239,10 @@ only the operator can make.
 | Variable | Default | Meaning |
 |---|---|---|
 | `BACKUP_DIR` | `$HOME/organox-backups` | Destination on the host |
-| `BACKUP_DAILY_KEEP` | `14` | Daily files retained |
+| `BACKUP_DAILY_KEEP` | `14` | Daily files retained (minimum 1) |
 | `BACKUP_MONTHLY_KEEP` | `12` | Monthly files retained |
 | `BACKUP_ON_CALENDAR` | `*-*-* 03:00:00` | systemd timer schedule |
-| `COMPOSE_ENV_FILE` | `.env` beside compose | Where compose reads `POSTGRES_PASSWORD` |
+| `COMPOSE_ENV_FILE` | `.env` beside compose | Where compose reads `POSTGRES_PASSWORD` and backup scripts read `BACKUP_*` |
 
 These live in the deployment `.env`, next to `POSTGRES_PASSWORD`, and **not** in
 the application's `/settings`. Backup configuration cannot live in the database
