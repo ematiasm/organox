@@ -98,7 +98,7 @@ Key invariants:
 
 ## Production deployment & backups
 
-Development and production use separate compose files (`compose.yaml` runs Postgres only; `compose.prod.yaml` builds and runs `db`, one-shot `migrate`, and `app` with no published DB port) and separate env files: **`.env`** for development, **`.env.prod`** for production (both gitignored). Setting a different `APP_PORT` in `.env.prod` lets both stacks run side by side without conflicts.
+Development and production use separate compose files (`compose.yaml` runs Postgres only; `compose.prod.yaml` builds and runs `db`, one-shot `migrate`, and `app` with no published DB port) and separate env files: **`.env`** for development, **`.env.prod`** for production (both gitignored). Production publishes `:3003` by default (`APP_PORT`), so dev (`:3000`) and prod (`:3003`) can run side by side out of the box.
 
 ```bash
 cp .env.prod.example .env.prod
@@ -109,7 +109,7 @@ docker compose -f compose.prod.yaml --env-file .env.prod build
 docker compose -f compose.prod.yaml --env-file .env.prod up -d
 ```
 
-Verify with `docker compose -f compose.prod.yaml --env-file .env.prod ps -a` and `curl -i http://localhost:3000/readyz` (`204`), then open `http://<host-ip>:3000` to finish `/setup`. For updates, re-run the same `build` + `up -d` commands.
+Verify with `docker compose -f compose.prod.yaml --env-file .env.prod ps -a` and `curl -i http://localhost:3003/readyz` (`204`), then open `http://<host-ip>:3003` to finish `/setup`. For updates, re-run the same `build` + `up -d` commands.
 
 If the sole `owner` loses their password, reset it out of band:
 

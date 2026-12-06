@@ -357,7 +357,7 @@ fn rendered_deployment_contract() {
         })
         .filter_map(|port| port["published"].as_str().map(str::to_owned))
         .collect();
-    assert_eq!(published, ["3000"], "only the app may publish a port");
+    assert_eq!(published, ["3003"], "only the app may publish a port");
 }
 
 /// First-run setup happens in the browser (`/setup`), so `compose.prod.yaml`
