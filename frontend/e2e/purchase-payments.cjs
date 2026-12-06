@@ -18,6 +18,7 @@
  * E2E_EMAIL/E2E_PASSWORD)
  */
 const { chromium } = require('playwright');
+const { assertAlignedRow } = require('./layout.cjs');
 
 const BASE = process.env.E2E_BASE ?? 'http://localhost:3000';
 const EMAIL = process.env.E2E_EMAIL;
@@ -129,7 +130,7 @@ async function main() {
 		}),
 		'attach supplier'
 	);
-	must(
+	const seededDraft = must(
 		await api(page, `/api/v1/purchases/${purchaseId}/items`, {
 			method: 'POST',
 			body: { product_id: productId, quantity: QUANTITY, unit_cost: UNIT_COST }
@@ -149,6 +150,57 @@ async function main() {
 	await page.goto(`${BASE}/operations/purchases`, { waitUntil: 'networkidle' });
 	const pageText = await page.locator('main').innerText();
 	check('Q1', 'the screen shows the seeded draft', pageText.includes(PRODUCT), pageText.slice(0, 240));
+
+	// Q1b — payment row controls align horizontally.
+	const onAccountBox = page.locator('#purchase-on-account');
+	const firstMethod = page.getByLabel('Payment method').first();
+	const firstAmount = page.getByLabel('Payment amount').first();
+	const firstTotalButton = page.getByRole('button', { name: /^Fill exact total/ }).first();
+	const payRowAlignment = await assertAlignedRow([
+		{ name: 'method', locator: firstMethod },
+		{ name: 'amount', locator: firstAmount },
+		{ name: 'totalButton', locator: firstTotalButton }
+	]);
+	check('Q1b', 'payment row controls align horizontally', payRowAlignment.ok, payRowAlignment.detail);
+
+	// Q1c — typing a payment updates on-account automatically, Full on account
+	// keeps payment rows visible, and per-row Total fills the purchase total and
+	// clears on-account.
+	const toCents = (value) => {
+		const text = String(value ?? '0').trim();
+		const negative = text.startsWith('-');
+		const [whole, frac = ''] = text.replace('-', '').split('.');
+		const amount = Number(whole) * 100 + Number(frac.padEnd(2, '0').slice(0, 2));
+		return negative ? -amount : amount;
+	};
+	const fmtCents = (c) => (c / 100).toFixed(2);
+	const draftTotalCents = toCents(seededDraft.total);
+	const expectedFull = fmtCents(draftTotalCents);
+	const expectedAfterPartial = fmtCents(draftTotalCents - 2000);
+	const expectedAfterReduced = fmtCents(draftTotalCents - 1500);
+
+	await firstAmount.fill('20.00');
+	const afterPartial = await onAccountBox.inputValue();
+	await page.getByRole('button', { name: 'Full on account' }).click();
+	const afterFullOnAccount = await onAccountBox.inputValue();
+	await firstAmount.fill('15.00');
+	const afterReducedFromFull = await onAccountBox.inputValue();
+	await firstTotalButton.click();
+	const amountAfterTotalBtn = await firstAmount.inputValue();
+	const onAccountAfterTotalBtn = await onAccountBox.inputValue();
+	check(
+		'Q1c',
+		'payment amounts auto-update on-account and per-row Total fills the full purchase total',
+		afterPartial === expectedAfterPartial &&
+			afterFullOnAccount === expectedFull &&
+			afterReducedFromFull === expectedAfterReduced &&
+			amountAfterTotalBtn === expectedFull &&
+			onAccountAfterTotalBtn === '',
+		`expected=(${expectedAfterPartial},${expectedFull},${expectedAfterReduced},${expectedFull},) got=(${afterPartial},${afterFullOnAccount},${afterReducedFromFull},${amountAfterTotalBtn},${onAccountAfterTotalBtn})`
+	);
+
+	// Reset row 1 to blank before Q2 so the blank-row-first regression check starts clean.
+	await firstAmount.fill('');
 
 	// Q2 — a second row, with the first one left blank.
 	await page.getByRole('button', { name: 'Split payment' }).click();

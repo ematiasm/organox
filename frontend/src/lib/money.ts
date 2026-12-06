@@ -16,12 +16,14 @@
  */
 
 const MONEY_DECIMALS = 2;
+const QUANTITY_DECIMALS = 3;
 
 function decimalPattern(maxDecimals: number): RegExp {
 	return new RegExp(`^(-)?(\\d+)(?:[.,](\\d{1,${maxDecimals}}))?$`);
 }
 
 const MONEY_PATTERN = decimalPattern(MONEY_DECIMALS);
+const QUANTITY_PATTERN = decimalPattern(QUANTITY_DECIMALS);
 
 /** Parse a decimal string with at most two fractional digits into integer cents. */
 export function parseCents(raw: string): bigint | null {
@@ -32,6 +34,17 @@ export function parseCents(raw: string): bigint | null {
 	const frac = (match[3] ?? '').padEnd(2, '0');
 	const cents = whole * 100n + BigInt(frac);
 	return negative ? -cents : cents;
+}
+
+/** Parse a decimal string with at most three fractional digits into integer thousandths. */
+export function parseQuantityMillis(raw: string): bigint | null {
+	const match = QUANTITY_PATTERN.exec(raw.trim());
+	if (!match) return null;
+	const negative = match[1] === '-';
+	const whole = BigInt(match[2] ?? '0');
+	const frac = (match[3] ?? '').padEnd(3, '0');
+	const millis = whole * 1000n + BigInt(frac);
+	return negative ? -millis : millis;
 }
 
 /**
@@ -116,6 +129,54 @@ export function scalePrice(
 	basePriceCents: bigint
 ): bigint {
 	return divideRounded(newCostCents * basePriceCents, baseCostCents);
+}
+
+/**
+ * Compute a line subtotal in cents (`ROUND(quantity * unit_cost, 2)` half away
+ * from zero), matching the server's `line_subtotal`.
+ */
+export function lineSubtotalCents(quantityRaw: string, unitCostRaw: string): bigint | null {
+	const qty = parseQuantityMillis(quantityRaw);
+	const cost = parseCents(unitCostRaw);
+	if (qty === null || cost === null || qty < 0n || cost < 0n) return null;
+	return divideRounded(qty * cost, 1000n);
+}
+
+/**
+ * Back-calculate a two-decimal unit cost in cents from a line subtotal and
+ * positive quantity (`ROUND(subtotal / quantity, 2)` half away from zero).
+ */
+export function unitCostFromSubtotalCents(subtotalRaw: string, quantityRaw: string): bigint | null {
+	const sub = parseCents(subtotalRaw);
+	const qty = parseQuantityMillis(quantityRaw);
+	if (sub === null || qty === null || sub < 0n || qty <= 0n) return null;
+	return divideRounded(sub * 1000n, qty);
+}
+
+/**
+ * Derive the updated on-account input from the purchase total and current
+ * payment row amounts. Returns `null` while any non-empty row is incomplete or
+ * invalid so typing does not cause the field to jump.
+ */
+export function autoOnAccountFromPayments(
+	totalCents: bigint,
+	paymentAmounts: readonly string[],
+	currentOnAccount: string
+): string | null {
+	if (totalCents <= 0n) return null;
+	let paidCents = 0n;
+	for (const raw of paymentAmounts) {
+		const trimmed = raw.trim();
+		if (trimmed === '') continue;
+		const parsed = parseCents(trimmed);
+		if (parsed === null || parsed < 0n) return null;
+		paidCents += parsed;
+	}
+	if (paidCents === 0n) {
+		return currentOnAccount.trim() === '' ? '' : formatCents(totalCents);
+	}
+	const remainder = totalCents - paidCents;
+	return remainder > 0n ? formatCents(remainder) : '';
 }
 
 function allocateByOldest<T extends { outstanding: string; completed_at: string }>(

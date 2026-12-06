@@ -16,6 +16,7 @@
  * E2E_EMAIL/E2E_PASSWORD)
  */
 const { chromium } = require('playwright');
+const { assertAlignedRow, assertNoHorizontalOverflow } = require('./layout.cjs');
 
 const BASE = process.env.E2E_BASE ?? 'http://localhost:3000';
 const EMAIL = process.env.E2E_EMAIL;
@@ -206,6 +207,24 @@ async function main() {
 	const supplierTrigger = page.locator('#draft-supplier');
 	const supplierBox = page.getByRole('searchbox', { name: 'Search suppliers' });
 	const productBox = page.locator('#add-product');
+	const qtyBox = page.locator('#add-qty');
+	const costBox = page.locator('#add-cost');
+	const subtotalBox = page.locator('#add-subtotal');
+	const addItemButton = page.getByRole('button', { name: 'Add item' });
+	const addRowControls = [
+		{ name: 'product', locator: productBox },
+		{ name: 'qty', locator: qtyBox },
+		{ name: 'cost', locator: costBox },
+		{ name: 'subtotal', locator: subtotalBox },
+		{ name: 'addButton', locator: addItemButton }
+	];
+
+	// --- Layout invariants: the add-item row stays aligned in idle state ---
+	await attempt('L1', 'add-item row controls align horizontally with search hint visible', async () => {
+		const row = await assertAlignedRow(addRowControls);
+		if (!row.ok) return row;
+		return assertNoHorizontalOverflow(page);
+	});
 
 	// --- S1: the supplier field searches instead of listing ---------------
 	await attempt('S1', 'typing a supplier name narrows the options', async () => {
@@ -259,9 +278,10 @@ async function main() {
 		await search(page, productBox, `Oil ${stamp}`, '/api/v1/products/search');
 		const rows = await rowsWhen(page, PRODUCT_OPTIONS, 1);
 		const only = rows[0] ?? '';
+		const alignment = await assertAlignedRow(addRowControls);
 		return {
-			ok: only.includes(PRODUCT) && only.includes(SKU) && !only.includes(OTHER_SKU),
-			detail: JSON.stringify(rows)
+			ok: only.includes(PRODUCT) && only.includes(SKU) && !only.includes(OTHER_SKU) && alignment.ok,
+			detail: alignment.ok ? JSON.stringify(rows) : alignment.detail
 		};
 	});
 
@@ -269,15 +289,17 @@ async function main() {
 		await page.locator(PRODUCT_OPTIONS).first().click();
 		// The picked product stays named next to its SKU until the draft clears it.
 		await page.getByText(SKU, { exact: true }).first().waitFor({ timeout: 10000 });
-		await page.locator('#add-qty').fill(QUANTITY);
-		await page.locator('#add-cost').fill(UNIT_COST);
+		const alignment = await assertAlignedRow(addRowControls);
+		await qtyBox.fill(QUANTITY);
+		await costBox.fill(UNIT_COST);
+		const liveSubtotal = await subtotalBox.inputValue();
 		const added = page.waitForResponse(
 			(response) =>
 				response.url().includes(`/purchases/${draftId}/items`) &&
 				response.request().method() === 'POST',
 			{ timeout: 20000 }
 		);
-		await page.getByRole('button', { name: 'Add item' }).click();
+		await addItemButton.click();
 		const response = await added;
 		// The line the table renders is the same flush that clears the picker, so
 		// waiting for the row is what makes the two reads below consistent.
@@ -292,15 +314,93 @@ async function main() {
 		// The table never shows a SKU, so one still on screen is the picker holding
 		// the product the successful add must clear.
 		const held = await page.getByText(SKU, { exact: true }).count();
+		const resetSubtotal = await subtotalBox.inputValue();
 		return {
 			ok:
+				alignment.ok &&
+				liveSubtotal === '30.00' &&
+				resetSubtotal === '' &&
 				response.status() < 300 &&
 				quantity === Number(QUANTITY) &&
 				unitCost === Number(UNIT_COST) &&
 				held === 0,
-			detail: `status=${response.status()} line=${JSON.stringify(line)} held=${held}`
+			detail: `alignment=${alignment.detail || 'ok'} liveSubtotal=${liveSubtotal} resetSubtotal=${resetSubtotal} status=${response.status()} line=${JSON.stringify(line)} held=${held}`
 		};
 	});
+
+	// --- Bidirectional subtotal <-> unit cost + keyboard-only entry --------
+	await attempt(
+		'KB1',
+		'arrow keys + Enter pick the second product, subtotal back-calculates unit cost, and Enter submits',
+		async () => {
+			await search(page, productBox, stamp, '/api/v1/products/search');
+			const rows = await rowsWhen(page, PRODUCT_OPTIONS, 2);
+			const firstSelectedBefore = await page
+				.locator(PRODUCT_OPTIONS)
+				.nth(0)
+				.getAttribute('aria-selected');
+			await productBox.press('ArrowDown');
+			const firstSelectedAfter = await page
+				.locator(PRODUCT_OPTIONS)
+				.nth(0)
+				.getAttribute('aria-selected');
+			const secondSelectedAfter = await page
+				.locator(PRODUCT_OPTIONS)
+				.nth(1)
+				.getAttribute('aria-selected');
+			const secondText = rows[1] ?? '';
+			const expectedSecondName = secondText.includes(OTHER_PRODUCT) ? OTHER_PRODUCT : PRODUCT;
+			const expectedQty = expectedSecondName === PRODUCT ? Number(QUANTITY) + 3 : 3;
+
+			await productBox.press('Enter');
+			const optionsAfterEnter = await page.locator(PRODUCT_OPTIONS).count();
+			const focusedAfterPick = await page.evaluate(() => document.activeElement?.id ?? '');
+
+			// Enter quantity = 3, Tab past unit cost to subtotal, type 100.00 -> unit cost 33.33.
+			await page.keyboard.type('3');
+			await page.keyboard.press('Tab');
+			await page.keyboard.press('Tab');
+			await page.keyboard.type('100.00');
+			const derivedUnitCost = await costBox.inputValue();
+
+			const added = page.waitForResponse(
+				(response) =>
+					response.url().includes(`/purchases/${draftId}/items`) &&
+					response.request().method() === 'POST',
+				{ timeout: 20000 }
+			);
+			await page.keyboard.press('Enter');
+			const response = await added;
+			await page.waitForFunction(
+				() => {
+					const el = document.querySelector('#add-subtotal');
+					return el && el.value === '' && document.activeElement?.id === 'add-product';
+				},
+				null,
+				{ timeout: 10000 }
+			);
+			const focusedAfterSubmit = await page.evaluate(() => document.activeElement?.id ?? '');
+			const draft = await api(page, `/api/v1/purchases/${draftId}`);
+			const savedLine = (draft.body?.items ?? []).find(
+				(item) => item.product_name === expectedSecondName
+			);
+
+			return {
+				ok:
+					firstSelectedBefore === 'true' &&
+					firstSelectedAfter === 'false' &&
+					secondSelectedAfter === 'true' &&
+					optionsAfterEnter === 0 &&
+					focusedAfterPick === 'add-qty' &&
+					derivedUnitCost === '33.33' &&
+					response.status() < 300 &&
+					Number(savedLine?.quantity) === expectedQty &&
+					Number(savedLine?.unit_cost) === 33.33 &&
+					focusedAfterSubmit === 'add-product',
+				detail: `before=${firstSelectedBefore} after=(${firstSelectedAfter},${secondSelectedAfter}) opts=${optionsAfterEnter} focusPick=${focusedAfterPick} cost=${derivedUnitCost} status=${response.status()} focusSubmit=${focusedAfterSubmit} expectedQty=${expectedQty} line=${JSON.stringify(savedLine)}`
+			};
+		}
+	);
 
 	await attempt('S5', 'a product term with no match says so', async () => {
 		await search(page, productBox, NO_MATCH, '/api/v1/products/search');

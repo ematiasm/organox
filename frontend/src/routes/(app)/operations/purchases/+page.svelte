@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import { goto, invalidateAll } from '$app/navigation';
 	import {
 		api,
@@ -13,7 +13,15 @@
 	} from '$lib/api/client';
 	import PartyPicker from '$lib/components/party-picker.svelte';
 	import ProductPicker from '$lib/components/product-picker.svelte';
-	import { formatCents, minCents, normalizeDecimalInput, parseCents } from '$lib/money';
+	import {
+		autoOnAccountFromPayments,
+		formatCents,
+		lineSubtotalCents,
+		minCents,
+		normalizeDecimalInput,
+		parseCents,
+		unitCostFromSubtotalCents
+	} from '$lib/money';
 	import {
 		buildPurchasesUrl,
 		formatIsoDate,
@@ -74,6 +82,9 @@
 	let selectedProduct = $state<Product | null>(null);
 	let addQuantity = $state('1');
 	let addUnitCost = $state('');
+	let addSubtotal = $state('');
+	let productSearchInputRef = $state<HTMLInputElement | null>(null);
+	let addQtyInputRef = $state<HTMLInputElement | null>(null);
 
 	// Inline line edit state
 	let editingProductId = $state<string | null>(null);
@@ -326,6 +337,45 @@
 		}
 	}
 
+	const TRAILING_DECIMAL = /^\d+[.,]$/;
+
+	function onAddQuantityInput(value: string) {
+		addQuantity = value;
+		if (addUnitCost.trim() !== '') {
+			const sub = lineSubtotalCents(value, addUnitCost);
+			if (sub !== null) {
+				addSubtotal = formatCents(sub);
+			} else if (value.trim() === '' || !TRAILING_DECIMAL.test(value.trim())) {
+				addSubtotal = '';
+			}
+		} else if (addSubtotal.trim() !== '') {
+			const unit = unitCostFromSubtotalCents(addSubtotal, value);
+			if (unit !== null) {
+				addUnitCost = formatCents(unit);
+			}
+		}
+	}
+
+	function onAddUnitCostInput(value: string) {
+		addUnitCost = value;
+		const sub = lineSubtotalCents(addQuantity, value);
+		if (sub !== null) {
+			addSubtotal = formatCents(sub);
+		} else if (value.trim() === '' || !TRAILING_DECIMAL.test(value.trim())) {
+			addSubtotal = '';
+		}
+	}
+
+	function onAddSubtotalInput(value: string) {
+		addSubtotal = value;
+		const unit = unitCostFromSubtotalCents(value, addQuantity);
+		if (unit !== null) {
+			addUnitCost = formatCents(unit);
+		} else if (value.trim() === '' || !TRAILING_DECIMAL.test(value.trim())) {
+			addUnitCost = '';
+		}
+	}
+
 	async function onAddItem(event: Event) {
 		event.preventDefault();
 		const product = selectedProduct;
@@ -342,15 +392,22 @@
 		busy = true;
 		error = null;
 		completedBanner = null;
+		let added = false;
 		try {
 			draft = await api.addPurchaseItem(draft.id, product.id, quantity, unitCost);
 			selectedProduct = null;
 			addQuantity = '1';
 			addUnitCost = '';
+			addSubtotal = '';
+			added = true;
 		} catch (err) {
 			error = failure(err, t('purchases.addItemFailed'));
 		} finally {
 			busy = false;
+		}
+		if (added) {
+			await tick();
+			productSearchInputRef?.focus();
 		}
 	}
 
@@ -393,6 +450,31 @@
 		}
 	}
 
+	function syncOnAccountFromPayments(rows: PaymentRow[]) {
+		if (!draft.supplier_id || !selectedSupplier || totalCents <= 0n) return;
+		const next = autoOnAccountFromPayments(
+			totalCents,
+			rows.map((row) => row.amount),
+			onAccountInput
+		);
+		if (next !== null) onAccountInput = next;
+	}
+
+	function onPaymentAmountInput(key: number, value: string) {
+		paymentRows = paymentRows.map((row) => (row.key === key ? { ...row, amount: value } : row));
+		syncOnAccountFromPayments(paymentRows);
+	}
+
+	function fillRowWithTotal(key: number) {
+		if (totalCents <= 0n) return;
+		const target = formatCents(totalCents);
+		paymentRows = paymentRows.map((row) => ({
+			...row,
+			amount: row.key === key ? target : ''
+		}));
+		onAccountInput = '';
+	}
+
 	function addPaymentRow() {
 		const defaultAmount = remainingCents > 0n ? formatCents(remainingCents) : '';
 		paymentRows = [
@@ -402,10 +484,12 @@
 	}
 
 	function removePaymentRow(key: number) {
-		paymentRows = paymentRows.filter((row) => row.key !== key);
-		if (paymentRows.length === 0) {
-			paymentRows = [{ key: nextPaymentKey++, paymentMethodId: '', amount: '' }];
-		}
+		const nextRows = paymentRows.filter((row) => row.key !== key);
+		paymentRows =
+			nextRows.length === 0
+				? [{ key: nextPaymentKey++, paymentMethodId: '', amount: '' }]
+				: nextRows;
+		syncOnAccountFromPayments(paymentRows);
 	}
 
 	function fillRemainingCash() {
@@ -874,21 +958,30 @@
 			<form class="add-row" onsubmit={onAddItem}>
 				<ProductPicker
 					id="add-product"
+					bind:inputRef={productSearchInputRef}
 					label={t('common.product')}
 					selected={selectedProduct}
 					disabled={busy}
 					onPick={(product) => {
 						selectedProduct = product;
+						if (product) {
+							void tick().then(() => {
+								addQtyInputRef?.focus();
+								addQtyInputRef?.select();
+							});
+						}
 					}}
 				/>
 
 				<div class="grid gap-1.5">
-					<Label for="add-qty">{t('purchases.qty')}</Label>
+					<Label for="add-qty" class="whitespace-nowrap">{t('purchases.qty')}</Label>
 					<Input
 						id="add-qty"
+						bind:ref={addQtyInputRef}
 						type="text"
 						inputmode="decimal"
-						bind:value={addQuantity}
+						value={addQuantity}
+						oninput={(e) => onAddQuantityInput(e.currentTarget.value)}
 						placeholder="1"
 						class="text-right tabular-nums"
 						required
@@ -896,19 +989,41 @@
 				</div>
 
 				<div class="grid gap-1.5">
-					<Label for="add-cost">{t('common.unitCost')}</Label>
+					<Label for="add-cost" class="whitespace-nowrap">{t('common.unitCost')}</Label>
 					<Input
 						id="add-cost"
 						type="text"
 						inputmode="decimal"
-						bind:value={addUnitCost}
+						value={addUnitCost}
+						oninput={(e) => onAddUnitCostInput(e.currentTarget.value)}
 						placeholder="0.00"
 						class="text-right tabular-nums"
 						required
 					/>
 				</div>
 
-				<Button type="submit" class="h-9" disabled={busy}>{t('purchases.addItem')}</Button>
+				<div class="grid gap-1.5">
+					<Label for="add-subtotal" class="whitespace-nowrap">{t('common.subtotal')}</Label>
+					<Input
+						id="add-subtotal"
+						type="text"
+						inputmode="decimal"
+						value={addSubtotal}
+						oninput={(e) => onAddSubtotalInput(e.currentTarget.value)}
+						placeholder="0.00"
+						class="text-right tabular-nums"
+					/>
+				</div>
+
+				<div class="add-row-action grid gap-1.5">
+					<span
+						class="add-row-spacer flex items-center text-sm leading-none font-medium select-none"
+						aria-hidden="true">&nbsp;</span
+					>
+					<Button type="submit" class="h-9 whitespace-nowrap" disabled={busy}>
+						{t('purchases.addItem')}
+					</Button>
+				</div>
 			</form>
 
 			{#if draft.items.length === 0}
@@ -1156,13 +1271,13 @@
 				<div class="grid content-start gap-2">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<span class="text-sm font-medium">{t('purchases.cashWalletPayment')}</span>
-						{#if totalCents > 0n && cashTargetCents > 0n}
+						{#if totalCents > 0n}
 							<div class="flex flex-wrap items-center gap-1">
-								<Button type="button" variant="ghost" size="xs" onclick={fillRemainingCash}>
-									{activeOnAccountCents > 0n
-										? t('purchases.fillRemainingCash', { amount: cashTargetDisplay })
-										: t('purchases.fillExactTotal', { total: formatMoney(draft.total) })}
-								</Button>
+								{#if activeOnAccountCents > 0n && cashTargetCents > 0n}
+									<Button type="button" variant="ghost" size="xs" onclick={fillRemainingCash}>
+										{t('purchases.fillRemainingCash', { amount: cashTargetDisplay })}
+									</Button>
+								{/if}
 								<Button type="button" variant="outline" size="xs" onclick={addPaymentRow}>
 									{t('purchases.splitPayment')}
 								</Button>
@@ -1172,8 +1287,6 @@
 
 					{#if totalCents === 0n}
 						<p class="text-xs text-muted-foreground">{t('purchases.zeroTotal')}</p>
-					{:else if cashTargetCents === 0n && activeOnAccountCents > 0n}
-						<p class="text-xs text-muted-foreground">{t('purchases.coveredByAccount')}</p>
 					{:else}
 						<div class="grid gap-2">
 							{#each paymentRows as row (row.key)}
@@ -1195,22 +1308,41 @@
 										inputmode="decimal"
 										aria-label={t('purchases.paymentAmount')}
 										placeholder="0.00"
-										bind:value={row.amount}
+										value={row.amount}
+										oninput={(e) => onPaymentAmountInput(row.key, e.currentTarget.value)}
 										class="text-right tabular-nums"
 										disabled={busy}
 									/>
 
-									{#if paymentRows.length > 1}
+									<div class="flex items-center gap-1">
 										<Button
 											type="button"
-											variant="ghost"
+											variant="outline"
 											size="xs"
-											class="h-9 px-2 text-destructive hover:bg-destructive/15 hover:text-destructive"
-											onclick={() => removePaymentRow(row.key)}
+											class="h-9 px-2.5 whitespace-nowrap"
+											disabled={busy || totalCents === 0n}
+											aria-label={t('purchases.fillExactTotal', {
+												total: formatMoney(draft.total)
+											})}
+											title={t('purchases.fillExactTotal', {
+												total: formatMoney(draft.total)
+											})}
+											onclick={() => fillRowWithTotal(row.key)}
 										>
-											{t('common.remove')}
+											{t('common.total')}
 										</Button>
-									{/if}
+										{#if paymentRows.length > 1}
+											<Button
+												type="button"
+												variant="ghost"
+												size="xs"
+												class="h-9 px-2 text-destructive hover:bg-destructive/15 hover:text-destructive"
+												onclick={() => removePaymentRow(row.key)}
+											>
+												{t('common.remove')}
+											</Button>
+										{/if}
+									</div>
 								</div>
 							{/each}
 						</div>
@@ -1221,20 +1353,24 @@
 							</p>
 						{/if}
 
-						<p class="text-xs text-muted-foreground tabular-nums">
-							{activeOnAccountCents > 0n ? t('purchases.cashCovered') : t('purchases.coveredNow')}:
-							{t('purchases.paymentProgress', {
-								paid: formatMoney(paidCents),
-								limit: cashTargetDisplay
-							})}
-							{#if onAccountError === null}
-								{#if remainingCents === 0n && cashTargetCents > 0n}
-									· {t('purchases.balanced')}
-								{:else if remainingCents !== 0n}
-									· {t('purchases.remainingAmount', { amount: formatMoney(remainingCents) })}
+						{#if cashTargetCents === 0n && activeOnAccountCents > 0n}
+							<p class="text-xs text-muted-foreground">{t('purchases.coveredByAccount')}</p>
+						{:else}
+							<p class="text-xs text-muted-foreground tabular-nums">
+								{activeOnAccountCents > 0n ? t('purchases.cashCovered') : t('purchases.coveredNow')}:
+								{t('purchases.paymentProgress', {
+									paid: formatMoney(paidCents),
+									limit: cashTargetDisplay
+								})}
+								{#if onAccountError === null}
+									{#if remainingCents === 0n && cashTargetCents > 0n}
+										· {t('purchases.balanced')}
+									{:else if remainingCents !== 0n}
+										· {t('purchases.remainingAmount', { amount: formatMoney(remainingCents) })}
+									{/if}
 								{/if}
-							{/if}
-						</p>
+							</p>
+						{/if}
 					{/if}
 				</div>
 			</div>
@@ -1497,9 +1633,9 @@
 
 	.add-row {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) 5.5rem 7.5rem auto;
+		grid-template-columns: minmax(0, 1fr) 5rem 7.5rem 7.5rem auto;
 		gap: 0.6rem;
-		align-items: end;
+		align-items: start;
 	}
 
 	.pay-row {
@@ -1550,11 +1686,14 @@
 			grid-column: auto;
 		}
 		.add-row {
-			grid-template-columns: 1fr 1fr;
+			grid-template-columns: repeat(3, minmax(0, 1fr));
 		}
 		.add-row > :first-child,
 		.add-row > :last-child {
 			grid-column: 1 / -1;
+		}
+		.add-row-spacer {
+			display: none;
 		}
 	}
 

@@ -19,6 +19,7 @@
 	import { Label } from '$lib/components/ui/label';
 	import { createCatalogSearch } from '$lib/catalog-search.svelte.ts';
 	import { t, tp } from '$lib/i18n/index.svelte.ts';
+	import { moveHighlight } from '$lib/picker.ts';
 	import { posRows, type PosRow } from '$lib/pos.ts';
 
 	let {
@@ -26,6 +27,7 @@
 		disabled = false,
 		label = undefined,
 		id = undefined,
+		inputRef = $bindable<HTMLInputElement | null>(null),
 		onPick
 	}: {
 		/** The product the draft line will carry, if one was picked. */
@@ -34,6 +36,8 @@
 		label?: string;
 		/** Put on the search box so `<Label for>` and tests can reach it. */
 		id?: string;
+		/** Reference to the search `<input>` so the enclosing form can return focus to it. */
+		inputRef?: HTMLInputElement | null;
 		/** `null` clears the pick without the draft adding anything. */
 		onPick: (product: Product | null) => void | Promise<void>;
 	} = $props();
@@ -45,6 +49,29 @@
 	});
 
 	const rows = $derived<PosRow[]>(catalog.settled ? posRows(catalog.settled) : []);
+	const options = $derived<Product[]>(
+		rows.flatMap((row) => (row.kind === 'product' ? [row.product] : row.members))
+	);
+	const optionIndexById = $derived(new Map(options.map((product, index) => [product.id, index])));
+
+	let highlighted = $state(-1);
+	let listboxEl: HTMLDivElement | null = $state(null);
+
+	const baseId = $derived(id ?? 'product-picker');
+	const activeOptionId = $derived(
+		highlighted >= 0 && highlighted < options.length ? `${baseId}-option-${highlighted}` : undefined
+	);
+
+	// A landed answer starts the keyboard highlight at its first option; an empty one clears it.
+	$effect(() => {
+		highlighted = options.length > 0 ? 0 : -1;
+	});
+
+	$effect(() => {
+		if (highlighted < 0 || !listboxEl) return;
+		const active = listboxEl.querySelector<HTMLElement>(`[data-option-index="${highlighted}"]`);
+		active?.scrollIntoView({ block: 'nearest' });
+	});
 
 	/** The stock a hit shows; a service has none, and an empty shelf says so.
 	 *
@@ -68,6 +95,29 @@
 		catalog.reset();
 		void onPick(null);
 	}
+
+	function onKey(event: KeyboardEvent) {
+		if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+			if (options.length === 0) return;
+			event.preventDefault();
+			highlighted = moveHighlight(highlighted, event.key === 'ArrowDown' ? 1 : -1, options.length);
+		} else if (event.key === 'Enter') {
+			if (options.length > 0 && highlighted >= 0) {
+				event.preventDefault();
+				const product = options[highlighted];
+				if (product) pick(product);
+			} else if (catalog.wanted) {
+				// While a search term is active (pending or unmatched), Enter must
+				// never submit the enclosing purchase form by mistake.
+				event.preventDefault();
+			}
+		} else if (event.key === 'Escape') {
+			if (catalog.term !== '' || options.length > 0) {
+				event.preventDefault();
+				catalog.reset();
+			}
+		}
+	}
 </script>
 
 <div class="grid gap-1.5">
@@ -76,12 +126,18 @@
 	{/if}
 	<Input
 		{id}
+		bind:ref={inputRef}
 		type="search"
 		{disabled}
 		value={catalog.term}
 		placeholder={t('pickers.searchProducts')}
 		aria-label={t('pickers.searchProducts')}
+		aria-expanded={options.length > 0}
+		aria-controls={options.length > 0 ? `${baseId}-listbox` : undefined}
+		aria-activedescendant={activeOptionId}
+		aria-autocomplete="list"
 		oninput={(e) => catalog.onInput(e.currentTarget.value)}
+		onkeydown={onKey}
 	/>
 
 	{#if selected}
@@ -107,15 +163,28 @@
 	{/if}
 
 	{#if rows.length > 0}
-		<div class="max-h-64 overflow-y-auto rounded-md border border-border" role="listbox" aria-label={t('pickers.searchProducts')}>
+		<div
+			bind:this={listboxEl}
+			id={`${baseId}-listbox`}
+			class="max-h-64 overflow-y-auto rounded-md border border-border"
+			role="listbox"
+			aria-label={t('pickers.searchProducts')}
+		>
 			{#each rows as row (row.key)}
 				{#if row.kind === 'product'}
+					{@const optionIndex = optionIndexById.get(row.product.id) ?? -1}
 					<button
 						type="button"
+						id={`${baseId}-option-${optionIndex}`}
+						data-option-index={optionIndex}
 						role="option"
-						aria-selected={selected?.id === row.product.id}
+						aria-selected={optionIndex === highlighted}
 						class="flex w-full items-center justify-between gap-2 px-2 py-1.5 text-left text-sm hover:bg-accent disabled:opacity-50"
+						class:bg-accent={optionIndex === highlighted}
 						disabled={disabled}
+						onmouseenter={() => {
+							highlighted = optionIndex;
+						}}
 						onclick={() => pick(row.product)}
 					>
 						<span class="truncate">{row.product.name}</span>
@@ -133,12 +202,19 @@
 							<span>{tp('pos.equivalents', row.members.length)}</span>
 						</div>
 						{#each row.members as member (member.id)}
+							{@const optionIndex = optionIndexById.get(member.id) ?? -1}
 							<button
 								type="button"
+								id={`${baseId}-option-${optionIndex}`}
+								data-option-index={optionIndex}
 								role="option"
-								aria-selected={selected?.id === member.id}
+								aria-selected={optionIndex === highlighted}
 								class="flex w-full items-center justify-between gap-2 rounded-sm px-2 py-1 text-left text-sm hover:bg-accent disabled:opacity-50"
+								class:bg-accent={optionIndex === highlighted}
 								disabled={disabled}
+								onmouseenter={() => {
+									highlighted = optionIndex;
+								}}
 								onclick={() => pick(member)}
 							>
 								<span class="truncate">{member.name}</span>
