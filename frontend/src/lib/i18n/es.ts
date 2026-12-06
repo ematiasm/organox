@@ -87,7 +87,7 @@ export const es = {
 		groups: {
 			operations: 'Operaciones',
 			catalog: 'Catálogo',
-			settings: 'Configuración',
+			settings: 'Administración',
 			system: 'Sistema'
 		},
 		items: {
@@ -101,7 +101,8 @@ export const es = {
 			payables: 'A pagar',
 			movements: 'Movimientos',
 			payments: 'Cobros y pagos',
-			users: 'Usuarios'
+			users: 'Usuarios',
+			system: 'Sistema'
 		}
 	},
 	theme: {
@@ -142,10 +143,40 @@ export const es = {
 		password: 'Contraseña',
 		confirm: 'Confirmar contraseña',
 		minLength: 'Mínimo 12 caracteres.',
+		timezone: 'Zona horaria del negocio',
+		timezoneFilter: 'Filtrar zonas horarias…',
+		timezoneHint: 'Se usa para las fechas calendario y horarios en toda la tienda.',
+		locale: 'Idioma predeterminado',
 		submit: 'Crear cuenta de propietario',
 		submitting: 'Creando cuenta…',
 		mismatch: 'Las contraseñas no coinciden.',
 		failed: 'No se pudo completar la configuración inicial.'
+	},
+	system: {
+		title: 'Sistema',
+		subtitle: 'Administra la configuración general de la tienda y las cuentas de usuario.',
+		ownerOnly: 'Solo el rol de propietario puede administrar la configuración del sistema.',
+		tabs: {
+			general: 'General',
+			users: 'Usuarios'
+		},
+		general: {
+			title: 'Configuración general',
+			description:
+				'La zona horaria del negocio se usa para fechas calendario y horarios. El idioma predeterminado se aplica a sesiones nuevas.',
+			timezone: 'Zona horaria del negocio',
+			timezoneFilter: 'Filtrar zonas horarias…',
+			locale: 'Idioma predeterminado',
+			localeOptions: {
+				en: 'Inglés (en-US)',
+				es: 'Español (es-AR)'
+			},
+			save: 'Guardar cambios',
+			saving: 'Guardando…',
+			saved: 'Configuración general guardada.',
+			saveFailed:
+				'No se pudo guardar la configuración general. Revisa la conexión e intenta de nuevo.'
+		}
 	},
 	enums: {
 		active: 'Activo',

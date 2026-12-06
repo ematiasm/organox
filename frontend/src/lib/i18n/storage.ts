@@ -17,14 +17,20 @@ export function parseStoredLocale(value: string | null): Locale {
 	return value === 'es' || value === 'en' ? value : 'en';
 }
 
+/** Explicit stored preference, or `null` when absent or invalid. */
+export function readStoredLocale(storage: LocaleStorage | null): Locale | null {
+	if (!storage) return null;
+	try {
+		const raw = storage.getItem(LOCALE_STORAGE_KEY);
+		return raw === 'es' || raw === 'en' ? raw : null;
+	} catch {
+		return null;
+	}
+}
+
 /** The stored preference, or `'en'` when storage is absent or refuses to read. */
 export function readLocale(storage: LocaleStorage | null): Locale {
-	if (!storage) return 'en';
-	try {
-		return parseStoredLocale(storage.getItem(LOCALE_STORAGE_KEY));
-	} catch {
-		return 'en';
-	}
+	return readStoredLocale(storage) ?? 'en';
 }
 
 /** Persist the choice. A blocked storage keeps it for this session only. */

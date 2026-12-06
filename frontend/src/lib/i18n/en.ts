@@ -91,7 +91,7 @@ export const en = {
 		groups: {
 			operations: 'Operations',
 			catalog: 'Catalog',
-			settings: 'Settings',
+			settings: 'Administration',
 			system: 'System'
 		},
 		items: {
@@ -105,7 +105,8 @@ export const en = {
 			payables: 'Payables',
 			movements: 'Movements',
 			payments: 'Payments',
-			users: 'Users'
+			users: 'Users',
+			system: 'System'
 		}
 	},
 	theme: {
@@ -146,10 +147,39 @@ export const en = {
 		password: 'Password',
 		confirm: 'Confirm password',
 		minLength: 'Minimum 12 characters.',
+		timezone: 'Business timezone',
+		timezoneFilter: 'Filter timezones…',
+		timezoneHint: 'Used for calendar dates and timestamps across the store.',
+		locale: 'Default language',
 		submit: 'Create owner account',
 		submitting: 'Creating account…',
 		mismatch: 'Passwords do not match.',
 		failed: 'Could not complete initial setup.'
+	},
+	system: {
+		title: 'System',
+		subtitle: 'Manage general store configuration and user accounts.',
+		ownerOnly: 'Only the owner role can manage system settings.',
+		tabs: {
+			general: 'General',
+			users: 'Users'
+		},
+		general: {
+			title: 'General settings',
+			description:
+				'Business timezone is used for calendar dates and timestamps. Default language applies to new sessions.',
+			timezone: 'Business timezone',
+			timezoneFilter: 'Filter timezones…',
+			locale: 'Default language',
+			localeOptions: {
+				en: 'English (en-US)',
+				es: 'Spanish (es-AR)'
+			},
+			save: 'Save changes',
+			saving: 'Saving…',
+			saved: 'General settings saved.',
+			saveFailed: 'Could not save general settings. Check your connection and try again.'
+		}
 	},
 	enums: {
 		active: 'Active',

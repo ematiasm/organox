@@ -20,7 +20,8 @@ import {
 } from './core.ts';
 import { en, type Messages, type MessagesKey, type MessagesPluralKey } from './en.ts';
 import { es } from './es.ts';
-import { LOCALE_STORAGE_KEY, readLocale, writeLocale } from './storage.ts';
+import { LOCALE_STORAGE_KEY, readLocale, readStoredLocale, writeLocale } from './storage.ts';
+import { currentTimezone } from '../settings.svelte.ts';
 
 /** Storage key for the user's choice; see `storage.ts` for the reader and writer. */
 export { LOCALE_STORAGE_KEY };
@@ -53,6 +54,17 @@ export function setLocale(next: Locale): void {
 	writeLocale(browserStorage(), next);
 }
 
+/**
+ * Apply the store's default locale when this browser has no explicit personal
+ * override in `localStorage`. Does not write to storage so future store default
+ * changes continue to propagate automatically.
+ */
+export function applyDefaultLocale(defaultLocale: Locale): void {
+	if (readStoredLocale(browserStorage()) === null) {
+		locale = defaultLocale;
+	}
+}
+
 export function toggleLocale(): void {
 	setLocale(locale === 'en' ? 'es' : 'en');
 }
@@ -73,7 +85,7 @@ export function formatMoney(value: string | bigint | null | undefined): string {
 }
 
 export function formatDateTime(iso: string): string {
-	return formatDateTimeCore(iso, locale);
+	return formatDateTimeCore(iso, locale, currentTimezone());
 }
 
 export function formatNumber(value: number, options?: Intl.NumberFormatOptions): string {

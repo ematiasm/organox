@@ -63,12 +63,22 @@ function numberFormat(tag: LocaleTag, options?: Intl.NumberFormatOptions): Intl.
 	return created;
 }
 
-function dateTimeFormat(tag: LocaleTag): Intl.DateTimeFormat {
-	const cached = dateTimeFormats.get(tag);
+function dateTimeFormat(tag: LocaleTag, timeZone?: string): Intl.DateTimeFormat {
+	const tz = timeZone?.trim() || undefined;
+	const cacheKey = `${tag}|${tz ?? ''}`;
+	const cached = dateTimeFormats.get(cacheKey);
 	if (cached) return cached;
-	const created = new Intl.DateTimeFormat(tag, { dateStyle: 'short', timeStyle: 'short' });
-	dateTimeFormats.set(tag, created);
-	return created;
+	try {
+		const created = new Intl.DateTimeFormat(tag, {
+			dateStyle: 'short',
+			timeStyle: 'short',
+			...(tz ? { timeZone: tz } : {})
+		});
+		dateTimeFormats.set(cacheKey, created);
+		return created;
+	} catch {
+		return dateTimeFormat(tag);
+	}
 }
 
 /** The locale's decimal separator, read from `Intl` instead of assumed. */
@@ -141,11 +151,11 @@ export function translatePlural<T>(
 	return interpolate(resolve(messages as Catalog, variant), { ...params, count });
 }
 
-/** `dateStyle: 'short'` plus `timeStyle: 'short'` in the locale's tag. */
-export function formatDateTime(iso: string, locale: Locale): string {
+/** `dateStyle: 'short'` plus `timeStyle: 'short'` in the locale's tag (and optional IANA timezone). */
+export function formatDateTime(iso: string, locale: Locale, timeZone?: string): string {
 	const date = new Date(iso);
 	if (Number.isNaN(date.getTime())) return iso;
-	return dateTimeFormat(LOCALE_TAG[locale]).format(date);
+	return dateTimeFormat(LOCALE_TAG[locale], timeZone).format(date);
 }
 
 /** A number in the locale's grouping and decimal separators. */
