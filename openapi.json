@@ -4066,6 +4066,97 @@
         }
       }
     },
+    "/api/v1/settings": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Read general store settings (business timezone and default locale).",
+        "description": "Available to any authenticated user so the client can format timestamps and\ncompute the store's local calendar day.",
+        "operationId": "get_settings",
+        "responses": {
+          "200": {
+            "description": "Current general store settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Update general store settings (`owner`-only).",
+        "operationId": "update_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated general store settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can update general store settings",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid timezone or locale",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/setup": {
       "post": {
         "tags": [
@@ -4114,7 +4205,7 @@
             }
           },
           "422": {
-            "description": "Invalid email or password",
+            "description": "Invalid email, password, timezone, or locale",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5592,6 +5683,14 @@
             "example": "25.00"
           }
         }
+      },
+      "AppLocale": {
+        "type": "string",
+        "description": "Supported store UI locales.",
+        "enum": [
+          "en",
+          "es"
+        ]
       },
       "CatalogItemKind": {
         "type": "string",
@@ -8489,6 +8588,29 @@
           }
         }
       },
+      "SettingsResponse": {
+        "type": "object",
+        "required": [
+          "timezone",
+          "locale",
+          "updated_at"
+        ],
+        "properties": {
+          "locale": {
+            "$ref": "#/components/schemas/AppLocale",
+            "description": "Default store UI locale (`en` or `es`)."
+          },
+          "timezone": {
+            "type": "string",
+            "description": "IANA timezone name used for business calendar dates (for example\n`America/Argentina/Buenos_Aires` or `UTC`).",
+            "example": "America/Argentina/Buenos_Aires"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "SetupRequest": {
         "type": "object",
         "required": [
@@ -8499,8 +8621,27 @@
           "email": {
             "type": "string"
           },
+          "locale": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AppLocale",
+                "description": "Optional initial default store UI locale (`en` or `es`, defaults to `en` when omitted)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "password": {
             "type": "string"
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional initial IANA business timezone (defaults to `UTC` when omitted).",
+            "example": "America/Argentina/Buenos_Aires"
           }
         }
       },
@@ -9185,6 +9326,31 @@
           }
         }
       },
+      "UpdateSettingsRequest": {
+        "type": "object",
+        "description": "Partial update for general store settings (`owner`-only).",
+        "properties": {
+          "locale": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AppLocale",
+                "description": "Default store UI locale (`en` or `es`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "IANA timezone name recognized by PostgreSQL (`pg_timezone_names`).",
+            "example": "America/Argentina/Buenos_Aires"
+          }
+        }
+      },
       "UpdateSupplierRequest": {
         "type": "object",
         "properties": {
@@ -9392,6 +9558,10 @@
     {
       "name": "auth",
       "description": "Sessions and users"
+    },
+    {
+      "name": "settings",
+      "description": "General store configuration (timezone and default locale)"
     },
     {
       "name": "catalog",

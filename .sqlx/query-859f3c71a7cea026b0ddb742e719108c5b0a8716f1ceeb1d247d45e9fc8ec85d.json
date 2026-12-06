@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT (NOW() AT TIME ZONE (\n            SELECT timezone FROM app_settings WHERE id = true\n        ))::date AS \"today!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "today!",
+        "type_info": "Date",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "859f3c71a7cea026b0ddb742e719108c5b0a8716f1ceeb1d247d45e9fc8ec85d"
+}

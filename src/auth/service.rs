@@ -55,6 +55,9 @@ pub enum AuthError {
     #[error(transparent)]
     Validation(#[from] ValidationError),
 
+    #[error("{0}")]
+    InvalidSettings(String),
+
     #[error("internal authentication error")]
     Internal(#[from] RepoError),
 }
@@ -119,6 +122,8 @@ pub async fn setup_initial_owner(
     email: &str,
     password_plain: &str,
     user_agent: Option<&str>,
+    timezone: Option<&str>,
+    locale: Option<&str>,
 ) -> Result<(User, IssuedSession), AuthError> {
     if repository::has_any_user(pool).await? {
         return Err(AuthError::AlreadyInitialized);
@@ -126,6 +131,27 @@ pub async fn setup_initial_owner(
 
     let email = ValidatedEmail::parse(email)?;
     validation::validate_password(password_plain)?;
+
+    // Validate optional initial store settings before Argon2id so bad input
+    // fails fast with 422 without burning hashing CPU or semaphore slots.
+    let validated_locale = match locale {
+        Some(raw) => Some(
+            crate::settings::service::parse_locale(raw)
+                .map_err(|err| AuthError::InvalidSettings(err.to_string()))?,
+        ),
+        None => None,
+    };
+    let validated_timezone = match timezone {
+        Some(raw) => Some(
+            crate::settings::service::validate_timezone(pool, raw)
+                .await
+                .map_err(|err| match err {
+                    crate::settings::service::SettingsError::Internal(db) => AuthError::from(db),
+                    other => AuthError::InvalidSettings(other.to_string()),
+                })?,
+        ),
+        None => None,
+    };
 
     let password_hash = hash_off_thread(password_plain.to_string()).await?;
 
@@ -149,6 +175,15 @@ pub async fn setup_initial_owner(
         RepoError::EmailTaken => AuthError::AlreadyInitialized,
         other => AuthError::Internal(other),
     })?;
+
+    if validated_timezone.is_some() || validated_locale.is_some() {
+        crate::settings::repository::update(
+            &mut *tx,
+            validated_timezone.as_deref(),
+            validated_locale,
+        )
+        .await?;
+    }
 
     let token = SessionToken::generate();
     let expires_at = repository::create_session(&mut *tx, &token.hash(), id, user_agent).await?;
@@ -568,6 +603,10 @@ pub struct AuthenticatedUser {
 impl AuthenticatedUser {
     pub fn can_manage_users(&self) -> bool {
         self.role.can_manage_users()
+    }
+
+    pub fn can_manage_settings(&self) -> bool {
+        self.role.can_manage_settings()
     }
 }
 

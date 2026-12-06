@@ -188,3 +188,42 @@ fn parameters_are_declared_in_the_location_the_route_uses() {
         }
     }
 }
+
+#[test]
+fn settings_paths_tag_and_setup_fields_are_documented() {
+    let doc = spec_json();
+    let paths = doc["paths"].as_object().expect("paths object");
+
+    let settings_path = paths
+        .get("/api/v1/settings")
+        .expect("missing /api/v1/settings path");
+    assert!(
+        settings_path.get("get").is_some(),
+        "missing GET /api/v1/settings"
+    );
+    assert!(
+        settings_path.get("patch").is_some(),
+        "missing PATCH /api/v1/settings"
+    );
+
+    let tags = doc["tags"].as_array().expect("tags array");
+    assert!(
+        tags.iter().any(|t| t["name"] == "settings"),
+        "missing settings tag"
+    );
+
+    let schemas = &doc["components"]["schemas"];
+    for name in ["AppLocale", "SettingsResponse", "UpdateSettingsRequest"] {
+        assert!(!schemas[name].is_null(), "missing OpenAPI schema {name}");
+    }
+
+    let setup_props = &schemas["SetupRequest"]["properties"];
+    assert!(
+        !setup_props["timezone"].is_null(),
+        "SetupRequest.timezone missing"
+    );
+    assert!(
+        !setup_props["locale"].is_null(),
+        "SetupRequest.locale missing"
+    );
+}

@@ -67,6 +67,14 @@ pub struct SetupStatusResponse {
 pub struct SetupRequest {
     pub email: String,
     pub password: String,
+    /// Optional initial IANA business timezone (defaults to `UTC` when omitted).
+    #[serde(default)]
+    #[schema(example = "America/Argentina/Buenos_Aires")]
+    pub timezone: Option<String>,
+    /// Optional initial default store UI locale (`en` or `es`, defaults to `en` when omitted).
+    #[serde(default)]
+    #[schema(value_type = Option<crate::settings::model::AppLocale>, example = "es")]
+    pub locale: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -155,7 +163,7 @@ async fn setup_status(
          headers(("Set-Cookie", description = "session=<token>; HttpOnly; SameSite=Strict"))),
         (status = 409, description = "Initial setup has already been completed", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 422, description = "Invalid email or password", body = crate::openapi::Problem,
+        (status = 422, description = "Invalid email, password, timezone, or locale", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 429, description = "Too many requests from this IP", body = crate::openapi::Problem,
          content_type = "application/problem+json",
@@ -169,8 +177,15 @@ async fn setup(
     AppJson(body): AppJson<SetupRequest>,
 ) -> Result<(StatusCode, Json<LoginResponse>), AppError> {
     let user_agent = request_user_agent(&headers);
-    let (user, session) =
-        service::setup_initial_owner(&state.pool, &body.email, &body.password, user_agent).await?;
+    let (user, session) = service::setup_initial_owner(
+        &state.pool,
+        &body.email,
+        &body.password,
+        user_agent,
+        body.timezone.as_deref(),
+        body.locale.as_deref(),
+    )
+    .await?;
 
     cookies.add(session_cookie(
         session.token.as_str().to_string(),
@@ -504,6 +519,7 @@ impl From<AuthError> for AppError {
                 retry_after_secs: (until - chrono::Utc::now()).num_seconds().max(1) as u64,
             },
             AuthError::Validation(v) => AppError::Validation(v.to_string()),
+            AuthError::InvalidSettings(msg) => AppError::Validation(msg),
             AuthError::EmailTaken => {
                 AppError::Conflict("the email is already registered".to_string())
             }
