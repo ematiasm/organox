@@ -17,9 +17,10 @@ umask 077
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_FILE="${COMPOSE_FILE:-$REPO_ROOT/compose.prod.yaml}"
 # compose.prod.yaml interpolates POSTGRES_PASSWORD, so `docker compose` cannot
-# even parse it without the deployment `.env`. Under systemd the environment is
-# empty, so the file is passed explicitly instead of relying on the shell.
-COMPOSE_ENV_FILE="${COMPOSE_ENV_FILE:-$REPO_ROOT/.env}"
+# even parse it without the deployment `.env.prod`. Under systemd the
+# environment is empty, so the file is passed explicitly instead of relying on
+# the shell.
+COMPOSE_ENV_FILE="${COMPOSE_ENV_FILE:-$REPO_ROOT/.env.prod}"
 # shellcheck source=scripts/_backup-env.sh
 source "$REPO_ROOT/scripts/_backup-env.sh"
 load_backup_env "$COMPOSE_ENV_FILE"

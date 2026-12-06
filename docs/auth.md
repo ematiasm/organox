@@ -148,7 +148,7 @@ development:
 cargo run --bin create-user -- --email owner@pyme.com --role owner --upsert
 
 # in Docker (interactive recovery)
-docker compose -f compose.prod.yaml exec app \
+docker compose -f compose.prod.yaml --env-file .env.prod exec app \
   create-user --email owner@pyme.com --role owner --upsert
 ```
 

@@ -293,7 +293,7 @@ fn rendered_deployment_contract() {
     );
 
     // Production defaults to `info` logging (not dev `debug`), while still
-    // allowing an explicit override via `.env`.
+    // allowing an explicit override via `.env.prod`.
     assert_eq!(
         cfg["services"]["app"]["environment"]["APP_RUST_LOG"],
         "organox=info,tower_http=info,sqlx=warn"
@@ -551,4 +551,17 @@ fn restore_check_prefers_latest_daily_over_monthly_snapshot() {
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Both `.env` (dev) and `.env.prod` (prod) must stay gitignored so database
+/// passwords can never accidentally be committed.
+#[test]
+fn env_files_are_gitignored() {
+    let gitignore = fs::read_to_string(root().join(".gitignore")).expect(".gitignore exists");
+    let lines: Vec<&str> = gitignore.lines().map(str::trim).collect();
+    assert!(lines.contains(&".env"), ".gitignore must ignore .env");
+    assert!(
+        lines.contains(&".env.prod"),
+        ".gitignore must ignore .env.prod"
+    );
 }

@@ -2,9 +2,9 @@
 # the API and the SPA (one origin, so the SameSite=Strict cookie works without
 # CORS).
 #
-# Values come from the `.env` next to this file; see README "Deploy". The
-# project name is set explicitly so this never shares containers or volumes with
-# the development stack in `compose.yaml`.
+# Values come from `.env.prod` via `--env-file .env.prod`; see README
+# "Production deployment & backups". The project name is set explicitly so this
+# never shares containers or volumes with the development stack in `compose.yaml`.
 name: organox-prod
 
 x-logging: &default-logging

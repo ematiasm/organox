@@ -98,23 +98,23 @@ Key invariants:
 
 ## Production deployment & backups
 
-Development and production use separate compose files (`compose.yaml` runs Postgres only; `compose.prod.yaml` builds and runs `db`, one-shot `migrate`, and `app` with no published DB port) and **one `.env` per machine**.
+Development and production use separate compose files (`compose.yaml` runs Postgres only; `compose.prod.yaml` builds and runs `db`, one-shot `migrate`, and `app` with no published DB port) and separate env files: **`.env`** for development, **`.env.prod`** for production (both gitignored). Setting a different `APP_PORT` in `.env.prod` lets both stacks run side by side without conflicts.
 
 ```bash
-cp .env.prod.example .env
+cp .env.prod.example .env.prod
 # Set a URL-safe POSTGRES_PASSWORD (e.g. openssl rand -base64 32 | tr -d '/+=' | head -c 32)
 # Keep APP_COOKIE_SECURE=false while serving over plain HTTP (LAN / Tailscale).
 
-docker compose -f compose.prod.yaml build
-docker compose -f compose.prod.yaml up -d
+docker compose -f compose.prod.yaml --env-file .env.prod build
+docker compose -f compose.prod.yaml --env-file .env.prod up -d
 ```
 
-Verify with `docker compose -f compose.prod.yaml ps -a` and `curl -i http://localhost:3000/readyz` (`204`), then open `http://<host-ip>:3000` to finish `/setup`. For updates, re-run the same `build` + `up -d` commands.
+Verify with `docker compose -f compose.prod.yaml --env-file .env.prod ps -a` and `curl -i http://localhost:3000/readyz` (`204`), then open `http://<host-ip>:3000` to finish `/setup`. For updates, re-run the same `build` + `up -d` commands.
 
 If the sole `owner` loses their password, reset it out of band:
 
 ```bash
-docker compose -f compose.prod.yaml exec app \
+docker compose -f compose.prod.yaml --env-file .env.prod exec app \
   create-user --email owner@pyme.com --role owner --upsert
 ```
 
