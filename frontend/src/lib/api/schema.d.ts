@@ -703,6 +703,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/purchases/{id}/date": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update the business/invoice date on a draft purchase. */
+        put: operations["purchases_set_purchase_date"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/purchases/{id}/items": {
         parameters: {
             query?: never;
@@ -1478,6 +1495,12 @@ export interface components {
              */
             on_account?: string;
             payments?: components["schemas"]["PurchasePaymentRequest"][];
+            /**
+             * Format: date
+             * @description Optional business/invoice date override (`YYYY-MM-DD`). Keeps the
+             *     draft's current `purchase_date` when omitted.
+             */
+            purchase_date?: string | null;
         };
         /**
          * @description How the sale is paid. Required: a sale never closes without saying where the
@@ -2185,6 +2208,7 @@ export interface components {
             /** Format: uuid */
             product_id: string;
             product_name: string;
+            product_sku?: string | null;
             /** @example 10 */
             quantity: string;
             /** @example 1255.00 */
@@ -2217,6 +2241,11 @@ export interface components {
             item_count: number;
             items: components["schemas"]["PurchaseItemResponse"][];
             note?: string | null;
+            /**
+             * Format: date
+             * @description Business/invoice date (`YYYY-MM-DD`).
+             */
+            purchase_date: string;
             status: components["schemas"]["PurchaseStatus"];
             /** Format: uuid */
             supplier_id?: string | null;
@@ -2570,6 +2599,14 @@ export interface components {
         };
         /** @enum {string} */
         SaleStatus: "draft" | "completed" | "cancelled";
+        /** @description Updates the business/invoice date on a draft purchase. */
+        SetPurchaseDateRequest: {
+            /**
+             * Format: date
+             * @description Business/invoice date (`YYYY-MM-DD`).
+             */
+            purchase_date: string;
+        };
         SetPurchaseItemRequest: {
             /** @example 10 */
             quantity: string;
@@ -4774,6 +4811,10 @@ export interface operations {
             query?: {
                 status?: components["schemas"]["PurchaseStatus"];
                 supplier_id?: string;
+                /** @description Matches supplier name or tax ID, case-insensitively. */
+                supplier_search?: string;
+                /** @description Matches any item's product name or SKU, case-insensitively. */
+                product_search?: string;
                 limit?: number;
                 offset?: number;
             };
@@ -4983,6 +5024,67 @@ export interface operations {
                 };
             };
             /** @description Missing supplier, empty purchase, or invalid payments */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchases_set_purchase_date: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Purchase ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetPurchaseDateRequest"];
+            };
+        };
+        responses: {
+            /** @description Purchase date updated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase is closed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid purchase_date */
             422: {
                 headers: {
                     [name: string]: unknown;

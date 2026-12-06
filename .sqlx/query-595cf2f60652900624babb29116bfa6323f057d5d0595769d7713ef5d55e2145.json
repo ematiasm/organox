@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            pi.id,\n            pi.product_id,\n            pr.name AS product_name,\n            pi.quantity,\n            pi.unit_cost\n        FROM purchase_items pi\n        JOIN products pr ON pr.id = pi.product_id\n        WHERE pi.purchase_id = $1\n        ORDER BY pi.created_at ASC, pi.id ASC\n        ",
+  "query": "\n        SELECT\n            pi.id,\n            pi.purchase_id,\n            pi.product_id,\n            pr.name AS product_name,\n            pr.sku AS product_sku,\n            pi.quantity,\n            pi.unit_cost\n        FROM purchase_items pi\n        JOIN products pr ON pr.id = pi.product_id\n        WHERE pi.purchase_id = ANY($1)\n        ORDER BY pi.created_at ASC, pi.id ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,17 @@
       },
       {
         "ordinal": 1,
+        "name": "purchase_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchase_items",
+            "name": "purchase_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "product_id",
         "type_info": "Uuid",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "product_name",
         "type_info": "Text",
         "origin": {
@@ -37,7 +48,18 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
+        "name": "product_sku",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "sku"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
         "name": "quantity",
         "type_info": "Numeric",
         "origin": {
@@ -48,7 +70,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 6,
         "name": "unit_cost",
         "type_info": "Numeric",
         "origin": {
@@ -61,7 +83,7 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "UuidArray"
       ]
     },
     "nullable": [
@@ -69,8 +91,10 @@
       false,
       false,
       false,
+      true,
+      false,
       false
     ]
   },
-  "hash": "567d7a2473a090ac7309774431f143538f54e683c1ff3b7c5f70bdafdda8e203"
+  "hash": "595cf2f60652900624babb29116bfa6323f057d5d0595769d7713ef5d55e2145"
 }

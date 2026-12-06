@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            pi.id,\n            pi.purchase_id,\n            pi.product_id,\n            pr.name AS product_name,\n            pi.quantity,\n            pi.unit_cost\n        FROM purchase_items pi\n        JOIN products pr ON pr.id = pi.product_id\n        WHERE pi.purchase_id = ANY($1)\n        ORDER BY pi.created_at ASC, pi.id ASC\n        ",
+  "query": "\n        SELECT\n            pi.id,\n            pi.product_id,\n            pr.name AS product_name,\n            pr.sku AS product_sku,\n            pi.quantity,\n            pi.unit_cost\n        FROM purchase_items pi\n        JOIN products pr ON pr.id = pi.product_id\n        WHERE pi.purchase_id = $1\n        ORDER BY pi.created_at ASC, pi.id ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -16,17 +16,6 @@
       },
       {
         "ordinal": 1,
-        "name": "purchase_id",
-        "type_info": "Uuid",
-        "origin": {
-          "Table": {
-            "table": "purchase_items",
-            "name": "purchase_id"
-          }
-        }
-      },
-      {
-        "ordinal": 2,
         "name": "product_id",
         "type_info": "Uuid",
         "origin": {
@@ -37,13 +26,24 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 2,
         "name": "product_name",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "products",
             "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "product_sku",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "sku"
           }
         }
       },
@@ -72,17 +72,17 @@
     ],
     "parameters": {
       "Left": [
-        "UuidArray"
+        "Uuid"
       ]
     },
     "nullable": [
       false,
       false,
       false,
-      false,
+      true,
       false,
       false
     ]
   },
-  "hash": "e80d2307e7be0c26ebfa02500cf49e26cd34f1d53b09fc8b0fa18af1efdc3e2a"
+  "hash": "61310bcef65a09d7d30a2cf7aa0d80ecf3045dab32f8c27a8257506de6b9a5e7"
 }

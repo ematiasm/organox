@@ -1,6 +1,6 @@
 //! Purchase types.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -59,6 +59,7 @@ pub struct PurchaseItem {
     pub id: Uuid,
     pub product_id: Uuid,
     pub product_name: String,
+    pub product_sku: Option<String>,
     pub quantity: Decimal,
     pub unit_cost: Decimal,
 }
@@ -86,6 +87,8 @@ pub struct Purchase {
     pub supplier_id: Option<Uuid>,
     /// Live supplier name while draft; frozen snapshot once completed.
     pub supplier_name: Option<String>,
+    /// Business/invoice date of the purchase (YYYY-MM-DD).
+    pub purchase_date: NaiveDate,
     pub note: Option<String>,
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,
@@ -115,6 +118,7 @@ mod tests {
             id: Uuid::now_v7(),
             product_id: Uuid::now_v7(),
             product_name: "Flour".into(),
+            product_sku: None,
             quantity: qty,
             unit_cost: cost,
         }
@@ -129,6 +133,7 @@ mod tests {
             frozen_total: None,
             supplier_id: None,
             supplier_name: None,
+            purchase_date: NaiveDate::from_ymd_opt(2026, 5, 12).unwrap(),
             note: None,
             created_by: Uuid::now_v7(),
             created_at: Utc::now(),

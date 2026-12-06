@@ -1,5 +1,6 @@
 //! Purchases use cases.
 
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -141,20 +142,42 @@ pub async fn list_purchases(
     pool: &PgPool,
     status: Option<PurchaseStatus>,
     supplier_id: Option<Uuid>,
+    supplier_search: Option<&str>,
+    product_search: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<Purchase>, i64), PurchaseError> {
     let limit = limit.clamp(1, 200);
     let offset = offset.max(0);
+    let supplier_pattern = supplier_search
+        .and_then(crate::search::normalize)
+        .map(|term| crate::search::contains(&term));
+    let product_pattern = product_search
+        .and_then(crate::search::normalize)
+        .map(|term| crate::search::contains(&term));
 
-    let (items, total) = repository::list_purchases(pool, status, supplier_id, limit, offset)
-        .await
-        .map_err(map_repo_error)?;
+    let (items, total) = repository::list_purchases(
+        pool,
+        status,
+        supplier_id,
+        supplier_pattern.as_deref(),
+        product_pattern.as_deref(),
+        limit,
+        offset,
+    )
+    .await
+    .map_err(map_repo_error)?;
 
     let total = if total < 0 {
-        repository::count_purchases(pool, status, supplier_id)
-            .await
-            .map_err(map_repo_error)?
+        repository::count_purchases(
+            pool,
+            status,
+            supplier_id,
+            supplier_pattern.as_deref(),
+            product_pattern.as_deref(),
+        )
+        .await
+        .map_err(map_repo_error)?
     } else {
         total
     };
@@ -168,6 +191,16 @@ pub async fn set_supplier(
     supplier_id: Option<Uuid>,
 ) -> Result<(), PurchaseError> {
     repository::set_supplier(pool, purchase_id, supplier_id)
+        .await
+        .map_err(map_repo_error)
+}
+
+pub async fn set_purchase_date(
+    pool: &PgPool,
+    purchase_id: Uuid,
+    purchase_date: NaiveDate,
+) -> Result<(), PurchaseError> {
+    repository::set_purchase_date(pool, purchase_id, purchase_date)
         .await
         .map_err(map_repo_error)
 }
@@ -219,6 +252,18 @@ pub async fn complete(
     on_account: Decimal,
     note: Option<&str>,
 ) -> Result<CompletedPurchase, PurchaseError> {
+    complete_with_date(pool, purchase_id, actor, payments, on_account, note, None).await
+}
+
+pub async fn complete_with_date(
+    pool: &PgPool,
+    purchase_id: Uuid,
+    actor: Uuid,
+    payments: &[PurchasePaymentInput],
+    on_account: Decimal,
+    note: Option<&str>,
+    purchase_date: Option<NaiveDate>,
+) -> Result<CompletedPurchase, PurchaseError> {
     let clean_note = crate::text::truncate_note(note);
     repository::complete(
         pool,
@@ -227,6 +272,7 @@ pub async fn complete(
         payments,
         on_account,
         clean_note.as_deref(),
+        purchase_date,
     )
     .await
     .map_err(map_repo_error)

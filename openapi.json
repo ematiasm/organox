@@ -2415,6 +2415,24 @@
             }
           },
           {
+            "name": "supplier_search",
+            "in": "query",
+            "description": "Matches supplier name or tax ID, case-insensitively.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "product_search",
+            "in": "query",
+            "description": "Matches any item's product name or SKU, case-insensitively.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -2679,6 +2697,82 @@
           },
           "422": {
             "description": "Missing supplier, empty purchase, or invalid payments",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/purchases/{id}/date": {
+      "put": {
+        "tags": [
+          "purchases"
+        ],
+        "summary": "Update the business/invoice date on a draft purchase.",
+        "operationId": "purchases_set_purchase_date",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Purchase ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPurchaseDateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Purchase date updated"
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Purchase not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Purchase is closed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid purchase_date",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5676,6 +5770,14 @@
             "items": {
               "$ref": "#/components/schemas/PurchasePaymentRequest"
             }
+          },
+          "purchase_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Optional business/invoice date override (`YYYY-MM-DD`). Keeps the\ndraft's current `purchase_date` when omitted."
           }
         }
       },
@@ -7234,6 +7336,12 @@
           "product_name": {
             "type": "string"
           },
+          "product_sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "quantity": {
             "type": "string",
             "example": "10"
@@ -7302,6 +7410,7 @@
           "items",
           "total",
           "item_count",
+          "purchase_date",
           "created_at"
         ],
         "properties": {
@@ -7335,6 +7444,11 @@
               "string",
               "null"
             ]
+          },
+          "purchase_date": {
+            "type": "string",
+            "format": "date",
+            "description": "Business/invoice date (`YYYY-MM-DD`)."
           },
           "status": {
             "$ref": "#/components/schemas/PurchaseStatus"
@@ -8210,6 +8324,20 @@
           "completed",
           "cancelled"
         ]
+      },
+      "SetPurchaseDateRequest": {
+        "type": "object",
+        "description": "Updates the business/invoice date on a draft purchase.",
+        "required": [
+          "purchase_date"
+        ],
+        "properties": {
+          "purchase_date": {
+            "type": "string",
+            "format": "date",
+            "description": "Business/invoice date (`YYYY-MM-DD`)."
+          }
+        }
       },
       "SetPurchaseItemRequest": {
         "type": "object",

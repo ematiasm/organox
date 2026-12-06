@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id,\n            p.status AS \"status: PurchaseStatus\",\n            p.total,\n            p.supplier_id,\n            COALESCE(p.supplier_name, s.name) AS supplier_name,\n            p.note,\n            p.created_by,\n            p.created_at,\n            p.completed_at,\n            COUNT(*) OVER () AS \"row_total!\"\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        WHERE ($1::purchase_status IS NULL OR p.status = $1)\n          AND ($2::uuid IS NULL OR p.supplier_id = $2)\n        ORDER BY p.created_at DESC, p.id DESC\n        LIMIT $3 OFFSET $4\n        ",
+  "query": "\n        SELECT\n            p.id AS \"id!\",\n            p.status AS \"status!: PurchaseStatus\",\n            p.total,\n            p.supplier_id,\n            COALESCE(p.supplier_name, s.name) AS supplier_name,\n            p.purchase_date AS \"purchase_date!\",\n            p.note,\n            p.created_by AS \"created_by!\",\n            p.created_at AS \"created_at!\",\n            p.completed_at\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        WHERE p.id = $1\n        ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id",
+        "name": "id!",
         "type_info": "Uuid",
         "origin": {
           "Table": {
@@ -16,7 +16,7 @@
       },
       {
         "ordinal": 1,
-        "name": "status: PurchaseStatus",
+        "name": "status!: PurchaseStatus",
         "type_info": {
           "Custom": {
             "name": "purchase_status",
@@ -66,6 +66,17 @@
       },
       {
         "ordinal": 5,
+        "name": "purchase_date!",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "purchase_date"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "note",
         "type_info": "Text",
         "origin": {
@@ -76,8 +87,8 @@
         }
       },
       {
-        "ordinal": 6,
-        "name": "created_by",
+        "ordinal": 7,
+        "name": "created_by!",
         "type_info": "Uuid",
         "origin": {
           "Table": {
@@ -87,8 +98,8 @@
         }
       },
       {
-        "ordinal": 7,
-        "name": "created_at",
+        "ordinal": 8,
+        "name": "created_at!",
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
@@ -98,7 +109,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "completed_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -107,45 +118,25 @@
             "name": "completed_at"
           }
         }
-      },
-      {
-        "ordinal": 9,
-        "name": "row_total!",
-        "type_info": "Int8",
-        "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
-        {
-          "Custom": {
-            "name": "purchase_status",
-            "kind": {
-              "Enum": [
-                "draft",
-                "completed",
-                "cancelled"
-              ]
-            }
-          }
-        },
-        "Uuid",
-        "Int8",
-        "Int8"
+        "Uuid"
       ]
     },
     "nullable": [
-      false,
-      false,
+      true,
+      true,
       true,
       true,
       null,
       true,
-      false,
-      false,
       true,
-      null
+      true,
+      true,
+      true
     ]
   },
-  "hash": "5521030cd338c87542f55483b410bb06e5696db3a744dfcdc9401984527d3885"
+  "hash": "9d71faaa4a976f583025b8802ba66c97f915fa1322f9dfed44c2c263f49b8f88"
 }

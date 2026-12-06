@@ -65,7 +65,7 @@ BEGIN
     INSERT stock_movements (reason = 'purchase', quantity, unit_cost)
   for each payment:
     INSERT wallet_movements (kind = 'purchase_payment', purchase_id, payment_method_id)
-  UPDATE purchases SET status = 'completed', supplier_name = ?, total = ?, completed_by = ?, completed_at = now(), note = ?
+  UPDATE purchases SET status = 'completed', supplier_name = ?, total = ?, completed_by = ?, completed_at = now(), note = ?, purchase_date = COALESCE(?, purchase_date)
   if on_account > 0:
     INSERT supplier_account_entries (kind = 'purchase_charge', amount = +on_account)
     apply_available_credit oldest-first -> supplier_account_allocations (returns credit_applied)
@@ -143,8 +143,22 @@ payments, credit refunds, and payables aging.
 ## Why a completed purchase cannot be edited or cancelled
 
 `completed` and `cancelled` are terminal states; mutating items, supplier,
-cancelling, or re-completing a closed purchase returns `409`. History is
-immutable so stock movements and wallet outflows remain auditable.
+purchase date, cancelling, or re-completing a closed purchase returns `409`.
+History is immutable so stock movements and wallet outflows remain auditable.
+
+## Purchase date and ledger search
+
+Each purchase carries a `purchase_date` (`YYYY-MM-DD`), defaulting to the
+current date when a draft is created. While `draft`, operators can update it via
+`PUT /api/v1/purchases/{id}/date` or pass an optional `purchase_date` override
+in `POST /api/v1/purchases/{id}/complete`. Once closed, `purchase_date` is
+frozen along with the rest of the purchase row.
+
+`GET /api/v1/purchases` supports full-ledger filtering via `supplier_search`
+(case-insensitive substring match against supplier name or tax ID) and
+`product_search` (case-insensitive substring match against any line item's
+product name or SKU). Each item in `PurchaseResponse` also includes
+`product_sku` when the product has one.
 
 ## API
 
@@ -154,13 +168,14 @@ All routes require a session (`401` without a cookie). Errors use
 | Method | Route | What it does |
 |---|---|---|
 | POST | `/api/v1/purchases/draft` | Opens a draft or reuses the operator's open one (`201` created, `200` reused) |
-| GET | `/api/v1/purchases?status=&supplier_id=&limit=&offset=` | Paginated purchases (`{items, limit, offset, total}`), newest first |
-| GET | `/api/v1/purchases/{id}` | Full purchase with items, supplier snapshot/live name, and calculated/frozen total |
+| GET | `/api/v1/purchases?status=&supplier_id=&supplier_search=&product_search=&limit=&offset=` | Paginated purchases (`{items, limit, offset, total}`), newest first |
+| GET | `/api/v1/purchases/{id}` | Full purchase with items (including `product_sku`), `purchase_date`, supplier snapshot/live name, and calculated/frozen total |
 | PUT | `/api/v1/purchases/{id}/supplier` | Attaches or clears the draft's supplier (`{"supplier_id": "<uuid>"}` or `null`) |
+| PUT | `/api/v1/purchases/{id}/date` | Updates the draft's `purchase_date` (`{"purchase_date": "YYYY-MM-DD"}`) |
 | POST | `/api/v1/purchases/{id}/items` | Adds a line (if already present, adds quantity and updates `unit_cost`) |
 | PUT | `/api/v1/purchases/{id}/items/{product_id}` | Sets `quantity` (`> 0`) and `unit_cost` |
 | DELETE | `/api/v1/purchases/{id}/items/{product_id}` | Removes the line |
-| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase (`payments` + optional `on_account`), writes `stock_movements`, `wallet_movements`, and (when `on_account > 0`) `purchase_charge` + automatic `credit_applied` |
+| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase (`payments`, optional `on_account`, optional `note`, optional `purchase_date`), writes `stock_movements`, `wallet_movements`, and (when `on_account > 0`) `purchase_charge` + automatic `credit_applied` |
 | POST | `/api/v1/purchases/{id}/cancel` | Cancels a `draft` (`204`) |
 
 ## What is missing

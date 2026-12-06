@@ -5,7 +5,7 @@
 //! before inserting `stock_movements`, `wallet_movements`, and freezing
 //! `supplier_name` + `total`.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -219,6 +219,42 @@ pub async fn set_supplier(
         "#,
         purchase_id,
         supplier_id,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Update the business/invoice date on a draft purchase.
+pub async fn set_purchase_date(
+    pool: &PgPool,
+    purchase_id: Uuid,
+    purchase_date: NaiveDate,
+) -> Result<(), RepoError> {
+    let mut tx = pool.begin().await?;
+
+    let status = sqlx::query_scalar!(
+        r#"SELECT status AS "status: PurchaseStatus" FROM purchases WHERE id = $1 FOR NO KEY UPDATE"#,
+        purchase_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::NotFound)?;
+
+    if status != PurchaseStatus::Draft {
+        return Err(RepoError::NotEditable);
+    }
+
+    sqlx::query!(
+        r#"
+        UPDATE purchases
+        SET purchase_date = $2
+        WHERE id = $1
+        "#,
+        purchase_id,
+        purchase_date,
     )
     .execute(&mut *tx)
     .await?;
@@ -466,14 +502,15 @@ pub async fn find_purchase(
     let Some(row) = sqlx::query!(
         r#"
         SELECT
-            p.id,
-            p.status AS "status: PurchaseStatus",
+            p.id AS "id!",
+            p.status AS "status!: PurchaseStatus",
             p.total,
             p.supplier_id,
             COALESCE(p.supplier_name, s.name) AS supplier_name,
+            p.purchase_date AS "purchase_date!",
             p.note,
-            p.created_by,
-            p.created_at,
+            p.created_by AS "created_by!",
+            p.created_at AS "created_at!",
             p.completed_at
         FROM purchases p
         LEFT JOIN suppliers s ON s.id = p.supplier_id
@@ -493,6 +530,7 @@ pub async fn find_purchase(
             pi.id,
             pi.product_id,
             pr.name AS product_name,
+            pr.sku AS product_sku,
             pi.quantity,
             pi.unit_cost
         FROM purchase_items pi
@@ -509,6 +547,7 @@ pub async fn find_purchase(
         id: item.id,
         product_id: item.product_id,
         product_name: item.product_name,
+        product_sku: item.product_sku,
         quantity: item.quantity,
         unit_cost: item.unit_cost,
     })
@@ -525,6 +564,7 @@ pub async fn find_purchase(
         },
         supplier_id: row.supplier_id,
         supplier_name: row.supplier_name,
+        purchase_date: row.purchase_date,
         note: row.note,
         created_by: row.created_by,
         created_at: row.created_at,
@@ -536,31 +576,54 @@ pub async fn list_purchases(
     pool: &PgPool,
     status: Option<PurchaseStatus>,
     supplier_id: Option<Uuid>,
+    supplier_search: Option<&str>,
+    product_search: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<Purchase>, i64), RepoError> {
     let rows = sqlx::query!(
         r#"
         SELECT
-            p.id,
-            p.status AS "status: PurchaseStatus",
+            p.id AS "id!",
+            p.status AS "status!: PurchaseStatus",
             p.total,
             p.supplier_id,
             COALESCE(p.supplier_name, s.name) AS supplier_name,
+            p.purchase_date AS "purchase_date!",
             p.note,
-            p.created_by,
-            p.created_at,
+            p.created_by AS "created_by!",
+            p.created_at AS "created_at!",
             p.completed_at,
             COUNT(*) OVER () AS "row_total!"
         FROM purchases p
         LEFT JOIN suppliers s ON s.id = p.supplier_id
         WHERE ($1::purchase_status IS NULL OR p.status = $1)
           AND ($2::uuid IS NULL OR p.supplier_id = $2)
+          AND (
+              $3::text IS NULL
+              OR COALESCE(p.supplier_name, s.name) ILIKE $3 ESCAPE E'\\'
+              OR s.tax_id ILIKE $3 ESCAPE E'\\'
+          )
+          AND (
+              $4::text IS NULL
+              OR EXISTS (
+                  SELECT 1
+                  FROM purchase_items pi
+                  JOIN products pr ON pr.id = pi.product_id
+                  WHERE pi.purchase_id = p.id
+                    AND (
+                        pr.name ILIKE $4 ESCAPE E'\\'
+                        OR pr.sku ILIKE $4 ESCAPE E'\\'
+                    )
+              )
+          )
         ORDER BY p.created_at DESC, p.id DESC
-        LIMIT $3 OFFSET $4
+        LIMIT $5 OFFSET $6
         "#,
         status as Option<PurchaseStatus>,
         supplier_id,
+        supplier_search,
+        product_search,
         limit,
         offset,
     )
@@ -580,6 +643,7 @@ pub async fn list_purchases(
             pi.purchase_id,
             pi.product_id,
             pr.name AS product_name,
+            pr.sku AS product_sku,
             pi.quantity,
             pi.unit_cost
         FROM purchase_items pi
@@ -601,6 +665,7 @@ pub async fn list_purchases(
                 id: item.id,
                 product_id: item.product_id,
                 product_name: item.product_name,
+                product_sku: item.product_sku,
                 quantity: item.quantity,
                 unit_cost: item.unit_cost,
             });
@@ -619,6 +684,7 @@ pub async fn list_purchases(
             },
             supplier_id: row.supplier_id,
             supplier_name: row.supplier_name,
+            purchase_date: row.purchase_date,
             note: row.note,
             created_by: row.created_by,
             created_at: row.created_at,
@@ -633,16 +699,39 @@ pub async fn count_purchases(
     pool: &PgPool,
     status: Option<PurchaseStatus>,
     supplier_id: Option<Uuid>,
+    supplier_search: Option<&str>,
+    product_search: Option<&str>,
 ) -> Result<i64, RepoError> {
     let row = sqlx::query!(
         r#"
         SELECT COUNT(*) AS "count!"
         FROM purchases p
+        LEFT JOIN suppliers s ON s.id = p.supplier_id
         WHERE ($1::purchase_status IS NULL OR p.status = $1)
           AND ($2::uuid IS NULL OR p.supplier_id = $2)
+          AND (
+              $3::text IS NULL
+              OR COALESCE(p.supplier_name, s.name) ILIKE $3 ESCAPE E'\\'
+              OR s.tax_id ILIKE $3 ESCAPE E'\\'
+          )
+          AND (
+              $4::text IS NULL
+              OR EXISTS (
+                  SELECT 1
+                  FROM purchase_items pi
+                  JOIN products pr ON pr.id = pi.product_id
+                  WHERE pi.purchase_id = p.id
+                    AND (
+                        pr.name ILIKE $4 ESCAPE E'\\'
+                        OR pr.sku ILIKE $4 ESCAPE E'\\'
+                    )
+              )
+          )
         "#,
         status as Option<PurchaseStatus>,
         supplier_id,
+        supplier_search,
+        product_search,
     )
     .fetch_one(pool)
     .await?;
@@ -1007,6 +1096,7 @@ async fn close_purchase(
     supplier_name: &str,
     actor: Uuid,
     note: Option<&str>,
+    purchase_date: Option<NaiveDate>,
 ) -> Result<DateTime<Utc>, RepoError> {
     let completed_at = sqlx::query_scalar!(
         r#"
@@ -1016,7 +1106,8 @@ async fn close_purchase(
             supplier_name = $3,
             completed_by  = $4,
             completed_at  = now(),
-            note          = $5
+            note          = $5,
+            purchase_date = COALESCE($6, purchase_date)
         WHERE id = $1
         RETURNING completed_at AS "completed_at!"
         "#,
@@ -1025,6 +1116,7 @@ async fn close_purchase(
         supplier_name,
         actor,
         note,
+        purchase_date,
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -1087,6 +1179,7 @@ pub async fn complete(
     payments_input: &[PurchasePaymentInput],
     on_account: Decimal,
     note: Option<&str>,
+    purchase_date: Option<NaiveDate>,
 ) -> Result<CompletedPurchase, RepoError> {
     let mut tx = pool.begin().await?;
 
@@ -1104,8 +1197,16 @@ pub async fn complete(
     let movement_ids = insert_stock_movements(&mut tx, &items, &ledger_note, actor).await?;
     let payment_movement_ids =
         insert_payment_movements(&mut tx, &charges, purchase_id, &ledger_note, actor).await?;
-    let completed_at =
-        close_purchase(&mut tx, purchase_id, total, &supplier_name, actor, note).await?;
+    let completed_at = close_purchase(
+        &mut tx,
+        purchase_id,
+        total,
+        &supplier_name,
+        actor,
+        note,
+        purchase_date,
+    )
+    .await?;
     let credit_applied = charge_supplier_account(
         &mut tx,
         supplier_authorization.as_ref(),

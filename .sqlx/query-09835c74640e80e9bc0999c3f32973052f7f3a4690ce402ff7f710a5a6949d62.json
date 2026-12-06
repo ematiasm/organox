@@ -1,0 +1,37 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COUNT(*) AS \"count!\"\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        WHERE ($1::purchase_status IS NULL OR p.status = $1)\n          AND ($2::uuid IS NULL OR p.supplier_id = $2)\n          AND (\n              $3::text IS NULL\n              OR COALESCE(p.supplier_name, s.name) ILIKE $3 ESCAPE E'\\\\'\n              OR s.tax_id ILIKE $3 ESCAPE E'\\\\'\n          )\n          AND (\n              $4::text IS NULL\n              OR EXISTS (\n                  SELECT 1\n                  FROM purchase_items pi\n                  JOIN products pr ON pr.id = pi.product_id\n                  WHERE pi.purchase_id = p.id\n                    AND (\n                        pr.name ILIKE $4 ESCAPE E'\\\\'\n                        OR pr.sku ILIKE $4 ESCAPE E'\\\\'\n                    )\n              )\n          )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "purchase_status",
+            "kind": {
+              "Enum": [
+                "draft",
+                "completed",
+                "cancelled"
+              ]
+            }
+          }
+        },
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "09835c74640e80e9bc0999c3f32973052f7f3a4690ce402ff7f710a5a6949d62"
+}
