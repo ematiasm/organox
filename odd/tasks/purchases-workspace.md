@@ -18,9 +18,9 @@ Source artboard: `design/purchases-workspace/03-ledger-master-detail.html` (toke
 
 ## Tasks
 
-- [ ] **T1** (`S1-S4`, route: inline, Risk: item 1 — DB migration): Add `0008` migration (`purchase_date` + trigram search indexes), Rust backend support (`purchase_date`, `PUT /purchases/{id}/date`, `supplier_search`, `product_search`, `product_sku`), `.sqlx/` + OpenAPI/TS schema regen, `docs/purchases.md`, and integration tests. Commit: _pending_
-- [ ] **T2** (`S5-S9`, route: inline, Risk: none): Redesign `/operations/purchases` to the Ledger Master-Detail workspace with backend search, working purchase date picker, slide-over detail drawer, `en`/`es` i18n catalogs, and pure helper unit tests. Commit: _pending_
-- [ ] **T3** (`S1-S10`, route: delegated verify + close): Run independent `gentle-ai-verify` on high-risk T1, full `make check` + `make fe-build`, RDD assessment/review if due, and `gentle_design` `handoff` `implemented`. Commit: _pending_
+- [x] **T1** (`S1-S4`, route: inline, Risk: item 1 — DB migration): Add `0008` migration (`purchase_date` + trigram search indexes), Rust backend support (`purchase_date`, `PUT /purchases/{id}/date`, `supplier_search`, `product_search`, `product_sku`), `.sqlx/` + OpenAPI/TS schema regen, `docs/purchases.md`, and integration tests. Commit: `e1a15cc`
+- [x] **T2** (`S5-S9`, route: inline, Risk: none): Redesign `/operations/purchases` to the Ledger Master-Detail workspace with backend search, working purchase date picker, slide-over detail drawer, `en`/`es` i18n catalogs, and pure helper unit tests. Commit: `8a9dd02`
+- [x] **T3** (`S1-S10`, route: delegated verify + close): Independent `gentle-ai-verify` + scoped recheck passed all S1–S9 (S9 composer-cell fix + S1/S3 regression probes committed in `3be7c82`); `make check`, `SQLX_OFFLINE=true cargo check --all-targets`, `make fe-build` green; `gentle_design` `handoff` reported `implemented`. Note: native RDD `gentle_review_run` on accumulated `main..HEAD` (37 files, 4,453 lines) stopped with `lens_context_budget_exceeded` (`not_started`) — needs smaller chained PR slices if a native RDD receipt is requested before merge. Commit: `3be7c82`
 
 ## Log
 
