@@ -94,8 +94,8 @@ mod tests {
         assert_eq!(truncate_external_reference(None), None);
         assert_eq!(truncate_external_reference(Some("   ")), None);
         assert_eq!(
-            truncate_external_reference(Some("  Factura A 001-000456  ")).as_deref(),
-            Some("Factura A 001-000456")
+            truncate_external_reference(Some("  Invoice A 001-000456  ")).as_deref(),
+            Some("Invoice A 001-000456")
         );
 
         // Two bytes per character: the cut must land on a character boundary.

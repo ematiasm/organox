@@ -2718,12 +2718,12 @@ async fn http_external_reference_draft_update_is_bounded_and_frozen_on_completio
         &router,
         &cookie,
         &format!("/api/v1/purchases/{draft_id}/external-reference"),
-        json!({ "external_reference": "  Factura A 001-000456  " }),
+        json!({ "external_reference": "  Invoice A 001-000456  " }),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
-    assert_eq!(detail["external_reference"], "Factura A 001-000456");
+    assert_eq!(detail["external_reference"], "Invoice A 001-000456");
 
     // 3. A blank value clears the reference instead of storing whitespace.
     let status = put_json_status(
@@ -2952,4 +2952,198 @@ async fn http_external_reference_completion_override_and_supplier_search(pool: P
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["total"], 0);
+}
+
+/// The reference route is behind the session, rejects a malformed body without
+/// touching stored data, clears on an explicit JSON `null`, bounds a multi-byte
+/// value on completion at a character boundary, and searches the column
+/// literally: `%` and `_` are text, not wildcards.
+#[sqlx::test]
+async fn http_external_reference_auth_null_clear_complete_truncation_and_search_edges(
+    pool: PgPool,
+) {
+    let (_actor, password) = seed_user(&pool, "extref3@organox.test", Role::Manager).await;
+    let supplier_id = seed_supplier(&pool, "Norte SRL").await;
+    let flour = seed_good(&pool, "Flour 25kg").await;
+    let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "extref3@organox.test", &password).await;
+
+    async fn anonymous_put(router: &axum::Router, uri: &str, body: Value) -> StatusCode {
+        let request = Request::builder()
+            .method("PUT")
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        router.clone().oneshot(request).await.unwrap().status()
+    }
+
+    let draft_id = open_http_draft(&router, &cookie).await;
+    let reference_uri = format!("/api/v1/purchases/{draft_id}/external-reference");
+
+    // 1. A stored value survives an unauthenticated write attempt.
+    let status = put_json_status(
+        &router,
+        &cookie,
+        &reference_uri,
+        json!({ "external_reference": "Invoice 001" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let status = anonymous_put(
+        &router,
+        &reference_uri,
+        json!({ "external_reference": "hijacked" }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "the route must require a session"
+    );
+    let (status, detail) =
+        get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        detail["external_reference"], "Invoice 001",
+        "an unauthenticated request must not change stored data"
+    );
+
+    // 2. A malformed body is rejected as 422 without changing stored data.
+    let status = put_json_status(
+        &router,
+        &cookie,
+        &reference_uri,
+        json!({ "external_reference": 42 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    assert_eq!(
+        detail["external_reference"], "Invoice 001",
+        "a rejected body must not change stored data"
+    );
+
+    // 3. An explicit JSON null clears the reference.
+    let status = put_json_status(
+        &router,
+        &cookie,
+        &reference_uri,
+        json!({ "external_reference": null }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    assert_eq!(detail["external_reference"], Value::Null);
+
+    // 4. A supplier-less draft is found by its reference, and the list exposes
+    //    the field instead of hiding it behind the supplier filter.
+    let (bare_draft, _) = purchases::open_draft(&pool, Uuid::now_v7()).await.unwrap();
+    purchases::set_external_reference(&pool, bare_draft, Some("Invoice B 900-000001"))
+        .await
+        .unwrap();
+
+    let (status, body) = get_json(
+        &router,
+        &cookie,
+        "/api/v1/purchases?supplier_search=900-000001",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 1);
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], bare_draft.to_string());
+    assert_eq!(items[0]["external_reference"], "Invoice B 900-000001");
+    assert!(
+        items[0]["supplier_id"].is_null() && items[0]["supplier_name"].is_null(),
+        "the matched draft has no supplier at all, got: {}",
+        items[0]
+    );
+
+    let (status, body) = get_json(
+        &router,
+        &cookie,
+        "/api/v1/purchases?supplier_search=900-000001&offset=10",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["items"].as_array().unwrap().len(), 0);
+    assert_eq!(body["total"], 1);
+
+    // 5. Completion bounds a multi-byte reference on a character boundary.
+    purchases::set_supplier(
+        &pool,
+        Uuid::parse_str(&draft_id).unwrap(),
+        Some(supplier_id),
+    )
+    .await
+    .unwrap();
+    purchases::add_item(
+        &pool,
+        Uuid::parse_str(&draft_id).unwrap(),
+        flour,
+        dec!(1),
+        dec!(100.00),
+    )
+    .await
+    .unwrap();
+    let status = post_json_status(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{draft_id}/complete"),
+        json!({
+            "payments": [{ "payment_method_id": method_id, "amount": "100.00" }],
+            "external_reference": "ñ".repeat(130),
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    let stored = detail["external_reference"]
+        .as_str()
+        .expect("completion must keep the reference it was given");
+    assert_eq!(
+        stored.chars().count(),
+        120,
+        "completion must bound the reference by characters"
+    );
+    assert_eq!(
+        stored.len(),
+        240,
+        "the cut must land on a character boundary, not inside a code point"
+    );
+
+    // 6. `%` and `_` typed in the search box are literal text, not wildcards.
+    let (wild_draft, _) = purchases::open_draft(&pool, Uuid::now_v7()).await.unwrap();
+    purchases::set_external_reference(&pool, wild_draft, Some("Invoice C 50%_X"))
+        .await
+        .unwrap();
+
+    let (status, body) = get_json(&router, &cookie, "/api/v1/purchases?supplier_search=%25").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["total"], 1,
+        "a bare `%` must match only references that literally contain one"
+    );
+    assert_eq!(body["items"][0]["external_reference"], "Invoice C 50%_X");
+
+    let (status, body) = get_json(&router, &cookie, "/api/v1/purchases?supplier_search=_").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["total"], 1,
+        "a bare `_` must match only references that literally contain one"
+    );
+    assert_eq!(body["items"][0]["external_reference"], "Invoice C 50%_X");
+
+    let (status, body) = get_json(
+        &router,
+        &cookie,
+        "/api/v1/purchases?supplier_search=50%25_X",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["items"][0]["external_reference"], "Invoice C 50%_X");
 }

@@ -1,5 +1,5 @@
 -- External document reference quoted by the supplier on its own invoice or
--- receipt (for example `Factura A 001-000456`).
+-- receipt (for example `Invoice A 001-000456`).
 --
 -- Optional free text on purpose: a purchase recorded without the supplier's
 -- document number is still a valid purchase, so the column is nullable `text`

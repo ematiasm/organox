@@ -151,7 +151,7 @@ outflows remain auditable.
 ## External document reference
 
 A purchase can carry the number of the document its supplier issued (for
-example `Factura A 001-000456`), so the goods in the stock ledger can be traced
+example `Invoice A 001-000456`), so the goods in the stock ledger can be traced
 back to the supplier's invoice or receipt.
 
 `external_reference` is optional free text:
