@@ -126,6 +126,8 @@ async fn seed_supplier(pool: &PgPool, name: &str) -> Uuid {
             email: None,
             phone: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await

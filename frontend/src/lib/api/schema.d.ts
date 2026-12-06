@@ -1633,6 +1633,12 @@ export interface components {
             credit_limit?: string | null;
             email?: string | null;
             name: string;
+            /**
+             * Format: int32
+             * @description Optional default payment term in days (`0..=3650`; absent or `null` means no default).
+             * @example 30
+             */
+            payment_term_days?: number | null;
             phone?: string | null;
             /** @description Optional and unique when present. An empty string means "no document". */
             tax_id?: string | null;
@@ -1714,6 +1720,12 @@ export interface components {
             credit_limit?: string | null;
             email?: string | null;
             name: string;
+            /**
+             * Format: int32
+             * @description Optional default payment term in days (`0..=3650`; absent or `null` means no default).
+             * @example 30
+             */
+            payment_term_days?: number | null;
             phone?: string | null;
             /** @description Optional and unique when present. A blank string means "no document". */
             tax_id?: string | null;
@@ -1912,6 +1924,12 @@ export interface components {
             id: string;
             is_active: boolean;
             name: string;
+            /**
+             * Format: int32
+             * @description Optional default payment term in days (`0` = same day, `null` = no default).
+             * @example 30
+             */
+            payment_term_days?: number | null;
             phone?: string | null;
             /**
              * @description `null` when the customer was registered without a document, which is a
@@ -2961,6 +2979,12 @@ export interface components {
             id: string;
             is_active: boolean;
             name: string;
+            /**
+             * Format: int32
+             * @description Optional default payment term in days (`0` = same day, `null` = no default).
+             * @example 30
+             */
+            payment_term_days?: number | null;
             phone?: string | null;
             /** @description `null` when the supplier was registered without a tax document. */
             tax_id?: string | null;
@@ -2991,6 +3015,13 @@ export interface components {
             email?: string | null;
             is_active?: boolean | null;
             name?: string | null;
+            /**
+             * Format: int32
+             * @description Clearable default payment term in days: absent leaves it untouched,
+             *     `null` clears it, an integer (`0..=3650`) sets it.
+             * @example 30
+             */
+            payment_term_days?: number | null;
             phone?: string | null;
             /** @description `null` means "leave the document as it is", never "clear it". */
             tax_id?: string | null;
@@ -3085,6 +3116,13 @@ export interface components {
             email?: string | null;
             is_active?: boolean | null;
             name?: string | null;
+            /**
+             * Format: int32
+             * @description Clearable default payment term in days: omitted leaves it untouched,
+             *     explicit `null` clears it, an integer (`0..=3650`) sets it.
+             * @example 30
+             */
+            payment_term_days?: number | null;
             phone?: string | null;
             /** @description `null` means "leave the document as it is", never "clear it". */
             tax_id?: string | null;

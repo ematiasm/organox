@@ -34,6 +34,8 @@ pub struct NewCustomer<'a> {
     pub phone: Option<&'a str>,
     /// `None` is unlimited, the column default.
     pub credit_limit: Option<Decimal>,
+    /// `None` means no default payment term.
+    pub payment_term_days: Option<i32>,
 }
 
 pub async fn create_customer(pool: &PgPool, new: NewCustomer<'_>) -> Result<Uuid, RepoError> {
@@ -41,8 +43,8 @@ pub async fn create_customer(pool: &PgPool, new: NewCustomer<'_>) -> Result<Uuid
 
     sqlx::query!(
         r#"
-        INSERT INTO customers (id, name, tax_id, email, phone, credit_limit)
-        VALUES ($1, $2, $3, $4, $5, $6)
+        INSERT INTO customers (id, name, tax_id, email, phone, credit_limit, payment_term_days)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         "#,
         id,
         new.name,
@@ -50,6 +52,7 @@ pub async fn create_customer(pool: &PgPool, new: NewCustomer<'_>) -> Result<Uuid
         new.email,
         new.phone,
         new.credit_limit,
+        new.payment_term_days,
     )
     .execute(pool)
     .await
@@ -98,6 +101,7 @@ pub async fn list_customers(
                 c.phone,
                 c.is_active,
                 c.credit_limit,
+                c.payment_term_days,
                 c.created_at,
                 c.updated_at,
                 COUNT(*) OVER () AS total
@@ -124,6 +128,7 @@ pub async fn list_customers(
             p.phone,
             p.is_active,
             p.credit_limit AS "credit_limit?: Decimal",
+            p.payment_term_days,
             COALESCE(e.balance, 0)::numeric(14, 2) AS "balance!: Decimal",
             (COALESCE(e.received, 0) - COALESCE(e.refunded, 0) - COALESCE(a.allocated, 0))
                 ::numeric(14, 2) AS "available_credit!: Decimal",
@@ -166,6 +171,7 @@ pub async fn list_customers(
             phone: row.phone,
             is_active: row.is_active,
             credit_limit: row.credit_limit,
+            payment_term_days: row.payment_term_days,
             balance: row.balance,
             available_credit: row.available_credit,
             created_at: row.created_at,
@@ -217,6 +223,7 @@ pub async fn find_customer(pool: &PgPool, id: Uuid) -> Result<Option<Customer>, 
             c.phone,
             c.is_active,
             c.credit_limit AS "credit_limit?: Decimal",
+            c.payment_term_days,
             COALESCE(e.balance, 0)::numeric(14, 2) AS "balance!: Decimal",
             (COALESCE(e.received, 0) - COALESCE(e.refunded, 0) - COALESCE(a.allocated, 0))
                 ::numeric(14, 2) AS "available_credit!: Decimal",
@@ -252,6 +259,7 @@ pub async fn find_customer(pool: &PgPool, id: Uuid) -> Result<Option<Customer>, 
         phone: row.phone,
         is_active: row.is_active,
         credit_limit: row.credit_limit,
+        payment_term_days: row.payment_term_days,
         balance: row.balance,
         available_credit: row.available_credit,
         created_at: row.created_at,
@@ -265,9 +273,12 @@ pub struct CustomerUpdate<'a> {
     pub email: Option<&'a str>,
     pub phone: Option<&'a str>,
     pub is_active: Option<bool>,
-    /// The one clearable field. `None` leaves the limit untouched,
+    /// Clearable field: `None` leaves the limit untouched,
     /// `Some(None)` sets it back to unlimited, `Some(Some(x))` sets it to `x`.
     pub credit_limit: Option<Option<Decimal>>,
+    /// Clearable field: `None` leaves the term untouched,
+    /// `Some(None)` clears it to `NULL`, `Some(Some(days))` sets it.
+    pub payment_term_days: Option<Option<i32>>,
 }
 
 /// Update only the fields that are present.
@@ -306,7 +317,8 @@ where
             email     = COALESCE($4, email),
             phone     = COALESCE($5, phone),
             is_active = COALESCE($6, is_active),
-            credit_limit = CASE WHEN $7::bool THEN $8 ELSE credit_limit END
+            credit_limit = CASE WHEN $7::bool THEN $8 ELSE credit_limit END,
+            payment_term_days = CASE WHEN $9::bool THEN $10 ELSE payment_term_days END
         WHERE id = $1
         "#,
         id,
@@ -319,6 +331,8 @@ where
         // value carries which one, `None` meaning "back to unlimited".
         update.credit_limit.is_some(),
         update.credit_limit.flatten(),
+        update.payment_term_days.is_some(),
+        update.payment_term_days.flatten(),
     )
     .execute(executor)
     .await

@@ -6132,6 +6132,15 @@
           "name": {
             "type": "string"
           },
+          "payment_term_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional default payment term in days (`0..=3650`; absent or `null` means no default).",
+            "example": 30
+          },
           "phone": {
             "type": [
               "string",
@@ -6318,6 +6327,15 @@
           },
           "name": {
             "type": "string"
+          },
+          "payment_term_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional default payment term in days (`0..=3650`; absent or `null` means no default).",
+            "example": 30
           },
           "phone": {
             "type": [
@@ -6741,6 +6759,15 @@
           },
           "name": {
             "type": "string"
+          },
+          "payment_term_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional default payment term in days (`0` = same day, `null` = no default).",
+            "example": 30
           },
           "phone": {
             "type": [
@@ -9081,6 +9108,15 @@
           "name": {
             "type": "string"
           },
+          "payment_term_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional default payment term in days (`0` = same day, `null` = no default).",
+            "example": 30
+          },
           "phone": {
             "type": [
               "string",
@@ -9160,6 +9196,15 @@
               "string",
               "null"
             ]
+          },
+          "payment_term_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Clearable default payment term in days: absent leaves it untouched,\n`null` clears it, an integer (`0..=3650`) sets it.",
+            "example": 30
           },
           "phone": {
             "type": [
@@ -9379,6 +9424,15 @@
               "string",
               "null"
             ]
+          },
+          "payment_term_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Clearable default payment term in days: omitted leaves it untouched,\nexplicit `null` clears it, an integer (`0..=3650`) sets it.",
+            "example": 30
           },
           "phone": {
             "type": [

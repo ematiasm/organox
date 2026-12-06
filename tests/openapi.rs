@@ -227,3 +227,29 @@ fn settings_paths_tag_and_setup_fields_are_documented() {
         "SetupRequest.locale missing"
     );
 }
+
+#[test]
+fn party_payment_term_days_fields_are_documented() {
+    let doc = spec_json();
+    let schemas = &doc["components"]["schemas"];
+
+    for schema_name in [
+        "CustomerResponse",
+        "CreateCustomerRequest",
+        "UpdateCustomerRequest",
+        "SupplierResponse",
+        "CreateSupplierRequest",
+        "UpdateSupplierRequest",
+    ] {
+        let prop = &schemas[schema_name]["properties"]["payment_term_days"];
+        assert!(
+            !prop.is_null(),
+            "{schema_name}.payment_term_days missing from OpenAPI schemas"
+        );
+        let raw = serde_json::to_string(prop).unwrap();
+        assert!(
+            raw.contains("\"integer\""),
+            "{schema_name}.payment_term_days must be documented as integer, was: {raw}"
+        );
+    }
+}

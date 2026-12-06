@@ -714,6 +714,8 @@ async fn seed_customer_with_limit(pool: &PgPool, name: &str, limit: Option<Decim
             email: None,
             phone: None,
             credit_limit: limit,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -731,6 +733,8 @@ async fn rename_customer(pool: &PgPool, id: Uuid, name: &str) {
             phone: None,
             is_active: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await

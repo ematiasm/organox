@@ -142,6 +142,7 @@ async fn seed_supplier_with_limit(
             email: None,
             phone: None,
             credit_limit,
+            payment_term_days: None,
         },
     )
     .await
@@ -493,6 +494,8 @@ async fn completes_a_purchase_atomically_adding_stock_and_deducting_wallets(pool
             phone: None,
             is_active: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -2330,6 +2333,8 @@ async fn http_purchase_list_supplier_and_product_sku_search(pool: PgPool) {
             phone: None,
             email: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -2342,6 +2347,8 @@ async fn http_purchase_list_supplier_and_product_sku_search(pool: PgPool) {
             phone: None,
             email: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -2554,6 +2561,8 @@ async fn supplier_search_treats_like_metacharacters_literally(pool: PgPool) {
             phone: None,
             email: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await

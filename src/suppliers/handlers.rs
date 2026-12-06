@@ -41,6 +41,9 @@ pub struct SupplierResponse {
     pub is_active: bool,
     /// `null` means unlimited, `"0.00"` means cash only.
     pub credit_limit: Option<String>,
+    /// Optional default payment term in days (`0` = same day, `null` = no default).
+    #[schema(example = 30)]
+    pub payment_term_days: Option<i32>,
     /// Current account balance derived from `supplier_account_entries`.
     /// Positive means we owe the supplier; negative means advance credit held.
     #[schema(value_type = String, example = "120.00")]
@@ -79,6 +82,9 @@ pub struct CreateSupplierRequest {
     /// only. Never negative, at most two decimals.
     #[schema(value_type = Option<String>, example = "100.00")]
     pub credit_limit: Option<Decimal>,
+    /// Optional default payment term in days (`0..=3650`; absent or `null` means no default).
+    #[schema(example = 30)]
+    pub payment_term_days: Option<i32>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -94,6 +100,11 @@ pub struct UpdateSupplierRequest {
     #[serde(default, deserialize_with = "present_decimal_option")]
     #[schema(value_type = Option<String>, example = "100.00")]
     pub credit_limit: Option<Option<Decimal>>,
+    /// Clearable default payment term in days: omitted leaves it untouched,
+    /// explicit `null` clears it, an integer (`0..=3650`) sets it.
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<i32>, example = 30)]
+    pub payment_term_days: Option<Option<i32>>,
 }
 
 fn present_decimal_option<'de, D>(deserializer: D) -> Result<Option<Option<Decimal>>, D::Error>
@@ -189,6 +200,7 @@ async fn create_supplier(
             email: body.email,
             phone: body.phone,
             credit_limit: body.credit_limit,
+            payment_term_days: body.payment_term_days,
         },
     )
     .await?;
@@ -260,6 +272,7 @@ async fn update_supplier(
             phone: body.phone,
             is_active: body.is_active,
             credit_limit: body.credit_limit,
+            payment_term_days: body.payment_term_days,
         },
     )
     .await?;
@@ -306,6 +319,7 @@ fn to_response(supplier: Supplier) -> SupplierResponse {
         phone: supplier.phone,
         is_active: supplier.is_active,
         credit_limit: supplier.credit_limit.map(format_money),
+        payment_term_days: supplier.payment_term_days,
         balance: format_money(supplier.balance),
         available_credit: format_money(supplier.available_credit),
         created_at: supplier.created_at,
