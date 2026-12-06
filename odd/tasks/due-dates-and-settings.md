@@ -2,7 +2,7 @@
 
 Branch: `feat/system-settings` (Part 1: T1–T2; Part 2: T3–T6)
 Base: `main` (`ec8ddc0`)
-Delivery strategy: `ask-on-risk`
+Delivery strategy: `ask-on-risk` | Chain strategy: `stacked-to-main` (PR 1 `feat/system-settings-01-backend`: `a3a1db9`; PR 2 `feat/system-settings`: `2bee958..d2283d9`)
 Test runner: `make check`
 
 ## Specs
@@ -20,8 +20,8 @@ Test runner: `make check`
 
 ## Tasks
 
-- [x] **T1** (`S1-S4`, route: inline, Risk: item 1 DB migration & item 2 auth/setup): Migration `0010_add_app_settings`, `src/settings/` module, `POST /api/v1/setup` timezone/locale support, OpenAPI + `.sqlx/` + `schema.d.ts` regen, tests, and independent verification (`cargo fmt --all --check`, `SQLX_OFFLINE=true cargo clippy --all-targets -- -D warnings`, `SQLX_OFFLINE=true cargo test`, `npm --prefix frontend test` [59/59], `svelte-check` [0 errors], `frontend build`, independent verifier: `S1-S4` MET, 0 blockers).
-- [ ] **T2** (`S5-S6`, route: pending, Risk: none): Frontend settings store, `/setup` timezone/locale, `Administration` / `System` (`General` + `Users` tabs) navigation, and unit tests.
+- [x] **T1** (`S1-S4`, route: inline, Risk: item 1 DB migration & item 2 auth/setup): Migration `0010_add_app_settings`, `src/settings/` module, `POST /api/v1/setup` timezone/locale support, OpenAPI + `.sqlx/` + `schema.d.ts` regen, tests, and independent verification (`cargo fmt --all --check`, `SQLX_OFFLINE=true cargo clippy --all-targets -- -D warnings`, `SQLX_OFFLINE=true cargo test`, `npm --prefix frontend test` [59/59], `svelte-check` [0 errors], `frontend build`, independent verifier: `S1-S4` MET, 0 blockers). Commit: `a3a1db9`.
+- [x] **T2** (`S5-S6`, route: inline, Risk: none): Frontend `dates.ts` + `settings.svelte.ts` store, timezone-aware `formatDateTime`, default locale sync, `/setup` timezone/locale selectors (with searchable `TimezoneCombobox`), `Administration` / `System` (`General` + `Users` tabs) navigation preserving `/users` compatibility, `en`/`es` i18n, unit tests (`65/65`, `svelte-check` 0 errors, `frontend build` OK), and E2E specs (`setup.spec.ts`, `system.spec.ts`, `smoke.spec.ts`, `nav-shell.cjs` 26/26, `users.cjs` 17/17, `payments.cjs` 15/15, `i18n.cjs` 13/13). Commits: `2bee958`, `fdca29d`.
 - [ ] **T3** (`S7`, route: pending, Risk: item 1 DB migration): Migration `0011_add_due_dates_and_payment_terms`, backend `payment_term_days` on customers/suppliers, and tests.
 - [ ] **T4** (`S8-S9`, route: pending, Risk: item 3 shared close/read paths & public API): Backend `due_date` on purchases/sales/open account documents, OpenAPI + `.sqlx/` + `schema.d.ts` regen, docs, and tests.
 - [ ] **T5** (`S10`, route: pending, Risk: none): Frontend API client, i18n, and customer/supplier `payment_term_days` drawers.

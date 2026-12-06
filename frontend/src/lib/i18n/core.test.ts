@@ -112,6 +112,21 @@ test('formatDateTime returns an unparseable value untouched', () => {
 	assert.equal(formatDateTime('not-a-date', 'es'), 'not-a-date');
 });
 
+test('formatDateTime respects an explicit IANA timeZone', () => {
+	const iso = '2026-12-07T01:30:00.000Z';
+	const utcFormatted = formatDateTime(iso, 'en', 'UTC');
+	const arFormatted = formatDateTime(iso, 'en', 'America/Argentina/Buenos_Aires');
+	assert.notEqual(utcFormatted, arFormatted);
+	assert.equal(
+		arFormatted,
+		new Intl.DateTimeFormat('en-US', {
+			dateStyle: 'short',
+			timeStyle: 'short',
+			timeZone: 'America/Argentina/Buenos_Aires'
+		}).format(new Date(iso))
+	);
+});
+
 test('formatNumber uses the locale separators and keeps the fraction cap', () => {
 	assert.equal(formatNumber(1234.5, 'en'), '1,234.5');
 	assert.equal(formatNumber(1234.5, 'es'), '1.234,5');

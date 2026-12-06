@@ -1,5 +1,7 @@
 import { redirect } from '@sveltejs/kit';
-import { api, ApiError, type SessionUser } from '$lib/api/client';
+import { api, ApiError, type AppSettings, type SessionUser } from '$lib/api/client';
+import { applyDefaultLocale } from '$lib/i18n/index.svelte.ts';
+import { setAppSettings } from '$lib/settings.svelte.ts';
 
 /**
  * Session guard for every private screen. It lives in `(app)` because the rail
@@ -8,10 +10,13 @@ import { api, ApiError, type SessionUser } from '$lib/api/client';
  */
 export const ssr = false;
 
-export async function load(): Promise<{ user: SessionUser }> {
+export async function load(): Promise<{ user: SessionUser; settings: AppSettings }> {
 	try {
 		const user = await api.me();
-		return { user };
+		const settings = await api.getSettings();
+		setAppSettings(settings);
+		applyDefaultLocale(settings.locale);
+		return { user, settings };
 	} catch (error) {
 		// SvelteKit `redirect` throws a control-flow exception, so check for
 		// `ApiError` rather than catching the entire range.

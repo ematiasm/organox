@@ -6,7 +6,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { LOCALE_STORAGE_KEY, parseStoredLocale, readLocale, writeLocale } from './storage.ts';
+import {
+	LOCALE_STORAGE_KEY,
+	parseStoredLocale,
+	readLocale,
+	readStoredLocale,
+	writeLocale
+} from './storage.ts';
 import type { LocaleStorage } from './storage.ts';
 
 function stub(
@@ -33,6 +39,15 @@ test('the default is en and never comes from the browser', () => {
 	assert.equal(parseStoredLocale('fr'), 'en');
 	assert.equal(parseStoredLocale('en'), 'en');
 	assert.equal(parseStoredLocale('es'), 'es');
+});
+
+test('readStoredLocale returns null when absent and the locale when explicitly saved', () => {
+	assert.equal(readStoredLocale(null), null);
+	assert.equal(readStoredLocale(stub()), null);
+	assert.equal(readStoredLocale(stub({ [LOCALE_STORAGE_KEY]: 'fr' })), null);
+	assert.equal(readStoredLocale(stub({ [LOCALE_STORAGE_KEY]: 'en' })), 'en');
+	assert.equal(readStoredLocale(stub({ [LOCALE_STORAGE_KEY]: 'es' })), 'es');
+	assert.equal(readStoredLocale(stub({}, { getThrows: true })), null);
 });
 
 test('readLocale reads the stored choice and falls back to en', () => {
