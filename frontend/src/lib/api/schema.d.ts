@@ -1013,6 +1013,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read general store settings (business timezone and default locale).
+         * @description Available to any authenticated user so the client can format timestamps and
+         *     compute the store's local calendar day.
+         */
+        get: operations["get_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update general store settings (`owner`-only). */
+        patch: operations["update_settings"];
+        trace?: never;
+    };
     "/api/v1/setup": {
         parameters: {
             query?: never;
@@ -1385,6 +1407,11 @@ export interface components {
             /** @example 25.00 */
             days_90_plus: string;
         };
+        /**
+         * @description Supported store UI locales.
+         * @enum {string}
+         */
+        AppLocale: "en" | "es";
         /**
          * @description What a catalog search hit is.
          *
@@ -2681,9 +2708,27 @@ export interface components {
              */
             customer_id?: string | null;
         };
+        SettingsResponse: {
+            /** @description Default store UI locale (`en` or `es`). */
+            locale: components["schemas"]["AppLocale"];
+            /**
+             * @description IANA timezone name used for business calendar dates (for example
+             *     `America/Argentina/Buenos_Aires` or `UTC`).
+             * @example America/Argentina/Buenos_Aires
+             */
+            timezone: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
         SetupRequest: {
             email: string;
+            locale?: components["schemas"]["AppLocale"] | null;
             password: string;
+            /**
+             * @description Optional initial IANA business timezone (defaults to `UTC` when omitted).
+             * @example America/Argentina/Buenos_Aires
+             */
+            timezone?: string | null;
         };
         SetupStatusResponse: {
             needs_setup: boolean;
@@ -3020,6 +3065,15 @@ export interface components {
             /** @example 1500.50 */
             price?: string | null;
             sku?: string | null;
+        };
+        /** @description Partial update for general store settings (`owner`-only). */
+        UpdateSettingsRequest: {
+            locale?: components["schemas"]["AppLocale"] | null;
+            /**
+             * @description IANA timezone name recognized by PostgreSQL (`pg_timezone_names`).
+             * @example America/Argentina/Buenos_Aires
+             */
+            timezone?: string | null;
         };
         UpdateSupplierRequest: {
             /**
@@ -6109,6 +6163,86 @@ export interface operations {
             };
         };
     };
+    get_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current general store settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated general store settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can update general store settings */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid timezone or locale */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     setup_initial_owner: {
         parameters: {
             query?: never;
@@ -6142,7 +6276,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Invalid email or password */
+            /** @description Invalid email, password, timezone, or locale */
             422: {
                 headers: {
                     [name: string]: unknown;

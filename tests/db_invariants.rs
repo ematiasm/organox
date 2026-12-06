@@ -1425,3 +1425,55 @@ async fn migration_0009_external_reference_down_and_up_roundtrip(pool: PgPool) {
         "a repeated down migration must leave no column behind"
     );
 }
+
+#[sqlx::test]
+async fn migration_0010_app_settings_invariants_and_round_trip(pool: PgPool) {
+    // Seeded singleton row exists with defaults.
+    let (tz, locale): (String, String) =
+        sqlx::query_as("SELECT timezone, locale FROM app_settings WHERE id = true")
+            .fetch_one(&pool)
+            .await
+            .expect("app_settings singleton row must be seeded");
+    assert_eq!((tz.as_str(), locale.as_str()), ("UTC", "en"));
+
+    // Singleton CHECK (id) rejects a second row with id = false (23514 check_violation).
+    let err =
+        sqlx::query("INSERT INTO app_settings (id, timezone, locale) VALUES (false, 'UTC', 'en')")
+            .execute(&pool)
+            .await
+            .expect_err("singleton check must reject id = false");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    // Locale CHECK rejects unsupported locales (23514 check_violation).
+    let err = sqlx::query("UPDATE app_settings SET locale = 'fr' WHERE id = true")
+        .execute(&pool)
+        .await
+        .expect_err("locale check must reject unsupported values");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    // Down + up + repeated down round-trip.
+    sqlx::raw_sql(include_str!("../migrations/0010_add_app_settings.down.sql"))
+        .execute(&pool)
+        .await
+        .expect("0010 down migration must succeed");
+
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'app_settings')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("check table absence");
+    assert!(!exists, "0010 down must drop app_settings");
+
+    sqlx::raw_sql(include_str!("../migrations/0010_add_app_settings.up.sql"))
+        .execute(&pool)
+        .await
+        .expect("0010 up migration must re-apply cleanly");
+
+    let (tz, locale): (String, String) =
+        sqlx::query_as("SELECT timezone, locale FROM app_settings WHERE id = true")
+            .fetch_one(&pool)
+            .await
+            .expect("0010 up must re-seed default row");
+    assert_eq!((tz.as_str(), locale.as_str()), ("UTC", "en"));
+}

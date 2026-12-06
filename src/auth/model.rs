@@ -65,6 +65,11 @@ impl Role {
     pub fn can_manage_users(self) -> bool {
         matches!(self, Role::Owner)
     }
+
+    /// General store settings (`timezone`, default `locale`) are owner-only.
+    pub fn can_manage_settings(self) -> bool {
+        matches!(self, Role::Owner)
+    }
 }
 
 impl fmt::Display for Role {
@@ -100,6 +105,10 @@ pub struct User {
 impl User {
     pub fn can_manage_users(&self) -> bool {
         self.role.can_manage_users()
+    }
+
+    pub fn can_manage_settings(&self) -> bool {
+        self.role.can_manage_settings()
     }
 }
 

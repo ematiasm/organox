@@ -84,6 +84,15 @@ impl AuthUser {
             Err(AppError::Forbidden)
         }
     }
+
+    /// Authorization: 403 if the role cannot change general store settings.
+    pub fn require_settings_management(&self) -> Result<(), AppError> {
+        if self.0.can_manage_settings() {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden)
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for AuthUser {
