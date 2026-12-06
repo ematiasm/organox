@@ -2,7 +2,7 @@
 
 Branch: `feat/system-settings` (Part 1: T1–T2; Part 2: T3–T6)
 Base: `main` (`ec8ddc0`)
-Delivery strategy: `ask-on-risk`
+Delivery strategy: `ask-on-risk` | Chain strategy: `stacked-to-main` (PR 1 `feat/system-settings-01-backend`: `a3a1db9`; PR 2 `feat/system-settings`: `2bee958..d2283d9`)
 Test runner: `make check`
 
 ## Specs
