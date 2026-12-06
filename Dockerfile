@@ -24,9 +24,8 @@ RUN npm run build
 # digest is the only reference that always resolves to the same image. Bump it
 # deliberately, never implicitly.
 #
-# What this does NOT pin: `rust-toolchain.toml` below tracks `stable`, and rustup
-# honours it inside the image, so the compiler is still re-resolved per build.
-# Pinning the language version too is a separate decision with its own cost.
+# `rust-toolchain.toml` pins the exact Rust release (`1.98.1`), matching the
+# base image minor below so local, CI, and container builds use the same compiler.
 FROM rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS backend
 WORKDIR /app
 
@@ -41,8 +40,15 @@ COPY migrations ./migrations
 COPY src ./src
 
 # `--locked` fails instead of silently resolving versions the lockfile does not
-# hold, so the image matches the Cargo.lock under review.
-RUN cargo build --release --locked --bin organox --bin create-user --bin migrate
+# hold, so the image matches the Cargo.lock under review. BuildKit caches cargo
+# registries and target artifacts across rebuilds; the binaries are copied out
+# to `/out` because cache mounts are not part of the committed image layer.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/app/target \
+    cargo build --release --locked --bin organox --bin create-user --bin migrate \
+ && mkdir -p /out \
+ && cp target/release/organox target/release/create-user target/release/migrate /out/
 
 # ---- 3. Runtime ----
 FROM debian:bookworm-slim AS runtime
@@ -57,12 +63,12 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY --from=backend /app/target/release/organox /usr/local/bin/organox
-# Shipped so the first owner can be created inside the running container. There
-# is no seeding: a password in the environment would live there forever.
-COPY --from=backend /app/target/release/create-user /usr/local/bin/create-user
+COPY --from=backend /out/organox /usr/local/bin/organox
+# Shipped for out-of-band owner password recovery. Initial setup runs in the
+# browser at `/setup`; no user password ever lives in the environment.
+COPY --from=backend /out/create-user /usr/local/bin/create-user
 # One-shot migration step, run by compose before the server starts.
-COPY --from=backend /app/target/release/migrate /usr/local/bin/migrate
+COPY --from=backend /out/migrate /usr/local/bin/migrate
 
 # Default `APP_FRONTEND_DIR` is relative (`frontend/build`), so this path
 # matches the server's default under its working directory.

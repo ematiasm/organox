@@ -7,12 +7,19 @@
 # the development stack in `compose.yaml`.
 name: organox-prod
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 x-app-env: &app-env
   # One variable, not a copy: `POSTGRES_PASSWORD` is the single source of the
   # database password. It must be URL-safe (letters, digits, `-`, `_`), because
   # it is interpolated into a connection URL.
   DATABASE_URL: postgres://organox:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/organox
   APP_LOG_FORMAT: ${APP_LOG_FORMAT:-json}
+  APP_RUST_LOG: ${APP_RUST_LOG:-organox=info,tower_http=info,sqlx=warn}
   # Plain HTTP over the LAN and the tailnet. The default is `true`, and a
   # `Secure` cookie is dropped by the browser over `http://`: login would
   # succeed and every later request would return 401. Set this to `true` only
@@ -34,6 +41,7 @@ services:
   db:
     image: postgres:19-alpine
     restart: unless-stopped
+    logging: *default-logging
     environment:
       POSTGRES_USER: organox
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
@@ -61,6 +69,7 @@ services:
     # Its own binary instead of `organox migrate`: the server takes no arguments.
     entrypoint: ["migrate"]
     environment: *app-env
+    logging: *default-logging
     depends_on:
       db:
         condition: service_healthy
@@ -71,6 +80,7 @@ services:
     build:
       context: .
     environment: *app-env
+    logging: *default-logging
     ports:
       # LAN access. The host firewall decides who may reach this port.
       - "${APP_PORT:-3000}:3000"
