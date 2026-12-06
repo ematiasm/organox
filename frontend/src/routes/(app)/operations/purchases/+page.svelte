@@ -24,9 +24,11 @@
 	} from '$lib/money';
 	import {
 		buildPurchasesUrl,
+		externalReferenceOverrideForComplete,
 		formatIsoDate,
 		hasActiveLedgerFilters,
-		matchingProductNames
+		matchingProductNames,
+		normalizeExternalReference
 	} from '$lib/purchases-ledger';
 	import {
 		currentLocale,
@@ -65,6 +67,7 @@
 	let draft = $state<Purchase>(untrack(() => data.draft));
 	let selectedSupplier = $state<Supplier | null>(untrack(() => data.selectedSupplier));
 	let purchaseDateInput = $state(untrack(() => data.draft.purchase_date));
+	let externalReferenceInput = $state(untrack(() => data.draft.external_reference ?? ''));
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let completedBanner = $state<{
@@ -106,6 +109,7 @@
 		draft = data.draft;
 		selectedSupplier = data.selectedSupplier;
 		purchaseDateInput = data.draft.purchase_date;
+		externalReferenceInput = data.draft.external_reference ?? '';
 	});
 
 	// Sync URL-backed search inputs on navigation without clobbering active typing.
@@ -337,6 +341,34 @@
 		}
 	}
 
+	/**
+	 * Persist the supplier's document reference on the open draft. Blur and Enter
+	 * both land here, and an unchanged (or only re-spaced) value writes nothing.
+	 */
+	async function commitExternalReference() {
+		if (busy) return;
+		const previousReference = draft.external_reference ?? null;
+		const nextReference = normalizeExternalReference(externalReferenceInput);
+		if (nextReference === previousReference) return;
+		busy = true;
+		error = null;
+		try {
+			await api.setPurchaseExternalReference(draft.id, nextReference);
+			draft = { ...draft, external_reference: nextReference };
+		} catch (err) {
+			externalReferenceInput = previousReference ?? '';
+			error = failure(err, t('purchases.externalReferenceUpdateFailed'));
+		} finally {
+			busy = false;
+		}
+	}
+
+	function onExternalReferenceKeydown(event: KeyboardEvent) {
+		if (event.key !== 'Enter') return;
+		event.preventDefault();
+		void commitExternalReference();
+	}
+
 	const TRAILING_DECIMAL = /^\d+[.,]$/;
 
 	function onAddQuantityInput(value: string) {
@@ -540,12 +572,19 @@
 			const dateToSend = /^\d{4}-\d{2}-\d{2}$/.test(purchaseDateInput)
 				? purchaseDateInput
 				: undefined;
+			// Unsaved reference edits travel with the completion; an untouched input
+			// omits the field so the draft keeps the reference it already stores.
+			const externalReferenceParam = externalReferenceOverrideForComplete(
+				externalReferenceInput,
+				draft.external_reference
+			);
 			const result = await api.completePurchase(
 				draft.id,
 				payments,
 				completionNote.trim() || undefined,
 				onAccountParam,
-				dateToSend
+				dateToSend,
+				externalReferenceParam
 			);
 			const creditAppliedCents = parseCents(result.credit_applied) ?? 0n;
 			completedBanner = {
@@ -555,6 +594,7 @@
 			};
 			onAccountInput = '';
 			completionNote = '';
+			externalReferenceInput = '';
 			paymentRows = [{ key: nextPaymentKey++, paymentMethodId: '', amount: '' }];
 			editingProductId = null;
 			await invalidateAll();
@@ -572,6 +612,7 @@
 			await api.cancelPurchase(draft.id);
 			onAccountInput = '';
 			completionNote = '';
+			externalReferenceInput = '';
 			paymentRows = [{ key: nextPaymentKey++, paymentMethodId: '', amount: '' }];
 			editingProductId = null;
 			await invalidateAll();
@@ -697,6 +738,14 @@
 						{t('purchases.draft')}
 					</span>
 				</div>
+				{#if draft.external_reference}
+					<div
+						class="mt-1 truncate font-mono text-[0.72rem] text-muted-foreground"
+						title={draft.external_reference}
+					>
+						{draft.external_reference}
+					</div>
+				{/if}
 			</button>
 
 			<div class="flex items-center justify-between gap-2 px-1.5 pt-2 pb-0.5">
@@ -771,6 +820,14 @@
 										<ChevronRightIcon class="size-3.5 text-muted-foreground" aria-hidden="true" />
 									</span>
 								</div>
+								{#if purchase.external_reference}
+									<div
+										class="truncate font-mono text-[0.72rem] text-muted-foreground"
+										title={purchase.external_reference}
+									>
+										{purchase.external_reference}
+									</div>
+								{/if}
 								{#if matchedNames.length > 0}
 									<div class="truncate pt-0.5 text-[0.72rem] text-muted-foreground">
 										{t('purchases.matchesPrefix')}
@@ -932,14 +989,30 @@
 				</div>
 
 				<div class="grid gap-1.5">
-					<Label for="purchase-note">{t('purchases.noteOptional')}</Label>
+					<Label for="purchase-external-reference">
+						{t('purchases.externalReferenceOptional')}
+					</Label>
 					<Input
-						id="purchase-note"
-						bind:value={completionNote}
-						placeholder={t('purchases.notePlaceholder')}
+						id="purchase-external-reference"
+						autocomplete="off"
+						bind:value={externalReferenceInput}
+						placeholder={t('purchases.externalReferencePlaceholder')}
 						disabled={busy}
+						class="font-mono"
+						onblur={commitExternalReference}
+						onkeydown={onExternalReferenceKeydown}
 					/>
 				</div>
+			</div>
+
+			<div class="grid gap-1.5">
+				<Label for="purchase-note">{t('purchases.noteOptional')}</Label>
+				<Input
+					id="purchase-note"
+					bind:value={completionNote}
+					placeholder={t('purchases.notePlaceholder')}
+					disabled={busy}
+				/>
 			</div>
 		</section>
 
@@ -1476,7 +1549,13 @@
 							</dd>
 						</div>
 						<div class="flex items-baseline justify-between gap-4">
-							<dt class="text-muted-foreground">{t('purchases.reference')}</dt>
+							<dt class="text-muted-foreground">{t('purchases.externalReference')}</dt>
+							<dd class="text-right font-medium">
+								{inspected.external_reference ?? t('common.none')}
+							</dd>
+						</div>
+						<div class="flex items-baseline justify-between gap-4">
+							<dt class="text-muted-foreground">{t('common.note')}</dt>
 							<dd class="text-right font-medium">{inspected.note ?? t('common.none')}</dd>
 						</div>
 						<div class="flex items-baseline justify-between gap-4">

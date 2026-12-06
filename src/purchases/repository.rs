@@ -263,6 +263,46 @@ pub async fn set_purchase_date(
     Ok(())
 }
 
+/// Attach or clear the supplier's own document reference on a draft purchase.
+///
+/// Locked `FOR NO KEY UPDATE`, like every other draft mutation: no foreign key
+/// points at `purchases` here, so the weaker lock serializes this write without
+/// blocking the supplier-account allocations that reference the row.
+pub async fn set_external_reference(
+    pool: &PgPool,
+    purchase_id: Uuid,
+    external_reference: Option<&str>,
+) -> Result<(), RepoError> {
+    let mut tx = pool.begin().await?;
+
+    let status = sqlx::query_scalar!(
+        r#"SELECT status AS "status: PurchaseStatus" FROM purchases WHERE id = $1 FOR NO KEY UPDATE"#,
+        purchase_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::NotFound)?;
+
+    if status != PurchaseStatus::Draft {
+        return Err(RepoError::NotEditable);
+    }
+
+    sqlx::query!(
+        r#"
+        UPDATE purchases
+        SET external_reference = $2
+        WHERE id = $1
+        "#,
+        purchase_id,
+        external_reference,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Add a product to a draft. If already present, sums quantity and updates `unit_cost`.
 pub async fn upsert_item(
     pool: &PgPool,
@@ -509,6 +549,7 @@ pub async fn find_purchase(
             COALESCE(p.supplier_name, s.name) AS supplier_name,
             p.purchase_date AS "purchase_date!",
             p.note,
+            p.external_reference,
             p.created_by AS "created_by!",
             p.created_at AS "created_at!",
             p.completed_at
@@ -566,6 +607,7 @@ pub async fn find_purchase(
         supplier_name: row.supplier_name,
         purchase_date: row.purchase_date,
         note: row.note,
+        external_reference: row.external_reference,
         created_by: row.created_by,
         created_at: row.created_at,
         completed_at: row.completed_at,
@@ -591,6 +633,7 @@ pub async fn list_purchases(
             COALESCE(p.supplier_name, s.name) AS supplier_name,
             p.purchase_date AS "purchase_date!",
             p.note,
+            p.external_reference,
             p.created_by AS "created_by!",
             p.created_at AS "created_at!",
             p.completed_at,
@@ -603,6 +646,7 @@ pub async fn list_purchases(
               $3::text IS NULL
               OR COALESCE(p.supplier_name, s.name) ILIKE $3 ESCAPE E'\\'
               OR s.tax_id ILIKE $3 ESCAPE E'\\'
+              OR p.external_reference ILIKE $3 ESCAPE E'\\'
           )
           AND (
               $4::text IS NULL
@@ -686,6 +730,7 @@ pub async fn list_purchases(
             supplier_name: row.supplier_name,
             purchase_date: row.purchase_date,
             note: row.note,
+            external_reference: row.external_reference,
             created_by: row.created_by,
             created_at: row.created_at,
             completed_at: row.completed_at,
@@ -713,6 +758,7 @@ pub async fn count_purchases(
               $3::text IS NULL
               OR COALESCE(p.supplier_name, s.name) ILIKE $3 ESCAPE E'\\'
               OR s.tax_id ILIKE $3 ESCAPE E'\\'
+              OR p.external_reference ILIKE $3 ESCAPE E'\\'
           )
           AND (
               $4::text IS NULL
@@ -1089,6 +1135,12 @@ async fn insert_payment_movements(
 }
 
 /// Close the purchase and freeze supplier_name + total in the same statement.
+///
+/// `external_reference` is the three-state completion input: `None` keeps the
+/// draft's reference untouched, `Some(Some(value))` overrides it, and
+/// `Some(None)` clears it. One statement, because the trigger on closed
+/// purchases refuses every later update.
+#[allow(clippy::too_many_arguments)]
 async fn close_purchase(
     conn: &mut sqlx::PgConnection,
     purchase_id: Uuid,
@@ -1097,7 +1149,13 @@ async fn close_purchase(
     actor: Uuid,
     note: Option<&str>,
     purchase_date: Option<NaiveDate>,
+    external_reference: Option<Option<&str>>,
 ) -> Result<DateTime<Utc>, RepoError> {
+    let (replace_reference, reference) = match external_reference {
+        Some(value) => (true, value),
+        None => (false, None),
+    };
+
     let completed_at = sqlx::query_scalar!(
         r#"
         UPDATE purchases
@@ -1107,7 +1165,8 @@ async fn close_purchase(
             completed_by  = $4,
             completed_at  = now(),
             note          = $5,
-            purchase_date = COALESCE($6, purchase_date)
+            purchase_date = COALESCE($6, purchase_date),
+            external_reference = CASE WHEN $7::boolean THEN $8::text ELSE external_reference END
         WHERE id = $1
         RETURNING completed_at AS "completed_at!"
         "#,
@@ -1117,6 +1176,8 @@ async fn close_purchase(
         actor,
         note,
         purchase_date,
+        replace_reference,
+        reference,
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -1172,6 +1233,7 @@ async fn charge_supplier_account(
 }
 
 /// Complete a draft purchase in one atomic transaction.
+#[allow(clippy::too_many_arguments)]
 pub async fn complete(
     pool: &PgPool,
     purchase_id: Uuid,
@@ -1180,6 +1242,7 @@ pub async fn complete(
     on_account: Decimal,
     note: Option<&str>,
     purchase_date: Option<NaiveDate>,
+    external_reference: Option<Option<&str>>,
 ) -> Result<CompletedPurchase, RepoError> {
     let mut tx = pool.begin().await?;
 
@@ -1205,6 +1268,7 @@ pub async fn complete(
         actor,
         note,
         purchase_date,
+        external_reference,
     )
     .await?;
     let credit_applied = charge_supplier_account(

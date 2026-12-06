@@ -1199,3 +1199,229 @@ async fn purchase_triggers_stay_enabled_after_all_migrations(pool: PgPool) {
         ]
     );
 }
+
+/// S1: `purchases.external_reference` is optional free text, duplicable per
+/// supplier, indexed for substring search, and frozen once the purchase is
+/// closed.
+#[sqlx::test]
+async fn purchase_external_reference_is_optional_duplicable_and_frozen(pool: PgPool) {
+    // The column is nullable `text`: no purchase is forced to carry one.
+    let column: Option<(String, String)> = sqlx::query_as(
+        "SELECT data_type::text, is_nullable::text
+         FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'purchases'
+           AND column_name = 'external_reference'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("query purchases.external_reference");
+    assert_eq!(
+        column,
+        Some(("text".to_string(), "YES".to_string())),
+        "external_reference must exist as nullable text"
+    );
+
+    // The column carries a comment describing what it holds.
+    let comment: Option<String> = sqlx::query_scalar(
+        "SELECT col_description('public.purchases'::regclass, attnum)
+         FROM pg_attribute
+         WHERE attrelid = 'public.purchases'::regclass
+           AND attname = 'external_reference'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("query column comment");
+    let comment = comment.expect("external_reference must carry a column comment");
+    assert!(
+        comment.contains("supplier"),
+        "the column comment must describe the supplier document, got: {comment}"
+    );
+
+    // Substring search is backed by a partial trigram GIN index.
+    let indexdef: String = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes
+         WHERE schemaname = 'public'
+           AND tablename = 'purchases'
+           AND indexname = 'purchases_external_reference_trgm_idx'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("purchases_external_reference_trgm_idx must exist");
+    assert!(
+        indexdef.contains("USING gin (external_reference gin_trgm_ops)"),
+        "the index must be a trigram GIN, got: {indexdef}"
+    );
+    assert!(
+        indexdef.contains("WHERE (external_reference IS NOT NULL)"),
+        "the index must stay partial, got: {indexdef}"
+    );
+
+    // No unique index or constraint covers the column: duplicates are allowed.
+    let unique_indexes: i64 = sqlx::query_scalar(
+        "SELECT count(*)
+         FROM pg_index i
+         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+         WHERE i.indrelid = 'public.purchases'::regclass
+           AND i.indisunique
+           AND a.attname = 'external_reference'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("query unique indexes on external_reference");
+    assert_eq!(
+        unique_indexes, 0,
+        "external_reference must not be unique: a supplier may reuse a number"
+    );
+
+    // Two purchases of the same supplier may carry the same reference.
+    let supplier = seed_supplier(&pool, "Invoice Co").await;
+    let mut ids = Vec::new();
+    for actor in [Uuid::now_v7(), Uuid::now_v7()] {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO purchases (id, status, supplier_id, external_reference, created_by)
+             VALUES ($1, 'draft', $2, 'A 001-000456', $3)",
+        )
+        .bind(id)
+        .bind(supplier)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect("the same reference must be storable twice for one supplier");
+        ids.push(id);
+    }
+
+    // Closing a purchase freezes the reference with the rest of the row.
+    let closed = ids[0];
+    sqlx::query(
+        "UPDATE purchases
+         SET status = 'completed', total = 0.00, supplier_name = 'Invoice Co',
+             completed_by = $2, completed_at = now()
+         WHERE id = $1",
+    )
+    .bind(closed)
+    .bind(Uuid::now_v7())
+    .execute(&pool)
+    .await
+    .expect("closing a draft purchase must succeed");
+
+    let err = sqlx::query("UPDATE purchases SET external_reference = 'rewritten' WHERE id = $1")
+        .bind(closed)
+        .execute(&pool)
+        .await
+        .expect_err("a closed purchase must reject an external_reference change");
+    assert!(
+        err.to_string().contains("closed purchases are immutable"),
+        "unexpected error: {err}"
+    );
+
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT external_reference FROM purchases WHERE id = $1")
+            .bind(closed)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored.as_deref(), Some("A 001-000456"));
+}
+
+/// S1: the `0009` down script really undoes the up script, and the up script
+/// can re-apply it: the partial trigram index and the commented nullable column
+/// disappear and come back, with no leftover state and no failed statement.
+#[sqlx::test]
+async fn migration_0009_external_reference_down_and_up_roundtrip(pool: PgPool) {
+    async fn column(pool: &PgPool) -> Option<(String, String, Option<String>)> {
+        sqlx::query_as(
+            "SELECT atttypid::regtype::text AS data_type,
+                    CASE WHEN attnotnull THEN 'NO' ELSE 'YES' END AS is_nullable,
+                    col_description('public.purchases'::regclass, attnum) AS comment
+             FROM pg_attribute
+             WHERE attrelid = 'public.purchases'::regclass
+               AND attname = 'external_reference'
+               AND NOT attisdropped",
+        )
+        .fetch_optional(pool)
+        .await
+        .expect("query purchases.external_reference")
+    }
+
+    async fn index(pool: &PgPool) -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes
+             WHERE schemaname = 'public'
+               AND tablename = 'purchases'
+               AND indexname = 'purchases_external_reference_trgm_idx'",
+        )
+        .fetch_optional(pool)
+        .await
+        .expect("query purchases_external_reference_trgm_idx")
+    }
+
+    // The migrations ran when the test database was created.
+    assert!(
+        column(&pool).await.is_some(),
+        "migration 0009 must have created external_reference"
+    );
+    assert!(
+        index(&pool).await.is_some(),
+        "migration 0009 must have created the partial trigram index"
+    );
+
+    // Down: drops the index and the column, leaving nothing behind.
+    sqlx::raw_sql(include_str!(
+        "../migrations/0009_add_purchase_external_reference.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("the 0009 down migration must apply cleanly");
+    assert!(
+        column(&pool).await.is_none(),
+        "the down migration must drop external_reference"
+    );
+    assert!(
+        index(&pool).await.is_none(),
+        "the down migration must drop purchases_external_reference_trgm_idx"
+    );
+
+    // Up: re-creates the nullable column, its comment, and the partial GIN index.
+    sqlx::raw_sql(include_str!(
+        "../migrations/0009_add_purchase_external_reference.up.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("the 0009 up migration must re-apply cleanly");
+
+    let (data_type, is_nullable, comment) = column(&pool)
+        .await
+        .expect("the up migration must re-create external_reference");
+    assert_eq!((data_type.as_str(), is_nullable.as_str()), ("text", "YES"));
+    let comment = comment.expect("the up migration must re-create the column comment");
+    assert!(
+        comment.contains("supplier"),
+        "the re-created comment must describe the supplier document, got: {comment}"
+    );
+
+    let indexdef = index(&pool)
+        .await
+        .expect("the up migration must re-create purchases_external_reference_trgm_idx");
+    assert!(
+        indexdef.contains("USING gin (external_reference gin_trgm_ops)"),
+        "the re-created index must be a trigram GIN, got: {indexdef}"
+    );
+    assert!(
+        indexdef.contains("WHERE (external_reference IS NOT NULL)"),
+        "the re-created index must stay partial, got: {indexdef}"
+    );
+
+    // Down is idempotent: re-running it on a fresh column is not an error.
+    sqlx::raw_sql(include_str!(
+        "../migrations/0009_add_purchase_external_reference.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("the 0009 down migration must be repeatable");
+    assert!(
+        column(&pool).await.is_none(),
+        "a repeated down migration must leave no column behind"
+    );
+}

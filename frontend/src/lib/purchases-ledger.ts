@@ -107,3 +107,29 @@ export function hasActiveLedgerFilters(params: {
 		params.productSearch.trim() !== ''
 	);
 }
+
+/**
+ * Normalize the supplier's document reference typed in the draft form: trimmed,
+ * with a blank input mapping to `null` so it clears the stored reference. The
+ * server re-normalizes (and bounds) whatever the UI sends.
+ */
+export function normalizeExternalReference(raw: string): string | null {
+	const trimmed = raw.trim();
+	return trimmed === '' ? null : trimmed;
+}
+
+/**
+ * The `external_reference` to send to `completePurchase` for the input on screen.
+ *
+ * `undefined` omits the field, so the draft keeps the reference it already
+ * stores; typing something different sends the trimmed value, and clearing a
+ * saved reference sends an empty string (which the server reads as "clear").
+ */
+export function externalReferenceOverrideForComplete(
+	input: string,
+	saved: string | null | undefined
+): string | undefined {
+	const normalized = normalizeExternalReference(input);
+	if (normalized === normalizeExternalReference(saved ?? '')) return undefined;
+	return normalized ?? '';
+}

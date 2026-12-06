@@ -720,6 +720,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/purchases/{id}/external-reference": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set or clear the supplier's own document reference on a draft purchase. */
+        put: operations["purchases_set_purchase_external_reference"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/purchases/{id}/items": {
         parameters: {
             query?: never;
@@ -1487,6 +1504,12 @@ export interface components {
             payment_method_id: string;
         };
         CompletePurchaseRequest: {
+            /**
+             * @description Optional reference to the supplier's own document (invoice or receipt
+             *     number). Omitted or `null` keeps the draft's current reference; a
+             *     provided value is trimmed and applied (a blank string clears it).
+             */
+            external_reference?: string | null;
             note?: string | null;
             /**
              * @description Portion of the purchase total charged to the supplier's account instead
@@ -2236,6 +2259,11 @@ export interface components {
             completed_at?: string | null;
             /** Format: date-time */
             created_at: string;
+            /**
+             * @description Reference to the document the supplier issued (invoice or receipt
+             *     number). Optional and duplicable.
+             */
+            external_reference?: string | null;
             /** Format: uuid */
             id: string;
             item_count: number;
@@ -2606,6 +2634,14 @@ export interface components {
              * @description Business/invoice date (`YYYY-MM-DD`).
              */
             purchase_date: string;
+        };
+        /** @description Sets or clears the supplier's own document reference on a draft purchase. */
+        SetPurchaseExternalReferenceRequest: {
+            /**
+             * @description Reference printed on the supplier's document, or `null` to clear it.
+             *     Trimmed and bounded; a blank string also clears it.
+             */
+            external_reference?: string | null;
         };
         SetPurchaseItemRequest: {
             /** @example 10 */
@@ -4811,7 +4847,10 @@ export interface operations {
             query?: {
                 status?: components["schemas"]["PurchaseStatus"];
                 supplier_id?: string;
-                /** @description Matches supplier name or tax ID, case-insensitively. */
+                /**
+                 * @description Matches supplier name, supplier tax ID, or the purchase's external
+                 *     document reference, case-insensitively.
+                 */
                 supplier_search?: string;
                 /** @description Matches any item's product name or SKU, case-insensitively. */
                 product_search?: string;
@@ -5086,6 +5125,58 @@ export interface operations {
             };
             /** @description Invalid purchase_date */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchases_set_purchase_external_reference: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Purchase ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetPurchaseExternalReferenceRequest"];
+            };
+        };
+        responses: {
+            /** @description External reference updated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase is closed */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

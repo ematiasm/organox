@@ -559,6 +559,13 @@ export const api = {
 			body: { purchase_date: purchaseDate }
 		}),
 
+	/** Set or clear the draft's reference to the supplier's own document. */
+	setPurchaseExternalReference: (purchaseId: string, externalReference: string | null) =>
+		request<void>(`/api/v1/purchases/${encodeURIComponent(purchaseId)}/external-reference`, {
+			method: 'PUT',
+			body: { external_reference: externalReference }
+		}),
+
 	addPurchaseItem: (purchaseId: string, productId: string, quantity: string, unitCost: string) =>
 		request<Purchase>(`/api/v1/purchases/${encodeURIComponent(purchaseId)}/items`, {
 			method: 'POST',
@@ -585,17 +592,21 @@ export const api = {
 		payments: PurchasePayment[],
 		note?: string,
 		onAccount?: string,
-		purchaseDate?: string
+		purchaseDate?: string,
+		externalReference?: string
 	) => {
 		const body: {
 			payments: PurchasePayment[];
 			note?: string;
 			on_account?: string;
 			purchase_date?: string;
+			external_reference?: string;
 		} = { payments };
 		if (note) body.note = note;
 		if (onAccount !== undefined) body.on_account = onAccount;
 		if (purchaseDate) body.purchase_date = purchaseDate;
+		// Omitted keeps the draft's reference; a string (even empty) overrides it.
+		if (externalReference !== undefined) body.external_reference = externalReference;
 		return request<CompletedPurchase>(
 			`/api/v1/purchases/${encodeURIComponent(purchaseId)}/complete`,
 			{
