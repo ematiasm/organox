@@ -19,12 +19,16 @@ export async function load({ url }: { url: URL }) {
 	const rawStatus = url.searchParams.get('status');
 	const statusFilter = parseStatus(rawStatus);
 	const statusTab = rawStatus === 'all' ? 'all' : (statusFilter ?? 'completed');
+	const supplierSearch = url.searchParams.get('supplier_search')?.trim() ?? '';
+	const productSearch = url.searchParams.get('product_search')?.trim() ?? '';
 	const page = Math.max(1, Number(url.searchParams.get('page') ?? '1') || 1);
 
 	const [draftRef, history, suppliersList, methods] = await Promise.all([
 		api.openPurchaseDraft(),
 		api.listPurchases({
 			status: statusFilter,
+			supplierSearch: supplierSearch || undefined,
+			productSearch: productSearch || undefined,
 			limit: PAGE_SIZE,
 			offset: (page - 1) * PAGE_SIZE
 		}),
@@ -51,6 +55,8 @@ export async function load({ url }: { url: URL }) {
 		draft,
 		selectedSupplier,
 		statusTab,
+		supplierSearch,
+		productSearch,
 		page,
 		historyItems: history.items ?? [],
 		limit: history.limit ?? PAGE_SIZE,
@@ -63,6 +69,8 @@ export async function load({ url }: { url: URL }) {
 		draft: Purchase;
 		selectedSupplier: Supplier | null;
 		statusTab: string;
+		supplierSearch: string;
+		productSearch: string;
 		page: number;
 		historyItems: Purchase[];
 		limit: number;

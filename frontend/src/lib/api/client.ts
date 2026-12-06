@@ -529,6 +529,8 @@ export const api = {
 	listPurchases: (params: {
 		status?: PurchaseStatus;
 		supplierId?: string;
+		supplierSearch?: string;
+		productSearch?: string;
 		limit?: number;
 		offset?: number;
 	}) =>
@@ -536,6 +538,8 @@ export const api = {
 			query: {
 				status: params.status,
 				supplier_id: params.supplierId,
+				supplier_search: params.supplierSearch?.trim() || undefined,
+				product_search: params.productSearch?.trim() || undefined,
 				limit: params.limit,
 				offset: params.offset
 			}
@@ -547,6 +551,12 @@ export const api = {
 		request<void>(`/api/v1/purchases/${encodeURIComponent(purchaseId)}/supplier`, {
 			method: 'PUT',
 			body: { supplier_id: supplierId }
+		}),
+
+	setPurchaseDate: (purchaseId: string, purchaseDate: string) =>
+		request<void>(`/api/v1/purchases/${encodeURIComponent(purchaseId)}/date`, {
+			method: 'PUT',
+			body: { purchase_date: purchaseDate }
 		}),
 
 	addPurchaseItem: (purchaseId: string, productId: string, quantity: string, unitCost: string) =>
@@ -574,11 +584,18 @@ export const api = {
 		purchaseId: string,
 		payments: PurchasePayment[],
 		note?: string,
-		onAccount?: string
+		onAccount?: string,
+		purchaseDate?: string
 	) => {
-		const body: { payments: PurchasePayment[]; note?: string; on_account?: string } = { payments };
+		const body: {
+			payments: PurchasePayment[];
+			note?: string;
+			on_account?: string;
+			purchase_date?: string;
+		} = { payments };
 		if (note) body.note = note;
 		if (onAccount !== undefined) body.on_account = onAccount;
+		if (purchaseDate) body.purchase_date = purchaseDate;
 		return request<CompletedPurchase>(
 			`/api/v1/purchases/${encodeURIComponent(purchaseId)}/complete`,
 			{

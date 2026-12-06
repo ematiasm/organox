@@ -580,8 +580,9 @@
 		padding: 1.15rem 1.5rem 1.5rem;
 	}
 
-	/* Full-screen pages (sale) manage their own height. */
-	:global(.main:has(> .pos)) {
+	/* Full-screen pages (sale, purchases master-detail) manage their own height and padding. */
+	:global(.main:has(> .pos)),
+	:global(.main:has(> .purchases-workspace)) {
 		padding: 0;
 		min-height: 100vh;
 	}

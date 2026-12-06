@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { goto, invalidateAll } from '$app/navigation';
 	import {
 		api,
@@ -8,12 +8,26 @@
 		type Product,
 		type Purchase,
 		type PurchasePayment,
+		type PurchaseStatus,
 		type Supplier
 	} from '$lib/api/client';
 	import PartyPicker from '$lib/components/party-picker.svelte';
 	import ProductPicker from '$lib/components/product-picker.svelte';
 	import { formatCents, minCents, normalizeDecimalInput, parseCents } from '$lib/money';
-	import { formatDateTime, formatMoney, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
+	import {
+		buildPurchasesUrl,
+		formatIsoDate,
+		hasActiveLedgerFilters,
+		matchingProductNames
+	} from '$lib/purchases-ledger';
+	import {
+		currentLocale,
+		formatDateTime,
+		formatMoney,
+		formatNumber,
+		t,
+		tp
+	} from '$lib/i18n/index.svelte.ts';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -34,11 +48,15 @@
 		TableRow
 	} from '$lib/components/ui/table';
 	import { cn } from '$lib/utils';
+	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
+	import SearchIcon from '@lucide/svelte/icons/search';
+	import TruckIcon from '@lucide/svelte/icons/truck';
 
 	let { data } = $props();
 
 	let draft = $state<Purchase>(untrack(() => data.draft));
 	let selectedSupplier = $state<Supplier | null>(untrack(() => data.selectedSupplier));
+	let purchaseDateInput = $state(untrack(() => data.draft.purchase_date));
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let completedBanner = $state<{
@@ -46,6 +64,11 @@
 		onAccount: string | null;
 		creditApplied: string | null;
 	} | null>(null);
+
+	// Ledger search inputs synced with URL query params
+	let supplierSearchInput = $state(untrack(() => data.supplierSearch));
+	let productSearchInput = $state(untrack(() => data.productSearch));
+	let searchDebounce: ReturnType<typeof setTimeout> | null = null;
 
 	// Add-item inputs
 	let selectedProduct = $state<Product | null>(null);
@@ -67,16 +90,27 @@
 	// History detail drawer
 	let inspected = $state<Purchase | null>(null);
 
-	// Keep local draft and selected supplier synchronized when navigation/invalidation refreshes data.
+	// Keep local draft, supplier, and date synchronized when navigation reloads the draft.
 	$effect(() => {
 		draft = data.draft;
 		selectedSupplier = data.selectedSupplier;
+		purchaseDateInput = data.draft.purchase_date;
 	});
 
-	// The supplier trigger shows the draft's own name: it is the server's echo, so
-	// it also names a supplier deactivated after it was attached to the draft. The
-	// registry read is what tells us it is inactive now, and the trigger says so
-	// the way the select it replaced did.
+	// Sync URL-backed search inputs on navigation without clobbering active typing.
+	$effect(() => {
+		const nextSupplierSearch = data.supplierSearch;
+		const nextProductSearch = data.productSearch;
+		if (!searchDebounce) {
+			supplierSearchInput = nextSupplierSearch;
+			productSearchInput = nextProductSearch;
+		}
+	});
+
+	onDestroy(() => {
+		if (searchDebounce) clearTimeout(searchDebounce);
+	});
+
 	const supplierName = $derived(
 		draft.supplier_name ?? selectedSupplier?.name ?? t('purchases.inactiveSupplierName')
 	);
@@ -93,16 +127,8 @@
 	);
 
 	// --- On-account & payment preview (exact integer cents) ---
-	//
-	// The server still validates every amount and ceiling on completion. These
-	// derivations exist only so the operator sees how much cash remains to pay,
-	// how much available credit applies automatically (S6), and what remains of
-	// the supplier's credit limit (S4) before completing.
 	const totalCents = $derived(parseCents(draft.total) ?? 0n);
 	const onAccountTrimmed = $derived(onAccountInput.trim());
-	// The input is canonicalized before it reaches the request: a comma decimal is
-	// accepted, a thousands separator is not, and the rule travels with the
-	// rejection instead of a client-side guess.
 	const onAccountNormalized = $derived(
 		!draft.supplier_id || !selectedSupplier || onAccountTrimmed === ''
 			? null
@@ -160,12 +186,50 @@
 		return sum;
 	});
 	const remainingCents = $derived(cashTargetCents - paidCents);
-	// Each cash leg is canonicalized before the request; a `null` means the
-	// operator typed something the decimal rule rejects and the submit must stop.
 	const paymentAmounts = $derived(
 		paymentRows.map((row) => (row.amount.trim() === '' ? '' : normalizeDecimalInput(row.amount, 2)))
 	);
 	const paymentAmountError = $derived(paymentAmounts.some((amount) => amount === null));
+
+	const activePaymentRowCount = $derived.by(() => {
+		if (totalCents === 0n || cashTargetCents === 0n) return 0;
+		return paymentRows.filter((row) => {
+			const c = parseCents(row.amount.trim());
+			return c !== null && c > 0n;
+		}).length;
+	});
+
+	const supplierAccountSummary = $derived.by(() => {
+		if (!selectedSupplier) return null;
+		const limitText =
+			selectedSupplier.credit_limit === null || selectedSupplier.credit_limit === undefined
+				? t('common.unlimited')
+				: formatMoney(selectedSupplier.credit_limit);
+		return t('purchases.supplierAccountSummary', {
+			payable: formatMoney(selectedSupplier.balance),
+			credit: formatMoney(selectedSupplier.available_credit),
+			limit: limitText
+		});
+	});
+
+	const filtersActive = $derived(
+		hasActiveLedgerFilters({
+			statusTab: data.statusTab,
+			supplierSearch: supplierSearchInput,
+			productSearch: productSearchInput
+		})
+	);
+
+	const draftShortDate = $derived(
+		formatIsoDate(purchaseDateInput || draft.purchase_date, currentLocale(), { includeYear: false })
+	);
+
+	const historyCounter = $derived.by(() => {
+		if (data.total === 0) return t('purchases.emptyHistoryCount');
+		const from = data.offset + 1;
+		const to = data.offset + data.historyItems.length;
+		return tp('purchases.range', data.total, { from, to });
+	});
 
 	function failure(err: unknown, fallback: string): string {
 		if (err instanceof ApiError) {
@@ -174,28 +238,55 @@
 		return fallback;
 	}
 
-	/** A quantity keeps up to three decimals and is never padded like money. */
 	function quantityLabel(raw: string | number): string {
 		const value = Number(raw);
 		return Number.isFinite(value) ? formatNumber(value, { maximumFractionDigits: 3 }) : String(raw);
 	}
 
-	function purchasesUrl(params: { status?: string; page?: number }): string {
-		const query = new URLSearchParams();
-		const status = params.status ?? data.statusTab;
-		if (status && status !== 'completed') query.set('status', status);
-		const page = params.page ?? data.page;
-		if (page > 1) query.set('page', String(page));
-		const qs = query.toString();
-		return qs ? `/operations/purchases?${qs}` : '/operations/purchases';
+	function statusLabel(status: PurchaseStatus): string {
+		if (status === 'completed') return t('purchases.statusCompleted');
+		if (status === 'cancelled') return t('purchases.statusCancelled');
+		return t('purchases.statusDraft');
 	}
 
-	/**
-	 * Attach or clear the draft's supplier.
-	 *
-	 * The searcher already resolved the party to an id, so the whole registry is
-	 * reachable, not only the loader's first page.
-	 */
+	function ledgerUrl(overrides?: {
+		status?: string;
+		supplierSearch?: string;
+		productSearch?: string;
+		page?: number;
+	}): string {
+		return buildPurchasesUrl({
+			status: overrides?.status ?? data.statusTab,
+			supplierSearch: overrides?.supplierSearch ?? supplierSearchInput,
+			productSearch: overrides?.productSearch ?? productSearchInput,
+			page: overrides?.page ?? data.page
+		});
+	}
+
+	function scheduleSearchNavigation() {
+		if (searchDebounce) clearTimeout(searchDebounce);
+		searchDebounce = setTimeout(() => {
+			searchDebounce = null;
+			goto(ledgerUrl({ page: 1 }), {
+				reset: false,
+				replace: true
+			});
+		}, 220);
+	}
+
+	function clearAllFilters() {
+		if (searchDebounce) {
+			clearTimeout(searchDebounce);
+			searchDebounce = null;
+		}
+		supplierSearchInput = '';
+		productSearchInput = '';
+		goto(buildPurchasesUrl({ status: 'completed', page: 1 }), {
+			reset: false,
+			replace: true
+		});
+	}
+
 	async function onSupplierPick(supplierId: string | null) {
 		busy = true;
 		error = null;
@@ -208,10 +299,28 @@
 			draft = nextDraft;
 			selectedSupplier = nextSupplier;
 			onAccountInput = '';
-			// The cash legs belonged to the previous supplier's draft; reset them.
 			resetPaymentRows();
 		} catch (err) {
 			error = failure(err, t('purchases.supplierUpdateFailed'));
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function onPurchaseDateChange(event: Event) {
+		const target = event.currentTarget as HTMLInputElement;
+		const nextDate = target.value.trim();
+		if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return;
+		const previousDate = draft.purchase_date;
+		purchaseDateInput = nextDate;
+		busy = true;
+		error = null;
+		try {
+			await api.setPurchaseDate(draft.id, nextDate);
+			draft = { ...draft, purchase_date: nextDate };
+		} catch (err) {
+			purchaseDateInput = previousDate;
+			error = failure(err, t('purchases.dateUpdateFailed'));
 		} finally {
 			busy = false;
 		}
@@ -318,8 +427,6 @@
 		resetPaymentRows();
 	}
 
-	/// The credit or the supplier moved the cash target, so legs typed against
-	/// the previous one are stale; start the payment section clean.
 	function applyAvailableCredit() {
 		onAccountInput = formatCents(minCents(totalCents, availableCreditCents));
 		resetPaymentRows();
@@ -344,16 +451,17 @@
 							.filter((row) => row.paymentMethodId !== '' || row.amount.trim() !== '')
 							.map((row) => ({
 								payment_method_id: row.paymentMethodId,
-								// Normalized from the row itself. Indexing `paymentAmounts` here
-								// mismatched after the filter and dropped the typed amount.
 								amount: normalizeDecimalInput(row.amount, 2) ?? ''
 							}));
-
+			const dateToSend = /^\d{4}-\d{2}-\d{2}$/.test(purchaseDateInput)
+				? purchaseDateInput
+				: undefined;
 			const result = await api.completePurchase(
 				draft.id,
 				payments,
 				completionNote.trim() || undefined,
-				onAccountParam
+				onAccountParam,
+				dateToSend
 			);
 			const creditAppliedCents = parseCents(result.credit_applied) ?? 0n;
 			completedBanner = {
@@ -389,600 +497,928 @@
 			busy = false;
 		}
 	}
-
-	let historyCounter = $derived.by(() => {
-		if (data.total === 0) return t('purchases.emptyHistoryCount');
-		const from = data.offset + 1;
-		const to = data.offset + data.historyItems.length;
-		return tp('purchases.range', data.total, { from, to });
-	});
 </script>
 
-<div class="mb-6 flex items-center justify-between gap-4">
-	<div>
-		<h1 class="text-xl font-semibold tracking-tight">{t('purchases.title')}</h1>
-		<p class="mt-1 text-sm text-muted-foreground">
-			{t('purchases.description')}
-		</p>
-	</div>
-</div>
-
-{#if completedBanner}
-	<div class="mb-4 rounded-lg border border-primary/40 bg-primary/5 px-4 py-3 text-sm" role="status">
-		<div class="font-medium">
-			{t('purchases.completedBanner', {
-				id: completedBanner.result.purchase_id.slice(0, 8),
-				total: formatMoney(completedBanner.result.total)
-			})}
-		</div>
-		<div class="text-xs text-muted-foreground">
-			{t('purchases.movementSummary', {
-				stock: tp('purchases.stockEntries', completedBanner.result.movement_ids.length),
-				payments: tp(
-					'purchases.walletPayments',
-					completedBanner.result.payment_movement_ids.length
-				)
-			})}
-			{#if completedBanner.onAccount}
-				{t('purchases.onAccountLine', { amount: formatMoney(completedBanner.onAccount) })}
-			{/if}
-			{#if completedBanner.creditApplied}
-				{t('purchases.creditAppliedLine', { amount: formatMoney(completedBanner.creditApplied) })}
-			{/if}
-		</div>
-	</div>
-{/if}
-
-<!-- Active Draft Workspace -->
-<section class="mb-8 rounded-lg border border-border p-4">
-	<div class="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-		<div class="flex items-center gap-2">
-			<h2 class="text-base font-semibold">{t('purchases.openDraft')}</h2>
-			<span class="font-mono text-xs text-muted-foreground" title={draft.id}>
-				#{draft.id.slice(0, 8)}
-			</span>
-			<Badge variant="secondary">{tp('common.itemCount', draft.item_count)}</Badge>
-		</div>
-		<div class="flex items-center gap-3">
-			<div class="text-right">
-				<div class="text-xs text-muted-foreground">{t('purchases.serverTotal')}</div>
-				<div class="text-lg font-semibold tabular-nums">{formatMoney(draft.total)}</div>
+<div class="purchases-workspace">
+	<!-- LEFT MASTER RAIL: Pinned Active Draft + Searchable Purchase Ledger -->
+	<aside class="queue" aria-label={t('purchases.ledgerAria')}>
+		<div class="queue-head">
+			<div class="flex items-center justify-between gap-2">
+				<h1 class="text-[1.15rem] font-semibold tracking-tight">{t('purchases.title')}</h1>
 			</div>
-			<Button variant="outline" size="sm" disabled={busy} onclick={cancelDraft}>
-				{t('purchases.cancelDraft')}
-			</Button>
-		</div>
-	</div>
 
-	<!-- Supplier selection -->
-	<div class="mb-4 grid gap-2 sm:max-w-md">
-		<PartyPicker
-			party="supplier"
-			id="draft-supplier"
-			label={t('purchases.supplier')}
-			selected={supplierChoice}
-			disabled={busy}
-			onPick={onSupplierPick}
-		/>
-		{#if data.suppliers.length === 0}
-			<p class="text-xs text-muted-foreground">
-				{t('purchases.noSuppliers')}
-				<a href="/suppliers?new=1" class="underline">{t('purchases.createSupplier')}</a>
-				{t('purchases.createSupplierAfter')}
-			</p>
-		{/if}
-	</div>
+			<div class="grid gap-1.5" role="search" aria-label={t('purchases.filterLedgerAria')}>
+				<div class="relative flex items-center">
+					<label class="sr-only" for="search-supplier">{t('purchases.searchSupplierLabel')}</label>
+					<TruckIcon
+						class="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground"
+						aria-hidden="true"
+					/>
+					<Input
+						id="search-supplier"
+						type="search"
+						autocomplete="off"
+						bind:value={supplierSearchInput}
+						oninput={scheduleSearchNavigation}
+						placeholder={t('purchases.searchSupplierPlaceholder')}
+						class="h-8 pl-8 pr-2.5 text-[0.8125rem]"
+					/>
+				</div>
 
-	<!-- Add item form -->
-	<form class="mb-4 grid gap-3 sm:grid-cols-[1fr_7rem_9rem_auto] sm:items-end" onsubmit={onAddItem}>
-		<ProductPicker
-			id="add-product"
-			label={t('common.product')}
-			selected={selectedProduct}
-			disabled={busy}
-			onPick={(product) => {
-				selectedProduct = product;
-			}}
-		/>
+				<div class="relative flex items-center">
+					<label class="sr-only" for="search-product">{t('purchases.searchProductLabel')}</label>
+					<SearchIcon
+						class="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground"
+						aria-hidden="true"
+					/>
+					<Input
+						id="search-product"
+						type="search"
+						autocomplete="off"
+						bind:value={productSearchInput}
+						oninput={scheduleSearchNavigation}
+						placeholder={t('purchases.searchProductPlaceholder')}
+						class="h-8 pl-8 pr-2.5 text-[0.8125rem]"
+					/>
+				</div>
+			</div>
 
-		<div class="grid gap-1.5">
-			<Label for="add-qty">{t('common.quantity')}</Label>
-			<Input
-				id="add-qty"
-				type="text"
-				inputmode="decimal"
-				bind:value={addQuantity}
-				placeholder="1"
-				class="tabular-nums"
-				required
-			/>
-		</div>
-
-		<div class="grid gap-1.5">
-			<Label for="add-cost">{t('common.unitCost')}</Label>
-			<Input
-				id="add-cost"
-				type="text"
-				inputmode="decimal"
-				bind:value={addUnitCost}
-				placeholder="0.00"
-				class="tabular-nums"
-				required
-			/>
-		</div>
-
-		<Button type="submit" size="sm" class="h-9" disabled={busy}>{t('purchases.addItem')}</Button>
-	</form>
-
-	<!-- Draft lines table -->
-	{#if draft.items.length === 0}
-		<div class="mb-4 rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-			{t('purchases.emptyDraft')}
-		</div>
-	{:else}
-		<div class="mb-4 overflow-hidden rounded-md border border-border">
-			<Table>
-				<TableHeader>
-					<TableRow>
-						<TableHead>{t('common.product')}</TableHead>
-						<TableHead class="text-right">{t('common.quantity')}</TableHead>
-						<TableHead class="text-right">{t('common.unitCost')}</TableHead>
-						<TableHead class="text-right">{t('common.subtotal')}</TableHead>
-						<TableHead class="text-right">{t('common.actions')}</TableHead>
-					</TableRow>
-				</TableHeader>
-				<TableBody>
-					{#each draft.items as item (item.product_id)}
-						<TableRow>
-							<TableCell class="font-medium">{item.product_name}</TableCell>
-							{#if editingProductId === item.product_id}
-								<TableCell class="text-right">
-									<Input
-										type="text"
-										inputmode="decimal"
-										bind:value={editQuantity}
-										class="ml-auto h-8 w-24 text-right tabular-nums"
-									/>
-								</TableCell>
-								<TableCell class="text-right">
-									<Input
-										type="text"
-										inputmode="decimal"
-										bind:value={editUnitCost}
-										class="ml-auto h-8 w-28 text-right tabular-nums"
-									/>
-								</TableCell>
-								<TableCell class="text-right tabular-nums text-muted-foreground">
-									{formatMoney(item.subtotal)}
-								</TableCell>
-								<TableCell class="text-right">
-									<div class="flex justify-end gap-1">
-										<Button
-											size="sm"
-											variant="outline"
-											disabled={busy}
-											onclick={() => saveEditLine(item.product_id)}>{t('common.saveInline')}</Button
-										>
-										<Button
-											size="sm"
-											variant="ghost"
-											onclick={() => (editingProductId = null)}>{t('common.cancel')}</Button
-										>
-									</div>
-								</TableCell>
-							{:else}
-								<TableCell class="text-right tabular-nums"
-									>{quantityLabel(item.quantity)}</TableCell
-								>
-								<TableCell class="text-right tabular-nums"
-									>{formatMoney(item.unit_cost)}</TableCell
-								>
-								<TableCell class="text-right font-medium tabular-nums">
-									{formatMoney(item.subtotal)}
-								</TableCell>
-								<TableCell class="text-right">
-									<div class="flex justify-end gap-1">
-										<Button
-											size="sm"
-											variant="ghost"
-											disabled={busy}
-											onclick={() =>
-												startEditLine(item.product_id, item.quantity, item.unit_cost)}
-											>{t('common.edit')}</Button
-										>
-										<Button
-											size="sm"
-											variant="ghost"
-											disabled={busy}
-											onclick={() => removeLine(item.product_id)}>{t('common.remove')}</Button
-										>
-									</div>
-								</TableCell>
-							{/if}
-						</TableRow>
-					{/each}
-				</TableBody>
-			</Table>
-		</div>
-	{/if}
-
-	<!-- Payment & confirmation -->
-	<div class="border-t border-border pt-4">
-		{#if draft.supplier_id && selectedSupplier && totalCents > 0n}
-			<div class="mb-4 rounded-md border border-border bg-muted/20 p-3">
-				<div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-					<Label for="purchase-on-account" class="text-sm font-semibold"
-						>{t('purchases.onAccount')}</Label
-					>
-					<div class="flex flex-wrap items-center gap-1.5">
-						{#if availableCreditCents > 0n}
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								disabled={busy}
-								onclick={applyAvailableCredit}
-							>
-								{t('purchases.useCredit')}
-							</Button>
-						{/if}
+			<div class="flex flex-wrap items-center justify-between gap-1.5">
+				<div
+					class="flex items-center gap-1"
+					role="group"
+					aria-label={t('purchases.statusFilterAria')}
+				>
+					{#each [
+						{ id: 'all', label: t('purchases.all') },
+						{ id: 'completed', label: t('purchases.completed') },
+						{ id: 'cancelled', label: t('purchases.cancelled') }
+					] as tab (tab.id)}
 						<Button
 							type="button"
-							variant="outline"
-							size="sm"
-							disabled={busy}
-							onclick={setFullOnAccount}
+							size="xs"
+							variant={data.statusTab === tab.id ? 'default' : 'outline'}
+							aria-pressed={data.statusTab === tab.id}
+							onclick={() => goto(ledgerUrl({ status: tab.id, page: 1 }), { reset: false })}
 						>
-							{t('purchases.fullOnAccount')}
+							{tab.label}
 						</Button>
-						{#if onAccountTrimmed !== ''}
-							<Button
-								type="button"
-								variant="ghost"
-								size="sm"
-								disabled={busy}
-								onclick={() => (onAccountInput = '')}
-							>
-								{t('common.clear')}
-							</Button>
-						{/if}
-					</div>
+					{/each}
 				</div>
 
-				<div class="grid gap-3 sm:grid-cols-[12rem_1fr] sm:items-start">
-					<div>
-						<Input
-							id="purchase-on-account"
-							type="text"
-							inputmode="decimal"
-							placeholder="0.00"
-							bind:value={onAccountInput}
-							disabled={busy || draft.items.length === 0}
-							class="tabular-nums"
-						/>
-						{#if onAccountError}
-							<p class="mt-1 text-xs text-destructive" role="alert">{onAccountError}</p>
-						{/if}
-					</div>
-
-					<div class="grid gap-1 text-xs">
-						{#if activeOnAccountCents > 0n}
-							<div class="flex items-center justify-between gap-4 tabular-nums">
-								<span class="text-muted-foreground">{t('purchases.cashToPayNow')}</span>
-								<span class="font-medium">{cashTargetDisplay}</span>
-							</div>
-						{/if}
-						{#if availableCreditCents > 0n}
-							<div class="flex items-center justify-between gap-4 tabular-nums text-primary">
-								<span>
-									{activeOnAccountCents > 0n
-										? t('purchases.applyAvailableCredit')
-										: t('purchases.availableCredit')}
-								</span>
-								<span class="font-medium">
-									{activeOnAccountCents > 0n
-										? `−${formatMoney(creditAppliedPreviewCents)}`
-										: formatMoney(selectedSupplier.available_credit)}
-								</span>
-							</div>
-							{#if activeOnAccountCents > 0n}
-								<p class="text-muted-foreground">
-									{#if debtAddedPreviewCents > 0n}
-										{t('purchases.addsPayable', {
-											amount: formatMoney(debtAddedPreviewCents)
-										})}
-									{:else}
-										{t('purchases.coveredByCredit')}
-									{/if}
-								</p>
-							{/if}
-						{/if}
-						{#if limitPreview}
-							<div
-								class={cn(
-									'flex items-center justify-between gap-4 tabular-nums',
-									!limitPreview.unlimited && limitPreview.exceedsByCents > 0n
-										? 'font-medium text-destructive'
-										: 'text-muted-foreground'
-								)}
-							>
-								<span>{t('purchases.remainingLimit')}</span>
-								<span>
-									{#if limitPreview.unlimited}
-										{t('common.unlimited')}
-									{:else if limitPreview.cashOnly && activeOnAccountCents === 0n}
-										{t('common.cashOnly', { amount: formatMoney(0n) })}
-									{:else if limitPreview.exceedsByCents > 0n}
-										{t('purchases.exceedsBy', {
-											amount: formatMoney(0n),
-											over: formatMoney(limitPreview.exceedsByCents)
-										})}
-									{:else}
-										{formatMoney(limitPreview.remainingCents)}
-									{/if}
-								</span>
-							</div>
-						{/if}
-					</div>
-				</div>
-			</div>
-		{/if}
-
-		<div class="mb-2 flex items-center justify-between gap-2">
-			<h3 class="text-sm font-semibold">{t('purchases.cashPayment')}</h3>
-			{#if totalCents > 0n && cashTargetCents > 0n}
-				<div class="flex items-center gap-2">
-					<Button type="button" variant="ghost" size="sm" onclick={fillRemainingCash}>
-						{activeOnAccountCents > 0n
-							? t('purchases.fillRemainingCash', { amount: cashTargetDisplay })
-							: t('purchases.fillExactTotal', { total: formatMoney(draft.total) })}
+				{#if filtersActive}
+					<Button type="button" size="xs" variant="ghost" onclick={clearAllFilters}>
+						{t('common.clear')}
 					</Button>
-					<Button type="button" variant="outline" size="sm" onclick={addPaymentRow}>
-						{t('purchases.splitPayment')}
-					</Button>
-				</div>
-			{/if}
-		</div>
-
-		{#if totalCents === 0n}
-			<p class="mb-3 text-xs text-muted-foreground">
-				{t('purchases.zeroTotal')}
-			</p>
-		{:else if cashTargetCents === 0n && activeOnAccountCents > 0n}
-			<p class="mb-3 text-xs text-muted-foreground">
-				{t('purchases.coveredByAccount')}
-			</p>
-		{:else}
-			<div class="mb-3 grid gap-2">
-				{#each paymentRows as row (row.key)}
-					<div class="grid gap-2 sm:grid-cols-[1fr_10rem_auto] sm:items-center">
-						<select
-							aria-label={t('purchases.paymentMethod')}
-							class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-							bind:value={row.paymentMethodId}
-							disabled={busy}
-						>
-							<option value="">{t('purchases.selectPaymentMethod')}</option>
-							{#each data.methods as m (m.id)}
-								<option value={m.id}>{m.name} ({m.wallet_name})</option>
-							{/each}
-						</select>
-
-						<Input
-							type="text"
-							inputmode="decimal"
-							aria-label={t('purchases.paymentAmount')}
-							placeholder="0.00"
-							bind:value={row.amount}
-							class="tabular-nums"
-							disabled={busy}
-						/>
-
-						{#if paymentRows.length > 1}
-							<Button
-								type="button"
-								variant="ghost"
-								size="sm"
-								onclick={() => removePaymentRow(row.key)}>{t('common.remove')}</Button
-							>
-						{/if}
-					</div>
-				{/each}
-			</div>
-
-			{#if paymentAmountError}
-				<p class="mb-3 text-xs text-destructive" role="alert">
-					{t('validation.decimal', { decimals: 2 })}
-				</p>
-			{/if}
-
-			<p class="mb-3 text-xs text-muted-foreground tabular-nums">
-				{activeOnAccountCents > 0n ? t('purchases.cashCovered') : t('purchases.coveredNow')}:
-				{t('purchases.paymentProgress', {
-					paid: formatMoney(paidCents),
-					limit: cashTargetDisplay
-				})}
-				{#if onAccountError === null && remainingCents !== 0n}
-					· {t('purchases.remainingAmount', { amount: formatMoney(remainingCents) })}
 				{/if}
-			</p>
-		{/if}
+			</div>
+		</div>
 
-		<div class="flex flex-wrap items-end justify-between gap-3">
-			<div class="grid grow gap-1.5 sm:max-w-md">
-				<Label for="purchase-note">{t('purchases.noteOptional')}</Label>
-				<Input
-					id="purchase-note"
-					bind:value={completionNote}
-					placeholder={t('purchases.notePlaceholder')}
-					disabled={busy}
-				/>
+		<div class="queue-list">
+			<div
+				class="px-1.5 pt-1 pb-0.5 text-[0.68rem] font-semibold tracking-[0.08em] text-muted-foreground uppercase"
+			>
+				{t('purchases.activeWorkspace')}
 			</div>
 
-			<Button
+			<button
 				type="button"
-				disabled={busy ||
-					draft.items.length === 0 ||
-					!draft.supplier_id ||
-					onAccountError !== null ||
-					paymentAmountError}
-				onclick={completePurchase}
+				class={cn(
+					'w-full cursor-pointer rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+					inspected === null
+						? 'border-primary bg-card'
+						: 'border-border bg-muted/35 hover:bg-muted/55'
+				)}
+				data-active={inspected === null}
+				aria-current={inspected === null ? 'true' : undefined}
+				onclick={() => (inspected = null)}
 			>
-				{busy
-					? t('purchases.processing')
-					: t('purchases.completePurchase', { total: formatMoney(draft.total) })}
-			</Button>
-		</div>
+				<div class="flex items-baseline justify-between gap-2">
+					<span class="truncate text-sm font-semibold">
+						{draft.supplier_name
+							? t('purchases.draftQueueTitle', { supplier: draft.supplier_name })
+							: t('purchases.openDraft')}
+					</span>
+					<span class="flex-none text-sm font-semibold tabular-nums">
+						{formatMoney(draft.total)}
+					</span>
+				</div>
+				<div class="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+					<span class="truncate font-mono text-[0.74rem]" title={draft.id}>
+						#{draft.id.slice(0, 8)} · {draftShortDate} · {tp('common.itemCount', draft.item_count)}
+					</span>
+					<span
+						class="inline-flex h-5 flex-none items-center rounded-full border border-warn/50 bg-warn/18 px-2 text-[0.72rem] font-medium text-foreground dark:border-transparent dark:text-warn"
+					>
+						{t('purchases.draft')}
+					</span>
+				</div>
+			</button>
 
-		{#if error}
-			<p class="mt-3 text-sm text-destructive" role="alert">{error}</p>
-		{/if}
-	</div>
-</section>
-
-<!-- History Section -->
-<section>
-	<div class="mb-3 flex flex-wrap items-center justify-between gap-3">
-		<h2 class="text-base font-semibold">{t('purchases.history')}</h2>
-		<div class="flex items-center gap-1">
-			{#each [
-				{ id: 'completed', label: t('purchases.completed') },
-				{ id: 'cancelled', label: t('purchases.cancelled') },
-				{ id: 'all', label: t('purchases.all') }
-			] as tab (tab.id)}
-				<Button
-					size="sm"
-					variant={data.statusTab === tab.id ? 'default' : 'outline'}
-					onclick={() => goto(purchasesUrl({ status: tab.id, page: 1 }))}
+			<div class="flex items-center justify-between gap-2 px-1.5 pt-2 pb-0.5">
+				<span
+					class="text-[0.68rem] font-semibold tracking-[0.08em] text-muted-foreground uppercase"
 				>
-					{tab.label}
-				</Button>
-			{/each}
-		</div>
-	</div>
+					{t('purchases.purchaseLedger')}
+				</span>
+				<span class="text-xs text-muted-foreground tabular-nums">
+					{t('purchases.shownCount', { count: data.historyItems.length })}
+				</span>
+			</div>
 
-	{#if data.historyItems.length === 0}
-		<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
-			{t('purchases.emptyHistory')}
-		</div>
-	{:else}
-		<div class="overflow-hidden rounded-lg border border-border">
-			<Table>
-				<TableHeader>
-					<TableRow>
-						<TableHead>{t('common.when')}</TableHead>
-						<TableHead>{t('purchases.purchase')}</TableHead>
-						<TableHead>{t('purchases.supplier')}</TableHead>
-						<TableHead>{t('common.items')}</TableHead>
-						<TableHead>{t('common.status')}</TableHead>
-						<TableHead class="text-right">{t('common.total')}</TableHead>
-						<TableHead class="text-right">{t('common.actions')}</TableHead>
-					</TableRow>
-				</TableHeader>
-				<TableBody>
+			{#if data.historyItems.length === 0}
+				<div
+					class="mt-1 grid justify-items-center gap-2 rounded-lg border border-dashed border-border px-3.5 py-5 text-center text-[0.8125rem] text-muted-foreground"
+					role="status"
+				>
+					<p class="m-0">
+						{filtersActive ? t('purchases.emptyFiltered') : t('purchases.emptyHistory')}
+					</p>
+					{#if filtersActive}
+						<Button type="button" size="xs" variant="outline" onclick={clearAllFilters}>
+							{t('purchases.clearFilters')}
+						</Button>
+					{/if}
+				</div>
+			{:else}
+				<div class="grid gap-1.5">
 					{#each data.historyItems as purchase (purchase.id)}
 						{@const stamp = purchase.completed_at ?? purchase.created_at}
-						<TableRow class="cursor-pointer" onclick={() => (inspected = purchase)}>
-							<TableCell class="text-muted-foreground">
-								{stamp ? formatDateTime(stamp) : t('common.none')}
-							</TableCell>
-							<TableCell class="font-mono text-xs" title={purchase.id}>
-								<button type="button" class="text-left">{purchase.id.slice(0, 8)}</button>
-							</TableCell>
-							<TableCell>{purchase.supplier_name ?? t('common.none')}</TableCell>
-							<TableCell>
-								<Badge variant="secondary">{tp('common.itemCount', purchase.item_count)}</Badge>
-							</TableCell>
-							<TableCell>
-								<Badge variant={purchase.status === 'completed' ? 'outline' : 'secondary'}>
-									{purchase.status}
-								</Badge>
-							</TableCell>
-							<TableCell class="text-right font-medium tabular-nums">
-								{formatMoney(purchase.total)}
-							</TableCell>
-							<TableCell class="text-right">
-								{#if purchase.status === 'completed'}
+						{@const isSelected = inspected?.id === purchase.id}
+						{@const matchedNames = matchingProductNames(purchase.items, data.productSearch)}
+						<div
+							class={cn(
+								'rounded-lg border px-3 py-2.5 transition-colors',
+								isSelected
+									? 'border-ring bg-card'
+									: 'border-transparent hover:bg-muted/55'
+							)}
+							data-active={isSelected}
+						>
+							<button
+								type="button"
+								class="grid w-full cursor-pointer gap-1 text-left focus-visible:rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+								onclick={() => (inspected = purchase)}
+							>
+								<div class="flex items-baseline justify-between gap-2">
+									<span class="truncate text-sm font-semibold">
+										{purchase.supplier_name ?? t('purchases.noSupplier')}
+									</span>
+									<span class="flex-none text-sm font-semibold tabular-nums">
+										{formatMoney(purchase.total)}
+									</span>
+								</div>
+								<div
+									class="flex items-center justify-between gap-2 text-xs text-muted-foreground"
+								>
+									<span class="truncate tabular-nums">
+										{stamp ? formatDateTime(stamp) : formatIsoDate(purchase.purchase_date, currentLocale())} · {tp(
+											'common.itemCount',
+											purchase.item_count
+										)}
+									</span>
+									<span class="inline-flex flex-none items-center gap-1">
+										<Badge
+											variant={purchase.status === 'completed' ? 'outline' : 'secondary'}
+											class="h-5 px-2 text-[0.72rem]"
+										>
+											{statusLabel(purchase.status)}
+										</Badge>
+										<ChevronRightIcon class="size-3.5 text-muted-foreground" aria-hidden="true" />
+									</span>
+								</div>
+								{#if matchedNames.length > 0}
+									<div class="truncate pt-0.5 text-[0.72rem] text-muted-foreground">
+										{t('purchases.matchesPrefix')}
+										<strong class="font-medium text-foreground">{matchedNames.join(', ')}</strong>
+									</div>
+								{/if}
+							</button>
+
+							{#if purchase.status === 'completed'}
+								<div class="mt-1.5 flex items-center justify-between gap-2 border-t border-border/60 pt-1.5">
+									<span class="font-mono text-[0.72rem] text-muted-foreground" title={purchase.id}>
+										#{purchase.id.slice(0, 8)} · {formatIsoDate(purchase.purchase_date, currentLocale(), { includeYear: false })}
+									</span>
 									<Button
-										variant="outline"
-										size="sm"
+										variant="ghost"
+										size="xs"
 										href={`/operations/purchases/${purchase.id}/return`}
-										onclick={(event: MouseEvent) => event.stopPropagation()}
+										class="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
 									>
 										{t('purchases.returnAction')}
 									</Button>
-								{/if}
-							</TableCell>
-						</TableRow>
+								</div>
+							{/if}
+						</div>
 					{/each}
-				</TableBody>
-			</Table>
-		</div>
-
-		<div class="mt-3 flex items-center justify-between gap-4 text-sm text-muted-foreground">
-			<span>{historyCounter}</span>
-
-			{#if data.lastPage > 1}
-				<div class="flex items-center gap-2">
-					<Button
-						variant="outline"
-						size="sm"
-						disabled={data.page <= 1}
-						onclick={() => goto(purchasesUrl({ page: data.page - 1 }))}>{t('common.previous')}</Button
-					>
-					<span class="tabular-nums"
-						>{t('common.pageOf', { page: data.page, total: data.lastPage })}</span
-					>
-					<Button
-						variant="outline"
-						size="sm"
-						disabled={data.page >= data.lastPage}
-						onclick={() => goto(purchasesUrl({ page: data.page + 1 }))}>{t('common.next')}</Button
-					>
 				</div>
 			{/if}
 		</div>
-	{/if}
-</section>
 
-<!-- Detail Sheet -->
-<Sheet open={inspected !== null} onOpenChange={(o) => !o && (inspected = null)}>
-	<SheetContent side="right" class="overflow-y-auto sm:max-w-xl">
-		{#if inspected}
-			<SheetHeader>
-				<SheetTitle>{t('purchases.detailTitle', { id: inspected.id.slice(0, 8) })}</SheetTitle>
-				<SheetDescription>
-					{t('purchases.detailSubtitle', {
-						supplier: inspected.supplier_name ?? t('purchases.noSupplier'),
-						status: inspected.status
+		<div class="queue-footer">
+			<span class="tabular-nums" aria-live="polite">{historyCounter}</span>
+			<div class="flex items-center gap-1.5">
+				<Button
+					type="button"
+					variant="outline"
+					size="xs"
+					disabled={data.page <= 1}
+					onclick={() => goto(ledgerUrl({ page: data.page - 1 }), { reset: false })}
+				>
+					{t('purchases.prevShort')}
+				</Button>
+				<Button
+					type="button"
+					variant="outline"
+					size="xs"
+					disabled={data.page >= data.lastPage}
+					onclick={() => goto(ledgerUrl({ page: data.page + 1 }), { reset: false })}
+				>
+					{t('common.next')}
+				</Button>
+			</div>
+		</div>
+	</aside>
+
+	<!-- RIGHT DETAIL PANE: Open Draft Composer -->
+	<div class="detail">
+		{#if completedBanner}
+			<div
+				class="mb-4 rounded-xl border border-primary/40 bg-primary/5 px-4 py-3 text-sm"
+				role="status"
+			>
+				<div class="font-medium">
+					{t('purchases.completedBanner', {
+						id: completedBanner.result.purchase_id.slice(0, 8),
+						total: formatMoney(completedBanner.result.total)
 					})}
+				</div>
+				<div class="mt-0.5 text-xs text-muted-foreground">
+					{t('purchases.movementSummary', {
+						stock: tp('purchases.stockEntries', completedBanner.result.movement_ids.length),
+						payments: tp(
+							'purchases.walletPayments',
+							completedBanner.result.payment_movement_ids.length
+						)
+					})}
+					{#if completedBanner.onAccount}
+						{t('purchases.onAccountLine', { amount: formatMoney(completedBanner.onAccount) })}
+					{/if}
+					{#if completedBanner.creditApplied}
+						{t('purchases.creditAppliedLine', {
+							amount: formatMoney(completedBanner.creditApplied)
+						})}
+					{/if}
+				</div>
+			</div>
+		{/if}
+
+		<header
+			class="mb-5 flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4"
+		>
+			<div>
+				<div class="flex flex-wrap items-center gap-2.5">
+					<h2 class="text-[1.15rem] font-semibold tracking-tight">{t('purchases.openDraft')}</h2>
+					<span class="font-mono text-xs text-muted-foreground" title={draft.id}>
+						#{draft.id.slice(0, 8)}
+					</span>
+					<Badge variant="secondary">{tp('common.itemCount', draft.item_count)}</Badge>
+				</div>
+				<p class="mt-1 text-xs text-muted-foreground">{t('purchases.draftHelper')}</p>
+			</div>
+
+			<div class="flex items-center gap-2">
+				<Button
+					type="button"
+					variant="ghost"
+					size="sm"
+					class="text-destructive hover:bg-destructive/15 hover:text-destructive"
+					disabled={busy}
+					onclick={cancelDraft}
+				>
+					{t('purchases.cancelDraft')}
+				</Button>
+			</div>
+		</header>
+
+		<!-- Card 1: Supplier, Purchase date & Invoice reference -->
+		<section
+			class="mb-4 grid gap-3.5 rounded-xl border border-border bg-card p-5"
+			aria-labelledby="draft-supplier-heading"
+		>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<h3 class="text-sm font-semibold" id="draft-supplier-heading">
+					{t('purchases.supplierAndReference')}
+				</h3>
+				{#if supplierAccountSummary}
+					<span class="text-xs text-muted-foreground tabular-nums">{supplierAccountSummary}</span>
+				{/if}
+			</div>
+
+			<div class="three-col">
+				<div class="grid gap-1.5">
+					<PartyPicker
+						party="supplier"
+						id="draft-supplier"
+						label={t('purchases.supplier')}
+						selected={supplierChoice}
+						disabled={busy}
+						onPick={onSupplierPick}
+					/>
+					{#if data.suppliers.length === 0}
+						<p class="text-xs text-muted-foreground">
+							{t('purchases.noSuppliers')}
+							<a href="/suppliers?new=1" class="underline">{t('purchases.createSupplier')}</a>
+							{t('purchases.createSupplierAfter')}
+						</p>
+					{/if}
+				</div>
+
+				<div class="grid gap-1.5">
+					<Label for="draft-purchase-date">{t('purchases.purchaseDate')}</Label>
+					<Input
+						id="draft-purchase-date"
+						type="date"
+						value={purchaseDateInput}
+						onchange={onPurchaseDateChange}
+						disabled={busy}
+						class="tabular-nums"
+					/>
+				</div>
+
+				<div class="grid gap-1.5">
+					<Label for="purchase-note">{t('purchases.noteOptional')}</Label>
+					<Input
+						id="purchase-note"
+						bind:value={completionNote}
+						placeholder={t('purchases.notePlaceholder')}
+						disabled={busy}
+					/>
+				</div>
+			</div>
+		</section>
+
+		<!-- Card 2: Items -->
+		<section
+			class="mb-4 grid gap-3.5 rounded-xl border border-border bg-card p-5"
+			aria-labelledby="draft-items-heading"
+		>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<h3 class="text-sm font-semibold" id="draft-items-heading">{t('common.items')}</h3>
+				<span class="font-mono text-xs font-semibold tabular-nums">
+					{t('purchases.itemsTotal', { total: formatMoney(draft.total) })}
+				</span>
+			</div>
+
+			<form class="add-row" onsubmit={onAddItem}>
+				<ProductPicker
+					id="add-product"
+					label={t('common.product')}
+					selected={selectedProduct}
+					disabled={busy}
+					onPick={(product) => {
+						selectedProduct = product;
+					}}
+				/>
+
+				<div class="grid gap-1.5">
+					<Label for="add-qty">{t('purchases.qty')}</Label>
+					<Input
+						id="add-qty"
+						type="text"
+						inputmode="decimal"
+						bind:value={addQuantity}
+						placeholder="1"
+						class="text-right tabular-nums"
+						required
+					/>
+				</div>
+
+				<div class="grid gap-1.5">
+					<Label for="add-cost">{t('common.unitCost')}</Label>
+					<Input
+						id="add-cost"
+						type="text"
+						inputmode="decimal"
+						bind:value={addUnitCost}
+						placeholder="0.00"
+						class="text-right tabular-nums"
+						required
+					/>
+				</div>
+
+				<Button type="submit" class="h-9" disabled={busy}>{t('purchases.addItem')}</Button>
+			</form>
+
+			{#if draft.items.length === 0}
+				<div
+					class="rounded-lg border border-dashed border-border bg-background px-4 py-6 text-center text-sm text-muted-foreground"
+				>
+					{t('purchases.emptyDraft')}
+				</div>
+			{:else}
+				<div class="overflow-x-auto rounded-lg border border-border bg-background">
+					<Table>
+						<TableHeader>
+							<TableRow>
+								<TableHead>{t('common.product')}</TableHead>
+								<TableHead class="text-right">{t('purchases.qty')}</TableHead>
+								<TableHead class="text-right">{t('common.unitCost')}</TableHead>
+								<TableHead class="text-right">{t('common.subtotal')}</TableHead>
+								<TableHead class="text-right">{t('common.actions')}</TableHead>
+							</TableRow>
+						</TableHeader>
+						<TableBody>
+							{#each draft.items as item (item.product_id)}
+								<TableRow>
+									<TableCell class="font-medium">
+										<div>{item.product_name}</div>
+										{#if item.product_sku}
+											<span class="block font-mono text-[0.72rem] text-muted-foreground">
+												{item.product_sku}
+											</span>
+										{/if}
+									</TableCell>
+									{#if editingProductId === item.product_id}
+										<TableCell class="text-right">
+											<Input
+												type="text"
+												inputmode="decimal"
+												bind:value={editQuantity}
+												class="ml-auto h-8 w-20 text-right tabular-nums"
+											/>
+										</TableCell>
+										<TableCell class="text-right">
+											<Input
+												type="text"
+												inputmode="decimal"
+												bind:value={editUnitCost}
+												class="ml-auto h-8 w-24 text-right tabular-nums"
+											/>
+										</TableCell>
+										<TableCell class="text-right text-muted-foreground tabular-nums">
+											{formatMoney(item.subtotal)}
+										</TableCell>
+										<TableCell class="text-right">
+											<div class="flex justify-end gap-1">
+												<Button
+													type="button"
+													size="xs"
+													variant="outline"
+													disabled={busy}
+													onclick={() => saveEditLine(item.product_id)}
+												>
+													{t('common.saveInline')}
+												</Button>
+												<Button
+													type="button"
+													size="xs"
+													variant="ghost"
+													onclick={() => (editingProductId = null)}
+												>
+													{t('common.cancel')}
+												</Button>
+											</div>
+										</TableCell>
+									{:else}
+										<TableCell class="text-right tabular-nums">
+											{quantityLabel(item.quantity)}
+										</TableCell>
+										<TableCell class="text-right tabular-nums">
+											{formatMoney(item.unit_cost)}
+										</TableCell>
+										<TableCell class="text-right font-semibold tabular-nums">
+											{formatMoney(item.subtotal)}
+										</TableCell>
+										<TableCell class="text-right">
+											<div class="flex justify-end gap-1">
+												<Button
+													type="button"
+													size="xs"
+													variant="ghost"
+													disabled={busy}
+													onclick={() =>
+														startEditLine(item.product_id, item.quantity, item.unit_cost)}
+												>
+													{t('common.edit')}
+												</Button>
+												<Button
+													type="button"
+													size="xs"
+													variant="ghost"
+													class="text-destructive hover:bg-destructive/15 hover:text-destructive"
+													disabled={busy}
+													onclick={() => removeLine(item.product_id)}
+												>
+													{t('common.remove')}
+												</Button>
+											</div>
+										</TableCell>
+									{/if}
+								</TableRow>
+							{/each}
+						</TableBody>
+					</Table>
+				</div>
+			{/if}
+		</section>
+
+		<!-- Card 3: Settlement -->
+		<section
+			class="mb-4 grid gap-4 rounded-xl border border-border bg-card p-5"
+			aria-labelledby="draft-settlement-heading"
+		>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<h3 class="text-sm font-semibold" id="draft-settlement-heading">
+					{t('purchases.settlement')}
+				</h3>
+				<span class="text-xs text-muted-foreground">{t('purchases.settlementHelper')}</span>
+			</div>
+
+			<div class="two-col">
+				<!-- Left: On account -->
+				<div class="grid content-start gap-2">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<Label for="purchase-on-account">{t('purchases.onAccount')}</Label>
+						{#if draft.supplier_id && selectedSupplier && totalCents > 0n}
+							<div class="flex flex-wrap items-center gap-1">
+								{#if availableCreditCents > 0n}
+									<Button
+										type="button"
+										variant="outline"
+										size="xs"
+										disabled={busy}
+										onclick={applyAvailableCredit}
+									>
+										{t('purchases.useCredit')}
+									</Button>
+								{/if}
+								<Button
+									type="button"
+									variant="outline"
+									size="xs"
+									disabled={busy}
+									onclick={setFullOnAccount}
+								>
+									{t('purchases.fullOnAccount')}
+								</Button>
+								{#if onAccountTrimmed !== ''}
+									<Button
+										type="button"
+										variant="ghost"
+										size="xs"
+										disabled={busy}
+										onclick={() => (onAccountInput = '')}
+									>
+										{t('common.clear')}
+									</Button>
+								{/if}
+							</div>
+						{/if}
+					</div>
+
+					<Input
+						id="purchase-on-account"
+						type="text"
+						inputmode="decimal"
+						placeholder="0.00"
+						bind:value={onAccountInput}
+						disabled={busy || !draft.supplier_id || !selectedSupplier || totalCents === 0n}
+						class="text-right tabular-nums"
+					/>
+
+					{#if onAccountError}
+						<p class="text-xs text-destructive" role="alert">{onAccountError}</p>
+					{:else if !draft.supplier_id || !selectedSupplier || totalCents === 0n}
+						<p class="text-xs text-muted-foreground">
+							{totalCents === 0n
+								? t('purchases.zeroTotal')
+								: t('purchases.selectSupplierToUseAccount')}
+						</p>
+					{:else}
+						<div class="grid gap-1 text-xs">
+							{#if activeOnAccountCents > 0n}
+								<div class="flex items-center justify-between gap-3 tabular-nums">
+									<span class="text-muted-foreground">{t('purchases.cashToPayNow')}</span>
+									<span class="font-medium">{cashTargetDisplay}</span>
+								</div>
+							{/if}
+							{#if availableCreditCents > 0n}
+								<div class="flex items-center justify-between gap-3 text-primary tabular-nums">
+									<span>
+										{activeOnAccountCents > 0n
+											? t('purchases.applyAvailableCredit')
+											: t('purchases.availableCredit')}
+									</span>
+									<span class="font-medium">
+										{activeOnAccountCents > 0n
+											? `−${formatMoney(creditAppliedPreviewCents)}`
+											: formatMoney(selectedSupplier.available_credit)}
+									</span>
+								</div>
+								{#if activeOnAccountCents > 0n}
+									<p class="text-muted-foreground">
+										{#if debtAddedPreviewCents > 0n}
+											{t('purchases.addsPayable', {
+												amount: formatMoney(debtAddedPreviewCents)
+											})}
+										{:else}
+											{t('purchases.coveredByCredit')}
+										{/if}
+									</p>
+								{/if}
+							{/if}
+							{#if limitPreview}
+								<div
+									class={cn(
+										'flex items-center justify-between gap-3 tabular-nums',
+										!limitPreview.unlimited && limitPreview.exceedsByCents > 0n
+											? 'font-medium text-destructive'
+											: 'text-muted-foreground'
+									)}
+								>
+									<span>{t('purchases.remainingLimit')}</span>
+									<span>
+										{#if limitPreview.unlimited}
+											{t('common.unlimited')}
+										{:else if limitPreview.cashOnly && activeOnAccountCents === 0n}
+											{t('common.cashOnly', { amount: formatMoney(0n) })}
+										{:else if limitPreview.exceedsByCents > 0n}
+											{t('purchases.exceedsBy', {
+												amount: formatMoney(0n),
+												over: formatMoney(limitPreview.exceedsByCents)
+											})}
+										{:else}
+											{formatMoney(limitPreview.remainingCents)}
+										{/if}
+									</span>
+								</div>
+							{/if}
+						</div>
+					{/if}
+				</div>
+
+				<!-- Right: Cash / wallet payment -->
+				<div class="grid content-start gap-2">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<span class="text-sm font-medium">{t('purchases.cashWalletPayment')}</span>
+						{#if totalCents > 0n && cashTargetCents > 0n}
+							<div class="flex flex-wrap items-center gap-1">
+								<Button type="button" variant="ghost" size="xs" onclick={fillRemainingCash}>
+									{activeOnAccountCents > 0n
+										? t('purchases.fillRemainingCash', { amount: cashTargetDisplay })
+										: t('purchases.fillExactTotal', { total: formatMoney(draft.total) })}
+								</Button>
+								<Button type="button" variant="outline" size="xs" onclick={addPaymentRow}>
+									{t('purchases.splitPayment')}
+								</Button>
+							</div>
+						{/if}
+					</div>
+
+					{#if totalCents === 0n}
+						<p class="text-xs text-muted-foreground">{t('purchases.zeroTotal')}</p>
+					{:else if cashTargetCents === 0n && activeOnAccountCents > 0n}
+						<p class="text-xs text-muted-foreground">{t('purchases.coveredByAccount')}</p>
+					{:else}
+						<div class="grid gap-2">
+							{#each paymentRows as row (row.key)}
+								<div class="pay-row">
+									<select
+										aria-label={t('purchases.paymentMethod')}
+										class="flex h-9 w-full min-w-0 rounded-md border border-input bg-background px-2.5 py-1 text-sm shadow-xs focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none dark:bg-input/30"
+										bind:value={row.paymentMethodId}
+										disabled={busy}
+									>
+										<option value="">{t('purchases.selectPaymentMethod')}</option>
+										{#each data.methods as m (m.id)}
+											<option value={m.id}>{m.name} ({m.wallet_name})</option>
+										{/each}
+									</select>
+
+									<Input
+										type="text"
+										inputmode="decimal"
+										aria-label={t('purchases.paymentAmount')}
+										placeholder="0.00"
+										bind:value={row.amount}
+										class="text-right tabular-nums"
+										disabled={busy}
+									/>
+
+									{#if paymentRows.length > 1}
+										<Button
+											type="button"
+											variant="ghost"
+											size="xs"
+											class="h-9 px-2 text-destructive hover:bg-destructive/15 hover:text-destructive"
+											onclick={() => removePaymentRow(row.key)}
+										>
+											{t('common.remove')}
+										</Button>
+									{/if}
+								</div>
+							{/each}
+						</div>
+
+						{#if paymentAmountError}
+							<p class="text-xs text-destructive" role="alert">
+								{t('validation.decimal', { decimals: 2 })}
+							</p>
+						{/if}
+
+						<p class="text-xs text-muted-foreground tabular-nums">
+							{activeOnAccountCents > 0n ? t('purchases.cashCovered') : t('purchases.coveredNow')}:
+							{t('purchases.paymentProgress', {
+								paid: formatMoney(paidCents),
+								limit: cashTargetDisplay
+							})}
+							{#if onAccountError === null}
+								{#if remainingCents === 0n && cashTargetCents > 0n}
+									· {t('purchases.balanced')}
+								{:else if remainingCents !== 0n}
+									· {t('purchases.remainingAmount', { amount: formatMoney(remainingCents) })}
+								{/if}
+							{/if}
+						</p>
+					{/if}
+				</div>
+			</div>
+
+			<div
+				class="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-3"
+			>
+				<span class="text-xs text-muted-foreground">
+					{#if draft.item_count > 0}
+						{#if activePaymentRowCount > 0}
+							{t('purchases.confirmConsequence', {
+								stock: tp('purchases.stockEntries', draft.item_count),
+								payments: tp('purchases.walletPayments', activePaymentRowCount)
+							})}
+						{:else}
+							{t('purchases.confirmConsequenceNoWallet', {
+								stock: tp('purchases.stockEntries', draft.item_count)
+							})}
+						{/if}
+					{/if}
+				</span>
+
+				<Button
+					type="button"
+					disabled={busy ||
+						draft.items.length === 0 ||
+						!draft.supplier_id ||
+						onAccountError !== null ||
+						paymentAmountError}
+					onclick={completePurchase}
+				>
+					{busy
+						? t('purchases.processing')
+						: t('purchases.completePurchase', { total: formatMoney(draft.total) })}
+				</Button>
+			</div>
+
+			{#if error}
+				<p class="text-sm text-destructive" role="alert">{error}</p>
+			{/if}
+		</section>
+	</div>
+</div>
+
+<!-- SLIDE-OVER PURCHASE DETAIL DRAWER -->
+<Sheet open={inspected !== null} onOpenChange={(open) => !open && (inspected = null)}>
+	<SheetContent side="right" class="gap-0 overflow-hidden p-0 sm:max-w-[580px]">
+		{#if inspected}
+			{@const inspectedStamp = inspected.completed_at ?? inspected.created_at}
+			<SheetHeader class="border-b border-border px-5 py-4 pr-12">
+				<div class="flex flex-wrap items-center gap-2">
+					<SheetTitle class="text-base font-semibold">
+						{t('purchases.detailTitle', { id: inspected.id.slice(0, 8) })}
+					</SheetTitle>
+					<Badge variant={inspected.status === 'completed' ? 'outline' : 'secondary'}>
+						{statusLabel(inspected.status)}
+					</Badge>
+				</div>
+				<SheetDescription class="text-xs text-muted-foreground">
+					{inspected.supplier_name ?? t('purchases.noSupplier')} · {formatDateTime(inspectedStamp)}
 				</SheetDescription>
 			</SheetHeader>
 
-			<dl class="grid grid-cols-[7rem_1fr] gap-x-4 gap-y-2 px-4 text-sm">
-				<dt class="text-muted-foreground">{t('purchases.supplier')}</dt>
-				<dd>{inspected.supplier_name ?? t('common.none')}</dd>
-				<dt class="text-muted-foreground">{t('common.status')}</dt>
-				<dd>
-					<Badge variant={inspected.status === 'completed' ? 'outline' : 'secondary'}>
-						{inspected.status}
-					</Badge>
-				</dd>
-				<dt class="text-muted-foreground">{t('common.total')}</dt>
-				<dd class="font-semibold tabular-nums">{formatMoney(inspected.total)}</dd>
-				<dt class="text-muted-foreground">{t('common.note')}</dt>
-				<dd>{inspected.note ?? t('common.none')}</dd>
-				<dt class="text-muted-foreground">{t('common.created')}</dt>
-				<dd class="text-muted-foreground">{formatDateTime(inspected.created_at)}</dd>
-				{#if inspected.completed_at}
-					<dt class="text-muted-foreground">{t('purchases.completed')}</dt>
-					<dd class="text-muted-foreground">{formatDateTime(inspected.completed_at)}</dd>
-				{/if}
-			</dl>
+			<div class="grid flex-1 content-start gap-4 overflow-y-auto px-5 py-4">
+				<!-- 3-metric summary strip -->
+				<div class="summary-strip">
+					<div class="rounded-lg border border-border bg-card px-3.5 py-3">
+						<div class="text-[0.72rem] tracking-[0.05em] text-muted-foreground uppercase">
+							{t('common.total')}
+						</div>
+						<div class="mt-0.5 text-[1.1rem] font-semibold tabular-nums">
+							{formatMoney(inspected.total)}
+						</div>
+					</div>
+					<div class="rounded-lg border border-border bg-card px-3.5 py-3">
+						<div class="text-[0.72rem] tracking-[0.05em] text-muted-foreground uppercase">
+							{t('common.items')}
+						</div>
+						<div class="mt-0.5 text-[1.1rem] font-semibold tabular-nums">
+							{tp('common.itemCount', inspected.item_count)}
+						</div>
+					</div>
+					<div class="rounded-lg border border-border bg-card px-3.5 py-3">
+						<div class="text-[0.72rem] tracking-[0.05em] text-muted-foreground uppercase">
+							{t('purchases.purchaseDate')}
+						</div>
+						<div class="mt-0.5 text-[0.95rem] font-semibold tabular-nums">
+							{formatIsoDate(inspected.purchase_date, currentLocale())}
+						</div>
+					</div>
+				</div>
 
-			<div class="px-4 pt-2">
-				<div class="mb-2 flex items-center justify-between gap-2">
-					<h3 class="text-sm font-semibold">{t('common.items')}</h3>
+				<!-- Existing purchase details -->
+				<section aria-labelledby="drawer-meta-heading">
+					<h3 class="mb-2 text-sm font-semibold" id="drawer-meta-heading">
+						{t('purchases.invoiceDetails')}
+					</h3>
+					<dl class="grid gap-2 rounded-lg border border-border bg-background px-4 py-3 text-sm">
+						<div class="flex items-baseline justify-between gap-4">
+							<dt class="text-muted-foreground">{t('purchases.supplier')}</dt>
+							<dd class="text-right font-medium">
+								{inspected.supplier_name ?? t('common.none')}
+							</dd>
+						</div>
+						<div class="flex items-baseline justify-between gap-4">
+							<dt class="text-muted-foreground">{t('purchases.reference')}</dt>
+							<dd class="text-right font-medium">{inspected.note ?? t('common.none')}</dd>
+						</div>
+						<div class="flex items-baseline justify-between gap-4">
+							<dt class="text-muted-foreground">{t('common.created')}</dt>
+							<dd class="text-right font-medium tabular-nums">
+								{formatDateTime(inspected.created_at)}
+							</dd>
+						</div>
+						{#if inspected.completed_at}
+							<div class="flex items-baseline justify-between gap-4">
+								<dt class="text-muted-foreground">{t('purchases.completed')}</dt>
+								<dd class="text-right font-medium tabular-nums">
+									{formatDateTime(inspected.completed_at)}
+								</dd>
+							</div>
+						{/if}
+					</dl>
+				</section>
+
+				<!-- Received items -->
+				<section aria-labelledby="drawer-items-heading">
+					<h3 class="mb-2 text-sm font-semibold" id="drawer-items-heading">
+						{t('purchases.receivedItems')}
+					</h3>
+					{#if inspected.items.length === 0}
+						<p class="text-sm text-muted-foreground">{t('purchases.noItems')}</p>
+					{:else}
+						<div class="overflow-x-auto rounded-lg border border-border bg-background">
+							<Table>
+								<TableHeader>
+									<TableRow>
+										<TableHead>{t('common.product')}</TableHead>
+										<TableHead class="text-right">{t('purchases.qty')}</TableHead>
+										<TableHead class="text-right">{t('common.unitCost')}</TableHead>
+										<TableHead class="text-right">{t('common.subtotal')}</TableHead>
+									</TableRow>
+								</TableHeader>
+								<TableBody>
+									{#each inspected.items as item (item.product_id)}
+										<TableRow>
+											<TableCell>
+												<div class="font-medium">{item.product_name}</div>
+												{#if item.product_sku}
+													<span class="block font-mono text-[0.72rem] text-muted-foreground">
+														{item.product_sku}
+													</span>
+												{/if}
+											</TableCell>
+											<TableCell class="text-right tabular-nums">
+												{quantityLabel(item.quantity)}
+											</TableCell>
+											<TableCell class="text-right tabular-nums">
+												{formatMoney(item.unit_cost)}
+											</TableCell>
+											<TableCell class="text-right font-semibold tabular-nums">
+												{formatMoney(item.subtotal)}
+											</TableCell>
+										</TableRow>
+									{/each}
+								</TableBody>
+							</Table>
+						</div>
+					{/if}
+				</section>
+			</div>
+
+			<footer
+				class="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3.5"
+			>
+				<span class="text-xs text-muted-foreground">{t('purchases.drawerDraftSafe')}</span>
+				<div class="flex items-center gap-2">
 					{#if inspected.status === 'completed'}
 						<Button
 							variant="outline"
@@ -992,40 +1428,146 @@
 							{t('purchases.returnGoods')}
 						</Button>
 					{/if}
+					<Button type="button" size="sm" onclick={() => (inspected = null)}>
+						{t('purchases.done')}
+					</Button>
 				</div>
-				{#if inspected.items.length === 0}
-					<p class="text-sm text-muted-foreground">{t('purchases.noItems')}</p>
-				{:else}
-					<div class="overflow-hidden rounded-md border border-border">
-						<Table>
-							<TableHeader>
-								<TableRow>
-									<TableHead>{t('common.product')}</TableHead>
-									<TableHead class="text-right">{t('purchases.qty')}</TableHead>
-									<TableHead class="text-right">{t('common.unitCost')}</TableHead>
-									<TableHead class="text-right">{t('common.subtotal')}</TableHead>
-								</TableRow>
-							</TableHeader>
-							<TableBody>
-								{#each inspected.items as item (item.product_id)}
-									<TableRow>
-										<TableCell>{item.product_name}</TableCell>
-										<TableCell class="text-right tabular-nums"
-											>{quantityLabel(item.quantity)}</TableCell
-										>
-										<TableCell class="text-right tabular-nums"
-											>{formatMoney(item.unit_cost)}</TableCell
-										>
-										<TableCell class="text-right font-medium tabular-nums">
-											{formatMoney(item.subtotal)}
-										</TableCell>
-									</TableRow>
-								{/each}
-							</TableBody>
-						</Table>
-					</div>
-				{/if}
-			</div>
+			</footer>
 		{/if}
 	</SheetContent>
 </Sheet>
+
+<style>
+	.purchases-workspace {
+		display: grid;
+		grid-template-columns: 368px minmax(0, 1fr);
+		min-height: 100vh;
+		min-width: 0;
+	}
+
+	.queue {
+		border-right: 1px solid var(--border);
+		background: color-mix(in oklch, var(--card) 55%, var(--background));
+		display: flex;
+		flex-direction: column;
+		min-height: 100vh;
+		max-height: 100vh;
+		position: sticky;
+		top: 0;
+	}
+
+	.queue-head {
+		padding: 1.05rem 1rem 0.9rem;
+		border-bottom: 1px solid var(--border);
+		display: grid;
+		gap: 0.65rem;
+	}
+
+	.queue-list {
+		padding: 0.75rem;
+		display: grid;
+		gap: 0.4rem;
+		align-content: start;
+		flex: 1;
+		overflow-y: auto;
+	}
+
+	.queue-footer {
+		padding: 0.75rem 1rem;
+		border-top: 1px solid var(--border);
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		font-size: 0.78rem;
+		color: var(--muted-foreground);
+	}
+
+	.detail {
+		padding: 1.5rem 2rem 3rem;
+		max-width: 1020px;
+		width: 100%;
+		min-width: 0;
+	}
+
+	.three-col {
+		display: grid;
+		grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.85fr) minmax(0, 1fr);
+		gap: 0.9rem;
+		align-items: start;
+	}
+
+	.two-col {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 1rem;
+	}
+
+	.add-row {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 5.5rem 7.5rem auto;
+		gap: 0.6rem;
+		align-items: end;
+	}
+
+	.pay-row {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 7.25rem auto;
+		gap: 0.5rem;
+		align-items: center;
+	}
+
+	.summary-strip {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 0.75rem;
+	}
+
+	@media (max-width: 1020px) {
+		.purchases-workspace {
+			grid-template-columns: 1fr;
+		}
+		.queue {
+			position: static;
+			min-height: auto;
+			max-height: none;
+			border-right: 0;
+			border-bottom: 1px solid var(--border);
+		}
+		.detail {
+			padding: 1.25rem;
+		}
+	}
+
+	@media (max-width: 860px) {
+		.three-col {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+		.three-col > :last-child {
+			grid-column: 1 / -1;
+		}
+	}
+
+	@media (max-width: 680px) {
+		.two-col,
+		.three-col,
+		.summary-strip {
+			grid-template-columns: 1fr;
+		}
+		.three-col > :last-child {
+			grid-column: auto;
+		}
+		.add-row {
+			grid-template-columns: 1fr 1fr;
+		}
+		.add-row > :first-child,
+		.add-row > :last-child {
+			grid-column: 1 / -1;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.purchases-workspace * {
+			transition: none !important;
+		}
+	}
+</style>
