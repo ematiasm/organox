@@ -9,7 +9,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -29,6 +29,7 @@ pub fn router() -> Router<AppState> {
         .route("/purchases", get(list_purchases))
         .route("/purchases/{id}", get(get_purchase))
         .route("/purchases/{id}/supplier", put(set_purchase_supplier))
+        .route("/purchases/{id}/date", put(set_purchase_date))
         .route("/purchases/{id}/items", post(add_item))
         .route(
             "/purchases/{id}/items/{product_id}",
@@ -44,6 +45,7 @@ pub fn router() -> Router<AppState> {
 pub struct PurchaseItemResponse {
     pub product_id: Uuid,
     pub product_name: String,
+    pub product_sku: Option<String>,
     #[schema(value_type = String, example = "10")]
     pub quantity: String,
     #[schema(value_type = String, example = "125.50")]
@@ -63,6 +65,8 @@ pub struct PurchaseResponse {
     pub supplier_id: Option<Uuid>,
     /// Live registry name while draft; frozen snapshot once completed.
     pub supplier_name: Option<String>,
+    /// Business/invoice date (`YYYY-MM-DD`).
+    pub purchase_date: NaiveDate,
     pub note: Option<String>,
     pub created_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
@@ -109,6 +113,13 @@ pub struct SetPurchaseSupplierRequest {
     pub supplier_id: Option<Option<Uuid>>,
 }
 
+/// Updates the business/invoice date on a draft purchase.
+#[derive(Deserialize, ToSchema)]
+pub struct SetPurchaseDateRequest {
+    /// Business/invoice date (`YYYY-MM-DD`).
+    pub purchase_date: NaiveDate,
+}
+
 #[derive(Deserialize, ToSchema)]
 pub struct AddPurchaseItemRequest {
     pub product_id: Uuid,
@@ -143,6 +154,9 @@ pub struct CompletePurchaseRequest {
     #[schema(value_type = String, example = "0.00")]
     pub on_account: Decimal,
     pub note: Option<String>,
+    /// Optional business/invoice date override (`YYYY-MM-DD`). Keeps the
+    /// draft's current `purchase_date` when omitted.
+    pub purchase_date: Option<NaiveDate>,
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -150,6 +164,10 @@ pub struct CompletePurchaseRequest {
 pub struct ListPurchasesQuery {
     pub status: Option<PurchaseStatus>,
     pub supplier_id: Option<Uuid>,
+    /// Matches supplier name or tax ID, case-insensitively.
+    pub supplier_search: Option<String>,
+    /// Matches any item's product name or SKU, case-insensitively.
+    pub product_search: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -205,9 +223,16 @@ async fn list_purchases(
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let (items, total) =
-        service::list_purchases(&state.pool, query.status, query.supplier_id, limit, offset)
-            .await?;
+    let (items, total) = service::list_purchases(
+        &state.pool,
+        query.status,
+        query.supplier_id,
+        query.supplier_search.as_deref(),
+        query.product_search.as_deref(),
+        limit,
+        offset,
+    )
+    .await?;
 
     Ok(Json(PurchaseListResponse {
         items: items.into_iter().map(to_response).collect(),
@@ -271,6 +296,36 @@ async fn set_purchase_supplier(
         AppError::Validation("the supplier_id field is required; pass null to clear it".into())
     })?;
     service::set_supplier(&state.pool, id, supplier_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Update the business/invoice date on a draft purchase.
+#[utoipa::path(
+    put,
+    operation_id = "purchases_set_purchase_date",
+    path = "/api/v1/purchases/{id}/date",
+    tag = "purchases",
+    params(("id" = Uuid, Path, description = "Purchase ID")),
+    request_body = SetPurchaseDateRequest,
+    responses(
+        (status = 204, description = "Purchase date updated"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Purchase not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Purchase is closed", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid purchase_date", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn set_purchase_date(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<SetPurchaseDateRequest>,
+) -> Result<StatusCode, AppError> {
+    service::set_purchase_date(&state.pool, id, body.purchase_date).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -409,13 +464,14 @@ async fn complete_purchase(
         })
         .collect();
 
-    let completed = service::complete(
+    let completed = service::complete_with_date(
         &state.pool,
         id,
         user.id(),
         &payments,
         body.on_account,
         body.note.as_deref(),
+        body.purchase_date,
     )
     .await?;
 
@@ -472,6 +528,7 @@ fn to_response(purchase: Purchase) -> PurchaseResponse {
                 subtotal: format_money(item.subtotal()),
                 product_id: item.product_id,
                 product_name: item.product_name,
+                product_sku: item.product_sku,
                 quantity: item.quantity.normalize().to_string(),
                 unit_cost: format_money(item.unit_cost),
             })
@@ -480,6 +537,7 @@ fn to_response(purchase: Purchase) -> PurchaseResponse {
         item_count,
         supplier_id: purchase.supplier_id,
         supplier_name: purchase.supplier_name,
+        purchase_date: purchase.purchase_date,
         note: purchase.note,
         created_at: purchase.created_at,
         completed_at: purchase.completed_at,

@@ -2031,3 +2031,512 @@ async fn midpoint_rounding_and_line_subtotal_sum_stay_consistent_between_db_and_
         .expect("legacy purchase in list");
     assert_eq!(listed["total"], "1.01");
 }
+
+// --- Purchase date & full-ledger search ---------------------------------
+
+#[sqlx::test]
+async fn http_purchase_date_update_and_completion_contract(pool: PgPool) {
+    let (_, password) = seed_user(&pool, "dates@organox.test", Role::Manager).await;
+    let supplier_id = seed_supplier(&pool, "Norte SRL").await;
+    let flour = seed_good(&pool, "Flour 25kg").await;
+    let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    let router = app(pool);
+    let cookie = login_cookie(&router, "dates@organox.test", &password).await;
+
+    // 1. Open draft has a default YYYY-MM-DD purchase_date.
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/purchases/draft")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let draft_id = json_body(res).await["id"].as_str().unwrap().to_string();
+
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/purchases/{draft_id}"))
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let detail = json_body(res).await;
+    let initial_date = detail["purchase_date"]
+        .as_str()
+        .expect("draft exposes purchase_date");
+    assert_eq!(initial_date.len(), 10);
+
+    // 2. PUT /purchases/{id}/date updates draft purchase_date.
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/purchases/{draft_id}/date"))
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "purchase_date": "2026-05-10" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    // Invalid date -> 422, stored value unchanged.
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/purchases/{draft_id}/date"))
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "purchase_date": "not-a-date" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Attach supplier & item, complete without purchase_date -> keeps "2026-05-10".
+    let _ = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/purchases/{draft_id}/supplier"))
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "supplier_id": supplier_id }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let _ = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/purchases/{draft_id}/items"))
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "product_id": flour, "quantity": "2", "unit_cost": "100.00" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/purchases/{draft_id}/complete"))
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "payments": [{ "payment_method_id": method_id, "amount": "200.00" }] })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/purchases/{draft_id}"))
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await["purchase_date"], "2026-05-10");
+
+    // Completed purchase date cannot be updated -> 409.
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/purchases/{draft_id}/date"))
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "purchase_date": "2026-05-12" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    // 3. Completing a second draft with explicit purchase_date overrides it atomically.
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/purchases/draft")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let draft2_id = json_body(res).await["id"].as_str().unwrap().to_string();
+    let _ = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/purchases/{draft2_id}/supplier"))
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "supplier_id": supplier_id }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let _ = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/purchases/{draft2_id}/items"))
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "product_id": flour, "quantity": "1", "unit_cost": "50.00" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/purchases/{draft2_id}/complete"))
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "payments": [{ "payment_method_id": method_id, "amount": "50.00" }],
+                        "purchase_date": "2026-04-20"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/purchases/{draft2_id}"))
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await["purchase_date"], "2026-04-20");
+
+    // 4. Cancelled purchase date cannot be updated -> 409.
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/purchases/draft")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let draft3_id = json_body(res).await["id"].as_str().unwrap().to_string();
+    let _ = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/purchases/{draft3_id}/cancel"))
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let res = router
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/purchases/{draft3_id}/date"))
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "purchase_date": "2026-05-01" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+}
+
+#[sqlx::test]
+async fn http_purchase_list_supplier_and_product_sku_search(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "search@organox.test", Role::Manager).await;
+    let norte = suppliers::create_supplier(
+        &pool,
+        CreateSupplierInput {
+            name: "Distribuidora del Norte SRL".into(),
+            tax_id: Some("30-71122334-9".into()),
+            phone: None,
+            email: None,
+            credit_limit: None,
+        },
+    )
+    .await
+    .unwrap();
+    let sur = suppliers::create_supplier(
+        &pool,
+        CreateSupplierInput {
+            name: "Molinos del Sur SA".into(),
+            tax_id: Some("30-99887766-1".into()),
+            phone: None,
+            email: None,
+            credit_limit: None,
+        },
+    )
+    .await
+    .unwrap();
+    let beans = catalog::create_product(
+        &pool,
+        CreateProductInput {
+            kind: ProductKind::Product,
+            sku: Some("CAF-001".into()),
+            barcode: None,
+            name: "Espresso Beans 1kg".into(),
+            description: None,
+            cost: None,
+            price: Some(dec!(500.00)),
+            markup_percent: None,
+            min_stock: None,
+        },
+    )
+    .await
+    .unwrap();
+    let oat = catalog::create_product(
+        &pool,
+        CreateProductInput {
+            kind: ProductKind::Product,
+            sku: Some("OAT-250".into()),
+            barcode: None,
+            name: "Organic Oat Milk".into(),
+            description: None,
+            cost: None,
+            price: Some(dec!(200.00)),
+            markup_percent: None,
+            min_stock: None,
+        },
+    )
+    .await
+    .unwrap();
+    let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+
+    // Purchase 1: Norte + Espresso Beans (CAF-001)
+    let p1 = prepare_http_draft(&pool, actor, norte, beans, dec!(2), dec!(100.00)).await;
+    purchases::complete(
+        &pool,
+        p1,
+        actor,
+        &[PurchasePaymentInput {
+            payment_method_id: method_id,
+            amount: dec!(200.00),
+        }],
+        Decimal::ZERO,
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Purchase 2: Sur + Organic Oat Milk (OAT-250)
+    let p2 = prepare_http_draft(&pool, actor, sur, oat, dec!(3), dec!(50.00)).await;
+    purchases::complete(
+        &pool,
+        p2,
+        actor,
+        &[PurchasePaymentInput {
+            payment_method_id: method_id,
+            amount: dec!(150.00),
+        }],
+        Decimal::ZERO,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let router = app(pool);
+    let cookie = login_cookie(&router, "search@organox.test", &password).await;
+
+    // product_sku is exposed on items
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/purchases/{p1}"))
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let detail = json_body(res).await;
+    assert_eq!(detail["items"][0]["product_sku"], "CAF-001");
+
+    // supplier_search by name
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/purchases?status=completed&supplier_search=norte")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["items"][0]["id"], p1.to_string());
+
+    // supplier_search by tax_id
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/purchases?status=completed&supplier_search=99887766")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["items"][0]["id"], p2.to_string());
+
+    // product_search by SKU (case-insensitive)
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/purchases?status=completed&product_search=oat-250")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["items"][0]["id"], p2.to_string());
+    assert_eq!(body["items"][0]["items"][0]["product_sku"], "OAT-250");
+
+    // product_search by product name
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/purchases?status=completed&product_search=espresso")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["items"][0]["id"], p1.to_string());
+
+    // Combined filters + offset beyond page exercises count_purchases fallback.
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/purchases?status=completed&supplier_search=sur&product_search=oat&offset=10")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    assert_eq!(body["items"].as_array().unwrap().len(), 0);
+    assert_eq!(body["total"], 1);
+
+    // Non-matching combination returns 0.
+    let res = router
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/purchases?status=completed&supplier_search=norte&product_search=oat")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    assert_eq!(body["total"], 0);
+    assert_eq!(body["items"].as_array().unwrap().len(), 0);
+}

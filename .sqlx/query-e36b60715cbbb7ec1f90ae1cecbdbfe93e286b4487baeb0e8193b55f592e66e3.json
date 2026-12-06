@@ -1,0 +1,165 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            p.id AS \"id!\",\n            p.status AS \"status!: PurchaseStatus\",\n            p.total,\n            p.supplier_id,\n            COALESCE(p.supplier_name, s.name) AS supplier_name,\n            p.purchase_date AS \"purchase_date!\",\n            p.note,\n            p.created_by AS \"created_by!\",\n            p.created_at AS \"created_at!\",\n            p.completed_at,\n            COUNT(*) OVER () AS \"row_total!\"\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        WHERE ($1::purchase_status IS NULL OR p.status = $1)\n          AND ($2::uuid IS NULL OR p.supplier_id = $2)\n          AND (\n              $3::text IS NULL\n              OR COALESCE(p.supplier_name, s.name) ILIKE $3 ESCAPE E'\\\\'\n              OR s.tax_id ILIKE $3 ESCAPE E'\\\\'\n          )\n          AND (\n              $4::text IS NULL\n              OR EXISTS (\n                  SELECT 1\n                  FROM purchase_items pi\n                  JOIN products pr ON pr.id = pi.product_id\n                  WHERE pi.purchase_id = p.id\n                    AND (\n                        pr.name ILIKE $4 ESCAPE E'\\\\'\n                        OR pr.sku ILIKE $4 ESCAPE E'\\\\'\n                    )\n              )\n          )\n        ORDER BY p.created_at DESC, p.id DESC\n        LIMIT $5 OFFSET $6\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "status!: PurchaseStatus",
+        "type_info": {
+          "Custom": {
+            "name": "purchase_status",
+            "kind": {
+              "Enum": [
+                "draft",
+                "completed",
+                "cancelled"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "total",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "total"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "supplier_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "supplier_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "supplier_name",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "purchase_date!",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "purchase_date"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "created_by!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "created_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "completed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "completed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "row_total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "purchase_status",
+            "kind": {
+              "Enum": [
+                "draft",
+                "completed",
+                "cancelled"
+              ]
+            }
+          }
+        },
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      null,
+      false,
+      true,
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "e36b60715cbbb7ec1f90ae1cecbdbfe93e286b4487baeb0e8193b55f592e66e3"
+}

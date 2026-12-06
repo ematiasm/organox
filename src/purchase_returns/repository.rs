@@ -572,7 +572,7 @@ pub async fn for_purchase(
 
     let purchase = sqlx::query!(
         r#"
-        SELECT p.status AS "status: PurchaseStatus",
+        SELECT p.status AS "status!: PurchaseStatus",
                p.total,
                p.supplier_id,
                COALESCE(p.supplier_name, s.name) AS supplier_name

@@ -275,6 +275,16 @@ async fn closed_purchases_and_items_are_immutable_and_restrict_delete(pool: PgPo
         "unexpected error: {err}"
     );
 
+    let err = sqlx::query("UPDATE purchases SET purchase_date = '2020-01-01' WHERE id = $1")
+        .bind(completed_id)
+        .execute(&pool)
+        .await
+        .expect_err("DB must reject updating purchase_date on a completed purchase");
+    assert!(
+        err.to_string().contains("immutable"),
+        "unexpected error: {err}"
+    );
+
     let err = sqlx::query("DELETE FROM purchases WHERE id = $1")
         .bind(completed_id)
         .execute(&pool)
