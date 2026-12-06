@@ -1,557 +1,137 @@
 # organox
 
-Business management for an SMB: stock and supplies.
-Backend in Rust/Axum + PostgreSQL + sqlx. Single-tenant.
+Single-tenant business management for an SMB: catalog, stock, POS sales, purchases, customer and supplier accounts, and wallets.
 
-Work arrives as an issue, then a PR that links it. See
-[CONTRIBUTING.md](CONTRIBUTING.md) for labels, commit shape and what a PR is
-expected to prove.
+Built as a **Rust** backend (Axum + SQLx + PostgreSQL) serving a static **SvelteKit 3 / Svelte 5 / TypeScript 6 / Tailwind v4** SPA from a single origin — no separate frontend server, no CORS.
 
-## Requirements
+See [CONTRIBUTING.md](CONTRIBUTING.md) for issue/PR workflow and [AGENTS.md](AGENTS.md) for repository conventions.
 
-- Stable Rust (pinned by `rust-toolchain.toml`)
-- Node.js + npm (CI and Docker build use Node 26)
-- Docker + Docker Compose
-- `sqlx-cli` (only needed when creating new migrations or regenerating `.sqlx/`): `cargo install sqlx-cli --no-default-features --features postgres,rustls`
+## Quick start
 
-## Getting started
+**Requirements:** Rust (pinned by `rust-toolchain.toml`), Node.js + npm (CI/Docker use Node 26), Docker + Docker Compose. `sqlx-cli` is only needed when adding new migrations or updating `.sqlx/`.
 
 ```bash
 cp .env.example .env          # adjust if needed
 npm --prefix frontend install # first time only
-make dev                      # starts Postgres, applies migrations, runs backend (:3000) + Vite (:5173)
+make dev                      # Postgres + migrations + backend (:3000) + Vite HMR (:5173)
 ```
 
-On an empty database, opening `http://localhost:3000` redirects to `/setup` to
-create the initial `owner` account from the browser. For manual testing,
-`make dev-user` creates that account once and later resets its password instead
-of forcing a new user per session; it reads `DEV_PASSWORD` (12 characters
-minimum) from the same file, so the literal never enters the repository. See
-`docs/auth.md`.
+Open **http://localhost:5173** (Vite proxies `/api` to `:3000` so `SameSite=Strict` cookies work on one origin). On an empty database, the app redirects to `/setup` to create the initial `owner` account. For a repeatable local account, set `DEV_PASSWORD` (12+ chars) in `.env` and run `make dev-user` (see [docs/auth.md](docs/auth.md)).
 
-Quick check:
+To test the single-server production build locally:
 
 ```bash
-curl -i localhost:3000/healthz   # 204 - the process is alive
-curl -i localhost:3000/readyz    # 204 - the DB responds
+npm --prefix frontend run build && cargo run   # http://localhost:3000
 ```
 
-## Commands
+## Daily commands
 
-`make help` lists the development shortcuts:
+Run `make help` to list all development shortcuts:
 
 | Command | What it does |
 |---|---|
-| `make dev` | Starts Postgres, applies migrations, and runs backend (`:3000`) + Vite HMR (`:5173`) in one terminal |
-| `make check` | Pre-commit gate matching CI: `fmt --check`, offline `clippy` + `cargo test`, frontend unit tests, `svelte-check`, and `vite build` |
-| `make e2e` | Runs browser E2E specs and probes in an ephemeral Postgres DB (`PROBE=drawer` for a single target) |
+| `make dev` | Starts Postgres, applies pending migrations, and runs backend (`:3000`) + Vite (`:5173`) in one terminal |
+| `make check` | Fast pre-commit gate matching CI (no browser): fmt check, offline clippy + Rust tests, frontend unit tests, `svelte-check`, and `vite build` |
+| `make e2e` | Runs the full browser E2E suite in an ephemeral Postgres DB (`PROBE=smoke` or `PROBE=drawer` for a single target) |
 | `make fmt` | Formats Rust code (`cargo fmt --all`) |
 | `make migrate` | Applies pending migrations via `src/bin/migrate.rs` |
-| `make db-reset` | Recreates the dev DB from scratch (deletes data, asks for confirmation) |
-| `make dev-user` | Creates or resets the development user from `DEV_PASSWORD` |
-| `make prepare` | Regenerates `.sqlx/` (required when SQL queries change) |
+| `make db-reset` | Wipes and recreates the dev database (asks for confirmation) |
+| `make dev-user` | Creates or resets the dev user from `DEV_PASSWORD` in `.env` |
+| `make prepare` | Regenerates `.sqlx/` offline query cache (commit after changing SQL) |
 | `make fe-schema` | Regenerates `openapi.json` and `frontend/src/lib/api/schema.d.ts` |
 
-## Project structure
+## Testing
 
-```
-src/
-  main.rs        startup: config, logging, DB, router, serve
-  lib.rs         AppState and modules
-  config.rs      typed configuration from the environment
-  error.rs       AppError -> application/problem+json
-  telemetry.rs   tracing (pretty in dev, json in prod)
-  db.rs          connection pool and ping
-  routes.rs      HTTP router (/healthz, /readyz, /api/v1)
-  auth/
-    model.rs      User, Role, PasswordHash, session TTLs
-    validation.rs email and password rules
-    password.rs   argon2id
-    token.rs      session token and its SHA-256
-    repository.rs auth SQL (the only place with queries)
-    service.rs    use cases and policy
-    extract.rs    AuthUser (the only way to identify the actor)
-  catalog/
-    model.rs      Product (cost, price, derived markup), ProductKind, MovementReason, movement sign
-    validation.rs name, SKU, cost, price, markup, quantity
-    repository.rs catalog SQL and stock calculation
-    service.rs    rules: negative stock, service without stock, transaction
-    handlers.rs   catalog endpoints
-  customers/
-    model.rs      Customer, is_active, credit_limit
-    validation.rs name, document, email, phone, credit limit
-    repository.rs customer SQL (with derived balance and available credit)
-    service.rs    rules: unique document, open-position deactivation guard, honest page totals
-    handlers.rs   customer endpoints
-  customer_accounts/
-    model.rs      CustomerAccountEntry, AccountPosition, AgingBuckets
-    repository.rs append-only debt ledger, per-sale allocations, advisory locks, aging reads
-    service.rs    rules: credit authorization, FIFO credit application, collections, refunds, adjustments
-    handlers.rs   statement, receipts, credit refunds, adjustments and receivables endpoints
-  payments/
-    model.rs      Wallet, PaymentMethod, WalletMovementKind
-    repository.rs wallet ledger SQL and derived balances
-    service.rs    rules: manual movements, active methods and wallets
-    handlers.rs   wallets and payment methods endpoints
-  sales/
-    model.rs      Sale, SaleItem, SaleStatus
-    repository.rs sales SQL and transactional checkout (cash + on-account)
-    service.rs    rules: one draft per cashier, non-saleable service, credit checkout
-    handlers.rs   sales endpoints
-  suppliers/
-    model.rs      Supplier, is_active, credit_limit
-    validation.rs name, document, email, phone, credit limit
-    repository.rs supplier SQL (with derived balance and available credit)
-    service.rs    rules: unique document, open-position deactivation guard, honest page totals
-    handlers.rs   supplier endpoints
-  supplier_accounts/
-    model.rs      SupplierAccountEntry, SupplierAccountPosition, AgingBuckets
-    repository.rs append-only payables ledger, per-purchase allocations, advisory locks, aging reads
-    service.rs    rules: credit authorization, FIFO advance application, payments, refunds, adjustments
-    handlers.rs   statement, payments, credit refunds, adjustments and payables endpoints
-  purchases/
-    model.rs      Purchase, PurchaseItem, PurchaseStatus
-    repository.rs purchases SQL and transactional completion (stock + wallet + on-account)
-    service.rs    rules: one draft per operator, active goods/supplier, cash + on-account completion
-    handlers.rs   purchases endpoints
-  purchase_returns/
-    model.rs      PurchaseReturn, SurplusMode, frozen lines, remaining-capacity refund split
-    repository.rs purchase returns SQL, stock check, debt cancellation, credit/wallet settlement
-    service.rs    rules: linked-purchase ceiling, stock availability, idempotency
-    handlers.rs   purchase-return endpoints
-  credit_notes/
-    model.rs      CreditNote, frozen lines, debt-first cash refund split
-    repository.rs credit notes SQL and transactional writes
-    service.rs    rules: returnable quantity, debt cancellation and atomicity
-    handlers.rs   credit-note endpoints
-  ratelimit/
-    account.rs    failed attempts per account (Postgres)
-    ip.rs         requests per IP (memory)
-    middleware.rs applies the IP limit only to /auth/login
-migrations/      versioned SQL migrations
-src/bin/         CLI binaries (create-user, openapi, migrate)
-src/openapi.rs   OpenAPI 3.1 spec generated from code
-tests/           integration tests (in-memory Router + real DB)
-scripts/         host operations: backup, restore check, timer install
-docs/            design decisions
-.sqlx/           query cache (committed: builds without a DB)
-
-frontend/
-  src/routes/
-    +layout.svelte      root layout: ModeWatcher (system theme, manual toggle)
-    +layout.ts          ssr = false, prerender = false (SPA)
-    (app)/              every private screen, behind the session guard
-      +layout.svelte    the single navigation rail
-      +layout.ts        session guard: api.me(), 401 -> /login
-      products/         product list, search, stock, create/edit drawer
-      customers/        customer registry: search, balance column, edit & account drawer
-      suppliers/        supplier registry: search, balance & credit limit columns, edit & account drawer
-      receivables/      receivables aging report (0–30, 31–60, 61–90, 90+ days)
-      payables/         payables aging report (0–30, 31–60, 61–90, 90+ days)
-      operations/pos/   point of sale with barcode scanner and on-account checkout
-      operations/purchases/  purchases draft workspace, cash + on-account completion and history
-      operations/movements/  stock ledger history
-      settings/payments/     wallets, payment methods and wallet movements
-      users/            users (owner only)
-    (app)/pos/          redirect -> /operations/pos
-    login/              the first screen
-  src/lib/
-    money.ts             exact BigInt cent arithmetic and formatting
-    api/client.ts        typed fetch wrapper, 401 -> /login, Retry-After
-    api/schema.d.ts      generated from openapi.json (never hand-edited)
-    components/app-shell.svelte  the rail: groups, expand, user menu
-    components/ui/       shadcn-svelte primitives (vega, olive)
-  vite.config.ts     Tailwind v4 plugin, adapter-static, /api dev proxy
-```
-
-## Project conventions
-
-- Documentation and code are written in English; see `AGENTS.md` for the convention.
-- Applied migrations are **immutable**. A schema change requires a new migration,
-  never an edit to an earlier one.
-- Every business route lives under `/api/v1`.
-- One error type (`AppError`); internal details are logged, not serialized to
-  the client.
-- Timestamps: `TIMESTAMPTZ` in UTC. IDs: `uuid` (v7). Money: never `f64`.
-- The app does **not** run migrations on startup: `make migrate` runs them.
-- `/healthz` = liveness (process alive, does not touch the DB). `/readyz` =
-  readiness (the DB responds).
-- Building without a DB: `SQLX_OFFLINE=true cargo build` uses `.sqlx/`. If you
-  change a query, run `make prepare`.
-- **Stock is not stored; it is calculated** (the sum of `stock_movements`). The
-  ledger is append-only: correct it with an adjustment, never by editing history.
-- Decimals travel as **strings** in JSON, never as numbers: `"1500.50"`.
-- **Rate limiting does not prohibit abuse; it bounds it.** 5 failures per account
-  → a 5-minute lockout that expires on its own. A permanent lockout would let
-  anyone lock out the owner by entering the wrong password.
-- `X-Forwarded-For` is ignored: the TCP connection IP is used. Honoring it
-  without a trusted proxy nullifies the IP limit.
-
-## API
-
-Base: `/api/v1`. Errors use `application/problem+json` (RFC 7807).
-
-| Method | Route | Auth | Description |
-|---|---|---|---|
-| GET | `/setup/status` | — | `{needs_setup}` — whether the database has no users yet |
-| POST | `/setup` | — | `{email, password}` → 201 initial `owner` + session cookie (`409` once any user exists) |
-| POST | `/auth/login` | — | `{email, password}` → user + session cookie |
-| POST | `/auth/logout` | session | Deletes the session in the DB |
-| GET | `/auth/me` | session | Current user |
-| POST | `/auth/password` | session | `{current_password, new_password}`; ends the other sessions |
-| POST | `/users` | `owner` | `{email, password, role}` → 201 with id |
-| GET | `/users` | `owner` | Every user, ordered by email |
-| PUT | `/users/{id}/password` | `owner` | `{new_password}`; ends every session of that user |
-| GET | `/products` | session | List with calculated stock (`?kind=&search=&include_inactive=`) |
-| POST | `/products` | session | Create a product or service |
-| GET | `/products/{id}` | session | Details with stock |
-| PATCH | `/products/{id}` | session | Updates only the fields supplied |
-| POST | `/products/{id}/deactivate` | session | Soft-deactivate, idempotent |
-| GET | `/products/{id}/movements` | session | History, newest first |
-| POST | `/products/{id}/movements` | session | Records a stock movement |
-| GET | `/customers` | session | List (`?search=&include_inactive=&limit=&offset=`), ordered by name, with balance and available credit |
-| POST | `/customers` | session | Create a customer (optional `credit_limit`) |
-| GET | `/customers/{id}` | session | One customer with derived balance and available credit |
-| PATCH | `/customers/{id}` | session | Updates only the fields supplied (`credit_limit: null` clears limit) |
-| POST | `/customers/{id}/deactivate` | session | Soft-deactivate (refuses `409` while balance or unapplied credit is non-zero) |
-| GET | `/customers/{id}/account` | session | Account statement (entries oldest first with running balance, position, open sales) |
-| GET | `/customers/{id}/receipts` | session | Collection write log, newest first (`?limit=`) |
-| POST | `/customers/{id}/receipts` | session | Collect money against the account with explicit per-sale allocations (`idempotency_key` optional) |
-| POST | `/customers/{id}/credit-refunds` | session | Refund unapplied credit back through a wallet (`idempotency_key` optional) |
-| GET | `/customers/{id}/adjustments` | session | Manual debt adjustments, newest first (`?limit=`) |
-| POST | `/customers/{id}/adjustments` | session | Record a manual debt adjustment (`in` / `out`, never crosses below zero) |
-| GET | `/accounts/receivables` | session | Open customer accounts with portfolio totals and aging buckets (`0-30`, `31-60`, `61-90`, `90+`) |
-| POST | `/sales/draft` | session | Opens (or reuses) the cart |
-| GET | `/sales/{id}` | session | Sale with server-calculated total |
-| POST | `/sales/{id}/items` | session | Adds an item |
-| PUT | `/sales/{id}/items/{product_id}` | session | Sets quantity (0 = remove) |
-| DELETE | `/sales/{id}/items/{product_id}` | session | Removes an item |
-| POST | `/sales/{id}/complete` | session | Completes checkout (payments + optional `on_account`), deducts stock, applies credit |
-| POST | `/sales/{id}/cancel` | session | Cancels the draft |
-| PUT | `/sales/{id}/customer` | session | Attaches or clears the draft's customer (`customer_id` or `null`) |
-| GET | `/sales` | session | Completed sales |
-| POST | `/sales/{id}/credit-notes` | session | Returns part or all of a charged sale; cancels debt first, then refunds cash |
-| GET | `/sales/{id}/credit-notes` | session | Credits of a sale, with what is still returnable |
-| GET | `/suppliers` | session | List (`?search=&include_inactive=&limit=&offset=`), ordered by name, with balance and available credit |
-| POST | `/suppliers` | session | Create a supplier (optional `credit_limit`) |
-| GET | `/suppliers/{id}` | session | One supplier with derived balance and available credit |
-| PATCH | `/suppliers/{id}` | session | Updates only the fields supplied (`credit_limit: null` clears limit) |
-| POST | `/suppliers/{id}/deactivate` | session | Soft-deactivate (refuses `409` while balance or unapplied credit is non-zero) |
-| GET | `/suppliers/{id}/account` | session | Account statement (entries oldest first with running balance, position, open purchases) |
-| GET | `/suppliers/{id}/payments` | session | Supplier payment write log, newest first (`?limit=`) |
-| POST | `/suppliers/{id}/payments` | session | Pay against the supplier account with explicit per-purchase allocations (`idempotency_key` optional) |
-| POST | `/suppliers/{id}/credit-refunds` | session | Receive refunded advance credit back into a wallet (`idempotency_key` optional) |
-| GET | `/suppliers/{id}/adjustments` | session | Manual payable adjustments, newest first (`?limit=`) |
-| POST | `/suppliers/{id}/adjustments` | session | Record a manual payable adjustment (`in` / `out`, never crosses below zero) |
-| GET | `/accounts/payables` | session | Open supplier accounts with portfolio totals and aging buckets (`0-30`, `31-60`, `61-90`, `90+`) |
-| POST | `/purchases/draft` | session | Opens (or reuses) the operator's purchase draft |
-| GET | `/purchases` | session | Paginated purchases (`?status=&supplier_id=&limit=&offset=`) |
-| GET | `/purchases/{id}` | session | Purchase with items, supplier and server-calculated/frozen total |
-| PUT | `/purchases/{id}/supplier` | session | Attaches or clears the draft's supplier (`supplier_id` or `null`) |
-| POST | `/purchases/{id}/items` | session | Adds a line (`product_id`, `quantity`, `unit_cost`) |
-| PUT | `/purchases/{id}/items/{product_id}` | session | Sets `quantity` (`> 0`) and `unit_cost` |
-| DELETE | `/purchases/{id}/items/{product_id}` | session | Removes a line |
-| POST | `/purchases/{id}/complete` | session | Completes the purchase (payments + optional `on_account`), writes stock/wallet/payable entries, applies advance credit |
-| POST | `/purchases/{id}/cancel` | session | Cancels the draft |
-| GET | `/purchases/{id}/returns` | session | Returnable lines, open payable, wallet refund capacity and issued returns for a purchase |
-| POST | `/purchases/{id}/returns` | session | Returns goods from a completed purchase; cancels debt first, then refunds wallets or grants supplier credit |
-| GET | `/wallets` | session | Wallets with their balance |
-| POST | `/wallets` | session | Create a wallet |
-| GET | `/wallets/{id}` | session | One wallet |
-| PATCH | `/wallets/{id}` | session | Updates only the fields supplied |
-| GET | `/wallets/{id}/movements` | session | Wallet movements, newest first |
-| POST | `/wallets/{id}/movements` | session | Records a manual movement |
-| GET | `/payment-methods` | session | Payment methods and the wallet each one credits |
-| POST | `/payment-methods` | session | Create a payment method |
-| PATCH | `/payment-methods/{id}` | session | Updates only the fields supplied |
-
-```bash
-# log in and save the cookie
-curl -c jar.txt -X POST localhost:3000/api/v1/auth/login \
-  -H 'content-type: application/json' \
-  -d '{"email":"owner@pyme.com","password":"..."}'
-
-curl -b jar.txt localhost:3000/api/v1/auth/me
-```
-
-## Current state
-
-The whole feature set as of this branch: skeleton, authentication, catalog,
-a stock ledger, sales, payments, credit notes, customers, customer accounts,
-suppliers, supplier accounts and purchases.
-
-- **Auth**: login/logout/`me`, revocable DB sessions, `HttpOnly`+`SameSite=Strict`
-  cookie, argon2id. Binary RBAC (`owner`, `manager`).
-- **Catalog**: products and services, unique SKU, search, soft deactivation,
-  manual cost with the sale price and the markup percent kept consistent.
-- **Stock**: append-only ledger. Stock **is not a column**; it is the signed sum
-  of movements. You cannot sell what is not available.
-- **Login rate limiting**: per-account lockout (survives restarts) and per-IP
-  limit (blocks before spending time on argon2), with `429` + `Retry-After`.
-- **Sales**: server-persisted cart with transactional checkout supporting till
-  payments, optional `on_account` charges, hard credit-limit enforcement and
-  automatic FIFO application of available customer credit.
-- **Credit notes**: a completed sale can be returned in several notes without
-  editing it; returned goods rejoin stock, open account debt is cancelled first,
-  and only the remaining cash surplus is refunded proportionally across the
-  tenders (till payments and allocated receipts) that collected it.
-- **Payments**: payment methods that point at a wallet, an append-only money
-  ledger (including `account_payment`, `account_payment_refund`,
-  `purchase_payment`, `supplier_account_payment` and `supplier_account_refund`),
-  and a balance read from it rather than stored.
-- **Customers**: a registry with an optional unique document, optional
-  `credit_limit` (`NULL` unlimited, `0` cash only), soft deactivation guarded
-  against open account positions, and search; a sale may point at one, and the
-  name is frozen at checkout.
-- **Customer accounts**: an append-only debt ledger with per-sale allocations,
-  derived balances and unapplied credit, idempotent collections and credit
-  refunds, non-negative manual adjustments, per-customer statements and a
-  portfolio receivables aging report (`0-30`, `31-60`, `61-90`, `90+`).
-- **Suppliers**: a registry with an optional unique case-insensitive `tax_id`,
-  optional `credit_limit` (`NULL` unlimited, `0` cash only), soft deactivation
-  guarded against open account positions, and search; completed purchases
-  snapshot the supplier name.
-- **Supplier accounts**: an append-only payables ledger with per-purchase
-  allocations, derived balances and unapplied advance credit, idempotent
-  supplier payments and credit refunds, non-negative manual adjustments,
-  per-supplier statements and a portfolio payables aging report (`0-30`,
-  `31-60`, `61-90`, `90+`).
-- **Purchases**: server-persisted draft-to-confirm purchases (one open draft
-  per operator) supporting upfront wallet payments (`purchase_payment`
-  outflows), optional `on_account` charges, hard credit-limit enforcement and
-  automatic FIFO application of available supplier advance credit, recording
-  line `unit_cost` into `stock_movements` in a single transaction.
-- **Purchase returns**: partial and full merchandise returns against completed
-  purchases using frozen line `unit_cost`, verifying available stock before
-  writing `purchase_return` outflows, cancelling open purchase payable debt
-  first, and settling any already-paid surplus as either proportional
-  `purchase_refund` wallet inflows or `purchase_return_credit` unapplied
-  supplier advance credit.
-- **445 tests** (unit + integration against real Postgres).
-- **UI**: SvelteKit (SPA) served by the same Axum server. Login, **a single
-  navigation rail** (expandable, with groups and user menu), product list and
-  drawer, stock movements, **point of sale with barcode scanner and on-account
-  checkout** at `/operations/pos`, purchases draft workspace (cash + on-account
-  completion) and history at `/operations/purchases`, wallets and payment
-  methods at `/settings/payments`, users, customers (balance column, credit
-  limit, account statement and receipt form), suppliers at `/suppliers`
-  (balance and credit limit columns, account statement and pay-supplier form),
-  `/receivables` aging report, and `/payables` aging report.
-- **OpenAPI 3.1** generated from code; frontend types are generated from that
-  spec (`make fe-schema`).
-
-See `docs/auth.md`, `docs/catalog.md`, `docs/customers.md`,
-`docs/customer-accounts.md`, `docs/suppliers.md`, `docs/supplier-accounts.md`,
-`docs/purchases.md`, `docs/purchase-returns.md`, `docs/ratelimit.md`,
-`docs/sales.md`, `docs/credit-notes.md`, `docs/payments.md` and `docs/backup.md`
-for the reasoning and what is missing.
-
-## Frontend
-
-The UI is a **SvelteKit SPA** served by the same Axum process. Adding a UI meant
-adding three decisions, not just a framework:
-
-**SvelteKit over a hand-rolled SPA.** A single-page app still needs routing,
-lazy chunks and a dev server with a proxy. SvelteKit gives all three plus type
-generation from routes; building those three by hand is the part of a frontend
-that rots first.
-
-**`adapter-static` with `fallback: 'index.html'`.** The frontend has no server of
-its own, so it builds to static files and Axum serves `frontend/build/` with a
-fallback to `index.html`. One container, one origin, no CORS. The one contract:
-Axum answers `/api/v1/*`, `/healthz` and `/readyz` first and only then falls back
-to the SPA — otherwise an unknown API route would return `index.html` with `200`
-instead of a `404`.
-
-**Server-rendered data, client-rendered screens.** Every screen loads through a
-`+page.ts` against the API, so the total, the stock and the permissions are
-always the server's answer. The client renders; it never sums or authorizes.
-
-**Tailwind v4 + shadcn-svelte** (preset `vega`, base color `olive`) for
-styling, with tokens documented in `design/system.md`. Dark mode follows the
-system theme (`mode-watcher`) with a manual toggle. The design directions
-considered before implementing are in `design/admin-ui/`.
-
-Stack: **Vite 8 + Svelte 5 (runes) + TypeScript 6**, `@sveltejs/kit` 3.
-
-## Frontend development
-
-Two options:
-
-**With HMR** (recommended while working on the UI):
-
-```bash
-make dev          # Postgres + migrate + backend (:3000) + Vite HMR (:5173)
-```
-
-The Vite proxy forwards `/api` to `:3000`, so the browser sees **a single
-origin** and the `SameSite=Strict` cookie works. Without the proxy, everything
-returns 401.
-
-**Local production** (one server):
-
-```bash
-npm --prefix frontend run build   # generates frontend/build
-cargo run                         # Axum serves the SPA with a fallback to index.html
-```
-
-Open `http://localhost:3000`. Interactive API documentation is at
-`http://localhost:3000/api/v1/docs` when `APP_ENABLE_DOCS=true` (enabled in
-`.env.example`, disabled by default in production).
-
-Frontend unit tests (`npm --prefix frontend test`), type-checking
-(`svelte-kit sync` + `svelte-check`), and `vite build` all run as part of
-`make check`. Behavior that needs a real browser lives under `frontend/e2e/`
-(`*.spec.ts` run with `@playwright/test` and legacy `*.cjs` probes).
-
-They are not part of `make check`, which stays fast and needs no browser. Both
-local runs (`make e2e`) and the on-demand **Browser probes** workflow
-(`.github/workflows/e2e.yml`) execute the same `scripts/e2e.sh` harness: it
-creates an ephemeral Postgres database, runs migrations, seeds a throwaway
-owner account, serves the built frontend on `:3001` (so it can run alongside
-`make dev`), executes all `*.spec.ts` specs and `*.cjs` probes, and drops the
-ephemeral database on exit.
-
-In CI, dispatch it with `gh workflow run e2e.yml` (optionally naming one target
-with `-f probe=drawer`). Its logs, the server output, Playwright reports, and
-failure screenshots are kept as the `probe-logs` artifact.
-
-Playwright is a dev dependency, so `npm ci` provides it. The Chromium binary is
-a separate one-time download:
+- **Fast gate (`make check`):** runs Rust unit + real-Postgres integration tests (`#[sqlx::test]`, compiled with `SQLX_OFFLINE=true`), frontend unit tests (`node --test`), `svelte-check`, and `vite build`. Requires Postgres running (`docker compose up -d --wait`).
+- **Browser E2E (`make e2e`):** download Chromium once, then run the full suite or a single target:
 
 ```bash
 npx --prefix frontend playwright install chromium
-make e2e                  # full suite in an ephemeral DB (no credentials needed)
-make e2e PROBE=smoke      # single @playwright/test spec
-make e2e PROBE=drawer     # single legacy .cjs probe
+make e2e                  # all @playwright/test specs (*.spec.ts) + legacy probes (*.cjs)
+make e2e PROBE=smoke      # single Playwright Test spec
+make e2e PROBE=drawer     # single legacy probe
 ```
 
-When an API type changes, regenerate instead of editing: `make fe-schema`
-runs the OpenAPI generator and then `openapi-typescript`. `schema.d.ts` is
-generated; never edit it by hand.
+`scripts/e2e.sh` creates a throwaway database on the running Postgres instance, seeds an ephemeral owner, serves the built app on `:3001` (so it can run alongside `make dev`), and drops the database on exit — no manual credentials and no dev DB pollution. The same script runs on demand in GitHub Actions via `.github/workflows/e2e.yml` (`gh workflow run e2e.yml [-f probe=drawer]`).
 
-## Deploy
+## What it includes
 
-Two containers: Postgres and one app container that serves both the API and the
-SPA. One origin, so the `SameSite=Strict` cookie works without CORS.
+- **Auth & security:** revocable DB sessions, `HttpOnly` + `SameSite=Strict` cookies, Argon2id, `owner`/`manager` RBAC, and per-account + per-IP login rate limiting (`429` + `Retry-After`).
+- **Catalog & stock:** products and services, categories, product groups/variants with optional shared cost, SKU and barcode lookup, and an append-only stock ledger (stock is always derived, never stored).
+- **Sales & POS:** server-persisted cart with barcode scanning, split till payments, on-account checkout with credit limits and FIFO credit application, and partial/full credit notes.
+- **Purchases & returns:** draft-to-complete purchase workspace, upfront wallet and on-account payments, and partial/full purchase returns settling debt first and refunding wallets or supplier credit.
+- **Accounts & wallets:** append-only customer receivables and supplier payables ledgers, `0–30` / `31–60` / `61–90` / `90+` aging reports, wallets, and payment methods.
 
-**Development and deployment do not share a compose file.** `compose.yaml` runs
-only Postgres so the backend and the frontend run natively on the host, where
-the feedback loop is seconds instead of minutes. `compose.prod.yaml` builds the
-image and runs the deployment. Separating them is not cosmetic: the production
-file must not publish the database port, must restart services, must gate on
-health, and must run migrations before the server starts.
+## API & schema
 
-**One `.env` per machine, two templates.** `.env.example` documents the
-development values and `.env.prod.example` the deployment ones; each machine
-copies the template that applies to it to a single `.env`. There is no
-`.env` + `.env.prod` pair living side by side, because two files with a
-database password is two places for it to disagree with itself.
+- Base path: `/api/v1` (plus `/healthz` for liveness and `/readyz` for DB readiness).
+- Errors follow RFC 7807 (`application/problem+json`). Decimals serialize as strings (`"1500.50"`), never floats.
+- Interactive OpenAPI 3.1 docs are served at **http://localhost:3000/api/v1/docs** when `APP_ENABLE_DOCS=true` (on in `.env.example`, off in production). The committed spec lives in [openapi.json](openapi.json).
+- After changing any API type, run `make fe-schema` — never hand-edit `openapi.json` or `frontend/src/lib/api/schema.d.ts`.
 
-A machine that both develops and deploys has one `.env` and both blocks
-compiled into it: the development keys are simply unused by the deployment,
-because `compose.prod.yaml` overrides `DATABASE_URL` for its containers.
-Copying `.env.prod.example` over an existing development `.env` replaces it —
-merge the two blocks instead.
+```bash
+curl -c jar.txt -X POST http://localhost:3000/api/v1/auth/login \
+  -H 'content-type: application/json' \
+  -d '{"email":"owner@pyme.com","password":"..."}'
+curl -b jar.txt http://localhost:3000/api/v1/auth/me
+```
 
-### First deployment
+## Architecture & conventions
+
+| Path | Role |
+|---|---|
+| `src/` | Axum API modules (`auth`, `catalog`, `sales`, `credit_notes`, `purchases`, `purchase_returns`, `customers`, `customer_accounts`, `suppliers`, `supplier_accounts`, `payments`, `ratelimit`, `accounts`) |
+| `src/bin/` | Standalone CLIs: `migrate`, `create-user`, `openapi` |
+| `migrations/` | Immutable versioned SQL migrations (embedded into `migrate` at build time) |
+| `tests/` | Real-Postgres integration tests (`#[sqlx::test]` + in-memory Axum router) and compose/workflow guards |
+| `frontend/` | SvelteKit static SPA (`src/routes/`, `src/lib/`, `playwright.config.ts`, `e2e/`) |
+| `scripts/` | Local/CI helpers (`dev.sh`, `e2e.sh`) and production backup scripts (`backup.sh`, `restore-check.sh`, `install-timer.sh`) |
+| `docs/` | Domain rules, architecture decisions, and runbooks |
+| `.sqlx/` | Committed offline query cache (`SQLX_OFFLINE=true`) |
+
+Key invariants:
+
+- **No migrations on server startup:** `organox` never migrates on boot; `migrate` runs explicitly as a one-shot step (`scripts/dev.sh` locally, the `migrate` service in `compose.prod.yaml`).
+- **Append-only ledgers:** stock, wallet movements, and account entries are never mutated in place — corrections are recorded as adjustments or returns.
+- **Single-origin SPA:** Axum serves `/api/v1/*`, `/healthz`, and `/readyz` first, then falls back to `frontend/build/index.html`.
+- **Offline Rust builds:** CI builds with `SQLX_OFFLINE=true`; run `make prepare` whenever SQL macros change.
+
+## Production deployment & backups
+
+Development and production use separate compose files (`compose.yaml` runs Postgres only; `compose.prod.yaml` builds and runs `db`, one-shot `migrate`, and `app` with no published DB port) and **one `.env` per machine**.
 
 ```bash
 cp .env.prod.example .env
-# Fill in POSTGRES_PASSWORD. Generate it with:
-#   openssl rand -base64 24 | tr -d '/+=' | head -c 32
-# It must be URL-safe: it is interpolated into DATABASE_URL.
-# Keep APP_COOKIE_SECURE=false while the app is served over plain HTTP.
-#
-# If this host also develops, merge the block into the existing `.env`
-# instead of overwriting it: `make` targets read the same file.
+# Set a URL-safe POSTGRES_PASSWORD (e.g. openssl rand -base64 24 | tr -d '/+=' | head -c 32)
+# Keep APP_COOKIE_SECURE=false while serving over plain HTTP (LAN / Tailscale).
 
 docker compose -f compose.prod.yaml build
 docker compose -f compose.prod.yaml up -d
 ```
 
-The `migrate` service applies the embedded migrations and exits; the `app`
-service waits for it to complete successfully before starting. The server itself
-never migrates on startup: a restarting process would migrate against itself.
+Verify with `docker compose -f compose.prod.yaml ps -a` and `curl -i http://localhost:3000/readyz` (`204`), then open `http://<host-ip>:3000` to finish `/setup`. For updates, re-run the same `build` + `up -d` commands.
 
-Check it is up:
+If the sole `owner` loses their password, reset it out of band:
 
 ```bash
-docker compose -f compose.prod.yaml ps -a           # db healthy, migrate exited 0, app healthy
-curl -i http://localhost:3000/healthz             # 204
-curl -i http://localhost:3000/readyz              # 204
-curl -i http://localhost:3000/api/v1/does-not-exist # 404 problem+json, not index.html
+docker compose -f compose.prod.yaml exec app \
+  create-user --email owner@pyme.com --role owner --upsert
 ```
-
-Then open `http://<host-lan-ip>:3000` in the browser. On an empty database, the
-app redirects to `/setup` to create the initial `owner` account once and signs
-you in immediately. Subsequent users (`owner` or `manager`) are created from the
-**Users** screen.
-
-> **Emergency recovery (resetting a lost owner password):** the `create-user`
-> CLI stays in the container image for out-of-band recovery when no owner can
-> sign in:
->
-> ```bash
-> docker compose -f compose.prod.yaml exec app \
->   create-user --email owner@pyme.com --role owner --upsert
-> ```
-
-### Access from the LAN and the tailnet
-
-Plain HTTP on both. **`APP_COOKIE_SECURE` must stay `false`**: a cookie marked
-`Secure` is silently dropped by the browser over `http://`, so login would appear
-to succeed and every later request would return `401`. Tailscale encrypts
-tailnet traffic end to end, so HTTP inside the tailnet is not readable on the
-wire; only the LAN hop is plain.
-
-Reaching the app by its tailnet IP needs nothing else. `tailscale serve` would
-add HTTPS, but then a TLS proxy sits in front of the app and the per-IP login
-limit would see one client, not many — the app deliberately ignores
-`X-Forwarded-For`. That is a decision for later, together with `APP_COOKIE_SECURE=true`.
-
-### Updating a running deployment
-
-```bash
-docker compose -f compose.prod.yaml build
-docker compose -f compose.prod.yaml up -d
-```
-
-`up -d` recreates only what changed, and the `migrate` service runs again before
-the server starts.
-
-### Tests
-
-`tests/deploy.rs` renders `compose.prod.yaml` through `docker compose config`
-and asserts the contract: `DATABASE_URL` derived from `POSTGRES_PASSWORD`, the
-`migrate` gate, `APP_COOKIE_SECURE=false`, `APP_ENABLE_DOCS=false`, the database port unpublished, and
-every key documented in `.env.prod.example` actually forwarded. A documented
-knob that compose never forwards is silently ignored, so the two files are
-checked against each other rather than against intent. Docker is a requirement,
-not an optional extra: without it the file fails with instructions instead of
-reporting a green suite that asserted nothing.
 
 ### Backups
 
 ```bash
 scripts/install-timer.sh    # Linux: daily systemd user timer at 03:00
-scripts/backup.sh           # one now
-scripts/restore-check.sh    # restore the last dump into a throwaway DB and verify it
+scripts/backup.sh           # dump and rotate now
+scripts/restore-check.sh    # restore the latest dump into a scratch DB and verify invariants
 ```
 
-`scripts/backup.sh` dumps the database from inside its container (no password on
-a command line), verifies the archive, and only then rotates.
-`scripts/restore-check.sh` is the part that matters: an archive nobody restored
-is not a backup. Full reasoning, what it does **not** cover, and how to restore
-in a real emergency: `docs/backup.md`.
+See [docs/backup.md](docs/backup.md) for restore procedures, Postgres major-version upgrades, and offsite backup caveats.
 
-The database image tag is not a version bump: Postgres keeps its data in a
-directory named after the major version, and `postgres:19` will not start on a
-volume that still holds an 18 cluster — it refuses loudly instead of
-re-initialising over real data. Upgrade with the dump/restore procedure in
-`docs/backup.md` ("Upgrading across a Postgres major version") before moving the
-tag.
+## Design docs
 
-**Not covered yet:** an offsite copy. A dead disk loses the backups with the
-data. `docs/backup.md` says so explicitly, and also carries the emergency
-restore procedure and how to change the destination.
+- **Security:** [auth](docs/auth.md) · [ratelimit](docs/ratelimit.md)
+- **Catalog & sales:** [catalog](docs/catalog.md) · [sales](docs/sales.md) · [credit-notes](docs/credit-notes.md)
+- **Purchases:** [purchases](docs/purchases.md) · [purchase-returns](docs/purchase-returns.md)
+- **Accounts & payments:** [customers](docs/customers.md) · [customer-accounts](docs/customer-accounts.md) · [suppliers](docs/suppliers.md) · [supplier-accounts](docs/supplier-accounts.md) · [payments](docs/payments.md)
+- **Operations:** [backup](docs/backup.md)
