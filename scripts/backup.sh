@@ -12,6 +12,7 @@
 # password is ever passed on a command line or held in an environment variable.
 
 set -euo pipefail
+umask 077
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_FILE="${COMPOSE_FILE:-$REPO_ROOT/compose.prod.yaml}"
@@ -19,6 +20,10 @@ COMPOSE_FILE="${COMPOSE_FILE:-$REPO_ROOT/compose.prod.yaml}"
 # even parse it without the deployment `.env`. Under systemd the environment is
 # empty, so the file is passed explicitly instead of relying on the shell.
 COMPOSE_ENV_FILE="${COMPOSE_ENV_FILE:-$REPO_ROOT/.env}"
+# shellcheck source=scripts/_backup-env.sh
+source "$REPO_ROOT/scripts/_backup-env.sh"
+load_backup_env "$COMPOSE_ENV_FILE"
+
 BACKUP_DIR="${BACKUP_DIR:-$HOME/organox-backups}"
 DAILY_KEEP="${BACKUP_DAILY_KEEP:-14}"
 MONTHLY_KEEP="${BACKUP_MONTHLY_KEEP:-12}"
@@ -41,6 +46,7 @@ trap cleanup_partial EXIT
 case "$DAILY_KEEP$MONTHLY_KEEP" in
     *[!0-9]*) die "BACKUP_DAILY_KEEP and BACKUP_MONTHLY_KEEP must be numbers" ;;
 esac
+[ "$DAILY_KEEP" -ge 1 ] || die "BACKUP_DAILY_KEEP must be at least 1"
 
 mkdir -p "$BACKUP_DIR"
 [ -w "$BACKUP_DIR" ] || die "cannot write to BACKUP_DIR=$BACKUP_DIR"
@@ -96,8 +102,9 @@ rotate() {
     local dir="$1" keep_daily="$2" keep_monthly="$3"
     local monthly_name="${STAMP:0:7}"
 
-    # Promote today's dump to a monthly snapshot on the first of the month.
-    if [ "${STAMP:8:2}" = "01" ]; then
+    # Promote the first successful backup of each month to a monthly snapshot,
+    # so a machine powered off on the 1st still keeps a snapshot for that month.
+    if [ "$keep_monthly" -gt 0 ] && [ ! -f "$dir/organox-$monthly_name.dump" ]; then
         cp -p "$dir/organox-$STAMP.dump" "$dir/organox-$monthly_name.dump"
         say "monthly snapshot kept: organox-$monthly_name.dump"
     fi

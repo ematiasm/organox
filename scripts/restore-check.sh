@@ -14,6 +14,10 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_FILE="${COMPOSE_FILE:-$REPO_ROOT/compose.prod.yaml}"
 COMPOSE_ENV_FILE="${COMPOSE_ENV_FILE:-$REPO_ROOT/.env}"
+# shellcheck source=scripts/_backup-env.sh
+source "$REPO_ROOT/scripts/_backup-env.sh"
+load_backup_env "$COMPOSE_ENV_FILE"
+
 BACKUP_DIR="${BACKUP_DIR:-$HOME/organox-backups}"
 DB_USER="${BACKUP_DB_USER:-organox}"
 DB_NAME="${BACKUP_DB_NAME:-organox}"
@@ -24,8 +28,7 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 ARCHIVE="${1:-}"
 if [ -z "$ARCHIVE" ]; then
-    ARCHIVE="$(find "$BACKUP_DIR" -maxdepth 1 -type f -name 'organox-*.dump' \
-        | sort -r | head -1)"
+    ARCHIVE="$(latest_backup_archive "$BACKUP_DIR")"
 fi
 [ -n "$ARCHIVE" ] || die "no backup found in $BACKUP_DIR; run scripts/backup.sh first"
 [ -f "$ARCHIVE" ] || die "backup not found: $ARCHIVE"
@@ -34,6 +37,13 @@ fi
 # proceed on a name collision means a mistake in configuration cannot delete the
 # live database.
 [ "$SCRATCH_DB" != "$DB_NAME" ] || die "refusing to use the live database name"
+
+[ -f "$COMPOSE_FILE" ] || die "compose file not found: $COMPOSE_FILE"
+[ -f "$COMPOSE_ENV_FILE" ] || die "deployment env file not found: $COMPOSE_ENV_FILE"
+if ! docker compose -f "$COMPOSE_FILE" --env-file "$COMPOSE_ENV_FILE" \
+        ps --status running --format '{{.Service}}' | grep -qx 'db'; then
+    die "the db service is not running (docker compose -f $COMPOSE_FILE --env-file $COMPOSE_ENV_FILE ps)"
+fi
 
 # `-c` and its SQL are separate arguments to psql. Building the flag and the
 # query from one expanded string would pass "-c <sql>" as a single argument,
@@ -71,8 +81,8 @@ mapfile -t TABLES < <(psql_db "$DB_NAME" "
 [ "${#TABLES[@]}" -gt 0 ] || die "no domain tables found in $DB_NAME"
 FAILED=0
 for table in "${TABLES[@]}"; do
-    live="$(psql_db "$DB_NAME" "select count(*) from $table")"
-    restored="$(psql_db "$SCRATCH_DB" "select count(*) from $table")"
+    live="$(psql_db "$DB_NAME" "select count(*) from \"$table\"")"
+    restored="$(psql_db "$SCRATCH_DB" "select count(*) from \"$table\"")"
     if [ "$live" = "$restored" ]; then
         say "  $table: $restored row(s) ok"
     else

@@ -4,11 +4,15 @@
 # Rust build state: the image compiles from source, never reuses the host target.
 target
 
-# Frontend build state: the image runs `npm ci` and `npm run build` itself, so a
-# stale local build must never reach the SPA COPY.
+# Frontend build & test state: the image runs `npm ci` and `npm run build`
+# itself, so local builds and browser E2E artifacts must never reach the SPA COPY.
 frontend/node_modules
 frontend/build
 frontend/.svelte-kit
+frontend/e2e
+frontend/playwright.config.ts
+frontend/test-results
+frontend/playwright-report
 
 # Secrets and local configuration. `.env.example` is documentation, not a secret,
 # but it is not needed inside the image either.
@@ -24,5 +28,9 @@ frontend/.svelte-kit
 design
 docs
 odd
+probe-logs
+scripts
+skills
+tests
 README.md
 openapi.json
