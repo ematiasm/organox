@@ -169,20 +169,12 @@ async fn block_survives_a_simulated_restart(pool: PgPool) {
     }
 
     // Fresh state, as if the process just started: a different pool, new
-    // limiters, the same Postgres.
-    let fresh_pool = PgPool::connect(&std::env::var("DATABASE_URL").unwrap_or_else(|_| {
-        // `#[sqlx::test]` provides the URL through the test's DATABASE_URL.
-        panic!("DATABASE_URL must be defined in tests")
-    }))
-    .await;
+    // limiters, the same ephemeral test database.
+    let fresh_pool = PgPool::connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("could not open a new pool to simulate a restart");
 
-    // If a new pool cannot be opened, the test proves nothing: fail explicitly.
-    let fresh_pool = match fresh_pool {
-        Ok(p) => p,
-        Err(err) => panic!("could not open a new pool to simulate a restart: {err}"),
-    };
-
-    let fresh_state = strict_state(pool.clone());
+    let fresh_state = strict_state(fresh_pool.clone());
     let response = router(fresh_state)
         .oneshot(login_request("owner@pyme.com", &password))
         .await
@@ -190,7 +182,7 @@ async fn block_survives_a_simulated_restart(pool: PgPool) {
 
     // The block was read from the shared database, not memory.
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    drop(fresh_pool);
+    fresh_pool.close().await;
 }
 
 #[sqlx::test]

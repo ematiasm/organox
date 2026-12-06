@@ -59,9 +59,16 @@ docker compose -f "$COMPOSE_FILE" --env-file "$COMPOSE_ENV_FILE" exec -T db \
     <"$ARCHIVE" \
     || die "restore failed: the archive cannot rebuild the database"
 
-# Control counts against the live database, table by table. A restore that
-# "succeeded" but produced empty tables is the failure this exists to catch.
-TABLES=(users products stock_movements sales sale_items)
+# Control counts against the live database, table by table. Querying pg_tables
+# keeps every new domain table covered automatically while skipping ephemeral
+# auth/migration tables that can move on a live system.
+mapfile -t TABLES < <(psql_db "$DB_NAME" "
+    select tablename
+    from pg_tables
+    where schemaname = 'public'
+      and tablename not in ('_sqlx_migrations', 'sessions', 'login_attempts')
+    order by tablename")
+[ "${#TABLES[@]}" -gt 0 ] || die "no domain tables found in $DB_NAME"
 FAILED=0
 for table in "${TABLES[@]}"; do
     live="$(psql_db "$DB_NAME" "select count(*) from $table")"
@@ -84,10 +91,12 @@ done
 negative="$(psql_db "$SCRATCH_DB" "
     select count(*) from (
         select product_id, sum(case reason
-            when 'purchase'   then quantity
-            when 'adjustment' then quantity
-            when 'sale'       then -quantity
-            when 'loss'       then -quantity
+            when 'purchase'        then quantity
+            when 'return'          then quantity
+            when 'adjustment'      then quantity
+            when 'sale'            then -quantity
+            when 'purchase_return' then -quantity
+            when 'loss'            then -quantity
         end) as qty
         from stock_movements group by product_id
     ) s where qty < 0")"
