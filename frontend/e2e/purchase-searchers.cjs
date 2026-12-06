@@ -16,7 +16,7 @@
  * E2E_EMAIL/E2E_PASSWORD)
  */
 const { chromium } = require('playwright');
-const { assertAlignedRow, assertNoHorizontalOverflow } = require('./layout.cjs');
+const { assertAlignedRow, assertNoHorizontalOverflow } = require('./lib/layout.cjs');
 
 const BASE = process.env.E2E_BASE ?? 'http://localhost:3000';
 const EMAIL = process.env.E2E_EMAIL;

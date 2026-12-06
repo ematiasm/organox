@@ -256,11 +256,11 @@ async function stockUp(page, productId, quantity, unitCost) {
 			if (id) {
 				await api(page, `/api/v1/sales/${id}/cancel`, { method: 'POST' });
 			}
+			check('cleanup', 'the probe cancels its draft', true, '');
 		} catch (error) {
 			check('cleanup', 'the probe cancels its draft', false, String(error).split('\n')[0]);
 		}
 		await browser.close();
-		check('cleanup', 'the probe cancels its draft', true, '');
 	}
 
 	const failed = results.filter((result) => !result.ok).length;

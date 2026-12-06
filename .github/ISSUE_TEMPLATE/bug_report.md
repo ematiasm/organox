@@ -28,5 +28,5 @@ assignees: ""
 
 ## Environment
 
-- Deployment: <!-- local `make run` / `compose.prod.yaml` on the LAN -->
+- Deployment: <!-- local `make dev` / `compose.prod.yaml` on the LAN -->
 - Version or commit: <!-- `git log -1 --oneline` -->

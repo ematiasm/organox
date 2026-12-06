@@ -127,6 +127,7 @@ async function openChangePassword(page) {
 	let targetPage = null;
 	let otherOwnerPage = null;
 	let otherOwnerSetupError = null;
+	let rotated = false;
 
 	try {
 		await login(page, EMAIL, PASSWORD);
@@ -293,7 +294,7 @@ async function openChangePassword(page) {
 		});
 
 		// --- P7: self change keeps this session, kills the other one --------
-		const rotated = await attempt('P7', 'self change succeeds and reports the other sessions ended', async () => {
+		rotated = await attempt('P7', 'self change succeeds and reports the other sessions ended', async () => {
 			const dialog = await openChangePassword(page);
 			await dialog.locator('#current-password').fill(PASSWORD);
 			await dialog.locator('#new-password').fill(OWNER_NEW);
@@ -325,32 +326,6 @@ async function openChangePassword(page) {
 			};
 		});
 
-		// --- R: the shared password is not left rotated ----------------------
-		//
-		// The suite signs in as one owner, so a rotation that stays behind is a
-		// trap: every probe that sorts after this one would get a 401. The change
-		// is undone the same way it was made, with the API. A rejected restore is
-		// only acceptable when the rotation itself never landed, which `rotated`
-		// reports; otherwise the original password is gone and it is a failure.
-		const restored = await page.evaluate(
-			async ({ current, next }) => {
-				const response = await fetch('/api/v1/auth/password', {
-					method: 'POST',
-					credentials: 'same-origin',
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({ current_password: current, new_password: next })
-				});
-				return { status: response.status, body: await response.text() };
-			},
-			{ current: OWNER_NEW, next: PASSWORD }
-		);
-		check(
-			'R',
-			"the owner's original password is usable again",
-			restored.status === 204 || (restored.status === 401 && !rotated),
-			`status=${restored.status} rotated=${rotated} body=${restored.body.slice(0, 160)}`
-		);
-
 		// Revoked sessions make the browser log expected 401s, so console errors
 		// are printed as context, not turned into an extra verdict.
 		console.log('\nbrowser errors:');
@@ -360,6 +335,39 @@ async function openChangePassword(page) {
 			for (const error of errors) console.log('  ' + error);
 		}
 	} finally {
+		// --- R: the shared password is not left rotated ----------------------
+		//
+		// The suite signs in as one owner, so a rotation that stays behind is a
+		// trap: every probe that sorts after this one would get a 401. Running
+		// the restore inside `finally` guarantees it executes even if an
+		// earlier step throws after P7.
+		try {
+			const restored = await page.evaluate(
+				async ({ current, next }) => {
+					const response = await fetch('/api/v1/auth/password', {
+						method: 'POST',
+						credentials: 'same-origin',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({ current_password: current, new_password: next })
+					});
+					return { status: response.status, body: await response.text() };
+				},
+				{ current: OWNER_NEW, next: PASSWORD }
+			);
+			check(
+				'R',
+				"the owner's original password is usable again",
+				restored.status === 204 || (restored.status === 401 && !rotated),
+				`status=${restored.status} rotated=${rotated} body=${restored.body.slice(0, 160)}`
+			);
+		} catch (error) {
+			check(
+				'R',
+				"the owner's original password is usable again",
+				!rotated,
+				`restore threw: ${String(error).split('\n')[0]}`
+			);
+		}
 		await browser.close();
 	}
 
