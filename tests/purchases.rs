@@ -3156,3 +3156,270 @@ async fn http_external_reference_auth_null_clear_complete_truncation_and_search_
     assert_eq!(body["total"], 1);
     assert_eq!(body["items"][0]["external_reference"], "Invoice C 50%_X");
 }
+
+#[sqlx::test]
+async fn purchase_due_date_defaults_smart_shift_override_and_open_account_exposure(pool: PgPool) {
+    let (_actor, pw) = seed_user(&pool, "duedate@organox.test", Role::Owner).await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "duedate@organox.test", &pw).await;
+
+    // 1. open_draft uses configured app_settings.timezone for purchase_date.
+    organox::settings::repository::update(&pool, Some("Pacific/Kiritimati"), None)
+        .await
+        .unwrap();
+    let (east_draft, _) = purchases::open_draft(&pool, Uuid::now_v7()).await.unwrap();
+    let east_date = purchases::get_purchase(&pool, east_draft)
+        .await
+        .unwrap()
+        .purchase_date;
+
+    organox::settings::repository::update(&pool, Some("Pacific/Niue"), None)
+        .await
+        .unwrap();
+    let (west_draft, _) = purchases::open_draft(&pool, Uuid::now_v7()).await.unwrap();
+    let west_date = purchases::get_purchase(&pool, west_draft)
+        .await
+        .unwrap()
+        .purchase_date;
+    assert!((1..=2).contains(&(east_date - west_date).num_days()));
+
+    // Reset timezone to UTC for deterministic assertions below.
+    organox::settings::repository::update(&pool, Some("UTC"), None)
+        .await
+        .unwrap();
+
+    // Seed two suppliers: one with 30-day term, one without default term.
+    let net30_supplier = suppliers::create_supplier(
+        &pool,
+        CreateSupplierInput {
+            name: "Net 30 Supplier".into(),
+            tax_id: None,
+            email: None,
+            phone: None,
+            credit_limit: None,
+            payment_term_days: Some(30),
+        },
+    )
+    .await
+    .unwrap();
+    let no_term_supplier = seed_supplier(&pool, "No Term Supplier").await;
+    let product = seed_good(&pool, "Flour").await;
+    let (_wallet, _method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+
+    let post_status = |uri: String, body: Value| {
+        let router = router.clone();
+        let cookie = cookie.clone();
+        async move {
+            let req = Request::builder()
+                .method("POST")
+                .uri(&uri)
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            router.oneshot(req).await.unwrap().status()
+        }
+    };
+
+    // Open draft via HTTP and set known purchase_date = 2026-06-01.
+    let draft_id = open_http_draft(&router, &cookie).await;
+
+    assert_eq!(
+        put_json_status(
+            &router,
+            &cookie,
+            &format!("/api/v1/purchases/{draft_id}/date"),
+            json!({ "purchase_date": "2026-06-01" }),
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+
+    // 2. Attaching net30_supplier auto-sets due_date = 2026-07-01.
+    assert_eq!(
+        put_json_status(
+            &router,
+            &cookie,
+            &format!("/api/v1/purchases/{draft_id}/supplier"),
+            json!({ "supplier_id": net30_supplier }),
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    assert_eq!(detail["due_date"], "2026-07-01");
+
+    // 3. Updating purchase_date shifts due_date automatically while untouched.
+    assert_eq!(
+        put_json_status(
+            &router,
+            &cookie,
+            &format!("/api/v1/purchases/{draft_id}/date"),
+            json!({ "purchase_date": "2026-06-10" }),
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    assert_eq!(detail["due_date"], "2026-07-10");
+
+    // 4. Manual due_date override is preserved when purchase_date changes later.
+    assert_eq!(
+        put_json_status(
+            &router,
+            &cookie,
+            &format!("/api/v1/purchases/{draft_id}/due-date"),
+            json!({ "due_date": "2026-08-15" }),
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        put_json_status(
+            &router,
+            &cookie,
+            &format!("/api/v1/purchases/{draft_id}/date"),
+            json!({ "purchase_date": "2026-06-12" }),
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    assert_eq!(detail["due_date"], "2026-08-15");
+
+    // 5. Attaching a supplier without payment_term_days clears due_date; re-attaching net30 restores default.
+    assert_eq!(
+        put_json_status(
+            &router,
+            &cookie,
+            &format!("/api/v1/purchases/{draft_id}/supplier"),
+            json!({ "supplier_id": no_term_supplier }),
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    assert!(detail["due_date"].is_null());
+
+    assert_eq!(
+        put_json_status(
+            &router,
+            &cookie,
+            &format!("/api/v1/purchases/{draft_id}/supplier"),
+            json!({ "supplier_id": net30_supplier }),
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    assert_eq!(detail["due_date"], "2026-07-12");
+
+    // 6. Add item and complete on account omitting due_date -> preserves 2026-07-12.
+    assert_eq!(
+        post_status(
+            format!("/api/v1/purchases/{draft_id}/items"),
+            json!({ "product_id": product, "quantity": "2", "unit_cost": "50.00" }),
+        )
+        .await,
+        StatusCode::OK
+    );
+
+    assert_eq!(
+        post_status(
+            format!("/api/v1/purchases/{draft_id}/complete"),
+            json!({ "payments": [], "on_account": "100.00" }),
+        )
+        .await,
+        StatusCode::OK
+    );
+
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    assert_eq!(detail["due_date"], "2026-07-12");
+
+    // Closed purchase refuses PUT /due-date with 409 Conflict.
+    assert_eq!(
+        put_json_status(
+            &router,
+            &cookie,
+            &format!("/api/v1/purchases/{draft_id}/due-date"),
+            json!({ "due_date": "2026-09-01" }),
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
+
+    // Supplier account open_purchases exposes due_date.
+    let (status, account) = get_json(
+        &router,
+        &cookie,
+        &format!("/api/v1/suppliers/{net30_supplier}/account"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(account["outstanding_purchases"][0]["purchase_id"], draft_id);
+    assert_eq!(
+        account["outstanding_purchases"][0]["due_date"],
+        "2026-07-12"
+    );
+
+    // 7. Complete tri-state: explicit null clears pre-filled due_date; explicit date overrides it.
+    let d2_id = open_http_draft(&router, &cookie).await;
+    assert_eq!(
+        put_json_status(
+            &router,
+            &cookie,
+            &format!("/api/v1/purchases/{d2_id}/supplier"),
+            json!({ "supplier_id": net30_supplier }),
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        post_status(
+            format!("/api/v1/purchases/{d2_id}/items"),
+            json!({ "product_id": product, "quantity": "1", "unit_cost": "10.00" }),
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        post_status(
+            format!("/api/v1/purchases/{d2_id}/complete"),
+            json!({ "payments": [], "on_account": "10.00", "due_date": null }),
+        )
+        .await,
+        StatusCode::OK
+    );
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{d2_id}")).await;
+    assert!(detail["due_date"].is_null());
+
+    let d3_id = open_http_draft(&router, &cookie).await;
+    assert_eq!(
+        put_json_status(
+            &router,
+            &cookie,
+            &format!("/api/v1/purchases/{d3_id}/supplier"),
+            json!({ "supplier_id": net30_supplier }),
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        post_status(
+            format!("/api/v1/purchases/{d3_id}/items"),
+            json!({ "product_id": product, "quantity": "1", "unit_cost": "10.00" }),
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        post_status(
+            format!("/api/v1/purchases/{d3_id}/complete"),
+            json!({ "payments": [], "on_account": "10.00", "due_date": "2027-01-20" }),
+        )
+        .await,
+        StatusCode::OK
+    );
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{d3_id}")).await;
+    assert_eq!(detail["due_date"], "2027-01-20");
+}

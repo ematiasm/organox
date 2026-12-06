@@ -250,6 +250,17 @@ pub async fn set_customer(
         .map_err(map_repo_error)
 }
 
+/// Set or clear the payment due date on a draft sale.
+pub async fn set_due_date(
+    pool: &PgPool,
+    sale_id: Uuid,
+    due_date: Option<chrono::NaiveDate>,
+) -> Result<(), SalesError> {
+    repository::set_due_date(pool, sale_id, due_date)
+        .await
+        .map_err(map_repo_error)
+}
+
 /// Complete the sale, collecting everything at the till.
 ///
 /// The four-argument entry point the cash-only callers already use: its
@@ -277,12 +288,25 @@ pub async fn complete_with_on_account(
     payments: &[SalePaymentInput],
     on_account: Decimal,
 ) -> Result<CompletedSale, SalesError> {
+    complete_with_options(pool, sale_id, actor, payments, on_account, None).await
+}
+
+/// Complete the sale with optional on-account portion and tri-state `due_date`
+/// override (`None` keeps draft's value, `Some(None)` clears, `Some(Some(d))` overrides).
+pub async fn complete_with_options(
+    pool: &PgPool,
+    sale_id: Uuid,
+    actor: Uuid,
+    payments: &[SalePaymentInput],
+    on_account: Decimal,
+    due_date: Option<Option<chrono::NaiveDate>>,
+) -> Result<CompletedSale, SalesError> {
     let sale = get(pool, sale_id).await?;
     if sale.items.is_empty() {
         return Err(SalesError::EmptySale);
     }
 
-    repository::complete(pool, sale_id, actor, payments, on_account)
+    repository::complete(pool, sale_id, actor, payments, on_account, due_date)
         .await
         .map_err(map_repo_error)
 }

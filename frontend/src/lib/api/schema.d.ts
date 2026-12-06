@@ -720,6 +720,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/purchases/{id}/due-date": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set or clear the payment due date on a draft purchase. */
+        put: operations["purchases_set_purchase_due_date"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/purchases/{id}/external-reference": {
         parameters: {
             query?: never;
@@ -968,6 +985,23 @@ export interface paths {
          *     be active (409): those are the customers module's rules, not a copy in sales.
          */
         put: operations["sales_set_sale_customer"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sales/{id}/due-date": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set or clear the payment due date on a draft sale. */
+        put: operations["sales_set_sale_due_date"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1532,6 +1566,12 @@ export interface components {
         };
         CompletePurchaseRequest: {
             /**
+             * Format: date
+             * @description Optional payment due date override (`YYYY-MM-DD`). Omitted keeps the
+             *     draft's current `due_date`; explicit `null` clears it; a date overrides it.
+             */
+            due_date?: string | null;
+            /**
              * @description Optional reference to the supplier's own document (invoice or receipt
              *     number). Omitted or `null` keeps the draft's current reference; a
              *     provided value is trimmed and applied (a blank string clears it).
@@ -1557,6 +1597,12 @@ export interface components {
          *     money went.
          */
         CompleteSaleRequest: {
+            /**
+             * Format: date
+             * @description Optional payment due date override (`YYYY-MM-DD`). Omitted keeps the
+             *     draft's current `due_date`; explicit `null` clears it; a date overrides it.
+             */
+            due_date?: string | null;
             /**
              * @description Part of the total charged to the customer's account instead of
              *     collected at the till. Optional and defaults to 0; never negative and
@@ -2009,6 +2055,11 @@ export interface components {
             charged: string;
             /** Format: date-time */
             completed_at: string;
+            /**
+             * Format: date
+             * @description Optional payment due date (`YYYY-MM-DD`).
+             */
+            due_date?: string | null;
             /** @example 100.00 */
             outstanding: string;
             /** Format: uuid */
@@ -2024,6 +2075,11 @@ export interface components {
             charged: string;
             /** Format: date-time */
             completed_at: string;
+            /**
+             * Format: date
+             * @description Optional payment due date (`YYYY-MM-DD`).
+             */
+            due_date?: string | null;
             /** @example 100.00 */
             outstanding: string;
             /** Format: uuid */
@@ -2304,6 +2360,11 @@ export interface components {
             completed_at?: string | null;
             /** Format: date-time */
             created_at: string;
+            /**
+             * Format: date
+             * @description Optional payment due date (`YYYY-MM-DD`).
+             */
+            due_date?: string | null;
             /**
              * @description Reference to the document the supplier issued (invoice or receipt
              *     number). Optional and duplicable.
@@ -2662,6 +2723,11 @@ export interface components {
              *     at completion once closed, so a later rename changes nothing.
              */
             customer_name?: string | null;
+            /**
+             * Format: date
+             * @description Optional payment due date (`YYYY-MM-DD`).
+             */
+            due_date?: string | null;
             /** Format: uuid */
             id: string;
             item_count: number;
@@ -2679,6 +2745,14 @@ export interface components {
              * @description Business/invoice date (`YYYY-MM-DD`).
              */
             purchase_date: string;
+        };
+        /** @description Sets or clears the payment due date on a draft purchase. */
+        SetPurchaseDueDateRequest: {
+            /**
+             * Format: date
+             * @description Payment due date (`YYYY-MM-DD`), or `null` to clear it.
+             */
+            due_date?: string | null;
         };
         /** @description Sets or clears the supplier's own document reference on a draft purchase. */
         SetPurchaseExternalReferenceRequest: {
@@ -2725,6 +2799,14 @@ export interface components {
              * @description The customer to attach, or `null` to leave the sale anonymous.
              */
             customer_id?: string | null;
+        };
+        /** @description Sets or clears the payment due date on a draft sale. */
+        SetSaleDueDateRequest: {
+            /**
+             * Format: date
+             * @description Payment due date (`YYYY-MM-DD`), or `null` to clear it.
+             */
+            due_date?: string | null;
         };
         SettingsResponse: {
             /** @description Default store UI locale (`en` or `es`). */
@@ -5226,6 +5308,67 @@ export interface operations {
             };
         };
     };
+    purchases_set_purchase_due_date: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Purchase ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetPurchaseDueDateRequest"];
+            };
+        };
+        responses: {
+            /** @description Due date updated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase is closed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid due_date */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     purchases_set_purchase_external_reference: {
         parameters: {
             query?: never;
@@ -6020,6 +6163,67 @@ export interface operations {
                 };
             };
             /** @description customer_id is missing */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    sales_set_sale_due_date: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Sale ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetSaleDueDateRequest"];
+            };
+        };
+        responses: {
+            /** @description Due date updated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sale not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sale is closed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid due_date */
             422: {
                 headers: {
                     [name: string]: unknown;

@@ -240,7 +240,9 @@ movements: no wallet ever collected money for it. See `docs/credit-notes.md`.
   `total_available_credit`, `total_outstanding`) and aging buckets (`0-30`,
   `31-60`, `61-90`, `90+`) computed from each open sale's `completed_at`
   timestamp in whole elapsed days (`FLOOR(EXTRACT(EPOCH FROM (NOW() -
-  completed_at)) / 86400)`). There is no due date in this delivery. `?search=mat`
+  completed_at)) / 86400)`). Aging buckets remain `completed_at`-based in this
+  delivery; individual open sales in `GET /api/v1/customers/{id}/account`
+  expose `due_date`. `?search=mat`
   matches the customer name or tax id server-side (case-insensitive, `%` and
   `_` are text, and the term is trimmed, stripped of control characters and cut
   at 100 characters), so a customer who is not on the loaded page is still
@@ -286,8 +288,9 @@ receiving the first page again.
 
 ## What is missing
 
-- **Due dates and payment terms**: aging buckets count elapsed days from
-  `sales.completed_at`; there is no per-customer term or per-sale due date.
+- **Due-date-based aging**: open sales expose `due_date` and customers carry
+  `payment_term_days`, while receivables aging buckets still count elapsed days
+  from `sales.completed_at`.
 - **Interest or late fees**: balances do not accrue interest automatically.
 - **Statement export**: statements and receivables are viewed in the UI or via
   JSON, not exported to PDF or CSV.

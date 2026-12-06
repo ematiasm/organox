@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT s.id, s.status AS \"status: SaleStatus\", s.total, s.created_by,\n               s.created_at, s.completed_at,\n               COALESCE(s.customer_name, c.name) AS \"customer_name?\",\n               s.customer_id,\n               COUNT(*) OVER () AS \"row_total!\"\n        FROM sales s\n        LEFT JOIN customers c ON c.id = s.customer_id\n        WHERE s.status = 'completed'\n        ORDER BY s.completed_at DESC, s.id DESC\n        LIMIT $1 OFFSET $2\n        ",
+  "query": "\n        SELECT s.id, s.status AS \"status: SaleStatus\", s.total, s.created_by, s.created_at, s.completed_at,\n               -- Name precedence: a completed sale carries the frozen snapshot\n               -- (non-NULL), which wins; a draft has none yet, so the joined\n               -- live name shows and still tracks a rename.\n               COALESCE(s.customer_name, c.name) AS \"customer_name?\",\n               s.customer_id,\n               s.due_date\n        FROM sales s\n        LEFT JOIN customers c ON c.id = s.customer_id\n        WHERE s.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -99,15 +99,19 @@
       },
       {
         "ordinal": 8,
-        "name": "row_total!",
-        "type_info": "Int8",
-        "origin": "Expression"
+        "name": "due_date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "sales",
+            "name": "due_date"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Int8",
-        "Int8"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -119,8 +123,8 @@
       true,
       null,
       true,
-      null
+      true
     ]
   },
-  "hash": "2c44a9cd349a79fce5a93992056697a37b28f01418552f70b8fdad8b335d49e3"
+  "hash": "dfea8bf482627acebbc395c28f7125bff45dc97ab7e8799148abb22c0f3ed9e5"
 }

@@ -14,7 +14,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -196,6 +196,8 @@ pub struct AccountStatementEntryResponse {
 pub struct OutstandingSaleResponse {
     pub sale_id: Uuid,
     pub completed_at: DateTime<Utc>,
+    /// Optional payment due date (`YYYY-MM-DD`).
+    pub due_date: Option<NaiveDate>,
     #[schema(value_type = String, example = "200.00")]
     pub charged: String,
     #[schema(value_type = String, example = "20.00")]
@@ -632,6 +634,7 @@ fn to_outstanding_sale(sale: SaleOutstanding) -> OutstandingSaleResponse {
     OutstandingSaleResponse {
         sale_id: sale.sale_id,
         completed_at: sale.completed_at,
+        due_date: sale.due_date,
         charged: format_money(sale.charged),
         cancelled: format_money(sale.cancelled),
         allocated: format_money(sale.allocated),

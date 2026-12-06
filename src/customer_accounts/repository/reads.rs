@@ -195,6 +195,7 @@ pub async fn outstanding_by_sale_in(
         )
         SELECT c.sale_id                             AS "sale_id!: Uuid",
                s.completed_at                        AS "completed_at!: DateTime<Utc>",
+               s.due_date,
                c.charged::numeric(14, 2)             AS "charged!: Decimal",
                COALESCE(x.cancelled, 0)::numeric(14, 2) AS "cancelled!: Decimal",
                COALESCE(l.allocated, 0)::numeric(14, 2) AS "allocated!: Decimal",
@@ -218,6 +219,7 @@ pub async fn outstanding_by_sale_in(
         .map(|row| SaleOutstanding {
             sale_id: row.sale_id,
             completed_at: row.completed_at,
+            due_date: row.due_date,
             charged: row.charged,
             cancelled: row.cancelled,
             allocated: row.allocated,

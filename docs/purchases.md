@@ -169,13 +169,27 @@ back to the supplier's invoice or receipt.
 - Duplicates are allowed. Two invoices from the same supplier may legitimately
   share a visible number, so the column has no `UNIQUE` constraint.
 
-## Purchase date and ledger search
+## Purchase date, due date, and ledger search
 
 Each purchase carries a `purchase_date` (`YYYY-MM-DD`), defaulting to the
-current date when a draft is created. While `draft`, operators can update it via
-`PUT /api/v1/purchases/{id}/date` or pass an optional `purchase_date` override
-in `POST /api/v1/purchases/{id}/complete`. Once closed, `purchase_date` is
-frozen along with the rest of the purchase row.
+configured store business date (`app_settings.timezone`) when a draft is
+created. While `draft`, operators can update it via `PUT /api/v1/purchases/{id}/date`
+or pass an optional `purchase_date` override in `POST /api/v1/purchases/{id}/complete`.
+Once closed, `purchase_date` is frozen along with the rest of the purchase row.
+
+Each purchase also carries an optional `due_date` (`YYYY-MM-DD`):
+
+- Attaching a supplier with `payment_term_days = N` automatically sets
+  `due_date = purchase_date + N` (clearing the supplier or attaching one with
+  no default clears `due_date` to `null`).
+- Updating `PUT /api/v1/purchases/{id}/date` shifts `due_date` automatically
+  when it still matches `old_purchase_date + N`, while preserving any manual
+  override or explicit clear.
+- Operators can set or clear `due_date` directly while `draft` via
+  `PUT /api/v1/purchases/{id}/due-date` (`{"due_date": "YYYY-MM-DD" | null}`)
+  or pass tri-state `due_date` in `POST /api/v1/purchases/{id}/complete`
+  (omitted preserves the draft's value, explicit `null` clears it, a date
+  overrides it). Once closed, `due_date` is frozen with the row.
 
 `GET /api/v1/purchases` supports full-ledger filtering via `supplier_search`
 (case-insensitive substring match against supplier name, supplier tax ID, or the
@@ -194,14 +208,15 @@ All routes require a session (`401` without a cookie). Errors use
 |---|---|---|
 | POST | `/api/v1/purchases/draft` | Opens a draft or reuses the operator's open one (`201` created, `200` reused) |
 | GET | `/api/v1/purchases?status=&supplier_id=&supplier_search=&product_search=&limit=&offset=` | Paginated purchases (`{items, limit, offset, total}`), newest first |
-| GET | `/api/v1/purchases/{id}` | Full purchase with items (including `product_sku`), `purchase_date`, `external_reference`, supplier snapshot/live name, and calculated/frozen total |
-| PUT | `/api/v1/purchases/{id}/supplier` | Attaches or clears the draft's supplier (`{"supplier_id": "<uuid>"}` or `null`) |
-| PUT | `/api/v1/purchases/{id}/date` | Updates the draft's `purchase_date` (`{"purchase_date": "YYYY-MM-DD"}`) |
+| GET | `/api/v1/purchases/{id}` | Full purchase with items (including `product_sku`), `purchase_date`, `due_date`, `external_reference`, supplier snapshot/live name, and calculated/frozen total |
+| PUT | `/api/v1/purchases/{id}/supplier` | Attaches or clears the draft's supplier (`{"supplier_id": "<uuid>"}` or `null`) and applies/clears default `due_date` from `payment_term_days` |
+| PUT | `/api/v1/purchases/{id}/date` | Updates the draft's `purchase_date` (`{"purchase_date": "YYYY-MM-DD"}`) and shifts default `due_date` if untouched |
+| PUT | `/api/v1/purchases/{id}/due-date` | Sets or clears the draft's `due_date` (`{"due_date": "YYYY-MM-DD"}` or `null`) |
 | PUT | `/api/v1/purchases/{id}/external-reference` | Sets or clears the draft's `external_reference` (`{"external_reference": "<text>"}` or `null`) |
 | POST | `/api/v1/purchases/{id}/items` | Adds a line (if already present, adds quantity and updates `unit_cost`) |
 | PUT | `/api/v1/purchases/{id}/items/{product_id}` | Sets `quantity` (`> 0`) and `unit_cost` |
 | DELETE | `/api/v1/purchases/{id}/items/{product_id}` | Removes the line |
-| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase (`payments`, optional `on_account`, optional `note`, optional `purchase_date`, optional `external_reference`), writes `stock_movements`, `wallet_movements`, and (when `on_account > 0`) `purchase_charge` + automatic `credit_applied` |
+| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase (`payments`, optional `on_account`, optional `note`, optional `purchase_date`, optional `external_reference`, optional tri-state `due_date`), writes `stock_movements`, `wallet_movements`, and (when `on_account > 0`) `purchase_charge` + automatic `credit_applied` |
 | POST | `/api/v1/purchases/{id}/cancel` | Cancels a `draft` (`204`) |
 
 ## What is missing

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id AS \"id!\",\n            p.status AS \"status!: PurchaseStatus\",\n            p.total,\n            p.supplier_id,\n            COALESCE(p.supplier_name, s.name) AS supplier_name,\n            p.purchase_date AS \"purchase_date!\",\n            p.note,\n            p.external_reference,\n            p.created_by AS \"created_by!\",\n            p.created_at AS \"created_at!\",\n            p.completed_at\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        WHERE p.id = $1\n        ",
+  "query": "\n        SELECT\n            p.id AS \"id!\",\n            p.status AS \"status!: PurchaseStatus\",\n            p.total,\n            p.supplier_id,\n            COALESCE(p.supplier_name, s.name) AS supplier_name,\n            p.purchase_date AS \"purchase_date!\",\n            p.due_date,\n            p.note,\n            p.external_reference,\n            p.created_by AS \"created_by!\",\n            p.created_at AS \"created_at!\",\n            p.completed_at,\n            COUNT(*) OVER () AS \"row_total!\"\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        WHERE ($1::purchase_status IS NULL OR p.status = $1)\n          AND ($2::uuid IS NULL OR p.supplier_id = $2)\n          AND (\n              $3::text IS NULL\n              OR COALESCE(p.supplier_name, s.name) ILIKE $3 ESCAPE E'\\\\'\n              OR s.tax_id ILIKE $3 ESCAPE E'\\\\'\n              OR p.external_reference ILIKE $3 ESCAPE E'\\\\'\n          )\n          AND (\n              $4::text IS NULL\n              OR EXISTS (\n                  SELECT 1\n                  FROM purchase_items pi\n                  JOIN products pr ON pr.id = pi.product_id\n                  WHERE pi.purchase_id = p.id\n                    AND (\n                        pr.name ILIKE $4 ESCAPE E'\\\\'\n                        OR pr.sku ILIKE $4 ESCAPE E'\\\\'\n                    )\n              )\n          )\n        ORDER BY p.created_at DESC, p.id DESC\n        LIMIT $5 OFFSET $6\n        ",
   "describe": {
     "columns": [
       {
@@ -77,6 +77,17 @@
       },
       {
         "ordinal": 6,
+        "name": "due_date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "due_date"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
         "name": "note",
         "type_info": "Text",
         "origin": {
@@ -87,7 +98,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "external_reference",
         "type_info": "Text",
         "origin": {
@@ -98,7 +109,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "created_by!",
         "type_info": "Uuid",
         "origin": {
@@ -109,7 +120,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "created_at!",
         "type_info": "Timestamptz",
         "origin": {
@@ -120,7 +131,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "completed_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -129,11 +140,33 @@
             "name": "completed_at"
           }
         }
+      },
+      {
+        "ordinal": 12,
+        "name": "row_total!",
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        {
+          "Custom": {
+            "name": "purchase_status",
+            "kind": {
+              "Enum": [
+                "draft",
+                "completed",
+                "cancelled"
+              ]
+            }
+          }
+        },
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8"
       ]
     },
     "nullable": [
@@ -145,10 +178,12 @@
       false,
       true,
       true,
+      true,
       false,
       false,
-      true
+      true,
+      null
     ]
   },
-  "hash": "ec6ae15e43b7f9d23e1770e3142b88a07db2fb10fad4baa29dff78ae55684bef"
+  "hash": "dbb2384e1fb5c457624b98a81f2d5246333864cc291192de9070ddc609fe7bca"
 }

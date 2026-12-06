@@ -1,16 +1,16 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT is_active FROM suppliers WHERE id = $1 FOR SHARE",
+  "query": "SELECT payment_term_days FROM suppliers WHERE id = $1 FOR SHARE",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "is_active",
-        "type_info": "Bool",
+        "name": "payment_term_days",
+        "type_info": "Int4",
         "origin": {
           "Table": {
             "table": "suppliers",
-            "name": "is_active"
+            "name": "payment_term_days"
           }
         }
       }
@@ -21,8 +21,8 @@
       ]
     },
     "nullable": [
-      false
+      true
     ]
   },
-  "hash": "ec8d35fd7ae79a918daafb78c13aa6b2b4edb9a29ef3d14d01a61193afcd6777"
+  "hash": "b2236efbe7451904a21d5f6c4ce31b3440f6581c8924ec9037da44d44461bbbc"
 }

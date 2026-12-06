@@ -16,7 +16,7 @@
 //! The invariant that ties both books together lives in
 //! [`AccountPosition::is_consistent`].
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -131,6 +131,7 @@ pub struct CustomerAccountAllocation {
 pub struct SaleOutstanding {
     pub sale_id: Uuid,
     pub completed_at: DateTime<Utc>,
+    pub due_date: Option<NaiveDate>,
     pub charged: Decimal,
     pub cancelled: Decimal,
     pub allocated: Decimal,

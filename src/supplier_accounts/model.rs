@@ -16,7 +16,7 @@
 //! The invariant tying both books together lives in
 //! [`SupplierAccountPosition::is_consistent`].
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -120,6 +120,7 @@ pub struct SupplierAccountAllocation {
 pub struct PurchaseOutstanding {
     pub purchase_id: Uuid,
     pub completed_at: DateTime<Utc>,
+    pub due_date: Option<NaiveDate>,
     pub charged: Decimal,
     pub cancelled: Decimal,
     pub allocated: Decimal,

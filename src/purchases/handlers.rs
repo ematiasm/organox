@@ -30,6 +30,7 @@ pub fn router() -> Router<AppState> {
         .route("/purchases/{id}", get(get_purchase))
         .route("/purchases/{id}/supplier", put(set_purchase_supplier))
         .route("/purchases/{id}/date", put(set_purchase_date))
+        .route("/purchases/{id}/due-date", put(set_purchase_due_date))
         .route(
             "/purchases/{id}/external-reference",
             put(set_purchase_external_reference),
@@ -71,6 +72,8 @@ pub struct PurchaseResponse {
     pub supplier_name: Option<String>,
     /// Business/invoice date (`YYYY-MM-DD`).
     pub purchase_date: NaiveDate,
+    /// Optional payment due date (`YYYY-MM-DD`).
+    pub due_date: Option<NaiveDate>,
     pub note: Option<String>,
     /// Reference to the document the supplier issued (invoice or receipt
     /// number). Optional and duplicable.
@@ -127,6 +130,13 @@ pub struct SetPurchaseDateRequest {
     pub purchase_date: NaiveDate,
 }
 
+/// Sets or clears the payment due date on a draft purchase.
+#[derive(Deserialize, ToSchema)]
+pub struct SetPurchaseDueDateRequest {
+    /// Payment due date (`YYYY-MM-DD`), or `null` to clear it.
+    pub due_date: Option<NaiveDate>,
+}
+
 /// Sets or clears the supplier's own document reference on a draft purchase.
 #[derive(Deserialize, ToSchema)]
 pub struct SetPurchaseExternalReferenceRequest {
@@ -176,6 +186,11 @@ pub struct CompletePurchaseRequest {
     /// number). Omitted or `null` keeps the draft's current reference; a
     /// provided value is trimmed and applied (a blank string clears it).
     pub external_reference: Option<String>,
+    /// Optional payment due date override (`YYYY-MM-DD`). Omitted keeps the
+    /// draft's current `due_date`; explicit `null` clears it; a date overrides it.
+    #[serde(default, deserialize_with = "present_option")]
+    #[schema(value_type = Option<NaiveDate>)]
+    pub due_date: Option<Option<NaiveDate>>,
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -349,6 +364,36 @@ async fn set_purchase_date(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Set or clear the payment due date on a draft purchase.
+#[utoipa::path(
+    put,
+    operation_id = "purchases_set_purchase_due_date",
+    path = "/api/v1/purchases/{id}/due-date",
+    tag = "purchases",
+    params(("id" = Uuid, Path, description = "Purchase ID")),
+    request_body = SetPurchaseDueDateRequest,
+    responses(
+        (status = 204, description = "Due date updated"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Purchase not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Purchase is closed", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid due_date", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn set_purchase_due_date(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<SetPurchaseDueDateRequest>,
+) -> Result<StatusCode, AppError> {
+    service::set_due_date(&state.pool, id, body.due_date).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Set or clear the supplier's own document reference on a draft purchase.
 #[utoipa::path(
     put,
@@ -512,7 +557,7 @@ async fn complete_purchase(
         })
         .collect();
 
-    let completed = service::complete_with_reference(
+    let completed = service::complete_with_options(
         &state.pool,
         id,
         user.id(),
@@ -521,6 +566,7 @@ async fn complete_purchase(
         body.note.as_deref(),
         body.purchase_date,
         body.external_reference.as_deref(),
+        body.due_date,
     )
     .await?;
 
@@ -587,6 +633,7 @@ fn to_response(purchase: Purchase) -> PurchaseResponse {
         supplier_id: purchase.supplier_id,
         supplier_name: purchase.supplier_name,
         purchase_date: purchase.purchase_date,
+        due_date: purchase.due_date,
         note: purchase.note,
         external_reference: purchase.external_reference,
         created_at: purchase.created_at,

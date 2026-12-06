@@ -190,6 +190,7 @@ pub async fn outstanding_by_purchase_in(
         )
         SELECT c.purchase_id                              AS "purchase_id!: Uuid",
                p.completed_at                             AS "completed_at!: DateTime<Utc>",
+               p.due_date,
                c.charged::numeric(14, 2)                  AS "charged!: Decimal",
                COALESCE(r.cancelled, 0)::numeric(14, 2)   AS "cancelled!: Decimal",
                COALESCE(l.allocated, 0)::numeric(14, 2)   AS "allocated!: Decimal",
@@ -212,6 +213,7 @@ pub async fn outstanding_by_purchase_in(
         .map(|row| PurchaseOutstanding {
             purchase_id: row.purchase_id,
             completed_at: row.completed_at,
+            due_date: row.due_date,
             charged: row.charged,
             cancelled: row.cancelled,
             allocated: row.allocated,
