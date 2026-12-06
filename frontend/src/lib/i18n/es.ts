@@ -205,7 +205,10 @@ export const es = {
 		edit: 'Editar producto',
 		searchPlaceholder: 'Buscar por nombre, SKU o código de barras…',
 		emptySearch: 'Ningún producto coincide con «{term}».',
+		emptyCategory: 'No hay productos en esta categoría.',
 		empty: 'Aún no hay productos.',
+		allCategories: 'Todas las categorías',
+		category: 'Categoría',
 		total_one: '{count} producto',
 		total_other: '{count} productos',
 		range_one: '{from}–{to} de {count} producto',
@@ -280,6 +283,32 @@ export const es = {
 		costSyncWarning_other:
 			'El grupo comparte un costo: al guardar también se fija el costo de {count} variantes más y sus precios de venta se recalculan con su propio margen.',
 		costSyncConfirm: 'Actualizar todas las variantes'
+	},
+	categories: {
+		title: 'Categorías',
+		description: 'Organiza productos y servicios en categorías para recorrer y filtrar el catálogo.',
+		new: 'Nueva categoría',
+		create: 'Crear categoría',
+		edit: 'Editar categoría',
+		empty: 'Aún no hay categorías.',
+		total_one: '{count} categoría',
+		total_other: '{count} categorías',
+		firstPage_one:
+			'Mostrando la primera {shown} de {count} categoría: este panel carga solo la primera página.',
+		firstPage_other:
+			'Mostrando las primeras {shown} de {count} categorías: este panel carga solo la primera página.',
+		products_one: '{count} producto',
+		products_other: '{count} productos',
+		productCount: 'Productos',
+		createDescription:
+			'Los nombres de categoría son únicos. La asignación se define por producto o servicio en su panel.',
+		editDescription:
+			'Cambiar el nombre conserva los productos asignados. El estado activo decide si se pueden asignar nuevos.',
+		activeHint:
+			'Una categoría inactiva conserva sus productos asignados pero no puede recibir nuevos.',
+		category: 'Categoría',
+		noCategory: 'Sin categoría',
+		inactiveOption: '{name} (inactiva)'
 	},
 	customers: {
 		title: 'Clientes',

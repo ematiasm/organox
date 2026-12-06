@@ -1,5 +1,13 @@
 <script lang="ts">
-	import { api, ApiError, type Movement, type Product, type ProductGroup, type ProductKind } from '$lib/api/client';
+	import {
+		api,
+		ApiError,
+		type Category,
+		type Movement,
+		type Product,
+		type ProductGroup,
+		type ProductKind
+	} from '$lib/api/client';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -28,6 +36,8 @@
 
 	/** The select value for "belongs to no group". A uuid never equals it. */
 	const NO_GROUP = 'none';
+	/** The select value for "belongs to no category". A uuid never equals it. */
+	const NO_CATEGORY = 'none';
 
 	let {
 		open,
@@ -35,6 +45,7 @@
 		product,
 		movements,
 		groups,
+		categories,
 		onClose,
 		onSaved,
 		onCreated,
@@ -48,6 +59,8 @@
 		movements: Movement[];
 		/** The first page of groups; the selector offers the active ones. */
 		groups: ProductGroup[];
+		/** Categories loaded by the page; the selector offers the active ones plus the current one. */
+		categories: Category[];
 		/** Close the drawer: the page navigates the `?id`/`?new` params away. */
 		onClose: () => void;
 		/** A mutation landed: the page invalidates its load data. */
@@ -100,6 +113,8 @@
 		min_stock: string;
 		/** The group the product belongs to, or `NO_GROUP`. */
 		group_id: string;
+		/** The category the product or service belongs to, or `NO_CATEGORY`. */
+		category_id: string;
 	};
 
 	let editing = $state(false);
@@ -140,7 +155,8 @@
 			price: '',
 			markup: '',
 			min_stock: '',
-			group_id: NO_GROUP
+			group_id: NO_GROUP,
+			category_id: NO_CATEGORY
 		};
 	}
 
@@ -156,7 +172,8 @@
 			price: product.price ?? '',
 			markup: product.markup_percent ?? '',
 			min_stock: product.min_stock ?? '',
-			group_id: product.group_id ?? NO_GROUP
+			group_id: product.group_id ?? NO_GROUP,
+			category_id: product.category_id ?? NO_CATEGORY
 		};
 	}
 
@@ -341,6 +358,36 @@
 		return next;
 	}
 
+	/** Tri-state category assignment for both products and services. */
+	function categoryAssignment(): string | null | undefined {
+		const stored = product?.category_id ?? null;
+		const next = form.category_id === NO_CATEGORY ? null : form.category_id;
+		if (next === stored) return undefined;
+		return next;
+	}
+
+	function categoryLabel(id: string): string {
+		const option = categoryOptions.find((candidate) => candidate.id === id);
+		if (!option) return t('categories.noCategory');
+		return option.is_active ? option.name : t('categories.inactiveOption', { name: option.name });
+	}
+
+	/** Active categories plus the item's current category even if inactive. */
+	let categoryOptions = $derived.by((): { id: string; name: string; is_active: boolean }[] => {
+		const options = categories
+			.filter((category) => category.is_active || category.id === product?.category_id)
+			.map((category) => ({
+				id: category.id,
+				name: category.name,
+				is_active: category.is_active
+			}));
+		const current = product?.category;
+		if (current && !options.some((option) => option.id === current.id)) {
+			options.push({ id: current.id, name: current.name, is_active: true });
+		}
+		return options;
+	});
+
 	/** The group label, marking an inactive one: it keeps its members but cannot
 	 * receive new ones, so it cannot be picked for a product it does not hold. */
 	function groupLabel(id: string): string {
@@ -432,6 +479,7 @@
 				...prices,
 				min_stock: minStockValue,
 				group_id: membership,
+				category_id: categoryAssignment(),
 				// Consent travels only when it was given.
 				...(confirmed ? { confirm_group_sync: true } : {})
 			});
@@ -463,7 +511,8 @@
 				min_stock: minStockValue,
 				// A create has no stored membership to preserve: omitting the field is
 				// "standalone", and a service never names a group.
-				group_id: form.kind === 'service' || form.group_id === NO_GROUP ? undefined : form.group_id
+				group_id: form.kind === 'service' || form.group_id === NO_GROUP ? undefined : form.group_id,
+				category_id: form.category_id === NO_CATEGORY ? undefined : form.category_id
 			});
 			onCreated(id);
 		} catch (error) {
@@ -586,6 +635,23 @@
 							maxlength={64}
 							placeholder={t('common.optional')}
 						/>
+					</div>
+
+					<div class="grid gap-2">
+						<Label for="category">{t('categories.category')}</Label>
+						<!-- Both products and services may belong to a category. Active categories
+						     are offered, plus the item's current one even if deactivated. -->
+						<Select.Root type="single" bind:value={form.category_id}>
+							<Select.Trigger id="category" class="w-full">
+								{categoryLabel(form.category_id)}
+							</Select.Trigger>
+							<Select.Content>
+								<Select.Item value={NO_CATEGORY} label={t('categories.noCategory')} />
+								{#each categoryOptions as option (option.id)}
+									<Select.Item value={option.id} label={categoryLabel(option.id)} />
+								{/each}
+							</Select.Content>
+						</Select.Root>
 					</div>
 
 					{#if form.kind !== 'service'}
@@ -811,6 +877,17 @@
 									<dd class="truncate font-mono">{product.barcode ?? t('common.none')}</dd>
 								</div>
 							</dl>
+						</div>
+
+						<div class="border-t border-border pt-2.5">
+							<h3 class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+								{t('categories.category')}
+							</h3>
+							{#if product.category}
+								<p class="text-xs font-medium">{product.category.name}</p>
+							{:else}
+								<p class="text-xs text-muted-foreground">{t('categories.noCategory')}</p>
+							{/if}
 						</div>
 
 						<div class="border-t border-border pt-2.5">

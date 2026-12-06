@@ -1,7 +1,7 @@
 # Product categories
 
 Add a flat 1:N `categories` table (`products.category_id` nullable FK) to organize both stockable products and services, with CRUD API, product assignment/filtering, OpenAPI/TS schema, frontend management UI, i18n, and tests.
-Branch: `feat/product-categories` | Delivery strategy: `ask-on-risk` | Forecast: ~1000 authored changed lines (excluding generated files) | Test runner: `make check && make fe-build`
+Branch: `feat/product-categories` | Delivery strategy: `ask-on-risk` (`stacked-to-main`) | Forecast: ~1000 authored changed lines (excluding generated files) | Test runner: `make check && make fe-build`
 
 ## Specs
 
@@ -40,9 +40,9 @@ S9. Verification: RED->GREEN tests in `tests/catalog.rs`, OpenAPI & schema tests
 ## Tasks
 
 - [x] T1 (S1-S5, S9) — DB migration `0007_add_categories` + Categories CRUD API + OpenAPI + `.sqlx` + tests | route: inline (sequential) | risk: item 3 | commit: `f60bdf8`
-- [ ] T2 (S6, S7, S9) — Product-category backend integration + OpenAPI + `.sqlx` + `docs/catalog.md` + tests | route: inline (depends on T1) | risk: item 3 | commit: pending
-- [ ] T3 (S8, S9) — Frontend categories UI, `/products` filter, `product-drawer` selector, i18n, checks & build | route: inline (depends on T2) | risk: item 3 | commit: pending
-- [ ] T4 (S1-S9) — Independent read-only end-of-feature verification against `main` | route: delegated verifier | risk: item 3 | commit: pending
+- [x] T2 (S6, S7, S9) — Product-category backend integration + OpenAPI + `.sqlx` + `docs/catalog.md` + tests | route: inline (depends on T1) | risk: item 3 | commit: `b29ea70`
+- [x] T3 (S8, S9) — Frontend categories UI, `/products` filter, `product-drawer` selector, i18n, checks & build | route: inline (depends on T2) | risk: item 3 | commit: `c5c81bc`
+- [x] T4 (S1-S9) — Independent read-only end-of-feature verification against `main` | route: delegated verifier | risk: item 3 | commit: verified (`c5c81bc`)
 
 ## Log
 
@@ -52,3 +52,10 @@ S9. Verification: RED->GREEN tests in `tests/catalog.rs`, OpenAPI & schema tests
   - Model: "(Recommended) Plana 1:N (KISS): cada producto o servicio puede tener una categoría opcional (products.category_id), sin subcategorías, con desactivación lógica (is_active) como product_groups"
 - L3 (2026-12-05): Created branch `feat/product-categories` off `main` (`114f71e`) and initialized this feature document.
 - L4 (2026-12-05): Completed T1 (`f60bdf8`): migration `0007_add_categories.{up,down}.sql` applied, `/api/v1/categories` CRUD + deactivate/reactivate, OpenAPI + `.sqlx` + `schema.d.ts`, `cargo test --test catalog categor` (2 passed), `tests/openapi` (3 passed), `tests/schema_baseline` (1 passed), `clippy -D warnings` clean.
+- L5 (2026-12-05): Completed T2 (`b29ea70`): wired `products.category_id` + `CategorySummary` across all 4 product queries, `create_product_with_relations`, `update_product_with_relations` (tri-state PATCH + `FOR KEY SHARE` validation), `list_products_filtered` (`category_id` filter), updated `docs/catalog.md`, regenerated `.sqlx/`, `openapi.json`, `schema.d.ts`; verified 87/87 `tests/catalog.rs`, 3/3 `tests/openapi.rs`, 1/1 `tests/schema_baseline.rs`, `clippy -D warnings`, `SQLX_OFFLINE=true cargo check --all-targets`.
+- L6 (2026-12-05): Completed T3 (`c5c81bc`): added `Category` client types & CRUD methods + `categoryId` filter, `category-dialog.svelte`, `category-panel.svelte`, `/products` filter bar & category column, `product-drawer.svelte` category selector (both products & services) and read view, `en.ts`/`es.ts` i18n; verified full `cargo test`, `frontend` `npm test` (49/49), `svelte-check` (0 errors/warnings), `npm run build`, `clippy -D warnings`, `SQLX_OFFLINE=true cargo check --all-targets`.
+- L7 (2026-12-05): Completed T4 independent read-only verification (`338e756e-2704-42f7-b16f-bdbfc627c2a6`): NO BLOCKERS across S1–S8, `frontend npm test` 49/49 passed; parent spot-checked `SQLX_OFFLINE=true cargo check --all-targets`, `clippy -D warnings`, and `svelte-check` on `HEAD`.
+- L8 (2026-12-05): User selected `stacked-to-main` delivery strategy and authorized push + PRs:
+  - PR #232 (`feat/product-categories-01-schema-crud` -> `main`, commit `f60bdf8`, 1,050 authored lines)
+  - PR #233 (`feat/product-categories-02-product-link` -> `feat/product-categories-01-schema-crud`, commit `b29ea70`, 498 authored lines)
+  - PR #234 (`feat/product-categories-03-frontend` -> `feat/product-categories-02-product-link`, commits `c5c81bc` + `50aa4b3` + log update, ~625 authored lines)
