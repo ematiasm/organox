@@ -180,6 +180,22 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
     )
     .await;
 
+    expect_present(
+        &pool,
+        "SELECT count(*) \
+         FROM pg_index i \
+         JOIN pg_class idx ON idx.oid = i.indexrelid \
+         JOIN pg_class tbl ON tbl.oid = i.indrelid \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'categories' \
+           AND idx.relname = 'categories_name_unique' \
+           AND i.indisunique \
+           AND i.indisvalid",
+        "the unique index categories_name_unique on categories",
+        "duplicate category names make filtering and reactivation ambiguous",
+    )
+    .await;
+
     // 5. An append-only trigger on `stock_movements` and a foreign key to
     //    `products` with ON DELETE RESTRICT. The trigger must cover UPDATE and
     //    DELETE separately and be enabled: a trigger that fires on only one of

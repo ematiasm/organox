@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::model::{
-    CatalogItem, CatalogItemKind, MovementReason, Product, ProductGroup, ProductGroupSummary,
-    ProductGroupWithMemberCount, ProductKind, ProductWithStock,
+    CatalogItem, CatalogItemKind, Category, CategoryWithProductCount, MovementReason, Product,
+    ProductGroup, ProductGroupSummary, ProductGroupWithMemberCount, ProductKind, ProductWithStock,
 };
 use super::validation::ValidationError;
 
@@ -26,6 +26,9 @@ pub enum RepoError {
 
     #[error("the barcode is already in use")]
     BarcodeTaken,
+
+    #[error("the category name is already in use")]
+    CategoryNameTaken,
 
     #[error("the product has movements: deactivate it instead of deleting it")]
     HasMovements,
@@ -148,6 +151,10 @@ fn is_sku_violation(err: &sqlx::Error) -> bool {
 
 fn is_barcode_violation(err: &sqlx::Error) -> bool {
     matches!(err, sqlx::Error::Database(db_err) if db_err.constraint() == Some("products_barcode_unique"))
+}
+
+fn is_category_name_violation(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db_err) if db_err.constraint() == Some("categories_name_unique"))
 }
 
 /// Catalog query with calculated stock.
@@ -1466,6 +1473,235 @@ pub async fn deactivate_group(pool: &PgPool, id: Uuid) -> Result<(), RepoError> 
     Ok(())
 }
 
+// --- Categories ---------------------------------------------------------
+
+pub struct NewCategory<'a> {
+    pub name: &'a str,
+    pub description: Option<&'a str>,
+}
+
+pub async fn create_category(pool: &PgPool, new: NewCategory<'_>) -> Result<Uuid, RepoError> {
+    let id = Uuid::now_v7();
+
+    sqlx::query!(
+        r#"
+        INSERT INTO categories (id, name, description)
+        VALUES ($1, $2, $3)
+        "#,
+        id,
+        new.name,
+        new.description,
+    )
+    .execute(pool)
+    .await
+    .map_err(|err| {
+        if is_category_name_violation(&err) {
+            RepoError::CategoryNameTaken
+        } else {
+            RepoError::Database(err)
+        }
+    })?;
+
+    Ok(id)
+}
+
+/// A page of categories, each with its product count, plus the total matching
+/// the filters.
+pub async fn list_categories(
+    pool: &PgPool,
+    include_inactive: bool,
+    pattern: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<CategoryWithProductCount>, i64), RepoError> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            c.id,
+            c.name,
+            c.description,
+            c.is_active,
+            c.created_at,
+            c.updated_at,
+            (
+                SELECT COUNT(*) FROM products p WHERE p.category_id = c.id
+            ) AS "product_count!",
+            COUNT(*) OVER () AS "total!"
+        FROM categories c
+        WHERE ($1::bool OR c.is_active)
+          AND ($2::text IS NULL OR c.name ILIKE $2::text ESCAPE E'\\')
+        ORDER BY lower(c.name), c.id
+        LIMIT $3 OFFSET $4
+        "#,
+        include_inactive,
+        pattern,
+        limit,
+        offset,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let total = rows.first().map(|r| r.total).unwrap_or(-1);
+
+    let items = rows
+        .into_iter()
+        .map(|r| CategoryWithProductCount {
+            category: Category {
+                id: r.id,
+                name: r.name,
+                description: r.description,
+                is_active: r.is_active,
+                created_at: r.created_at,
+                updated_at: r.updated_at,
+            },
+            product_count: r.product_count,
+        })
+        .collect();
+
+    Ok((items, total))
+}
+
+/// The number of categories matching the filters, ignoring the page. Used only
+/// for the empty-page case of [`list_categories`].
+pub async fn count_categories(
+    pool: &PgPool,
+    include_inactive: bool,
+    pattern: Option<&str>,
+) -> Result<i64, RepoError> {
+    let total = sqlx::query!(
+        r#"
+        SELECT COUNT(*) AS "count!"
+        FROM categories c
+        WHERE ($1::bool OR c.is_active)
+          AND ($2::text IS NULL OR c.name ILIKE $2::text ESCAPE E'\\')
+        "#,
+        include_inactive,
+        pattern,
+    )
+    .fetch_one(pool)
+    .await?;
+
+    Ok(total.count)
+}
+
+pub async fn find_category(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<Option<CategoryWithProductCount>, RepoError> {
+    let row = sqlx::query!(
+        r#"
+        SELECT
+            c.id,
+            c.name,
+            c.description,
+            c.is_active,
+            c.created_at,
+            c.updated_at,
+            (
+                SELECT COUNT(*) FROM products p WHERE p.category_id = c.id
+            ) AS "product_count!"
+        FROM categories c
+        WHERE c.id = $1
+        "#,
+        id
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.map(|r| CategoryWithProductCount {
+        category: Category {
+            id: r.id,
+            name: r.name,
+            description: r.description,
+            is_active: r.is_active,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        },
+        product_count: r.product_count,
+    }))
+}
+
+/// Lock a category row with `FOR KEY SHARE` before assigning a product to it.
+///
+/// Prevents a concurrent deactivation from racing with product assignment while
+/// letting concurrent product writes share the lock without blocking each other.
+pub async fn lock_category_for_assignment<'e, E>(
+    executor: E,
+    id: Uuid,
+) -> Result<Option<bool>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let row = sqlx::query!(
+        r#"SELECT is_active FROM categories WHERE id = $1 FOR KEY SHARE"#,
+        id
+    )
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(row.map(|r| r.is_active))
+}
+
+pub struct CategoryUpdate<'a> {
+    pub name: Option<&'a str>,
+    pub description_changed: bool,
+    pub description_value: Option<&'a str>,
+    pub is_active: Option<bool>,
+}
+
+/// Update only the fields present. `updated_at` is owned by the table trigger.
+///
+/// `description` uses a boolean flag rather than `COALESCE` so `null` clears it.
+pub async fn update_category(
+    pool: &PgPool,
+    id: Uuid,
+    update: CategoryUpdate<'_>,
+) -> Result<(), RepoError> {
+    let result = sqlx::query!(
+        r#"
+        UPDATE categories
+        SET name        = COALESCE($2, name),
+            description = CASE WHEN $3::bool THEN $4::text ELSE description END,
+            is_active   = COALESCE($5, is_active)
+        WHERE id = $1
+        "#,
+        id,
+        update.name,
+        update.description_changed,
+        update.description_value,
+        update.is_active,
+    )
+    .execute(pool)
+    .await
+    .map_err(|err| {
+        if is_category_name_violation(&err) {
+            RepoError::CategoryNameTaken
+        } else {
+            RepoError::Database(err)
+        }
+    })?;
+
+    if result.rows_affected() == 0 {
+        return Err(RepoError::NotFound);
+    }
+    Ok(())
+}
+
+/// Soft deactivate a category. Idempotent, and 404 when the id is unknown.
+pub async fn deactivate_category(pool: &PgPool, id: Uuid) -> Result<(), RepoError> {
+    let result = sqlx::query!(
+        r#"UPDATE categories SET is_active = false WHERE id = $1"#,
+        id
+    )
+    .execute(pool)
+    .await?;
+
+    if result.rows_affected() == 0 {
+        return Err(RepoError::NotFound);
+    }
+    Ok(())
+}
+
 /// Every member of a group, inactive ones included and ordered by name then id.
 ///
 /// The row shape is the product list's, so a member carries calculated `stock`
@@ -1587,6 +1823,14 @@ mod tests {
         assert_eq!(
             RepoError::BarcodeTaken.to_string(),
             "the barcode is already in use"
+        );
+    }
+
+    #[test]
+    fn category_name_taken_names_the_category() {
+        assert_eq!(
+            RepoError::CategoryNameTaken.to_string(),
+            "the category name is already in use"
         );
     }
 }

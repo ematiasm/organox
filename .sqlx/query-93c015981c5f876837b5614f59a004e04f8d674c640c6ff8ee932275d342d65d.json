@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE categories\n        SET name        = COALESCE($2, name),\n            description = CASE WHEN $3::bool THEN $4::text ELSE description END,\n            is_active   = COALESCE($5, is_active)\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bool",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "93c015981c5f876837b5614f59a004e04f8d674c640c6ff8ee932275d342d65d"
+}

@@ -11,10 +11,12 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::model::{
-    CatalogItem, MovementReason, ProductGroupWithMemberCount, ProductKind, ProductWithStock,
+    CatalogItem, CategoryWithProductCount, MovementReason, ProductGroupWithMemberCount,
+    ProductKind, ProductWithStock,
 };
 use super::repository::{
-    self, GroupUpdate, MovementRow, NewGroup, NewMovement, NewProduct, ProductUpdate, RepoError,
+    self, CategoryUpdate, GroupUpdate, MovementRow, NewCategory, NewGroup, NewMovement, NewProduct,
+    ProductUpdate, RepoError,
 };
 use super::validation::{self, ValidationError};
 use crate::money::{MAX_UNIT_PRICE, round_money};
@@ -29,6 +31,9 @@ pub enum CatalogError {
 
     #[error("the barcode is already in use")]
     BarcodeTaken,
+
+    #[error("the category name is already in use")]
+    CategoryNameTaken,
 
     #[error("product not found")]
     NotFound,
@@ -770,6 +775,124 @@ pub async fn deactivate_group(pool: &PgPool, id: Uuid) -> Result<(), CatalogErro
         .map_err(map_repo_error)
 }
 
+// --- Categories ---------------------------------------------------------
+
+pub struct CreateCategoryInput {
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// Create a category and return it with `product_count`.
+pub async fn create_category(
+    pool: &PgPool,
+    input: CreateCategoryInput,
+) -> Result<CategoryWithProductCount, CatalogError> {
+    let name = validation::validate_name(&input.name)?;
+    let description = normalize_optional_text(input.description);
+
+    let id = repository::create_category(
+        pool,
+        NewCategory {
+            name: &name,
+            description: description.as_deref(),
+        },
+    )
+    .await
+    .map_err(map_repo_error)?;
+
+    get_category(pool, id).await
+}
+
+/// A page of categories and how many the filters match in total.
+pub async fn list_categories(
+    pool: &PgPool,
+    include_inactive: bool,
+    search: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<CategoryWithProductCount>, i64), CatalogError> {
+    let limit = limit.clamp(1, 200);
+    let offset = offset.max(0);
+
+    let search = search.map(str::trim).filter(|s| !s.is_empty());
+    let pattern = search.map(crate::search::contains);
+
+    let (items, total) =
+        repository::list_categories(pool, include_inactive, pattern.as_deref(), limit, offset)
+            .await
+            .map_err(map_repo_error)?;
+
+    let total = if total < 0 {
+        repository::count_categories(pool, include_inactive, pattern.as_deref())
+            .await
+            .map_err(map_repo_error)?
+    } else {
+        total
+    };
+
+    Ok((items, total))
+}
+
+pub async fn get_category(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<CategoryWithProductCount, CatalogError> {
+    repository::find_category(pool, id)
+        .await
+        .map_err(map_repo_error)?
+        .ok_or(CatalogError::NotFound)
+}
+
+pub struct UpdateCategoryInput {
+    pub name: Option<String>,
+    /// `None` leaves the description unchanged; `Some(None)` clears it;
+    /// `Some(Some(text))` trims and updates it (blank text clears it).
+    pub description: Option<Option<String>>,
+    pub is_active: Option<bool>,
+}
+
+pub async fn update_category(
+    pool: &PgPool,
+    id: Uuid,
+    input: UpdateCategoryInput,
+) -> Result<(), CatalogError> {
+    let name = input
+        .name
+        .as_deref()
+        .map(validation::validate_name)
+        .transpose()?;
+
+    let (description_changed, description_value) = match input.description {
+        None => (false, None),
+        Some(value) => (true, normalize_optional_text(value)),
+    };
+
+    repository::update_category(
+        pool,
+        id,
+        CategoryUpdate {
+            name: name.as_deref(),
+            description_changed,
+            description_value: description_value.as_deref(),
+            is_active: input.is_active,
+        },
+    )
+    .await
+    .map_err(map_repo_error)
+}
+
+pub async fn deactivate_category(pool: &PgPool, id: Uuid) -> Result<(), CatalogError> {
+    repository::deactivate_category(pool, id)
+        .await
+        .map_err(map_repo_error)
+}
+
+fn normalize_optional_text(value: Option<String>) -> Option<String> {
+    value
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 pub struct RecordMovementInput {
     pub product_id: Uuid,
     pub reason: MovementReason,
@@ -995,6 +1118,7 @@ fn map_repo_error(err: RepoError) -> CatalogError {
         RepoError::NotFound => CatalogError::NotFound,
         RepoError::SkuTaken => CatalogError::SkuTaken,
         RepoError::BarcodeTaken => CatalogError::BarcodeTaken,
+        RepoError::CategoryNameTaken => CatalogError::CategoryNameTaken,
         other => CatalogError::Internal(other),
     }
 }

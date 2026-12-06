@@ -97,6 +97,12 @@ pub enum ValidationError {
     #[error("the product group is inactive: reactivate it before assigning products")]
     GroupInactive,
 
+    #[error("the category was not found")]
+    CategoryNotFound,
+
+    #[error("the category is inactive: reactivate it before assigning products")]
+    CategoryInactive,
+
     #[error("a service cannot belong to a product group")]
     ServiceInGroup,
 
