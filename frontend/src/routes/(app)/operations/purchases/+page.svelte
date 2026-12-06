@@ -932,14 +932,7 @@
 						<TableBody>
 							{#each draft.items as item (item.product_id)}
 								<TableRow>
-									<TableCell class="font-medium">
-										<div>{item.product_name}</div>
-										{#if item.product_sku}
-											<span class="block font-mono text-[0.72rem] text-muted-foreground">
-												{item.product_sku}
-											</span>
-										{/if}
-									</TableCell>
+									<TableCell class="font-medium">{item.product_name}</TableCell>
 									{#if editingProductId === item.product_id}
 										<TableCell class="text-right">
 											<Input

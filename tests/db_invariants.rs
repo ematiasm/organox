@@ -1178,3 +1178,24 @@ async fn account_and_sales_index_cleanup_holds(pool: PgPool) {
         );
     }
 }
+
+#[sqlx::test]
+async fn purchase_triggers_stay_enabled_after_all_migrations(pool: PgPool) {
+    // Regression probe (S1): migration 0008 disables purchases triggers inside its
+    // backfill transaction and must never leave them disabled afterward.
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT tgname::text, tgenabled::text FROM pg_trigger
+         WHERE tgrelid = 'public.purchases'::regclass AND NOT tgisinternal
+         ORDER BY tgname",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("purchases_prevent_closed_mutation".into(), "O".into()),
+            ("purchases_set_updated_at".into(), "O".into()),
+        ]
+    );
+}

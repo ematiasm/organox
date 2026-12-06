@@ -2540,3 +2540,81 @@ async fn http_purchase_list_supplier_and_product_sku_search(pool: PgPool) {
     assert_eq!(body["total"], 0);
     assert_eq!(body["items"].as_array().unwrap().len(), 0);
 }
+
+#[sqlx::test]
+async fn supplier_search_treats_like_metacharacters_literally(pool: PgPool) {
+    // Regression probe (S3): '%' and '_' in supplier_search must match literally,
+    // not as SQL LIKE wildcards.
+    let (actor, _password) = seed_user(&pool, "esc@organox.test", Role::Manager).await;
+    let promo = suppliers::create_supplier(
+        &pool,
+        CreateSupplierInput {
+            name: "Promo 50% _SA".into(),
+            tax_id: None,
+            phone: None,
+            email: None,
+            credit_limit: None,
+        },
+    )
+    .await
+    .unwrap();
+    let plain = seed_supplier(&pool, "Regular Supplier SA").await;
+    let good = seed_good(&pool, "Escape Goods").await;
+    let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+
+    let p1 = prepare_http_draft(&pool, actor, promo, good, dec!(1), dec!(10.00)).await;
+    purchases::complete(
+        &pool,
+        p1,
+        actor,
+        &[PurchasePaymentInput {
+            payment_method_id: method_id,
+            amount: dec!(10.00),
+        }],
+        Decimal::ZERO,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let p2 = prepare_http_draft(&pool, actor, plain, good, dec!(1), dec!(10.00)).await;
+    purchases::complete(
+        &pool,
+        p2,
+        actor,
+        &[PurchasePaymentInput {
+            payment_method_id: method_id,
+            amount: dec!(10.00),
+        }],
+        Decimal::ZERO,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let (_, total) = organox::purchases::service::list_purchases(
+        &pool,
+        Some(PurchaseStatus::Completed),
+        None,
+        Some("%"),
+        None,
+        50,
+        0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(total, 1);
+
+    let (_, total) = organox::purchases::service::list_purchases(
+        &pool,
+        Some(PurchaseStatus::Completed),
+        None,
+        Some("50% _S"),
+        None,
+        50,
+        0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(total, 1);
+}
