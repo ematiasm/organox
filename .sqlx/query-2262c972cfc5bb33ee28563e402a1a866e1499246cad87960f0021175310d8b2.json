@@ -1,10 +1,21 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT kind AS \"kind: ProductKind\", cost, price, group_id FROM products WHERE id = $1",
+  "query": "\n        SELECT id, kind AS \"kind: ProductKind\", cost, price, group_id, category_id\n        FROM products\n        WHERE id = $1 OR group_id = $2\n        ORDER BY id\n        FOR UPDATE\n        ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
         "name": "kind: ProductKind",
         "type_info": {
           "Custom": {
@@ -25,7 +36,7 @@
         }
       },
       {
-        "ordinal": 1,
+        "ordinal": 2,
         "name": "cost",
         "type_info": "Numeric",
         "origin": {
@@ -36,7 +47,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "price",
         "type_info": "Numeric",
         "origin": {
@@ -47,7 +58,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "group_id",
         "type_info": "Uuid",
         "origin": {
@@ -56,19 +67,33 @@
             "name": "group_id"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "category_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "category_id"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
+        "Uuid",
         "Uuid"
       ]
     },
     "nullable": [
       false,
+      false,
+      true,
       true,
       true,
       true
     ]
   },
-  "hash": "bb688f313999badc822ed85a093e0999830cc8b9df25ff2b4c0fc3e037f3de94"
+  "hash": "2262c972cfc5bb33ee28563e402a1a866e1499246cad87960f0021175310d8b2"
 }

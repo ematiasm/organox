@@ -39,7 +39,7 @@ S9. Verification: RED->GREEN tests in `tests/catalog.rs`, OpenAPI & schema tests
 
 ## Tasks
 
-- [ ] T1 (S1-S5, S9) — DB migration `0007_add_categories` + Categories CRUD API + OpenAPI + `.sqlx` + tests | route: inline (sequential) | risk: item 3 | commit: pending
+- [x] T1 (S1-S5, S9) — DB migration `0007_add_categories` + Categories CRUD API + OpenAPI + `.sqlx` + tests | route: inline (sequential) | risk: item 3 | commit: `f60bdf8`
 - [ ] T2 (S6, S7, S9) — Product-category backend integration + OpenAPI + `.sqlx` + `docs/catalog.md` + tests | route: inline (depends on T1) | risk: item 3 | commit: pending
 - [ ] T3 (S8, S9) — Frontend categories UI, `/products` filter, `product-drawer` selector, i18n, checks & build | route: inline (depends on T2) | risk: item 3 | commit: pending
 - [ ] T4 (S1-S9) — Independent read-only end-of-feature verification against `main` | route: delegated verifier | risk: item 3 | commit: pending
@@ -51,3 +51,4 @@ S9. Verification: RED->GREEN tests in `tests/catalog.rs`, OpenAPI & schema tests
   - Scope: "(Recommended) Full-stack completo: migración SQL, CRUD API, filtro/asignación en productos, OpenAPI, i18n y tests"
   - Model: "(Recommended) Plana 1:N (KISS): cada producto o servicio puede tener una categoría opcional (products.category_id), sin subcategorías, con desactivación lógica (is_active) como product_groups"
 - L3 (2026-12-05): Created branch `feat/product-categories` off `main` (`114f71e`) and initialized this feature document.
+- L4 (2026-12-05): Completed T1 (`f60bdf8`): migration `0007_add_categories.{up,down}.sql` applied, `/api/v1/categories` CRUD + deactivate/reactivate, OpenAPI + `.sqlx` + `schema.d.ts`, `cargo test --test catalog categor` (2 passed), `tests/openapi` (3 passed), `tests/schema_baseline` (1 passed), `clippy -D warnings` clean.

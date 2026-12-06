@@ -1580,6 +1580,12 @@ export interface components {
              * @example 7790895000997
              */
             barcode?: string | null;
+            /**
+             * Format: uuid
+             * @description Optional category organizing the new product or service. Unknown or
+             *     inactive categories are rejected with 422.
+             */
+            category_id?: string | null;
             /** @example 1000.00 */
             cost?: string | null;
             description?: string | null;
@@ -2121,6 +2127,12 @@ export interface components {
         ProductResponse: {
             /** @description Optional retail or supplier barcode (EAN, UPC, Code 128, etc.). */
             barcode?: string | null;
+            category?: components["schemas"]["CategorySummary"] | null;
+            /**
+             * Format: uuid
+             * @description Optional category organizing this product or service.
+             */
+            category_id?: string | null;
             /** @description Manual unit cost. `null` when the catalog item has no cost recorded. */
             cost?: string | null;
             /** Format: date-time */
@@ -2897,6 +2909,12 @@ export interface components {
              * @example 7790895000997
              */
             barcode?: string | null;
+            /**
+             * Format: uuid
+             * @description Tri-state category: omitted leaves it as stored, `null` clears it, a
+             *     uuid assigns or moves the product/service to that active category.
+             */
+            category_id?: string | null;
             /**
              * @description Consent to rewriting every other variant of the group. A product in a
              *     group with `share_cost = true` shares one cost, so changing that cost
@@ -4374,6 +4392,8 @@ export interface operations {
                  *     narrows the same page, and `total` still counts every match.
                  */
                 group_id?: string;
+                /** @description Only items belonging to this category. */
+                category_id?: string;
                 limit?: number;
                 offset?: number;
             };

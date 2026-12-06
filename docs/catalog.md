@@ -404,7 +404,7 @@ operational work: `owner` and `manager` can do it.
 
 | Method | Route | Description |
 |---|---|---|
-| GET | `/api/v1/products` | List with calculated stock. Filters: `kind`, `search`, `include_inactive`, `group_id`, `limit`, `offset` |
+| GET | `/api/v1/products` | List with calculated stock. Filters: `kind`, `search`, `include_inactive`, `group_id`, `category_id`, `limit`, `offset` |
 | GET | `/api/v1/products/search` | Group-aware search: a group name, variant name, SKU, or barcode returns the group with its equivalents (`search`, `kind`, `include_inactive`, `limit`, `offset`) |
 | POST | `/api/v1/products` | Create |
 | GET | `/api/v1/products/{id}` | Details with stock |
@@ -417,6 +417,11 @@ operational work: `owner` and `manager` can do it.
 | GET | `/api/v1/product-groups/{id}` | Group details with its member variants |
 | PATCH | `/api/v1/product-groups/{id}` | Updates only the fields supplied |
 | POST | `/api/v1/product-groups/{id}/deactivate` | Soft-deactivate, idempotent |
+| GET | `/api/v1/categories` | List categories with their product counts (`search`, `include_inactive`, `limit`, `offset`) |
+| POST | `/api/v1/categories` | Create a category (case-insensitive unique name) |
+| GET | `/api/v1/categories/{id}` | Category details with its product count |
+| PATCH | `/api/v1/categories/{id}` | Updates only the fields supplied (supports `description: null` to clear and `is_active: true` to reactivate) |
+| POST | `/api/v1/categories/{id}/deactivate` | Soft-deactivate, idempotent |
 
 `limit` is capped at 200: a `limit` of 10 million is a DoS by query.
 
@@ -463,6 +468,8 @@ curl -b jar.txt -X POST localhost:3000/api/v1/products/<id>/movements \
 | `markup_percent` | ≥ 0, ≤ 2 decimal places, ≤ 1 000 000 | service |
 | `quantity` | > 0, ≤ 3 decimal places | service + `CHECK` |
 | `note` | truncated to 500 chars (not rejected) | service |
+| `category.name` | nonempty, ≤ 200 chars, trimmed, unique case-insensitively across active and inactive rows | service + `CHECK` + unique index |
+| `category_id` | optional for both products and services; target must exist and be active on new assignment; tri-state on `PATCH` (`null` clears) | service + FK (`ON DELETE RESTRICT`) |
 
 An empty SKU or barcode is normalized to `NULL` so `""` and `NULL` are not two
 ways to say "none": both unique indexes are partial (`WHERE sku IS NOT NULL`,

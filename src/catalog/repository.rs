@@ -11,8 +11,9 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::model::{
-    CatalogItem, CatalogItemKind, Category, CategoryWithProductCount, MovementReason, Product,
-    ProductGroup, ProductGroupSummary, ProductGroupWithMemberCount, ProductKind, ProductWithStock,
+    CatalogItem, CatalogItemKind, Category, CategorySummary, CategoryWithProductCount,
+    MovementReason, Product, ProductGroup, ProductGroupSummary, ProductGroupWithMemberCount,
+    ProductKind, ProductWithStock,
 };
 use super::validation::ValidationError;
 
@@ -52,6 +53,7 @@ struct ProductRow {
     price: Option<Decimal>,
     min_stock: Option<Decimal>,
     group_id: Option<Uuid>,
+    category_id: Option<Uuid>,
     is_active: bool,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -70,6 +72,7 @@ impl From<ProductRow> for Product {
             price: row.price,
             min_stock: row.min_stock,
             group_id: row.group_id,
+            category_id: row.category_id,
             is_active: row.is_active,
             created_at: row.created_at,
             updated_at: row.updated_at,
@@ -94,6 +97,14 @@ fn group_summary(
     })
 }
 
+/// The joined category of a product row, or `None` when uncategorized.
+fn category_summary(id: Option<Uuid>, name: Option<String>) -> Option<CategorySummary> {
+    Some(CategorySummary {
+        id: id?,
+        name: name?,
+    })
+}
+
 pub struct NewProduct<'a> {
     pub kind: ProductKind,
     pub sku: Option<&'a str>,
@@ -104,6 +115,7 @@ pub struct NewProduct<'a> {
     pub price: Option<Decimal>,
     pub min_stock: Option<Decimal>,
     pub group_id: Option<Uuid>,
+    pub category_id: Option<Uuid>,
 }
 
 /// Generic over the executor so a create can join the service transaction: the
@@ -116,8 +128,8 @@ where
 
     sqlx::query!(
         r#"
-        INSERT INTO products (id, kind, sku, barcode, name, description, cost, price, min_stock, group_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        INSERT INTO products (id, kind, sku, barcode, name, description, cost, price, min_stock, group_id, category_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         "#,
         id,
         new.kind as ProductKind,
@@ -129,6 +141,7 @@ where
         new.price,
         new.min_stock,
         new.group_id,
+        new.category_id,
     )
     .execute(executor)
     .await
@@ -176,12 +189,14 @@ fn is_category_name_violation(err: &sqlx::Error) -> bool {
 /// `total` is what lets a client tell a full page from the last page. Without
 /// it a caller that pages by `limit`/`offset` can only guess whether more rows
 /// exist, which is how the product list truncated silently at 50 (issue #22).
+#[allow(clippy::too_many_arguments)]
 pub async fn list_products(
     pool: &PgPool,
     kind: Option<ProductKind>,
     include_inactive: bool,
     pattern: Option<&str>,
     group_id: Option<Uuid>,
+    category_id: Option<Uuid>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<ProductWithStock>, i64), RepoError> {
@@ -200,6 +215,8 @@ pub async fn list_products(
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
+            p.category_id,
+            c.name AS "category_name?",
             p.is_active,
             p.created_at,
             p.updated_at,
@@ -225,6 +242,7 @@ pub async fn list_products(
             COUNT(*) OVER () AS "total!"
         FROM products p
         LEFT JOIN public.product_groups g ON g.id = p.group_id
+        LEFT JOIN public.categories c ON c.id = p.category_id
         LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(
                 CASE m.reason
@@ -252,13 +270,15 @@ pub async fn list_products(
               OR g.name ILIKE $3::text ESCAPE E'\\'
           )
           AND ($4::uuid IS NULL OR p.group_id = $4::uuid)
+          AND ($5::uuid IS NULL OR p.category_id = $5::uuid)
         ORDER BY p.name, p.id
-        LIMIT $5 OFFSET $6
+        LIMIT $6 OFFSET $7
         "#,
         kind as Option<ProductKind>,
         include_inactive,
         pattern,
         group_id,
+        category_id,
         limit,
         offset,
     )
@@ -275,6 +295,7 @@ pub async fn list_products(
         .map(|r| {
             let kind = r.kind;
             let group = group_summary(r.group_id, r.group_name, r.group_share_cost);
+            let category = category_summary(r.category_id, r.category_name);
             let product = Product::from(ProductRow {
                 id: r.id,
                 kind,
@@ -286,6 +307,7 @@ pub async fn list_products(
                 price: r.price,
                 min_stock: r.min_stock,
                 group_id: r.group_id,
+                category_id: r.category_id,
                 is_active: r.is_active,
                 created_at: r.created_at,
                 updated_at: r.updated_at,
@@ -300,6 +322,7 @@ pub async fn list_products(
                 product,
                 last_purchase_unit_cost: r.last_purchase_unit_cost,
                 group,
+                category,
             }
         })
         .collect();
@@ -320,6 +343,7 @@ pub async fn count_products(
     include_inactive: bool,
     pattern: Option<&str>,
     group_id: Option<Uuid>,
+    category_id: Option<Uuid>,
 ) -> Result<i64, RepoError> {
     let total = sqlx::query!(
         r#"
@@ -338,11 +362,13 @@ pub async fn count_products(
               OR g.name ILIKE $3::text ESCAPE E'\\'
           )
           AND ($4::uuid IS NULL OR p.group_id = $4::uuid)
+          AND ($5::uuid IS NULL OR p.category_id = $5::uuid)
         "#,
         kind as Option<ProductKind>,
         include_inactive,
         pattern,
         group_id,
+        category_id,
     )
     .fetch_one(pool)
     .await?;
@@ -509,6 +535,8 @@ pub async fn search_catalog(
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
+            p.category_id,
+            c.name AS "category_name?",
             p.is_active,
             p.created_at,
             p.updated_at,
@@ -524,6 +552,7 @@ pub async fn search_catalog(
             ) AS last_purchase_unit_cost
         FROM products p
         LEFT JOIN public.product_groups g ON g.id = p.group_id
+        LEFT JOIN public.categories c ON c.id = p.category_id
         LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(
                 CASE m.reason
@@ -557,6 +586,7 @@ pub async fn search_catalog(
         let kind = row.kind;
         let group_id = row.group_id;
         let group = group_summary(row.group_id, row.group_name, row.group_share_cost);
+        let category = category_summary(row.category_id, row.category_name);
         let product = Product::from(ProductRow {
             id: row.id,
             kind,
@@ -568,6 +598,7 @@ pub async fn search_catalog(
             price: row.price,
             min_stock: row.min_stock,
             group_id: row.group_id,
+            category_id: row.category_id,
             is_active: row.is_active,
             created_at: row.created_at,
             updated_at: row.updated_at,
@@ -579,6 +610,7 @@ pub async fn search_catalog(
             product,
             last_purchase_unit_cost: row.last_purchase_unit_cost,
             group,
+            category,
         };
 
         match group_id {
@@ -697,6 +729,8 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
+            p.category_id,
+            c.name AS "category_name?",
             p.is_active,
             p.created_at,
             p.updated_at,
@@ -712,6 +746,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             ) AS last_purchase_unit_cost
         FROM products p
         LEFT JOIN public.product_groups g ON g.id = p.group_id
+        LEFT JOIN public.categories c ON c.id = p.category_id
         LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(
                 CASE m.reason
@@ -736,6 +771,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
     Ok(row.map(|r| {
         let kind = r.kind;
         let group = group_summary(r.group_id, r.group_name, r.group_share_cost);
+        let category = category_summary(r.category_id, r.category_name);
         let product = Product::from(ProductRow {
             id: r.id,
             kind,
@@ -747,6 +783,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             price: r.price,
             min_stock: r.min_stock,
             group_id: r.group_id,
+            category_id: r.category_id,
             is_active: r.is_active,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -759,6 +796,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             product,
             last_purchase_unit_cost: r.last_purchase_unit_cost,
             group,
+            category,
         }
     }))
 }
@@ -773,6 +811,7 @@ pub struct ProductCostState {
     pub cost: Option<Decimal>,
     pub price: Option<Decimal>,
     pub group_id: Option<Uuid>,
+    pub category_id: Option<Uuid>,
 }
 
 /// Read that state **without** a lock.
@@ -788,7 +827,7 @@ where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let row = sqlx::query!(
-        r#"SELECT kind AS "kind: ProductKind", cost, price, group_id FROM products WHERE id = $1"#,
+        r#"SELECT kind AS "kind: ProductKind", cost, price, group_id, category_id FROM products WHERE id = $1"#,
         id
     )
     .fetch_optional(executor)
@@ -799,6 +838,7 @@ where
         cost: r.cost,
         price: r.price,
         group_id: r.group_id,
+        category_id: r.category_id,
     }))
 }
 
@@ -815,7 +855,7 @@ where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let row = sqlx::query!(
-        r#"SELECT kind AS "kind: ProductKind", cost, price, group_id FROM products WHERE id = $1 FOR UPDATE"#,
+        r#"SELECT kind AS "kind: ProductKind", cost, price, group_id, category_id FROM products WHERE id = $1 FOR UPDATE"#,
         id
     )
     .fetch_optional(executor)
@@ -826,6 +866,7 @@ where
         cost: r.cost,
         price: r.price,
         group_id: r.group_id,
+        category_id: r.category_id,
     }))
 }
 
@@ -854,7 +895,7 @@ where
 {
     let rows = sqlx::query!(
         r#"
-        SELECT id, kind AS "kind: ProductKind", cost, price, group_id
+        SELECT id, kind AS "kind: ProductKind", cost, price, group_id, category_id
         FROM products
         WHERE id = $1 OR group_id = $2
         ORDER BY id
@@ -874,6 +915,7 @@ where
             cost: r.cost,
             price: r.price,
             group_id: r.group_id,
+            category_id: r.category_id,
         }))
 }
 
@@ -897,6 +939,12 @@ pub struct ProductUpdate<'a> {
     /// The new membership when `group_id_changed`: `None` clears it (an explicit
     /// `null` in the request), `Some` assigns or moves the product.
     pub group_id_value: Option<Uuid>,
+    /// Whether the request states a new category at all. `false` leaves the
+    /// stored `category_id` untouched.
+    pub category_id_changed: bool,
+    /// The new category when `category_id_changed`: `None` clears it (`null`),
+    /// `Some` assigns or moves the product/service to that category.
+    pub category_id_value: Option<Uuid>,
 }
 
 /// Update only fields that are present.
@@ -908,11 +956,10 @@ pub struct ProductUpdate<'a> {
 /// `price` is written here even when the request did not name it: the service
 /// derives it from a new `cost` so the row keeps its margin.
 ///
-/// Membership and `barcode` cannot use `COALESCE`: both have three states
-/// (unchanged, cleared, assigned) and "cleared" is a `NULL` value, which
-/// `COALESCE` would read as "do not touch" (operators must be able to clear a
-/// wrongly scanned barcode and free its unique slot). The `*_changed`/`*_value`
-/// pairs state all three explicitly instead.
+/// Membership, category, and `barcode` cannot use `COALESCE`: each has three
+/// states (unchanged, cleared, assigned) and "cleared" is a `NULL` value, which
+/// `COALESCE` would read as "do not touch". The `*_changed`/`*_value` pairs
+/// state all three explicitly instead.
 pub async fn update_product<'e, E>(
     executor: E,
     id: Uuid,
@@ -932,7 +979,8 @@ where
             price       = COALESCE($6, price),
             min_stock   = COALESCE($7, min_stock),
             is_active   = COALESCE($8, is_active),
-            group_id    = CASE WHEN $9::bool THEN $10::uuid ELSE group_id END
+            group_id    = CASE WHEN $9::bool THEN $10::uuid ELSE group_id END,
+            category_id = CASE WHEN $13::bool THEN $14::uuid ELSE category_id END
         WHERE id = $1
         "#,
         id,
@@ -947,6 +995,8 @@ where
         update.group_id_value,
         update.barcode_changed,
         update.barcode_value,
+        update.category_id_changed,
+        update.category_id_value,
     )
     .execute(executor)
     .await
@@ -1725,6 +1775,8 @@ pub async fn list_group_members(
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
+            p.category_id,
+            c.name AS "category_name?",
             p.is_active,
             p.created_at,
             p.updated_at,
@@ -1740,6 +1792,7 @@ pub async fn list_group_members(
             ) AS last_purchase_unit_cost
         FROM products p
         LEFT JOIN public.product_groups g ON g.id = p.group_id
+        LEFT JOIN public.categories c ON c.id = p.category_id
         LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(
                 CASE m.reason
@@ -1767,6 +1820,7 @@ pub async fn list_group_members(
         .map(|r| {
             let kind = r.kind;
             let group = group_summary(r.group_id, r.group_name, r.group_share_cost);
+            let category = category_summary(r.category_id, r.category_name);
             let product = Product::from(ProductRow {
                 id: r.id,
                 kind,
@@ -1778,6 +1832,7 @@ pub async fn list_group_members(
                 price: r.price,
                 min_stock: r.min_stock,
                 group_id: r.group_id,
+                category_id: r.category_id,
                 is_active: r.is_active,
                 created_at: r.created_at,
                 updated_at: r.updated_at,
@@ -1790,6 +1845,7 @@ pub async fn list_group_members(
                 product,
                 last_purchase_unit_cost: r.last_purchase_unit_cost,
                 group,
+                category,
             }
         })
         .collect())

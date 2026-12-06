@@ -1,0 +1,37 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COUNT(*) AS \"count!\"\n        FROM products p\n        LEFT JOIN public.product_groups g ON g.id = p.group_id\n        WHERE ($1::product_kind IS NULL OR p.kind = $1::product_kind)\n          AND ($2::bool OR p.is_active)\n          -- The same predicate as `list_products`: a re-count that searched\n          -- less would report a total the page can never reach.\n          AND (\n              $3::text IS NULL\n              OR p.name ILIKE $3::text ESCAPE E'\\\\'\n              OR p.sku ILIKE $3::text ESCAPE E'\\\\'\n              OR p.barcode ILIKE $3::text ESCAPE E'\\\\'\n              OR g.name ILIKE $3::text ESCAPE E'\\\\'\n          )\n          AND ($4::uuid IS NULL OR p.group_id = $4::uuid)\n          AND ($5::uuid IS NULL OR p.category_id = $5::uuid)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "product_kind",
+            "kind": {
+              "Enum": [
+                "product",
+                "service"
+              ]
+            }
+          }
+        },
+        "Bool",
+        "Text",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "094f6a726013335e6b09628826b0465a5e65268d8490f8e36efb0531bcf2d32e"
+}

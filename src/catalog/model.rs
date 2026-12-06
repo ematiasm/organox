@@ -269,6 +269,8 @@ pub struct Product {
     /// The group this variant belongs to. `None` for a standalone product and
     /// for every service: a group never mixes stockable products with services.
     pub group_id: Option<Uuid>,
+    /// Optional category organizing this product or service.
+    pub category_id: Option<Uuid>,
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -309,6 +311,9 @@ pub struct ProductWithStock {
     /// The joined group summary, present exactly when [`Product::group_id`] is:
     /// the foreign key guarantees the group row exists.
     pub group: Option<ProductGroupSummary>,
+    /// The joined category summary, present exactly when
+    /// [`Product::category_id`] is: the foreign key guarantees the row exists.
+    pub category: Option<CategorySummary>,
 }
 
 /// Whether the product is below the minimum.
@@ -405,6 +410,7 @@ mod tests {
             price: Some(dec!(135)),
             min_stock: None,
             group_id: None,
+            category_id: None,
             is_active: true,
             created_at: Utc::now(),
             updated_at: Utc::now(),
@@ -440,6 +446,7 @@ mod tests {
             price: Some(dec!(100)),
             min_stock: None,
             group_id: None,
+            category_id: None,
             is_active: true,
             created_at: Utc::now(),
             updated_at: Utc::now(),
