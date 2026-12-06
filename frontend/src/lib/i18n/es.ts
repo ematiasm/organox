@@ -144,7 +144,7 @@ export const es = {
 		confirm: 'Confirmar contraseña',
 		minLength: 'Mínimo 12 caracteres.',
 		timezone: 'Zona horaria del negocio',
-		timezoneFilter: 'Filtrar zonas horarias…',
+		timezoneFilter: 'Buscar zona horaria…',
 		timezoneHint: 'Se usa para las fechas calendario y horarios en toda la tienda.',
 		locale: 'Idioma predeterminado',
 		submit: 'Crear cuenta de propietario',
@@ -165,7 +165,8 @@ export const es = {
 			description:
 				'La zona horaria del negocio se usa para fechas calendario y horarios. El idioma predeterminado se aplica a sesiones nuevas.',
 			timezone: 'Zona horaria del negocio',
-			timezoneFilter: 'Filtrar zonas horarias…',
+			timezoneFilter: 'Buscar zona horaria…',
+			timezoneNoMatch: 'Ninguna zona horaria coincide con "{term}".',
 			locale: 'Idioma predeterminado',
 			localeOptions: {
 				en: 'Inglés (en-US)',

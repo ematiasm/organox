@@ -4,6 +4,7 @@
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import LocaleToggle from '$lib/components/locale-toggle.svelte';
+	import TimezoneCombobox from '$lib/components/timezone-combobox.svelte';
 	import { detectBrowserTimezone, listSupportedTimezones } from '$lib/dates.ts';
 	import { currentLocale, setLocale, t, tp } from '$lib/i18n/index.svelte.ts';
 
@@ -13,7 +14,6 @@
 	let password = $state('');
 	let confirmPassword = $state('');
 	let timezone = $state(detectBrowserTimezone(allTimezones));
-	let tzFilter = $state('');
 	let selectedLocale = $state<AppLocale>(currentLocale());
 	let error = $state<string | null>(null);
 	let loading = $state(false);
@@ -21,13 +21,6 @@
 	// Keep the form's locale select aligned when the header toggle is clicked.
 	$effect(() => {
 		selectedLocale = currentLocale();
-	});
-
-	let filteredTimezones = $derived.by(() => {
-		const needle = tzFilter.trim().toLowerCase();
-		if (!needle) return allTimezones;
-		const matches = allTimezones.filter((tz) => tz.toLowerCase().includes(needle));
-		return matches.includes(timezone) ? matches : [timezone, ...matches];
 	});
 
 	function handleLocaleChange(event: Event) {
@@ -137,22 +130,13 @@
 
 			<div class="flex flex-col gap-1.5">
 				<Label for="setup-timezone">{t('setup.timezone')}</Label>
-				<Input
-					id="setup-timezone-filter"
-					type="search"
-					bind:value={tzFilter}
-					placeholder={t('setup.timezoneFilter')}
-					aria-label={t('setup.timezoneFilter')}
-				/>
-				<select
+				<TimezoneCombobox
 					id="setup-timezone"
 					bind:value={timezone}
-					class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-				>
-					{#each filteredTimezones as tz (tz)}
-						<option value={tz}>{tz}</option>
-					{/each}
-				</select>
+					timezones={allTimezones}
+					disabled={loading}
+					searchPlaceholder={t('setup.timezoneFilter')}
+				/>
 				<p class="text-xs text-muted-foreground">{t('setup.timezoneHint')}</p>
 			</div>
 

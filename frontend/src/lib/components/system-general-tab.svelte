@@ -2,8 +2,8 @@
 	import { toast } from 'svelte-sonner';
 	import { api, ApiError, type AppLocale, type AppSettings } from '$lib/api/client';
 	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
+	import TimezoneCombobox from '$lib/components/timezone-combobox.svelte';
 	import { listSupportedTimezones } from '$lib/dates.ts';
 	import { setLocale, t } from '$lib/i18n/index.svelte.ts';
 	import { setAppSettings } from '$lib/settings.svelte.ts';
@@ -18,7 +18,6 @@
 	let saved = $state<AppSettings>({ timezone: 'UTC', locale: 'en', updated_at: '' });
 	let timezone = $state('UTC');
 	let locale = $state<AppLocale>('en');
-	let tzFilter = $state('');
 	let saving = $state(false);
 	let error = $state<string | null>(null);
 
@@ -36,13 +35,6 @@
 	});
 
 	let allTimezones = $derived(listSupportedTimezones(timezone));
-
-	let filteredTimezones = $derived.by(() => {
-		const needle = tzFilter.trim().toLowerCase();
-		if (!needle) return allTimezones;
-		const matches = allTimezones.filter((tz) => tz.toLowerCase().includes(needle));
-		return matches.includes(timezone) ? matches : [timezone, ...matches];
-	});
 
 	let dirty = $derived(timezone !== saved.timezone || locale !== saved.locale);
 
@@ -94,22 +86,13 @@
 	<form onsubmit={submit} class="flex flex-col gap-4">
 		<div class="flex flex-col gap-1.5">
 			<Label for="system-timezone">{t('system.general.timezone')}</Label>
-			<Input
-				id="system-timezone-filter"
-				type="search"
-				bind:value={tzFilter}
-				placeholder={t('system.general.timezoneFilter')}
-				aria-label={t('system.general.timezoneFilter')}
-			/>
-			<select
+			<TimezoneCombobox
 				id="system-timezone"
 				bind:value={timezone}
-				class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-			>
-				{#each filteredTimezones as tz (tz)}
-					<option value={tz}>{tz}</option>
-				{/each}
-			</select>
+				timezones={allTimezones}
+				disabled={saving}
+				searchPlaceholder={t('system.general.timezoneFilter')}
+			/>
 		</div>
 
 		<div class="flex flex-col gap-1.5">

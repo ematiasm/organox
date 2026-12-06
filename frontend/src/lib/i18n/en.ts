@@ -148,7 +148,7 @@ export const en = {
 		confirm: 'Confirm password',
 		minLength: 'Minimum 12 characters.',
 		timezone: 'Business timezone',
-		timezoneFilter: 'Filter timezones…',
+		timezoneFilter: 'Search timezone…',
 		timezoneHint: 'Used for calendar dates and timestamps across the store.',
 		locale: 'Default language',
 		submit: 'Create owner account',
@@ -169,7 +169,8 @@ export const en = {
 			description:
 				'Business timezone is used for calendar dates and timestamps. Default language applies to new sessions.',
 			timezone: 'Business timezone',
-			timezoneFilter: 'Filter timezones…',
+			timezoneFilter: 'Search timezone…',
+			timezoneNoMatch: 'No timezone matches "{term}".',
 			locale: 'Default language',
 			localeOptions: {
 				en: 'English (en-US)',
