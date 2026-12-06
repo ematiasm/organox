@@ -32,7 +32,7 @@ jobs:
       # `rust-toolchain.toml` pins the channel and the components; invoking
       # rustup inside the checkout resolves both, so there is nothing to hardcode.
       - name: Install the pinned toolchain
-        run: rustup component add clippy rustfmt
+        run: rustup show active-toolchain
 
       - name: Cache cargo registry and target
         uses: actions/cache@v6
@@ -78,7 +78,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install the pinned toolchain
-        run: rustup component add clippy rustfmt
+        run: rustup show active-toolchain
 
       - name: Cache cargo registry and target
         uses: actions/cache@v6
@@ -115,6 +115,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Unit tests
+        run: npm test
+
       - name: Type-check
         run: npm run check
 
@@ -129,7 +132,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install the pinned toolchain
-        run: rustup component add clippy rustfmt
+        run: rustup show active-toolchain
 
       - name: Cache cargo registry and target
         uses: actions/cache@v6

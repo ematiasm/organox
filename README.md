@@ -10,16 +10,16 @@ expected to prove.
 ## Requirements
 
 - Stable Rust (pinned by `rust-toolchain.toml`)
+- Node.js + npm (CI and Docker build use Node 26)
 - Docker + Docker Compose
-- `sqlx-cli`: `cargo install sqlx-cli --no-default-features --features postgres,rustls`
+- `sqlx-cli` (only needed when creating new migrations or regenerating `.sqlx/`): `cargo install sqlx-cli --no-default-features --features postgres,rustls`
 
 ## Getting started
 
 ```bash
-cp .env.example .env      # adjust if needed
-make db-up                # Postgres in Docker
-make migrate              # apply migrations
-make run                  # http://localhost:3000 (opens /setup on an empty DB)
+cp .env.example .env          # adjust if needed
+npm --prefix frontend install # first time only
+make dev                      # starts Postgres, applies migrations, runs backend (:3000) + Vite (:5173)
 ```
 
 On an empty database, opening `http://localhost:3000` redirects to `/setup` to
@@ -38,25 +38,19 @@ curl -i localhost:3000/readyz    # 204 - the DB responds
 
 ## Commands
 
-`make help` lists everything. The important ones:
+`make help` lists the development shortcuts:
 
 | Command | What it does |
 |---|---|
-| `make db-up` / `db-down` | Starts / stops Postgres (preserves data) |
-| `make db-reset` | Recreates the DB from scratch (deletes data, asks for confirmation) |
-| `make migrate` | Applies pending migrations |
-| `make new-migration NAME=...` | Creates a reversible migration |
-| `make create-user EMAIL=... ROLE=...` | Creates a user (prompts for a password without echo) |
+| `make dev` | Starts Postgres, applies migrations, and runs backend (`:3000`) + Vite HMR (`:5173`) in one terminal |
+| `make check` | Pre-commit gate matching CI: `fmt --check`, offline `clippy` + `cargo test`, frontend unit tests, `svelte-check`, and `vite build` |
+| `make e2e` | Runs browser E2E specs and probes in an ephemeral Postgres DB (`PROBE=drawer` for a single target) |
+| `make fmt` | Formats Rust code (`cargo fmt --all`) |
+| `make migrate` | Applies pending migrations via `src/bin/migrate.rs` |
+| `make db-reset` | Recreates the dev DB from scratch (deletes data, asks for confirmation) |
 | `make dev-user` | Creates or resets the development user from `DEV_PASSWORD` |
-| `make prepare` | Regenerates `.sqlx/` (required when queries change) |
-| `make fe-install` | Installs frontend dependencies |
-| `make fe-dev` | Frontend with HMR on `:5173` (proxy `/api` → `:3000`) |
-| `make fe-build` | Builds the frontend to `frontend/build` |
-| `make fe-check` | Type-checks the frontend |
-| `make fe-schema` | Regenerates TS types from OpenAPI |
-| `make check` | `fmt` + `clippy -D warnings` + `test` + `fe-check` |
-| `make backup` / `backup-check` | Dumps the deployment DB / proves the last dump restores |
-| `make backup-install` | Installs the daily systemd timer (Linux) |
+| `make prepare` | Regenerates `.sqlx/` (required when SQL queries change) |
+| `make fe-schema` | Regenerates `openapi.json` and `frontend/src/lib/api/schema.d.ts` |
 
 ## Project structure
 
@@ -387,9 +381,7 @@ Two options:
 **With HMR** (recommended while working on the UI):
 
 ```bash
-make db-up && make migrate
-make run          # terminal 1: backend on :3000
-make fe-dev       # terminal 2: frontend on :5173
+make dev          # Postgres + migrate + backend (:3000) + Vite HMR (:5173)
 ```
 
 The Vite proxy forwards `/api` to `:3000`, so the browser sees **a single
@@ -399,67 +391,40 @@ returns 401.
 **Local production** (one server):
 
 ```bash
-make fe-build     # generates frontend/build
-make run          # Axum serves the SPA with a fallback to index.html
+npm --prefix frontend run build   # generates frontend/build
+cargo run                         # Axum serves the SPA with a fallback to index.html
 ```
 
 Open `http://localhost:3000`. Interactive API documentation is at
 `http://localhost:3000/api/v1/docs` when `APP_ENABLE_DOCS=true` (enabled in
 `.env.example`, disabled by default in production).
 
-`make fe-check` runs `svelte-kit sync` + `svelte-check`; it is part of
-`make check`, so a type error in a component fails the same gate as a clippy
-warning. Behavior that needs a real browser lives in the Playwright probes under
-`frontend/e2e/`, one per screen: `nav-shell.cjs` (navigation and the rail
-geometry), `drawer.cjs` (the product drawer and the sheet every drawer shares),
-`customers.cjs`, `suppliers` through `accounts-164.cjs` and `account-actions.cjs`
-(registry screens and the account panel), `products` and `product-groups.cjs`
-(the catalog), `payments.cjs` (wallets, methods and a charged sale), `sales.cjs`
-(checkout and credit notes), `pos-customer.cjs` and `pos-equivalents.cjs` (the
-counter, its customer and its group equivalents), `purchases` through
-`purchase-searchers.cjs`, `purchase-payments.cjs` and `purchase-returns.cjs`,
-`report-search.cjs` (the reports), `i18n.cjs` (the two locales) and `users.cjs`
-(users and credential rotation).
+Frontend unit tests (`npm --prefix frontend test`), type-checking
+(`svelte-kit sync` + `svelte-check`), and `vite build` all run as part of
+`make check`. Behavior that needs a real browser lives under `frontend/e2e/`
+(`*.spec.ts` run with `@playwright/test` and legacy `*.cjs` probes).
 
-They are not part of `make check`, which stays fast and needs no browser. The
-whole directory runs on demand in the **Browser probes** workflow
-(`.github/workflows/e2e.yml`): dispatch it with `gh workflow run e2e.yml` (or from
-the Actions tab), optionally naming one probe with `-f probe=drawer`. It boots a
-Postgres service container, applies the migrations, creates the operator below,
-serves the built frontend and runs every `*.cjs` in the directory, so a probe that
-is added and not wired is visible. Its logs, the server output and the probes'
+They are not part of `make check`, which stays fast and needs no browser. Both
+local runs (`make e2e`) and the on-demand **Browser probes** workflow
+(`.github/workflows/e2e.yml`) execute the same `scripts/e2e.sh` harness: it
+creates an ephemeral Postgres database, runs migrations, seeds a throwaway
+owner account, serves the built frontend on `:3001` (so it can run alongside
+`make dev`), executes all `*.spec.ts` specs and `*.cjs` probes, and drops the
+ephemeral database on exit.
+
+In CI, dispatch it with `gh workflow run e2e.yml` (optionally naming one target
+with `-f probe=drawer`). Its logs, the server output, Playwright reports, and
 failure screenshots are kept as the `probe-logs` artifact.
 
-Every probe must seed what it reads and cancel what it opens: the suite runs
-against a fresh database and a probe cannot rely on another one having run.
-
-`playwright` is a dev dependency, so `npm ci` provides the module. The browser
-binary is a separate one-time download that `npm` does not run:
+Playwright is a dev dependency, so `npm ci` provides it. The Chromium binary is
+a separate one-time download:
 
 ```bash
-cd frontend
-npm ci
-npx playwright install chromium
-E2E_BASE=http://localhost:3000 E2E_EMAIL=you@example.com E2E_PASSWORD=... \
-  node e2e/drawer.cjs
+npx --prefix frontend playwright install chromium
+make e2e                  # full suite in an ephemeral DB (no credentials needed)
+make e2e PROBE=smoke      # single @playwright/test spec
+make e2e PROBE=drawer     # single legacy .cjs probe
 ```
-
-Each probe needs a running app, the credentials above and writes to the
-database it points at (a wallet, a sale, a deactivated method, depending on the
-probe). `E2E_BASE` defaults to `http://localhost:3000`, the built app that
-`make run` serves; pass `E2E_BASE=http://localhost:5173` when the probe should
-hit the Vite dev server instead.
-
-To reproduce a CI failure locally, run the same probe with the same environment:
-`E2E_EMAIL=... E2E_PASSWORD=... E2E_BASE=http://localhost:3000 node
-e2e/<name>.cjs`. The artifact's `probe-logs/<name>.log` is the probe's own
-output, so the rule that failed and the step that broke are the same lines you
-see locally.
-
-`users.cjs` rotates the password of the account it signs in with and restores it
-before it finishes (R), so it no longer has to run last. `sales.cjs` and
-`pos-customer.cjs` cancel the open POS draft a previous run may have left behind,
-so the cart they measure is their own.
 
 When an API type changes, regenerate instead of editing: `make fe-schema`
 runs the OpenAPI generator and then `openapi-typescript`. `schema.d.ts` is
@@ -569,16 +534,16 @@ reporting a green suite that asserted nothing.
 ### Backups
 
 ```bash
-make backup-install    # Linux: daily systemd user timer at 03:00
-make backup           # one now
-make backup-check     # restore the last dump into a throwaway DB and verify it
+scripts/install-timer.sh    # Linux: daily systemd user timer at 03:00
+scripts/backup.sh           # one now
+scripts/restore-check.sh    # restore the last dump into a throwaway DB and verify it
 ```
 
 `scripts/backup.sh` dumps the database from inside its container (no password on
-a command line), verifies the archive, and only then rotates. `make backup-check`
-is the part that matters: an archive nobody restored is not a backup. Full
-reasoning, what it does **not** cover, and how to restore in a real emergency:
-`docs/backup.md`.
+a command line), verifies the archive, and only then rotates.
+`scripts/restore-check.sh` is the part that matters: an archive nobody restored
+is not a backup. Full reasoning, what it does **not** cover, and how to restore
+in a real emergency: `docs/backup.md`.
 
 The database image tag is not a version bump: Postgres keeps its data in a
 directory named after the major version, and `postgres:19` will not start on a

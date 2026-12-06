@@ -78,9 +78,9 @@ Conversation language is separate and personal.
 make check
 ```
 
-That runs `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` and the
-frontend type-check. It needs the database up (`make db-up`); `make migrate`
-first time.
+That runs `cargo fmt --all --check`, `SQLX_OFFLINE=true cargo clippy --all-targets -- -D warnings`,
+`SQLX_OFFLINE=true cargo test`, frontend unit tests (`npm test`), `svelte-check`, and `vite build`.
+It needs Postgres up (`docker compose up -d --wait`).
 
 If you changed a query, run `make prepare` and commit the regenerated `.sqlx/`
 cache. If you changed an API type, run `make fe-schema` and commit the

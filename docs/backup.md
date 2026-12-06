@@ -116,8 +116,8 @@ looked at.
 docker compose -f compose.prod.yaml --env-file .env stop app
 
 # 2. Dump, then prove the dump restores.
-make backup
-make backup-check
+scripts/backup.sh
+scripts/restore-check.sh
 
 # 3. Stop the deployment. The data volume keeps the old cluster.
 docker compose -f compose.prod.yaml --env-file .env down
@@ -180,7 +180,7 @@ against the live database, checks the stock invariant on the restored copy, and
 drops the throwaway database — whether the checks pass or fail.
 
 ```bash
-make backup-check                    # the most recent dump
+scripts/restore-check.sh                # the most recent dump
 scripts/restore-check.sh path/to.dump   # a specific one
 ```
 
@@ -191,7 +191,7 @@ a successful dump.
 
 ## Scheduling
 
-`make backup-install` writes a systemd **user** timer (Linux only) and enables
+`scripts/install-timer.sh` writes a systemd **user** timer (Linux only) and enables
 lingering so it runs without an open session.
 
 Why a user timer and not a system unit: a system unit runs as root, and to reach
@@ -222,14 +222,14 @@ reload the timer:
 
 ```bash
 # 1. Edit BACKUP_DIR in .env, then reinstall the timer so the unit carries it.
-make backup-install
+scripts/install-timer.sh
 
 # 2. Move the existing dumps, or the new directory starts a fresh policy and the
 #    old files are never rotated again.
 mv ~/organox-backups/*.dump /mnt/disco2/organox/
 
 # 3. Prove the new location.
-make backup && make backup-check
+scripts/backup.sh && scripts/restore-check.sh
 ```
 
 Step 2 is manual on purpose: deleting or moving historical backups is a decision
