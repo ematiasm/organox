@@ -73,8 +73,10 @@ Set-Cookie: session=<token>; HttpOnly; Secure; SameSite=Strict; Path=/; Expires=
 - `SameSite=Strict`: it is not sent on requests originating from another site.
   This stops CSRF without a CSRF token, provided the frontend is served from the
   same origin.
-- `Secure`: required in production. `APP_COOKIE_SECURE=false` is only for
-  development over `http://localhost`.
+- `Secure`: defaults to `true` in `src/config.rs`, and must be `true` whenever
+  served behind TLS. Set `APP_COOKIE_SECURE=false` over plain HTTP (local
+  `http://localhost`, LAN, or plain-HTTP tailnet); otherwise the browser drops
+  the cookie silently and every request after login returns `401`.
 
 **If the frontend is on another origin** (`app.pyme.com` + `api.pyme.com`),
 `SameSite=Strict` no longer works: switch to `Lax` with a common parent domain,
@@ -146,7 +148,7 @@ development:
 cargo run --bin create-user -- --email owner@pyme.com --role owner --upsert
 
 # in Docker (interactive recovery)
-docker compose -f compose.prod.yaml exec app \
+docker compose -f compose.prod.yaml --env-file .env.prod exec app \
   create-user --email owner@pyme.com --role owner --upsert
 ```
 

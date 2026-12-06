@@ -292,6 +292,51 @@ fn rendered_deployment_contract() {
         "true"
     );
 
+    // Production defaults to `info` logging (not dev `debug`), while still
+    // allowing an explicit override via `.env.prod`.
+    assert_eq!(
+        cfg["services"]["app"]["environment"]["APP_RUST_LOG"],
+        "organox=info,tower_http=info,sqlx=warn"
+    );
+    let debug_logs = render("POSTGRES_PASSWORD=Sup3r_Secret\nAPP_RUST_LOG=organox=debug\n")
+        .expect("compose must render with APP_RUST_LOG override");
+    assert_eq!(
+        debug_logs["services"]["app"]["environment"]["APP_RUST_LOG"],
+        "organox=debug"
+    );
+
+    // Container logs must be bounded so production cannot exhaust host disk.
+    for service in ["app", "db"] {
+        assert_eq!(
+            cfg["services"][service]["logging"]["driver"], "json-file",
+            "{service} must configure json-file log rotation"
+        );
+        assert!(
+            cfg["services"][service]["logging"]["options"]["max-size"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "{service} must set logging max-size"
+        );
+        assert!(
+            cfg["services"][service]["logging"]["options"]["max-file"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "{service} must set logging max-file"
+        );
+    }
+
+    // Postgres 18+ mounts the parent `/var/lib/postgresql` directory.
+    let db_mounts: Vec<&str> = cfg["services"]["db"]["volumes"]
+        .as_array()
+        .expect("db volumes")
+        .iter()
+        .filter_map(|v| v["target"].as_str())
+        .collect();
+    assert!(
+        db_mounts.contains(&"/var/lib/postgresql"),
+        "db must mount /var/lib/postgresql, got: {db_mounts:?}"
+    );
+
     // S2: production cannot collide with the development stack.
     assert_eq!(cfg["name"], "organox-prod");
     assert_eq!(cfg["volumes"]["db_data"]["name"], "organox-prod_db_data");
@@ -312,11 +357,9 @@ fn rendered_deployment_contract() {
         })
         .filter_map(|port| port["published"].as_str().map(str::to_owned))
         .collect();
-    assert_eq!(published, ["3000"], "only the app may publish a port");
+    assert_eq!(published, ["3003"], "only the app may publish a port");
 }
 
-/// `S18` — the first owner is created by an explicitly named service, never by
-/// `up`, and it can read the password from a terminal.
 /// First-run setup happens in the browser (`/setup`), so `compose.prod.yaml`
 /// carries no `bootstrap` service and no admin/user password env vars.
 #[test]
@@ -377,4 +420,148 @@ fn missing_postgres_password_fails_to_render() {
             "the error must name the variable, got: {err}"
         );
     }
+}
+
+/// Dev compose, prod compose, and CI must run the exact same Postgres image tag.
+#[test]
+fn postgres_image_tag_matches_across_compose_and_ci() {
+    fn extract_pg_image(relative: &str) -> String {
+        let content = fs::read_to_string(root().join(relative)).expect("file must exist");
+        content
+            .lines()
+            .find_map(|line| {
+                let trimmed = line.trim();
+                let rest = trimmed.strip_prefix("image:")?.trim();
+                rest.starts_with("postgres:").then(|| rest.to_string())
+            })
+            .unwrap_or_else(|| panic!("no postgres image tag found in {relative}"))
+    }
+
+    let prod = extract_pg_image("compose.prod.yaml");
+    let dev = extract_pg_image("compose.yaml");
+    let ci = extract_pg_image(".github/workflows/ci.yml");
+    let e2e = extract_pg_image(".github/workflows/e2e.yml");
+
+    assert_eq!(prod, dev, "compose.prod.yaml and compose.yaml must match");
+    assert_eq!(prod, ci, "compose.prod.yaml and ci.yml must match");
+    assert_eq!(prod, e2e, "compose.prod.yaml and e2e.yml must match");
+}
+
+/// Backup scripts must read `BACKUP_*` from `.env` safely (including unquoted
+/// spaces in `BACKUP_ON_CALENDAR` and `$HOME` in `BACKUP_DIR`) while letting
+/// explicit process env vars win.
+#[test]
+fn backup_env_loads_from_dotenv_and_respects_explicit_env() {
+    let dir = std::env::temp_dir().join(format!("organox-backup-env-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("temp dir");
+
+    let env_file = dir.join(".env");
+    fs::write(
+        &env_file,
+        "# comment\n\
+         POSTGRES_PASSWORD=ignored\n\
+         BACKUP_DIR=$HOME/custom-backups\n\
+         BACKUP_ON_CALENDAR=*-*-* 04:30:00\n\
+         BACKUP_DAILY_KEEP=7\n\
+         BACKUP_MONTHLY_KEEP=6\n",
+    )
+    .expect("write .env");
+
+    let helper = root().join("scripts/_backup-env.sh");
+    let script = format!(
+        "set -euo pipefail\nsource \"{}\"\nload_backup_env \"{}\"\n\
+         printf 'DIR=%s\\nCAL=%s\\nDAILY=%s\\nMONTHLY=%s\\n' \
+         \"$BACKUP_DIR\" \"$BACKUP_ON_CALENDAR\" \"$BACKUP_DAILY_KEEP\" \"$BACKUP_MONTHLY_KEEP\"",
+        helper.display(),
+        env_file.display()
+    );
+
+    let out = Command::new("bash")
+        .args(["-c", &script])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", "/tmp/fakehome")
+        .env("BACKUP_DAILY_KEEP", "99")
+        .output()
+        .expect("run bash helper");
+    let _ = fs::remove_dir_all(&dir);
+
+    assert!(
+        out.status.success(),
+        "load_backup_env failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("DIR=/tmp/fakehome/custom-backups\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("CAL=*-*-* 04:30:00\n"), "{stdout}");
+    assert!(stdout.contains("DAILY=99\n"), "{stdout}");
+    assert!(stdout.contains("MONTHLY=6\n"), "{stdout}");
+}
+
+/// `latest_backup_archive` must choose the newest daily dump over the monthly
+/// snapshot (ASCII `.` > `-` would otherwise pick `organox-YYYY-MM.dump`), and
+/// fall back to monthly snapshots when no daily dumps exist.
+#[test]
+fn restore_check_prefers_latest_daily_over_monthly_snapshot() {
+    let dir = std::env::temp_dir().join(format!("organox-backup-pick-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("temp dir");
+
+    for name in [
+        "organox-2026-12.dump",
+        "organox-2026-12-01.dump",
+        "organox-2026-12-06.dump",
+    ] {
+        fs::write(dir.join(name), b"stub").expect("write dump");
+    }
+
+    let helper = root().join("scripts/_backup-env.sh");
+    let pick = |d: &std::path::Path| {
+        let cmd = format!(
+            "set -euo pipefail\nsource \"{}\"\nlatest_backup_archive \"{}\"",
+            helper.display(),
+            d.display()
+        );
+        let out = Command::new("bash")
+            .args(["-c", &cmd])
+            .output()
+            .expect("run latest_backup_archive");
+        assert!(
+            out.status.success(),
+            "latest_backup_archive failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+
+    assert!(
+        pick(&dir).ends_with("/organox-2026-12-06.dump"),
+        "must pick the newest daily dump over the monthly snapshot"
+    );
+
+    fs::remove_file(dir.join("organox-2026-12-01.dump")).unwrap();
+    fs::remove_file(dir.join("organox-2026-12-06.dump")).unwrap();
+    assert!(
+        pick(&dir).ends_with("/organox-2026-12.dump"),
+        "must fall back to monthly snapshot when no daily dumps exist"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Both `.env` (dev) and `.env.prod` (prod) must stay gitignored so database
+/// passwords can never accidentally be committed.
+#[test]
+fn env_files_are_gitignored() {
+    let gitignore = fs::read_to_string(root().join(".gitignore")).expect(".gitignore exists");
+    let lines: Vec<&str> = gitignore.lines().map(str::trim).collect();
+    assert!(lines.contains(&".env"), ".gitignore must ignore .env");
+    assert!(
+        lines.contains(&".env.prod"),
+        ".gitignore must ignore .env.prod"
+    );
 }

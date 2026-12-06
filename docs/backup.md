@@ -57,8 +57,9 @@ by an interruption is never mistaken for a backup.
 ### Retention
 
 - **Daily**: `organox-YYYY-MM-DD.dump`, last 14.
-- **Monthly**: `organox-YYYY-MM.dump`, last 12. Created by copying the dump from
-  the first of each month, so the daily policy can expire the original.
+- **Monthly**: `organox-YYYY-MM.dump`, last 12. Created by copying the first
+  successful dump of each month (so a machine off on the 1st still keeps a
+  monthly snapshot), letting the daily policy expire the original.
 
 Retention is computed from what is **in the directory**, never from a remembered
 list. That is what makes changing the destination safe.
@@ -68,23 +69,22 @@ list. That is what makes changing the destination safe.
 Into a fresh deployment:
 
 ```bash
-# 1. Deploy as usual, and let the migrations run.
-docker compose -f compose.prod.yaml up -d
+# 1. Start only Postgres and wait until it is healthy (do not start `app` yet).
+docker compose -f compose.prod.yaml --env-file .env.prod up -d --wait db
 
-# 2. Stop the app so nothing writes during the restore.
-docker compose -f compose.prod.yaml stop app
-
-# 3. Restore over the empty database.
-docker compose -f compose.prod.yaml exec -T db \
+# 2. Restore the dump into the database.
+docker compose -f compose.prod.yaml --env-file .env.prod exec -T db \
   pg_restore -U organox -d organox --no-owner --clean --if-exists \
   < ~/organox-backups/organox-2026-11-05.dump
 
-# 4. Start the app again.
-docker compose -f compose.prod.yaml start app
+# 3. Bring up the rest of the stack (`migrate` applies any newer migrations
+#    before `app` starts).
+docker compose -f compose.prod.yaml --env-file .env.prod up -d
 ```
 
-`--clean --if-exists` drops the existing objects first, which is what makes this
-work over a database the migrations already created.
+Restoring before starting `app` avoids briefly exposing `/setup` on an empty
+database and guarantees `migrate` runs over the restored schema if the backup
+came from an earlier release.
 
 After restoring, **log in and look at the data**. A restore that "succeeded" and
 an empty screen is the failure this document exists to prevent.
@@ -113,14 +113,14 @@ looked at.
 #    are one cut-off, so no committed write falls between them and the restore.
 #    Steps 1 to 4 run against the container of the OLD major: do not check out
 #    the commit that bumps the image tag until step 5 needs it.
-docker compose -f compose.prod.yaml --env-file .env stop app
+docker compose -f compose.prod.yaml --env-file .env.prod stop app
 
 # 2. Dump, then prove the dump restores.
 scripts/backup.sh
 scripts/restore-check.sh
 
 # 3. Stop the deployment. The data volume keeps the old cluster.
-docker compose -f compose.prod.yaml --env-file .env down
+docker compose -f compose.prod.yaml --env-file .env.prod down
 
 # 4. Copy the volume before anything deletes it. compose.prod.yaml sets the
 #    project name `organox-prod`, so the volume is `organox-prod_db_data`.
@@ -136,17 +136,17 @@ docker run --rm \
 #    `db` and the one-shot `migrate` service run, so the app never comes up
 #    against a migrated-but-not-restored schema where a write would be lost by
 #    step 6.
-docker compose -f compose.prod.yaml --env-file .env down -v
-docker compose -f compose.prod.yaml --env-file .env up -d db
-docker compose -f compose.prod.yaml --env-file .env run --rm -T migrate
+docker compose -f compose.prod.yaml --env-file .env.prod down -v
+docker compose -f compose.prod.yaml --env-file .env.prod up -d db
+docker compose -f compose.prod.yaml --env-file .env.prod run --rm -T migrate
 
 # 6. Restore the dump over the migrated database.
-docker compose -f compose.prod.yaml --env-file .env exec -T db \
+docker compose -f compose.prod.yaml --env-file .env.prod exec -T db \
   pg_restore -U organox -d organox --no-owner --clean --if-exists \
   < ~/organox-backups/organox-YYYY-MM-DD.dump
 
 # 7. Bring the whole deployment up and look at the data (see "Restoring").
-docker compose -f compose.prod.yaml --env-file .env up -d
+docker compose -f compose.prod.yaml --env-file .env.prod up -d
 
 # 8. Only once the deployment looks right, drop the rollback copy.
 docker volume rm organox-prod_db_data_18
@@ -157,13 +157,13 @@ which is what a rollback means. Re-pin the previous image tag first (revert the
 commit that bumped it), then swap the volumes back:
 
 ```bash
-docker compose -f compose.prod.yaml --env-file .env down -v
+docker compose -f compose.prod.yaml --env-file .env.prod down -v
 docker volume create organox-prod_db_data
 docker run --rm \
   -v organox-prod_db_data_18:/from \
   -v organox-prod_db_data:/to \
   alpine:3 sh -c 'cd /from && cp -a . /to'
-docker compose -f compose.prod.yaml --env-file .env up -d
+docker compose -f compose.prod.yaml --env-file .env.prod up -d
 ```
 
 Development data is disposable and needs no dump: `docker compose down -v`,
@@ -194,10 +194,9 @@ a successful dump.
 `scripts/install-timer.sh` writes a systemd **user** timer (Linux only) and enables
 lingering so it runs without an open session.
 
-Why a user timer and not a system unit: a system unit runs as root, and to reach
-the Docker socket root would need `docker` group membership — which is
-unrestricted root on the host. The user timer runs as you, with the access you
-already have.
+Why a user timer and not a system unit: the backup runs unprivileged as the
+operator user who owns `$HOME/organox-backups`, avoiding root-owned dumps and
+unnecessary root privileges.
 
 ```
 OnCalendar=*-*-* 03:00:00
@@ -217,11 +216,11 @@ A failed run is visible in the journal and exits non-zero. It is not silent.
 
 ## Changing the destination
 
-`BACKUP_DIR` is read from the environment or the deployment `.env`. Change it and
+`BACKUP_DIR` is read from the environment or the deployment `.env.prod`. Change it and
 reload the timer:
 
 ```bash
-# 1. Edit BACKUP_DIR in .env, then reinstall the timer so the unit carries it.
+# 1. Edit BACKUP_DIR in .env.prod, then reinstall the timer so the unit carries it.
 scripts/install-timer.sh
 
 # 2. Move the existing dumps, or the new directory starts a fresh policy and the
@@ -240,12 +239,12 @@ only the operator can make.
 | Variable | Default | Meaning |
 |---|---|---|
 | `BACKUP_DIR` | `$HOME/organox-backups` | Destination on the host |
-| `BACKUP_DAILY_KEEP` | `14` | Daily files retained |
+| `BACKUP_DAILY_KEEP` | `14` | Daily files retained (minimum 1) |
 | `BACKUP_MONTHLY_KEEP` | `12` | Monthly files retained |
 | `BACKUP_ON_CALENDAR` | `*-*-* 03:00:00` | systemd timer schedule |
-| `COMPOSE_ENV_FILE` | `.env` beside compose | Where compose reads `POSTGRES_PASSWORD` |
+| `COMPOSE_ENV_FILE` | `.env.prod` beside compose | Where compose reads `POSTGRES_PASSWORD` and backup scripts read `BACKUP_*` |
 
-These live in the deployment `.env`, next to `POSTGRES_PASSWORD`, and **not** in
+These live in the deployment `.env.prod`, next to `POSTGRES_PASSWORD`, and **not** in
 the application's `/settings`. Backup configuration cannot live in the database
 it protects: `down -v` would delete the record of how the data was being saved.
 
