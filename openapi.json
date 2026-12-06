@@ -2417,7 +2417,7 @@
           {
             "name": "supplier_search",
             "in": "query",
-            "description": "Matches supplier name or tax ID, case-insensitively.",
+            "description": "Matches supplier name, supplier tax ID, or the purchase's external\ndocument reference, case-insensitively.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2773,6 +2773,72 @@
           },
           "422": {
             "description": "Invalid purchase_date",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/purchases/{id}/external-reference": {
+      "put": {
+        "tags": [
+          "purchases"
+        ],
+        "summary": "Set or clear the supplier's own document reference on a draft purchase.",
+        "operationId": "purchases_set_purchase_external_reference",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Purchase ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPurchaseExternalReferenceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "External reference updated"
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Purchase not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Purchase is closed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5754,6 +5820,13 @@
       "CompletePurchaseRequest": {
         "type": "object",
         "properties": {
+          "external_reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional reference to the supplier's own document (invoice or receipt\nnumber). Omitted or `null` keeps the draft's current reference; a\nprovided value is trimmed and applied (a blank string clears it)."
+          },
           "note": {
             "type": [
               "string",
@@ -7425,6 +7498,13 @@
             "type": "string",
             "format": "date-time"
           },
+          "external_reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reference to the document the supplier issued (invoice or receipt\nnumber). Optional and duplicable."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -8336,6 +8416,19 @@
             "type": "string",
             "format": "date",
             "description": "Business/invoice date (`YYYY-MM-DD`)."
+          }
+        }
+      },
+      "SetPurchaseExternalReferenceRequest": {
+        "type": "object",
+        "description": "Sets or clears the supplier's own document reference on a draft purchase.",
+        "properties": {
+          "external_reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reference printed on the supplier's document, or `null` to clear it.\nTrimmed and bounded; a blank string also clears it."
           }
         }
       },

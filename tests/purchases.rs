@@ -2618,3 +2618,338 @@ async fn supplier_search_treats_like_metacharacters_literally(pool: PgPool) {
     .unwrap();
     assert_eq!(total, 1);
 }
+
+// --- External document reference (S1-S4) --------------------------------
+
+async fn post_json_status(
+    router: &axum::Router,
+    cookie: &str,
+    uri: &str,
+    body: Value,
+) -> StatusCode {
+    let request = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    router.clone().oneshot(request).await.unwrap().status()
+}
+
+async fn put_json_status(
+    router: &axum::Router,
+    cookie: &str,
+    uri: &str,
+    body: Value,
+) -> StatusCode {
+    let request = Request::builder()
+        .method("PUT")
+        .uri(uri)
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    router.clone().oneshot(request).await.unwrap().status()
+}
+
+async fn get_json(router: &axum::Router, cookie: &str, uri: &str) -> (StatusCode, Value) {
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    (status, json_body(response).await)
+}
+
+async fn open_http_draft(router: &axum::Router, cookie: &str) -> String {
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/purchases/draft")
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    json_body(response).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// The supplier's own document number is optional free text: a draft accepts,
+/// normalizes, truncates and clears it; completion keeps it when the request
+/// omits the field, and a closed purchase keeps it frozen.
+#[sqlx::test]
+async fn http_external_reference_draft_update_is_bounded_and_frozen_on_completion(pool: PgPool) {
+    let (_actor, password) = seed_user(&pool, "extref@organox.test", Role::Manager).await;
+    let supplier_id = seed_supplier(&pool, "Norte SRL").await;
+    let flour = seed_good(&pool, "Flour 25kg").await;
+    let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "extref@organox.test", &password).await;
+
+    // 1. A fresh draft reports no reference at all.
+    let draft_id = open_http_draft(&router, &cookie).await;
+    let (status, detail) =
+        get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        detail["external_reference"],
+        Value::Null,
+        "a draft without a reference must expose null"
+    );
+
+    // 2. PUT stores the operator's text trimmed.
+    let status = put_json_status(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{draft_id}/external-reference"),
+        json!({ "external_reference": "  Factura A 001-000456  " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    assert_eq!(detail["external_reference"], "Factura A 001-000456");
+
+    // 3. A blank value clears the reference instead of storing whitespace.
+    let status = put_json_status(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{draft_id}/external-reference"),
+        json!({ "external_reference": "   " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    assert_eq!(detail["external_reference"], Value::Null);
+
+    // 4. An over-long reference is truncated at the 120-character bound, not rejected.
+    let long_reference = "F".repeat(200);
+    let status = put_json_status(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{draft_id}/external-reference"),
+        json!({ "external_reference": long_reference }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    let stored = detail["external_reference"]
+        .as_str()
+        .expect("draft must expose the truncated reference");
+    assert_eq!(stored.chars().count(), 120);
+
+    // 5. Completing without the field keeps the draft's reference.
+    purchases::set_supplier(
+        &pool,
+        Uuid::parse_str(&draft_id).unwrap(),
+        Some(supplier_id),
+    )
+    .await
+    .unwrap();
+    purchases::add_item(
+        &pool,
+        Uuid::parse_str(&draft_id).unwrap(),
+        flour,
+        dec!(1),
+        dec!(100.00),
+    )
+    .await
+    .unwrap();
+    let status = post_json_status(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{draft_id}/complete"),
+        json!({ "payments": [{ "payment_method_id": method_id, "amount": "100.00" }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    assert_eq!(
+        detail["external_reference"].as_str().map(str::len),
+        Some(120),
+        "completion without the field must preserve the draft's reference"
+    );
+
+    // 6. A closed purchase keeps the reference frozen.
+    let status = put_json_status(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{draft_id}/external-reference"),
+        json!({ "external_reference": "Late edit" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{draft_id}")).await;
+    assert_eq!(
+        detail["external_reference"].as_str().map(str::len),
+        Some(120)
+    );
+
+    // 7. An unknown purchase answers 404, not a silent success.
+    let status = put_json_status(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{}/external-reference", Uuid::now_v7()),
+        json!({ "external_reference": "ghost" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // 8. Draft-only: a cancelled purchase stays frozen too.
+    let cancelled_id = open_http_draft(&router, &cookie).await;
+    let status = post_json_status(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{cancelled_id}/cancel"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let status = put_json_status(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{cancelled_id}/external-reference"),
+        json!({ "external_reference": "Late edit" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+/// Completion may override or clear the reference, duplicates per supplier are
+/// allowed, and `supplier_search` finds purchases by their reference with a
+/// `total` that matches the items on every page.
+#[sqlx::test]
+async fn http_external_reference_completion_override_and_supplier_search(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "extref2@organox.test", Role::Manager).await;
+    let supplier_id = seed_supplier(&pool, "Norte SRL").await;
+    let flour = seed_good(&pool, "Flour 25kg").await;
+    let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "extref2@organox.test", &password).await;
+
+    async fn complete_draft(
+        router: &axum::Router,
+        cookie: &str,
+        draft_id: &Uuid,
+        method_id: Uuid,
+        body: Value,
+    ) -> StatusCode {
+        post_json_status(
+            router,
+            cookie,
+            &format!("/api/v1/purchases/{draft_id}/complete"),
+            json!({
+                "payments": [{ "payment_method_id": method_id, "amount": "100.00" }],
+                "external_reference": body,
+            }),
+        )
+        .await
+    }
+
+    // Purchase 1: completion records the reference directly.
+    let p1 = prepare_http_draft(&pool, actor, supplier_id, flour, dec!(1), dec!(100.00)).await;
+    let status = complete_draft(&router, &cookie, &p1, method_id, json!("A 001-000456")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{p1}")).await;
+    assert_eq!(detail["external_reference"], "A 001-000456");
+
+    // Purchase 2: an explicit completion value overrides the draft's reference.
+    let p2 = prepare_http_draft(&pool, actor, supplier_id, flour, dec!(1), dec!(100.00)).await;
+    let status = put_json_status(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{p2}/external-reference"),
+        json!({ "external_reference": "draft value" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let status = complete_draft(&router, &cookie, &p2, method_id, json!("  B 777  ")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{p2}")).await;
+    assert_eq!(detail["external_reference"], "B 777");
+
+    // Purchase 3: a blank completion value clears the draft's reference.
+    let p3 = prepare_http_draft(&pool, actor, supplier_id, flour, dec!(1), dec!(100.00)).await;
+    let status = put_json_status(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{p3}/external-reference"),
+        json!({ "external_reference": "draft value" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let status = complete_draft(&router, &cookie, &p3, method_id, json!("   ")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{p3}")).await;
+    assert_eq!(detail["external_reference"], Value::Null);
+
+    // Purchase 4: JSON null on completion preserves the draft's reference.
+    let p4 = prepare_http_draft(&pool, actor, supplier_id, flour, dec!(1), dec!(100.00)).await;
+    let status = put_json_status(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{p4}/external-reference"),
+        json!({ "external_reference": "kept on complete" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let status = complete_draft(&router, &cookie, &p4, method_id, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{p4}")).await;
+    assert_eq!(detail["external_reference"], "kept on complete");
+
+    // Purchase 5: the same reference may repeat for the same supplier.
+    let p5 = prepare_http_draft(&pool, actor, supplier_id, flour, dec!(1), dec!(100.00)).await;
+    let status = complete_draft(&router, &cookie, &p5, method_id, json!("A 001-000456")).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // supplier_search finds both duplicates by their reference.
+    let (status, body) = get_json(
+        &router,
+        &cookie,
+        "/api/v1/purchases?status=completed&supplier_search=001-000456",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 2);
+    assert_eq!(body["items"].as_array().unwrap().len(), 2);
+
+    // The same filter past the last page keeps the count consistent.
+    let (status, body) = get_json(
+        &router,
+        &cookie,
+        "/api/v1/purchases?status=completed&supplier_search=001-000456&offset=10",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["items"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        body["total"], 2,
+        "count_purchases must match the reference predicate used by list_purchases"
+    );
+
+    // A reference that nobody stored finds nothing.
+    let (status, body) = get_json(
+        &router,
+        &cookie,
+        "/api/v1/purchases?status=completed&supplier_search=999-999999",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 0);
+}

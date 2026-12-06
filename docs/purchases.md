@@ -65,7 +65,8 @@ BEGIN
     INSERT stock_movements (reason = 'purchase', quantity, unit_cost)
   for each payment:
     INSERT wallet_movements (kind = 'purchase_payment', purchase_id, payment_method_id)
-  UPDATE purchases SET status = 'completed', supplier_name = ?, total = ?, completed_by = ?, completed_at = now(), note = ?, purchase_date = COALESCE(?, purchase_date)
+  UPDATE purchases SET status = 'completed', supplier_name = ?, total = ?, completed_by = ?, completed_at = now(), note = ?, purchase_date = COALESCE(?, purchase_date),
+    external_reference = CASE WHEN ? THEN ? ELSE external_reference END
   if on_account > 0:
     INSERT supplier_account_entries (kind = 'purchase_charge', amount = +on_account)
     apply_available_credit oldest-first -> supplier_account_allocations (returns credit_applied)
@@ -143,8 +144,30 @@ payments, credit refunds, and payables aging.
 ## Why a completed purchase cannot be edited or cancelled
 
 `completed` and `cancelled` are terminal states; mutating items, supplier,
-purchase date, cancelling, or re-completing a closed purchase returns `409`.
-History is immutable so stock movements and wallet outflows remain auditable.
+purchase date, external reference, cancelling, or re-completing a closed
+purchase returns `409`. History is immutable so stock movements and wallet
+outflows remain auditable.
+
+## External document reference
+
+A purchase can carry the number of the document its supplier issued (for
+example `Factura A 001-000456`), so the goods in the stock ledger can be traced
+back to the supplier's invoice or receipt.
+
+`external_reference` is optional free text:
+
+- While the purchase is a `draft`, `PUT /api/v1/purchases/{id}/external-reference`
+  sets or clears it (`{"external_reference": "<text>" | null}`), matching the
+  `purchase_date` route.
+- `POST /api/v1/purchases/{id}/complete` accepts an optional
+  `external_reference` too: omitted or `null` keeps whatever the draft already
+  carries, a provided value overrides it, and a blank string clears it. The
+  reference is written in the same `UPDATE` that closes the purchase, so it is
+  frozen with the rest of the row afterwards.
+- The text is trimmed and truncated at 120 characters on a character boundary,
+  never rejected: a long document number is no reason to lose the purchase.
+- Duplicates are allowed. Two invoices from the same supplier may legitimately
+  share a visible number, so the column has no `UNIQUE` constraint.
 
 ## Purchase date and ledger search
 
@@ -155,10 +178,12 @@ in `POST /api/v1/purchases/{id}/complete`. Once closed, `purchase_date` is
 frozen along with the rest of the purchase row.
 
 `GET /api/v1/purchases` supports full-ledger filtering via `supplier_search`
-(case-insensitive substring match against supplier name or tax ID) and
-`product_search` (case-insensitive substring match against any line item's
-product name or SKU). Each item in `PurchaseResponse` also includes
-`product_sku` when the product has one.
+(case-insensitive substring match against supplier name, supplier tax ID, or the
+purchase's `external_reference`) and `product_search` (case-insensitive
+substring match against any line item's product name or SKU). Both predicates
+run in `list_purchases` and `count_purchases`, so a page's `total` always
+matches the items the same filter returns. Each item in `PurchaseResponse` also
+includes `product_sku` when the product has one.
 
 ## API
 
@@ -169,19 +194,20 @@ All routes require a session (`401` without a cookie). Errors use
 |---|---|---|
 | POST | `/api/v1/purchases/draft` | Opens a draft or reuses the operator's open one (`201` created, `200` reused) |
 | GET | `/api/v1/purchases?status=&supplier_id=&supplier_search=&product_search=&limit=&offset=` | Paginated purchases (`{items, limit, offset, total}`), newest first |
-| GET | `/api/v1/purchases/{id}` | Full purchase with items (including `product_sku`), `purchase_date`, supplier snapshot/live name, and calculated/frozen total |
+| GET | `/api/v1/purchases/{id}` | Full purchase with items (including `product_sku`), `purchase_date`, `external_reference`, supplier snapshot/live name, and calculated/frozen total |
 | PUT | `/api/v1/purchases/{id}/supplier` | Attaches or clears the draft's supplier (`{"supplier_id": "<uuid>"}` or `null`) |
 | PUT | `/api/v1/purchases/{id}/date` | Updates the draft's `purchase_date` (`{"purchase_date": "YYYY-MM-DD"}`) |
+| PUT | `/api/v1/purchases/{id}/external-reference` | Sets or clears the draft's `external_reference` (`{"external_reference": "<text>"}` or `null`) |
 | POST | `/api/v1/purchases/{id}/items` | Adds a line (if already present, adds quantity and updates `unit_cost`) |
 | PUT | `/api/v1/purchases/{id}/items/{product_id}` | Sets `quantity` (`> 0`) and `unit_cost` |
 | DELETE | `/api/v1/purchases/{id}/items/{product_id}` | Removes the line |
-| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase (`payments`, optional `on_account`, optional `note`, optional `purchase_date`), writes `stock_movements`, `wallet_movements`, and (when `on_account > 0`) `purchase_charge` + automatic `credit_applied` |
+| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase (`payments`, optional `on_account`, optional `note`, optional `purchase_date`, optional `external_reference`), writes `stock_movements`, `wallet_movements`, and (when `on_account > 0`) `purchase_charge` + automatic `credit_applied` |
 | POST | `/api/v1/purchases/{id}/cancel` | Cancels a `draft` (`204`) |
 
 ## What is missing
 
-- **Invoice number / VAT breakdown**: supplier invoice references can be stored
-  in `note`, without structured fiscal numbering or tax lines.
+- **VAT breakdown**: the supplier's document number is recorded as
+  `external_reference`, without structured fiscal numbering or tax lines.
 - **Orphan drafts**: old abandoned drafts are not cleaned up automatically.
 
 See `docs/purchase-returns.md` for returning merchandise against a completed

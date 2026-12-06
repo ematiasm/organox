@@ -15,6 +15,13 @@ pub const MAX_NOTE_LEN: usize = 500;
 /// decide how large the session table grows.
 pub const MAX_USER_AGENT_LEN: usize = 512;
 
+/// Longest external document reference kept on a purchase.
+///
+/// Supplier invoice and receipt numbers are short; the bound keeps the column
+/// and its trigram index predictable without being tight enough that a real
+/// document number is ever cut.
+pub const MAX_EXTERNAL_REFERENCE_LEN: usize = 120;
+
 /// Cuts `value` to at most `max` characters, on a character boundary.
 ///
 /// `chars().take(max)` on a `String` would allocate; slicing by character
@@ -36,6 +43,19 @@ pub fn truncate_note(raw: Option<&str>) -> Option<String> {
         return None;
     }
     Some(truncate_chars(trimmed, MAX_NOTE_LEN).to_string())
+}
+
+/// Trims a supplier document reference and bounds it, treating blank as absent.
+///
+/// Same contract as [`truncate_note`]: the operator's text is kept, never
+/// rejected, and clearing the field is expressed as `None` (SQL `NULL`)
+/// instead of an empty string nobody can search for.
+pub fn truncate_external_reference(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(truncate_chars(trimmed, MAX_EXTERNAL_REFERENCE_LEN).to_string())
 }
 
 #[cfg(test)]
@@ -66,5 +86,22 @@ mod tests {
             truncate_note(Some(&long)).unwrap().chars().count(),
             MAX_NOTE_LEN
         );
+    }
+
+    #[test]
+    fn an_external_reference_keeps_its_bound_and_blank_stays_absent() {
+        assert_eq!(MAX_EXTERNAL_REFERENCE_LEN, 120);
+        assert_eq!(truncate_external_reference(None), None);
+        assert_eq!(truncate_external_reference(Some("   ")), None);
+        assert_eq!(
+            truncate_external_reference(Some("  Factura A 001-000456  ")).as_deref(),
+            Some("Factura A 001-000456")
+        );
+
+        // Two bytes per character: the cut must land on a character boundary.
+        let long = "ñ".repeat(MAX_EXTERNAL_REFERENCE_LEN + 40);
+        let bounded = truncate_external_reference(Some(&long)).expect("a long reference is kept");
+        assert_eq!(bounded.chars().count(), MAX_EXTERNAL_REFERENCE_LEN);
+        assert_eq!(bounded.len(), MAX_EXTERNAL_REFERENCE_LEN * 2);
     }
 }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id AS \"id!\",\n            p.status AS \"status!: PurchaseStatus\",\n            p.total,\n            p.supplier_id,\n            COALESCE(p.supplier_name, s.name) AS supplier_name,\n            p.purchase_date AS \"purchase_date!\",\n            p.note,\n            p.created_by AS \"created_by!\",\n            p.created_at AS \"created_at!\",\n            p.completed_at\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        WHERE p.id = $1\n        ",
+  "query": "\n        SELECT\n            p.id AS \"id!\",\n            p.status AS \"status!: PurchaseStatus\",\n            p.total,\n            p.supplier_id,\n            COALESCE(p.supplier_name, s.name) AS supplier_name,\n            p.purchase_date AS \"purchase_date!\",\n            p.note,\n            p.external_reference,\n            p.created_by AS \"created_by!\",\n            p.created_at AS \"created_at!\",\n            p.completed_at\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        WHERE p.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -88,6 +88,17 @@
       },
       {
         "ordinal": 7,
+        "name": "external_reference",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "external_reference"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
         "name": "created_by!",
         "type_info": "Uuid",
         "origin": {
@@ -98,7 +109,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "created_at!",
         "type_info": "Timestamptz",
         "origin": {
@@ -109,7 +120,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "completed_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -126,17 +137,18 @@
       ]
     },
     "nullable": [
-      true,
-      true,
+      false,
+      false,
       true,
       true,
       null,
+      false,
       true,
       true,
-      true,
-      true,
+      false,
+      false,
       true
     ]
   },
-  "hash": "9d71faaa4a976f583025b8802ba66c97f915fa1322f9dfed44c2c263f49b8f88"
+  "hash": "ec6ae15e43b7f9d23e1770e3142b88a07db2fb10fad4baa29dff78ae55684bef"
 }

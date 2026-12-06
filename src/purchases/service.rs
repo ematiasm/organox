@@ -205,6 +205,21 @@ pub async fn set_purchase_date(
         .map_err(map_repo_error)
 }
 
+/// Replace the supplier's own document reference on a draft purchase.
+///
+/// The operator's text is trimmed and bounded; a blank value clears the field
+/// instead of storing whitespace nobody can find again.
+pub async fn set_external_reference(
+    pool: &PgPool,
+    purchase_id: Uuid,
+    external_reference: Option<&str>,
+) -> Result<(), PurchaseError> {
+    let clean = crate::text::truncate_external_reference(external_reference);
+    repository::set_external_reference(pool, purchase_id, clean.as_deref())
+        .await
+        .map_err(map_repo_error)
+}
+
 pub async fn add_item(
     pool: &PgPool,
     purchase_id: Uuid,
@@ -252,7 +267,17 @@ pub async fn complete(
     on_account: Decimal,
     note: Option<&str>,
 ) -> Result<CompletedPurchase, PurchaseError> {
-    complete_with_date(pool, purchase_id, actor, payments, on_account, note, None).await
+    complete_with_reference(
+        pool,
+        purchase_id,
+        actor,
+        payments,
+        on_account,
+        note,
+        None,
+        None,
+    )
+    .await
 }
 
 pub async fn complete_with_date(
@@ -264,7 +289,39 @@ pub async fn complete_with_date(
     note: Option<&str>,
     purchase_date: Option<NaiveDate>,
 ) -> Result<CompletedPurchase, PurchaseError> {
+    complete_with_reference(
+        pool,
+        purchase_id,
+        actor,
+        payments,
+        on_account,
+        note,
+        purchase_date,
+        None,
+    )
+    .await
+}
+
+/// Complete a draft, optionally replacing its external document reference.
+///
+/// `external_reference == None` keeps whatever the draft already carries, so a
+/// completion request that omits the field never loses a reference entered
+/// earlier. `Some(raw)` normalizes and applies it: non-blank overrides, blank
+/// clears.
+#[allow(clippy::too_many_arguments)]
+pub async fn complete_with_reference(
+    pool: &PgPool,
+    purchase_id: Uuid,
+    actor: Uuid,
+    payments: &[PurchasePaymentInput],
+    on_account: Decimal,
+    note: Option<&str>,
+    purchase_date: Option<NaiveDate>,
+    external_reference: Option<&str>,
+) -> Result<CompletedPurchase, PurchaseError> {
     let clean_note = crate::text::truncate_note(note);
+    let clean_reference =
+        external_reference.map(|raw| crate::text::truncate_external_reference(Some(raw)));
     repository::complete(
         pool,
         purchase_id,
@@ -273,6 +330,7 @@ pub async fn complete_with_date(
         on_account,
         clean_note.as_deref(),
         purchase_date,
+        clean_reference.as_ref().map(|value| value.as_deref()),
     )
     .await
     .map_err(map_repo_error)

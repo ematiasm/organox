@@ -30,6 +30,10 @@ pub fn router() -> Router<AppState> {
         .route("/purchases/{id}", get(get_purchase))
         .route("/purchases/{id}/supplier", put(set_purchase_supplier))
         .route("/purchases/{id}/date", put(set_purchase_date))
+        .route(
+            "/purchases/{id}/external-reference",
+            put(set_purchase_external_reference),
+        )
         .route("/purchases/{id}/items", post(add_item))
         .route(
             "/purchases/{id}/items/{product_id}",
@@ -68,6 +72,9 @@ pub struct PurchaseResponse {
     /// Business/invoice date (`YYYY-MM-DD`).
     pub purchase_date: NaiveDate,
     pub note: Option<String>,
+    /// Reference to the document the supplier issued (invoice or receipt
+    /// number). Optional and duplicable.
+    pub external_reference: Option<String>,
     pub created_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
 }
@@ -120,6 +127,14 @@ pub struct SetPurchaseDateRequest {
     pub purchase_date: NaiveDate,
 }
 
+/// Sets or clears the supplier's own document reference on a draft purchase.
+#[derive(Deserialize, ToSchema)]
+pub struct SetPurchaseExternalReferenceRequest {
+    /// Reference printed on the supplier's document, or `null` to clear it.
+    /// Trimmed and bounded; a blank string also clears it.
+    pub external_reference: Option<String>,
+}
+
 #[derive(Deserialize, ToSchema)]
 pub struct AddPurchaseItemRequest {
     pub product_id: Uuid,
@@ -157,6 +172,10 @@ pub struct CompletePurchaseRequest {
     /// Optional business/invoice date override (`YYYY-MM-DD`). Keeps the
     /// draft's current `purchase_date` when omitted.
     pub purchase_date: Option<NaiveDate>,
+    /// Optional reference to the supplier's own document (invoice or receipt
+    /// number). Omitted or `null` keeps the draft's current reference; a
+    /// provided value is trimmed and applied (a blank string clears it).
+    pub external_reference: Option<String>,
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -164,7 +183,8 @@ pub struct CompletePurchaseRequest {
 pub struct ListPurchasesQuery {
     pub status: Option<PurchaseStatus>,
     pub supplier_id: Option<Uuid>,
-    /// Matches supplier name or tax ID, case-insensitively.
+    /// Matches supplier name, supplier tax ID, or the purchase's external
+    /// document reference, case-insensitively.
     pub supplier_search: Option<String>,
     /// Matches any item's product name or SKU, case-insensitively.
     pub product_search: Option<String>,
@@ -329,6 +349,34 @@ async fn set_purchase_date(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Set or clear the supplier's own document reference on a draft purchase.
+#[utoipa::path(
+    put,
+    operation_id = "purchases_set_purchase_external_reference",
+    path = "/api/v1/purchases/{id}/external-reference",
+    tag = "purchases",
+    params(("id" = Uuid, Path, description = "Purchase ID")),
+    request_body = SetPurchaseExternalReferenceRequest,
+    responses(
+        (status = 204, description = "External reference updated"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Purchase not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Purchase is closed", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn set_purchase_external_reference(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<SetPurchaseExternalReferenceRequest>,
+) -> Result<StatusCode, AppError> {
+    service::set_external_reference(&state.pool, id, body.external_reference.as_deref()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Add a product to a draft purchase (sums quantity and updates unit_cost if already present).
 #[utoipa::path(
     post,
@@ -464,7 +512,7 @@ async fn complete_purchase(
         })
         .collect();
 
-    let completed = service::complete_with_date(
+    let completed = service::complete_with_reference(
         &state.pool,
         id,
         user.id(),
@@ -472,6 +520,7 @@ async fn complete_purchase(
         body.on_account,
         body.note.as_deref(),
         body.purchase_date,
+        body.external_reference.as_deref(),
     )
     .await?;
 
@@ -539,6 +588,7 @@ fn to_response(purchase: Purchase) -> PurchaseResponse {
         supplier_name: purchase.supplier_name,
         purchase_date: purchase.purchase_date,
         note: purchase.note,
+        external_reference: purchase.external_reference,
         created_at: purchase.created_at,
         completed_at: purchase.completed_at,
     }
