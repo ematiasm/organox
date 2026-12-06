@@ -2,14 +2,19 @@
 #
 # Install the backup timer for the current user.
 #
-# The timer runs as a **user** unit, not a system one. A system unit runs as
-# root, which would need group membership to reach the Docker socket, and
-# reaching the Docker socket is equivalent to unlimited root on the host. Keeping
-# the timer in the user session avoids widening that.
+# The timer runs as a **user** unit, not a system one: it executes unprivileged
+# as the operator user who owns `$HOME/organox-backups`, avoiding root-owned
+# dumps and unnecessary root privileges.
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+COMPOSE_FILE="${COMPOSE_FILE:-$REPO_ROOT/compose.prod.yaml}"
+COMPOSE_ENV_FILE="${COMPOSE_ENV_FILE:-$REPO_ROOT/.env}"
+# shellcheck source=scripts/_backup-env.sh
+source "$REPO_ROOT/scripts/_backup-env.sh"
+load_backup_env "$COMPOSE_ENV_FILE"
+
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 UNIT_NAME="organox-backup"
 BACKUP_DIR="${BACKUP_DIR:-$HOME/organox-backups}"
@@ -21,7 +26,8 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 [ "$(uname -s)" = "Linux" ] || die "this installer only handles Linux (systemd); run scripts/backup.sh by hand elsewhere"
 [ -d /run/systemd/system ] || die "systemd is not running here; run scripts/backup.sh by hand"
 
-mkdir -p "$UNIT_DIR" "$BACKUP_DIR"
+mkdir -p "$UNIT_DIR"
+(umask 077 && mkdir -p "$BACKUP_DIR")
 
 # The unit carries the resolved paths instead of relying on the environment:
 # systemd starts the unit with an almost empty environment, so `$HOME` and any
@@ -29,16 +35,15 @@ mkdir -p "$UNIT_DIR" "$BACKUP_DIR"
 cat >"$UNIT_DIR/$UNIT_NAME.service" <<EOF
 [Unit]
 Description=Back up the organox database
-# A backup that starts while the machine is waking up is still worth running;
-# it will fail cleanly if the database container is not ready.
-After=docker.service
 
 [Service]
 Type=oneshot
 WorkingDirectory=$REPO_ROOT
-Environment=BACKUP_DIR=$BACKUP_DIR
-Environment=BACKUP_DAILY_KEEP=${BACKUP_DAILY_KEEP:-14}
-Environment=BACKUP_MONTHLY_KEEP=${BACKUP_MONTHLY_KEEP:-12}
+Environment="COMPOSE_FILE=$COMPOSE_FILE"
+Environment="COMPOSE_ENV_FILE=$COMPOSE_ENV_FILE"
+Environment="BACKUP_DIR=$BACKUP_DIR"
+Environment="BACKUP_DAILY_KEEP=${BACKUP_DAILY_KEEP:-14}"
+Environment="BACKUP_MONTHLY_KEEP=${BACKUP_MONTHLY_KEEP:-12}"
 ExecStart=$REPO_ROOT/scripts/backup.sh
 # Journal, not silence: journalctl --user -u $UNIT_NAME is how an operator finds
 # out whether last night worked.
