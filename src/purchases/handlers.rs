@@ -80,6 +80,9 @@ pub struct PurchaseResponse {
     pub external_reference: Option<String>,
     pub created_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
+    /// E-mail of the operator behind the purchase: the user who completed it,
+    /// or its creator while it is still a draft. `null` when that user is gone.
+    pub operator_email: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -638,6 +641,7 @@ fn to_response(purchase: Purchase) -> PurchaseResponse {
         external_reference: purchase.external_reference,
         created_at: purchase.created_at,
         completed_at: purchase.completed_at,
+        operator_email: purchase.operator_email,
     }
 }
 

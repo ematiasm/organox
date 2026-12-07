@@ -644,9 +644,11 @@ pub async fn find_purchase(
             p.external_reference,
             p.created_by AS "created_by!",
             p.created_at AS "created_at!",
-            p.completed_at
+            p.completed_at,
+            u.email::text AS "operator_email?"
         FROM purchases p
         LEFT JOIN suppliers s ON s.id = p.supplier_id
+        LEFT JOIN users u ON u.id = COALESCE(p.completed_by, p.created_by)
         WHERE p.id = $1
         "#,
         purchase_id
@@ -704,6 +706,7 @@ pub async fn find_purchase(
         created_by: row.created_by,
         created_at: row.created_at,
         completed_at: row.completed_at,
+        operator_email: row.operator_email,
     }))
 }
 
@@ -731,9 +734,11 @@ pub async fn list_purchases(
             p.created_by AS "created_by!",
             p.created_at AS "created_at!",
             p.completed_at,
+            u.email::text AS "operator_email?",
             COUNT(*) OVER () AS "row_total!"
         FROM purchases p
         LEFT JOIN suppliers s ON s.id = p.supplier_id
+        LEFT JOIN users u ON u.id = COALESCE(p.completed_by, p.created_by)
         WHERE ($1::purchase_status IS NULL OR p.status = $1)
           AND ($2::uuid IS NULL OR p.supplier_id = $2)
           AND (
@@ -829,6 +834,7 @@ pub async fn list_purchases(
             created_by: row.created_by,
             created_at: row.created_at,
             completed_at: row.completed_at,
+            operator_email: row.operator_email,
         })
         .collect();
 

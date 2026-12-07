@@ -793,6 +793,8 @@ async fn http_purchase_flow_and_paginated_list(pool: PgPool) {
     assert_eq!(list["items"][0]["id"], purchase_id);
     assert_eq!(list["items"][0]["total"], "1000.00");
     assert_eq!(list["items"][0]["supplier_name"], "Distro Central");
+    // The ledger names the operator who completed the purchase.
+    assert_eq!(list["items"][0]["operator_email"], "mgr@organox.test");
 }
 
 #[sqlx::test]

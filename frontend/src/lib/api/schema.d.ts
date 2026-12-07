@@ -2381,6 +2381,11 @@ export interface components {
             items: components["schemas"]["PurchaseItemResponse"][];
             note?: string | null;
             /**
+             * @description E-mail of the operator behind the purchase: the user who completed it,
+             *     or its creator while it is still a draft. `null` when that user is gone.
+             */
+            operator_email?: string | null;
+            /**
              * Format: date
              * @description Business/invoice date (`YYYY-MM-DD`).
              */

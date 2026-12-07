@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id AS \"id!\",\n            p.status AS \"status!: PurchaseStatus\",\n            p.total,\n            p.supplier_id,\n            COALESCE(p.supplier_name, s.name) AS supplier_name,\n            p.purchase_date AS \"purchase_date!\",\n            p.due_date,\n            p.note,\n            p.external_reference,\n            p.created_by AS \"created_by!\",\n            p.created_at AS \"created_at!\",\n            p.completed_at\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        WHERE p.id = $1\n        ",
+  "query": "\n        SELECT\n            p.id AS \"id!\",\n            p.status AS \"status!: PurchaseStatus\",\n            p.total,\n            p.supplier_id,\n            COALESCE(p.supplier_name, s.name) AS supplier_name,\n            p.purchase_date AS \"purchase_date!\",\n            p.due_date,\n            p.note,\n            p.external_reference,\n            p.created_by AS \"created_by!\",\n            p.created_at AS \"created_at!\",\n            p.completed_at,\n            u.email::text AS \"operator_email?\"\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        LEFT JOIN users u ON u.id = COALESCE(p.completed_by, p.created_by)\n        WHERE p.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -140,6 +140,12 @@
             "name": "completed_at"
           }
         }
+      },
+      {
+        "ordinal": 12,
+        "name": "operator_email?",
+        "type_info": "Text",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -159,8 +165,9 @@
       true,
       false,
       false,
-      true
+      true,
+      null
     ]
   },
-  "hash": "4c14ffefd4ebd99e44166d7f5f235b3d9ce83828e79f421ed141b61c90e20e50"
+  "hash": "406429ffc3d3bb4708b333b12886b9a884389d3566ec7887318942b67b6c2e4c"
 }

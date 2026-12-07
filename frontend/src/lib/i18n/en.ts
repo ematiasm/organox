@@ -740,6 +740,7 @@ export const en = {
 		externalReferenceUpdateFailed: 'Could not update the external reference.',
 		supplierAccountSummary: 'Payable: {payable} · Credit: {credit} · Limit: {limit}',
 		purchaseDate: 'Purchase date',
+		registeredBy: 'Registered by',
 		itemsTotal: 'Total {total}',
 		settlement: 'Settlement',
 		settlementHelper: 'Credit applies automatically before adding payable.',
