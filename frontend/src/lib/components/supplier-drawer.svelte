@@ -13,8 +13,13 @@
 		SheetTitle
 	} from '$lib/components/ui/sheet';
 	import { activeLabelKey } from '$lib/i18n/enums.ts';
-	import { formatDateTime, formatMoney, t } from '$lib/i18n/index.svelte.ts';
+	import { formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { normalizeDecimalInput } from '$lib/money';
+	import {
+		MAX_PAYMENT_TERM_DAYS,
+		parsePaymentTermDaysInput,
+		resolvePaymentTermPatch
+	} from '$lib/payment-terms';
 
 	let {
 		open,
@@ -40,6 +45,7 @@
 		email: string;
 		phone: string;
 		credit_limit: string;
+		payment_term_days: string;
 	};
 
 	let editing = $state(false);
@@ -50,7 +56,7 @@
 	let form = $state<Form>(emptyForm());
 
 	function emptyForm(): Form {
-		return { name: '', tax_id: '', email: '', phone: '', credit_limit: '' };
+		return { name: '', tax_id: '', email: '', phone: '', credit_limit: '', payment_term_days: '' };
 	}
 
 	function seededForm(target: Supplier): Form {
@@ -59,7 +65,11 @@
 			tax_id: target.tax_id ?? '',
 			email: target.email ?? '',
 			phone: target.phone ?? '',
-			credit_limit: target.credit_limit ?? ''
+			credit_limit: target.credit_limit ?? '',
+			payment_term_days:
+				target.payment_term_days !== null && target.payment_term_days !== undefined
+					? String(target.payment_term_days)
+					: ''
 		};
 	}
 
@@ -109,11 +119,22 @@
 		return normalized;
 	}
 
+	function typedPaymentTermDays(): number | undefined | null {
+		const parsed = parsePaymentTermDaysInput(form.payment_term_days);
+		if (parsed === null) {
+			formError = t('validation.paymentTermDays', { max: MAX_PAYMENT_TERM_DAYS });
+			return null;
+		}
+		return parsed;
+	}
+
 	async function saveEdit() {
 		if (!supplier) return;
 		formError = null;
 		const typed = typedCreditLimit();
 		if (typed === null) return;
+		const typedTerm = typedPaymentTermDays();
+		if (typedTerm === null) return;
 		saving = true;
 		try {
 			// Tri-state PATCH contract (S4): explicit `null` clears an existing
@@ -124,13 +145,15 @@
 			} else if (supplier.credit_limit !== null && supplier.credit_limit !== undefined) {
 				creditLimit = null;
 			}
+			const paymentTermDays = resolvePaymentTermPatch(typedTerm, supplier.payment_term_days);
 
 			await api.updateSupplier(supplier.id, {
 				name: form.name,
 				tax_id: form.tax_id || undefined,
 				email: form.email || undefined,
 				phone: form.phone || undefined,
-				credit_limit: creditLimit
+				credit_limit: creditLimit,
+				payment_term_days: paymentTermDays
 			});
 			editing = false;
 			await onSaved();
@@ -145,6 +168,8 @@
 		formError = null;
 		const typed = typedCreditLimit();
 		if (typed === null) return;
+		const typedTerm = typedPaymentTermDays();
+		if (typedTerm === null) return;
 		saving = true;
 		try {
 			const { id } = await api.createSupplier({
@@ -152,7 +177,8 @@
 				tax_id: form.tax_id || undefined,
 				email: form.email || undefined,
 				phone: form.phone || undefined,
-				credit_limit: typed
+				credit_limit: typed,
+				payment_term_days: typedTerm
 			});
 			onCreated(id);
 		} catch (error) {
@@ -188,6 +214,12 @@
 			return t('common.cashOnly', { amount: formatMoney('0.00') });
 		}
 		return formatMoney(limit);
+	}
+
+	function paymentTermLabel(days: number | null | undefined): string {
+		if (days === null || days === undefined) return t('common.paymentTermNone');
+		if (days === 0) return t('common.paymentTermSameDay');
+		return tp('common.paymentTermDays', days);
 	}
 </script>
 
@@ -255,6 +287,21 @@
 					/>
 					<p class="text-xs text-muted-foreground">
 						{t('suppliers.creditLimitHint')}
+					</p>
+				</div>
+
+				<div class="grid gap-2">
+					<Label for="supplier-payment-term-days">{t('common.paymentTerm')}</Label>
+					<Input
+						id="supplier-payment-term-days"
+						type="text"
+						inputmode="numeric"
+						bind:value={form.payment_term_days}
+						placeholder={t('suppliers.paymentTermPlaceholder')}
+						class="tabular-nums"
+					/>
+					<p class="text-xs text-muted-foreground">
+						{t('suppliers.paymentTermHint')}
 					</p>
 				</div>
 
@@ -334,6 +381,12 @@
 							<dt class="text-[11px] text-muted-foreground">{t('common.creditLimit')}</dt>
 							<dd class="truncate tabular-nums font-medium">
 								{creditLimitLabel(supplier.credit_limit)}
+							</dd>
+						</div>
+						<div class="min-w-0">
+							<dt class="text-[11px] text-muted-foreground">{t('common.paymentTerm')}</dt>
+							<dd class="truncate tabular-nums font-medium">
+								{paymentTermLabel(supplier.payment_term_days)}
 							</dd>
 						</div>
 						<div class="min-w-0">

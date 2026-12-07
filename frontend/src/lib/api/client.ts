@@ -465,6 +465,7 @@ export const api = {
 		email?: string;
 		phone?: string;
 		credit_limit?: string | null;
+		payment_term_days?: number | null;
 	}) => request<CustomerId>('/api/v1/customers', { method: 'POST', body }),
 
 	updateCustomer: (
@@ -475,6 +476,7 @@ export const api = {
 			email?: string;
 			phone?: string;
 			credit_limit?: string | null;
+			payment_term_days?: number | null;
 			is_active?: boolean;
 		}
 	) => request<void>(`/api/v1/customers/${id}`, { method: 'PATCH', body }),
@@ -512,6 +514,7 @@ export const api = {
 		email?: string;
 		phone?: string;
 		credit_limit?: string | null;
+		payment_term_days?: number | null;
 	}) => request<SupplierId>('/api/v1/suppliers', { method: 'POST', body }),
 
 	updateSupplier: (
@@ -522,6 +525,7 @@ export const api = {
 			email?: string;
 			phone?: string;
 			credit_limit?: string | null;
+			payment_term_days?: number | null;
 			is_active?: boolean;
 		}
 	) => request<void>(`/api/v1/suppliers/${encodeURIComponent(id)}`, { method: 'PATCH', body }),
@@ -577,6 +581,13 @@ export const api = {
 			body: { external_reference: externalReference }
 		}),
 
+	/** Set or clear the draft's payment due date (`YYYY-MM-DD`, or `null` to clear). */
+	setPurchaseDueDate: (purchaseId: string, dueDate: string | null) =>
+		request<void>(`/api/v1/purchases/${encodeURIComponent(purchaseId)}/due-date`, {
+			method: 'PUT',
+			body: { due_date: dueDate }
+		}),
+
 	addPurchaseItem: (purchaseId: string, productId: string, quantity: string, unitCost: string) =>
 		request<Purchase>(`/api/v1/purchases/${encodeURIComponent(purchaseId)}/items`, {
 			method: 'POST',
@@ -604,7 +615,8 @@ export const api = {
 		note?: string,
 		onAccount?: string,
 		purchaseDate?: string,
-		externalReference?: string
+		externalReference?: string,
+		dueDate?: string | null
 	) => {
 		const body: {
 			payments: PurchasePayment[];
@@ -612,12 +624,15 @@ export const api = {
 			on_account?: string;
 			purchase_date?: string;
 			external_reference?: string;
+			due_date?: string | null;
 		} = { payments };
 		if (note) body.note = note;
 		if (onAccount !== undefined) body.on_account = onAccount;
 		if (purchaseDate) body.purchase_date = purchaseDate;
 		// Omitted keeps the draft's reference; a string (even empty) overrides it.
 		if (externalReference !== undefined) body.external_reference = externalReference;
+		// Tri-state: omitted keeps the draft's due date; null clears it; YYYY-MM-DD overrides it.
+		if (dueDate !== undefined) body.due_date = dueDate;
 		return request<CompletedPurchase>(
 			`/api/v1/purchases/${encodeURIComponent(purchaseId)}/complete`,
 			{
@@ -787,11 +802,25 @@ export const api = {
 			method: 'DELETE'
 		}),
 
-	completeSale: (saleId: string, payments: SalePayment[], onAccount?: string) =>
-		request<CompletedSale>(`/api/v1/sales/${saleId}/complete`, {
+	completeSale: (
+		saleId: string,
+		payments: SalePayment[],
+		onAccount?: string,
+		dueDate?: string | null
+	) => {
+		const body: {
+			payments: SalePayment[];
+			on_account?: string;
+			due_date?: string | null;
+		} = { payments };
+		if (onAccount !== undefined) body.on_account = onAccount;
+		// Tri-state: omitted keeps the draft's due date; null clears it; YYYY-MM-DD overrides it.
+		if (dueDate !== undefined) body.due_date = dueDate;
+		return request<CompletedSale>(`/api/v1/sales/${saleId}/complete`, {
 			method: 'POST',
-			body: onAccount !== undefined ? { payments, on_account: onAccount } : { payments }
-		}),
+			body
+		});
+	},
 
 	// The one sale mutation that answers 204 instead of the recalculated sale:
 	// the screen re-reads the sale afterwards. `customer_id` is always present
@@ -801,6 +830,13 @@ export const api = {
 		request<void>(`/api/v1/sales/${encodeURIComponent(saleId)}/customer`, {
 			method: 'PUT',
 			body: { customer_id: customerId }
+		}),
+
+	/** Set or clear the draft's payment due date (`YYYY-MM-DD`, or `null` to clear). */
+	setSaleDueDate: (saleId: string, dueDate: string | null) =>
+		request<void>(`/api/v1/sales/${encodeURIComponent(saleId)}/due-date`, {
+			method: 'PUT',
+			body: { due_date: dueDate }
 		}),
 
 	cancelSale: (saleId: string) =>
