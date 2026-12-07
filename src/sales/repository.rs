@@ -4,7 +4,7 @@
 //! stock, as in the stock ledger: separate reads and writes allow the same unit
 //! to be sold twice.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -377,8 +377,16 @@ pub async fn remove_item(pool: &PgPool, sale_id: Uuid, product_id: Uuid) -> Resu
 /// Attach or clear the sale's customer inside a single transaction.
 ///
 /// Locks the `sales` row (`FOR NO KEY UPDATE`) before locking the `customers`
+fn add_term_days(base: NaiveDate, days: i32) -> Option<NaiveDate> {
+    u64::try_from(days)
+        .ok()
+        .and_then(|d| base.checked_add_days(chrono::Days::new(d)))
+}
+
 /// row (`FOR SHARE`), matching `complete()`'s lock order to prevent deadlocks
-/// while serializing against concurrent customer deactivation.
+/// while serializing against concurrent customer deactivation. Automatically
+/// sets `due_date = business_today + customer.payment_term_days` (or clears it
+/// to `NULL` when the customer is cleared or has no default term).
 pub async fn set_customer(
     pool: &PgPool,
     sale_id: Uuid,
@@ -398,24 +406,66 @@ pub async fn set_customer(
         return Err(RepoError::NotEditable);
     }
 
-    if let Some(cid) = customer_id {
-        let is_active = sqlx::query_scalar!(
-            r#"SELECT is_active FROM customers WHERE id = $1 FOR SHARE"#,
+    let due_date = if let Some(cid) = customer_id {
+        let customer = sqlx::query!(
+            r#"SELECT is_active, payment_term_days FROM customers WHERE id = $1 FOR SHARE"#,
             cid
         )
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(RepoError::NotFound)?;
 
-        if !is_active {
+        if !customer.is_active {
             return Err(RepoError::CustomerInactive);
         }
+
+        if let Some(days) = customer.payment_term_days {
+            let today = crate::settings::repository::business_today(&mut *tx).await?;
+            add_term_days(today, days)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    sqlx::query!(
+        "UPDATE sales SET customer_id = $2, due_date = $3 WHERE id = $1",
+        sale_id,
+        customer_id,
+        due_date,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Set or clear the payment due date on a draft sale.
+pub async fn set_due_date(
+    pool: &PgPool,
+    sale_id: Uuid,
+    due_date: Option<NaiveDate>,
+) -> Result<(), RepoError> {
+    let mut tx = pool.begin().await?;
+
+    let status = sqlx::query_scalar!(
+        r#"SELECT status AS "status: SaleStatus" FROM sales WHERE id = $1 FOR NO KEY UPDATE"#,
+        sale_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::NotFound)?;
+
+    if !status.is_editable() {
+        return Err(RepoError::NotEditable);
     }
 
     sqlx::query!(
-        "UPDATE sales SET customer_id = $2 WHERE id = $1",
+        "UPDATE sales SET due_date = $2 WHERE id = $1",
         sale_id,
-        customer_id,
+        due_date,
     )
     .execute(&mut *tx)
     .await?;
@@ -457,7 +507,8 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
                -- (non-NULL), which wins; a draft has none yet, so the joined
                -- live name shows and still tracks a rename.
                COALESCE(s.customer_name, c.name) AS "customer_name?",
-               s.customer_id
+               s.customer_id,
+               s.due_date
         FROM sales s
         LEFT JOIN customers c ON c.id = s.customer_id
         WHERE s.id = $1
@@ -497,6 +548,7 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
         completed_at: row.completed_at,
         customer_id: row.customer_id,
         customer_name: row.customer_name,
+        due_date: row.due_date,
         items: items
             .into_iter()
             .map(|i| SaleItem {
@@ -964,7 +1016,13 @@ async fn close_sale(
     sale_id: Uuid,
     total: Decimal,
     actor: Uuid,
+    due_date: Option<Option<NaiveDate>>,
 ) -> Result<DateTime<Utc>, RepoError> {
+    let (replace_due_date, due_date_value) = match due_date {
+        Some(value) => (true, value),
+        None => (false, None),
+    };
+
     let completed_at = sqlx::query_scalar!(
         r#"
         UPDATE sales
@@ -975,13 +1033,16 @@ async fn close_sale(
             -- without a customer stays NULL (the subquery matches no row), and
             -- a customer deactivated after the attach does NOT block the sale:
             -- the goods already left, and the snapshot is still taken.
-            customer_name = (SELECT name FROM customers WHERE id = sales.customer_id)
+            customer_name = (SELECT name FROM customers WHERE id = sales.customer_id),
+            due_date = CASE WHEN $4::boolean THEN $5::date ELSE due_date END
         WHERE id = $1
         RETURNING completed_at AS "completed_at!"
         "#,
         sale_id,
         total,
         actor,
+        replace_due_date,
+        due_date_value,
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -1066,6 +1127,7 @@ pub async fn complete(
     actor: Uuid,
     payments_input: &[SalePaymentInput],
     on_account: Decimal,
+    due_date: Option<Option<NaiveDate>>,
 ) -> Result<CompletedSale, RepoError> {
     validate_on_account(on_account)?;
 
@@ -1087,7 +1149,7 @@ pub async fn complete(
     let movement_ids = insert_stock_movements(&mut tx, &items, &note, actor).await?;
     let payment_movement_ids =
         insert_payment_movements(&mut tx, &charges, sale_id, &note, actor).await?;
-    let completed_at = close_sale(&mut tx, sale_id, total, actor).await?;
+    let completed_at = close_sale(&mut tx, sale_id, total, actor, due_date).await?;
     let credit_applied =
         charge_customer_account(&mut tx, charge_account.as_ref(), sale_id, on_account, actor)
             .await?;
@@ -1122,6 +1184,7 @@ pub async fn list_completed(
                s.created_at, s.completed_at,
                COALESCE(s.customer_name, c.name) AS "customer_name?",
                s.customer_id,
+               s.due_date,
                COUNT(*) OVER () AS "row_total!"
         FROM sales s
         LEFT JOIN customers c ON c.id = s.customer_id
@@ -1185,6 +1248,7 @@ pub async fn list_completed(
             completed_at: row.completed_at,
             customer_id: row.customer_id,
             customer_name: row.customer_name,
+            due_date: row.due_date,
         })
         .collect();
 

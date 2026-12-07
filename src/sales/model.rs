@@ -4,7 +4,7 @@
 //! database, not the browser, so it survives a refresh, network outage, and a
 //! cashier leaving to fetch the product.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -106,6 +106,8 @@ pub struct Sale {
     /// Customer name as reported for THIS sale: the live registry name while
     /// the sale is a draft, the snapshot frozen at completion once closed.
     pub customer_name: Option<String>,
+    /// Optional payment due date (`YYYY-MM-DD`).
+    pub due_date: Option<NaiveDate>,
 }
 
 impl Sale {
@@ -152,6 +154,7 @@ mod tests {
             completed_at: None,
             customer_id: None,
             customer_name: None,
+            due_date: None,
         };
 
         // 5600.00 + ROUND(1800.495, 2) [= 1800.50] + 0.30 = 7400.80
@@ -170,6 +173,7 @@ mod tests {
             completed_at: Some(Utc::now()),
             customer_id: None,
             customer_name: None,
+            due_date: None,
         };
         assert_eq!(sale.total(), dec!(1.01));
     }
@@ -186,6 +190,7 @@ mod tests {
             completed_at: None,
             customer_id: None,
             customer_name: None,
+            due_date: None,
         };
         assert_eq!(sale.total(), Decimal::ZERO);
         assert_eq!(sale.item_count(), 0);

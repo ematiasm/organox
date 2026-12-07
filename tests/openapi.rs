@@ -227,3 +227,63 @@ fn settings_paths_tag_and_setup_fields_are_documented() {
         "SetupRequest.locale missing"
     );
 }
+
+#[test]
+fn party_payment_term_days_fields_are_documented() {
+    let doc = spec_json();
+    let schemas = &doc["components"]["schemas"];
+
+    for schema_name in [
+        "CustomerResponse",
+        "CreateCustomerRequest",
+        "UpdateCustomerRequest",
+        "SupplierResponse",
+        "CreateSupplierRequest",
+        "UpdateSupplierRequest",
+    ] {
+        let prop = &schemas[schema_name]["properties"]["payment_term_days"];
+        assert!(
+            !prop.is_null(),
+            "{schema_name}.payment_term_days missing from OpenAPI schemas"
+        );
+        let raw = serde_json::to_string(prop).unwrap();
+        assert!(
+            raw.contains("\"integer\""),
+            "{schema_name}.payment_term_days must be documented as integer, was: {raw}"
+        );
+    }
+}
+
+#[test]
+fn due_date_endpoints_and_schemas_are_documented() {
+    let doc = spec_json();
+    let paths = doc["paths"].as_object().expect("paths object");
+
+    for path in [
+        "/api/v1/purchases/{id}/due-date",
+        "/api/v1/sales/{id}/due-date",
+    ] {
+        let entry = paths
+            .get(path)
+            .unwrap_or_else(|| panic!("missing documented path {path}"));
+        assert!(entry.get("put").is_some(), "missing PUT on {path}");
+    }
+
+    let schemas = &doc["components"]["schemas"];
+    for schema_name in [
+        "PurchaseResponse",
+        "SetPurchaseDueDateRequest",
+        "CompletePurchaseRequest",
+        "SaleResponse",
+        "SetSaleDueDateRequest",
+        "CompleteSaleRequest",
+        "OutstandingSaleResponse",
+        "OutstandingPurchaseResponse",
+    ] {
+        let prop = &schemas[schema_name]["properties"]["due_date"];
+        assert!(
+            !prop.is_null(),
+            "{schema_name}.due_date missing from OpenAPI schemas"
+        );
+    }
+}

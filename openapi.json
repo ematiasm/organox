@@ -2784,6 +2784,82 @@
         }
       }
     },
+    "/api/v1/purchases/{id}/due-date": {
+      "put": {
+        "tags": [
+          "purchases"
+        ],
+        "summary": "Set or clear the payment due date on a draft purchase.",
+        "operationId": "purchases_set_purchase_due_date",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Purchase ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPurchaseDueDateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Due date updated"
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Purchase not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Purchase is closed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid due_date",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/purchases/{id}/external-reference": {
       "put": {
         "tags": [
@@ -3817,6 +3893,82 @@
           },
           "422": {
             "description": "customer_id is missing",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sales/{id}/due-date": {
+      "put": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Set or clear the payment due date on a draft sale.",
+        "operationId": "sales_set_sale_due_date",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Sale ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetSaleDueDateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Due date updated"
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Sale not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Sale is closed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid due_date",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5919,6 +6071,14 @@
       "CompletePurchaseRequest": {
         "type": "object",
         "properties": {
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Optional payment due date override (`YYYY-MM-DD`). Omitted keeps the\ndraft's current `due_date`; explicit `null` clears it; a date overrides it."
+          },
           "external_reference": {
             "type": [
               "string",
@@ -5960,6 +6120,14 @@
           "payments"
         ],
         "properties": {
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Optional payment due date override (`YYYY-MM-DD`). Omitted keeps the\ndraft's current `due_date`; explicit `null` clears it; a date overrides it."
+          },
           "on_account": {
             "type": "string",
             "description": "Part of the total charged to the customer's account instead of\ncollected at the till. Optional and defaults to 0; never negative and\nat most two decimals. The payments plus this amount must equal the\ntotal the server calculated, and a positive amount needs an active\ncustomer on the draft whose credit limit still fits it.",
@@ -6131,6 +6299,15 @@
           },
           "name": {
             "type": "string"
+          },
+          "payment_term_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional default payment term in days (`0..=3650`; absent or `null` means no default).",
+            "example": 30
           },
           "phone": {
             "type": [
@@ -6318,6 +6495,15 @@
           },
           "name": {
             "type": "string"
+          },
+          "payment_term_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional default payment term in days (`0..=3650`; absent or `null` means no default).",
+            "example": 30
           },
           "phone": {
             "type": [
@@ -6742,6 +6928,15 @@
           "name": {
             "type": "string"
           },
+          "payment_term_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional default payment term in days (`0` = same day, `null` = no default).",
+            "example": 30
+          },
           "phone": {
             "type": [
               "string",
@@ -6933,6 +7128,14 @@
             "type": "string",
             "format": "date-time"
           },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Optional payment due date (`YYYY-MM-DD`)."
+          },
           "outstanding": {
             "type": "string",
             "example": "100.00"
@@ -6970,6 +7173,14 @@
           "completed_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Optional payment due date (`YYYY-MM-DD`)."
           },
           "outstanding": {
             "type": "string",
@@ -7596,6 +7807,14 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Optional payment due date (`YYYY-MM-DD`)."
           },
           "external_reference": {
             "type": [
@@ -8473,6 +8692,14 @@
             ],
             "description": "The live registry name while the sale is a draft; the snapshot frozen\nat completion once closed, so a later rename changes nothing."
           },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Optional payment due date (`YYYY-MM-DD`)."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -8515,6 +8742,20 @@
             "type": "string",
             "format": "date",
             "description": "Business/invoice date (`YYYY-MM-DD`)."
+          }
+        }
+      },
+      "SetPurchaseDueDateRequest": {
+        "type": "object",
+        "description": "Sets or clears the payment due date on a draft purchase.",
+        "properties": {
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Payment due date (`YYYY-MM-DD`), or `null` to clear it."
           }
         }
       },
@@ -8585,6 +8826,20 @@
             ],
             "format": "uuid",
             "description": "The customer to attach, or `null` to leave the sale anonymous."
+          }
+        }
+      },
+      "SetSaleDueDateRequest": {
+        "type": "object",
+        "description": "Sets or clears the payment due date on a draft sale.",
+        "properties": {
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Payment due date (`YYYY-MM-DD`), or `null` to clear it."
           }
         }
       },
@@ -9081,6 +9336,15 @@
           "name": {
             "type": "string"
           },
+          "payment_term_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional default payment term in days (`0` = same day, `null` = no default).",
+            "example": 30
+          },
           "phone": {
             "type": [
               "string",
@@ -9160,6 +9424,15 @@
               "string",
               "null"
             ]
+          },
+          "payment_term_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Clearable default payment term in days: absent leaves it untouched,\n`null` clears it, an integer (`0..=3650`) sets it.",
+            "example": 30
           },
           "phone": {
             "type": [
@@ -9379,6 +9652,15 @@
               "string",
               "null"
             ]
+          },
+          "payment_term_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Clearable default payment term in days: omitted leaves it untouched,\nexplicit `null` clears it, an integer (`0..=3650`) sets it.",
+            "example": 30
           },
           "phone": {
             "type": [

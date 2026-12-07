@@ -1477,3 +1477,82 @@ async fn migration_0010_app_settings_invariants_and_round_trip(pool: PgPool) {
             .expect("0010 up must re-seed default row");
     assert_eq!((tz.as_str(), locale.as_str()), ("UTC", "en"));
 }
+
+#[sqlx::test]
+async fn migration_0011_due_dates_and_payment_terms_invariants_and_round_trip(pool: PgPool) {
+    // customers.payment_term_days CHECK rejects negative and > 3650 (23514).
+    for bad in [-1_i32, 3651_i32] {
+        let err = sqlx::query(
+            "INSERT INTO customers (id, name, payment_term_days) VALUES ($1, 'Bad', $2)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(bad)
+        .execute(&pool)
+        .await
+        .expect_err("customers payment_term_days CHECK must reject out-of-range");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+        let err = sqlx::query(
+            "INSERT INTO suppliers (id, name, payment_term_days) VALUES ($1, 'Bad', $2)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(bad)
+        .execute(&pool)
+        .await
+        .expect_err("suppliers payment_term_days CHECK must reject out-of-range");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+    }
+
+    // Partial due_date indexes exist on purchases and sales.
+    for idx in ["purchases_due_date_idx", "sales_due_date_idx"] {
+        let indexdef: Option<String> = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = $1",
+        )
+        .bind(idx)
+        .fetch_optional(&pool)
+        .await
+        .expect("query pg_indexes");
+        let def = indexdef.unwrap_or_else(|| panic!("missing index {idx}"));
+        assert!(
+            def.contains("WHERE (due_date IS NOT NULL)"),
+            "{idx} must stay partial, got: {def}"
+        );
+    }
+
+    // Clean down -> verify absence -> up round-trip.
+    sqlx::raw_sql(include_str!(
+        "../migrations/0011_add_due_dates_and_payment_terms.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("0011 down migration must succeed");
+
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND ((table_name IN ('customers', 'suppliers') AND column_name = 'payment_term_days')
+             OR (table_name IN ('purchases', 'sales') AND column_name = 'due_date'))",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("check columns dropped");
+    assert_eq!(remaining, 0, "0011 down must drop all 4 columns");
+
+    sqlx::raw_sql(include_str!(
+        "../migrations/0011_add_due_dates_and_payment_terms.up.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("0011 up migration must re-apply cleanly");
+
+    let restored: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND ((table_name IN ('customers', 'suppliers') AND column_name = 'payment_term_days')
+             OR (table_name IN ('purchases', 'sales') AND column_name = 'due_date'))",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("check columns restored");
+    assert_eq!(restored, 4, "0011 up must restore all 4 columns");
+}

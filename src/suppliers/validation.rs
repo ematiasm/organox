@@ -33,12 +33,17 @@ pub enum ValidationError {
 
     #[error("the credit limit cannot exceed {max}")]
     CreditLimitTooLarge { max: Decimal },
+
+    #[error("payment term days must be between 0 and {max}")]
+    PaymentTermDaysOutOfRange { max: i32 },
 }
 
 pub const MAX_NAME_LEN: usize = 200;
 pub const MAX_TAX_ID_LEN: usize = 32;
 pub const MAX_EMAIL_LEN: usize = 254;
 pub const MAX_PHONE_LEN: usize = 40;
+/// Maximum allowed default payment term in days (10 years).
+pub const MAX_PAYMENT_TERM_DAYS: i32 = 3650;
 
 /// Largest value `numeric(14, 2)` holds.
 pub fn max_credit_limit() -> Decimal {
@@ -116,6 +121,16 @@ pub fn validate_credit_limit(amount: Decimal) -> Result<Decimal, ValidationError
         return Err(ValidationError::CreditLimitTooLarge { max });
     }
     Ok(amount)
+}
+
+/// Default payment term in days (`0` = same day / cash, `1..=3650` = +N days).
+pub fn validate_payment_term_days(days: i32) -> Result<i32, ValidationError> {
+    if !(0..=MAX_PAYMENT_TERM_DAYS).contains(&days) {
+        return Err(ValidationError::PaymentTermDaysOutOfRange {
+            max: MAX_PAYMENT_TERM_DAYS,
+        });
+    }
+    Ok(days)
 }
 
 #[cfg(test)]
@@ -196,6 +211,28 @@ mod tests {
             validate_credit_limit(max_credit_limit() + dec!(0.01)).unwrap_err(),
             ValidationError::CreditLimitTooLarge {
                 max: max_credit_limit()
+            }
+        );
+    }
+
+    #[test]
+    fn payment_term_days_accepts_zero_through_max_and_rejects_out_of_range() {
+        assert_eq!(validate_payment_term_days(0).unwrap(), 0);
+        assert_eq!(validate_payment_term_days(30).unwrap(), 30);
+        assert_eq!(
+            validate_payment_term_days(MAX_PAYMENT_TERM_DAYS).unwrap(),
+            MAX_PAYMENT_TERM_DAYS
+        );
+        assert_eq!(
+            validate_payment_term_days(-1).unwrap_err(),
+            ValidationError::PaymentTermDaysOutOfRange {
+                max: MAX_PAYMENT_TERM_DAYS
+            }
+        );
+        assert_eq!(
+            validate_payment_term_days(MAX_PAYMENT_TERM_DAYS + 1).unwrap_err(),
+            ValidationError::PaymentTermDaysOutOfRange {
+                max: MAX_PAYMENT_TERM_DAYS
             }
         );
     }

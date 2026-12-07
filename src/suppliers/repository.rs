@@ -30,6 +30,7 @@ pub struct NewSupplier<'a> {
     pub email: Option<&'a str>,
     pub phone: Option<&'a str>,
     pub credit_limit: Option<Decimal>,
+    pub payment_term_days: Option<i32>,
 }
 
 pub async fn create_supplier(pool: &PgPool, new: NewSupplier<'_>) -> Result<Uuid, RepoError> {
@@ -37,8 +38,8 @@ pub async fn create_supplier(pool: &PgPool, new: NewSupplier<'_>) -> Result<Uuid
 
     sqlx::query!(
         r#"
-        INSERT INTO suppliers (id, name, tax_id, email, phone, credit_limit)
-        VALUES ($1, $2, $3, $4, $5, $6)
+        INSERT INTO suppliers (id, name, tax_id, email, phone, credit_limit, payment_term_days)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         "#,
         id,
         new.name,
@@ -46,6 +47,7 @@ pub async fn create_supplier(pool: &PgPool, new: NewSupplier<'_>) -> Result<Uuid
         new.email,
         new.phone,
         new.credit_limit,
+        new.payment_term_days,
     )
     .execute(pool)
     .await
@@ -86,6 +88,7 @@ pub async fn list_suppliers(
                 s.phone,
                 s.is_active,
                 s.credit_limit,
+                s.payment_term_days,
                 s.created_at,
                 s.updated_at,
                 COUNT(*) OVER () AS total
@@ -107,6 +110,7 @@ pub async fn list_suppliers(
             p.phone,
             p.is_active,
             p.credit_limit AS "credit_limit?: Decimal",
+            p.payment_term_days,
             COALESCE(e.balance, 0)::numeric(14, 2) AS "balance!: Decimal",
             (COALESCE(e.paid, 0) - COALESCE(e.refunded, 0) - COALESCE(a.allocated, 0))
                 ::numeric(14, 2) AS "available_credit!: Decimal",
@@ -149,6 +153,7 @@ pub async fn list_suppliers(
             phone: row.phone,
             is_active: row.is_active,
             credit_limit: row.credit_limit,
+            payment_term_days: row.payment_term_days,
             balance: row.balance,
             available_credit: row.available_credit,
             created_at: row.created_at,
@@ -195,6 +200,7 @@ pub async fn find_supplier(pool: &PgPool, id: Uuid) -> Result<Option<Supplier>, 
             s.phone,
             s.is_active,
             s.credit_limit AS "credit_limit?: Decimal",
+            s.payment_term_days,
             COALESCE(e.balance, 0)::numeric(14, 2) AS "balance!: Decimal",
             (COALESCE(e.paid, 0) - COALESCE(e.refunded, 0) - COALESCE(a.allocated, 0))
                 ::numeric(14, 2) AS "available_credit!: Decimal",
@@ -230,6 +236,7 @@ pub async fn find_supplier(pool: &PgPool, id: Uuid) -> Result<Option<Supplier>, 
         phone: row.phone,
         is_active: row.is_active,
         credit_limit: row.credit_limit,
+        payment_term_days: row.payment_term_days,
         balance: row.balance,
         available_credit: row.available_credit,
         created_at: row.created_at,
@@ -245,6 +252,8 @@ pub struct SupplierUpdate<'a> {
     pub is_active: Option<bool>,
     /// Tri-state: `None` = unchanged, `Some(None)` = unlimited, `Some(Some(x))` = cap.
     pub credit_limit: Option<Option<Decimal>>,
+    /// Tri-state: `None` = unchanged, `Some(None)` = no default, `Some(Some(days))` = days.
+    pub payment_term_days: Option<Option<i32>>,
 }
 
 /// Update only the fields that are present.
@@ -274,7 +283,8 @@ where
             email        = COALESCE($4, email),
             phone        = COALESCE($5, phone),
             is_active    = COALESCE($6, is_active),
-            credit_limit = CASE WHEN $7::bool THEN $8 ELSE credit_limit END
+            credit_limit = CASE WHEN $7::bool THEN $8 ELSE credit_limit END,
+            payment_term_days = CASE WHEN $9::bool THEN $10 ELSE payment_term_days END
         WHERE id = $1
         "#,
         id,
@@ -285,6 +295,8 @@ where
         update.is_active,
         update.credit_limit.is_some(),
         update.credit_limit.flatten(),
+        update.payment_term_days.is_some(),
+        update.payment_term_days.flatten(),
     )
     .execute(executor)
     .await

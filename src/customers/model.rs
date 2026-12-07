@@ -25,6 +25,8 @@ pub struct Customer {
     /// no limit, `0` means cash only; the balance itself lives in the account
     /// ledger and is never stored here.
     pub credit_limit: Option<Decimal>,
+    /// Optional default payment term in days (`0` = same day, `None` = no default).
+    pub payment_term_days: Option<i32>,
     /// Derived at read time from `customer_account_entries`, never stored on
     /// `customers`. Positive: the customer owes; negative: credit in their
     /// favour.

@@ -105,6 +105,26 @@ export function isOverdueDate(dueDate: string | null | undefined, todayIso: stri
 }
 
 /**
+ * Resolve the tri-state `due_date` override to send to `completePurchase` /
+ * `completeSale` for the input currently on screen.
+ *
+ * - `undefined`: unchanged from the draft's stored value (omit field).
+ * - `null`: cleared from a previously stored due date.
+ * - `YYYY-MM-DD`: changed to a new due date.
+ */
+export function dueDateOverrideForComplete(
+	input: string,
+	saved: string | null | undefined
+): string | null | undefined {
+	const trimmedInput = input.trim();
+	const normalizedInput = trimmedInput === '' ? null : trimmedInput;
+	const trimmedSaved = saved?.trim() ?? '';
+	const normalizedSaved = trimmedSaved === '' ? null : trimmedSaved;
+	if (normalizedInput === normalizedSaved) return undefined;
+	return normalizedInput;
+}
+
+/**
  * List available IANA timezone names from the platform, always including `UTC`
  * and `current` (if provided).
  */

@@ -69,6 +69,8 @@ fn new_supplier(name: &str) -> CreateSupplierInput {
         email: None,
         phone: None,
         credit_limit: None,
+
+        payment_term_days: None,
     }
 }
 
@@ -81,6 +83,8 @@ async fn seed_supplier(pool: &PgPool, name: &str, tax_id: Option<&str>) -> Uuid 
             email: None,
             phone: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -99,6 +103,8 @@ async fn creates_a_supplier_and_trims_its_fields(pool: PgPool) {
             email: Some(" ventas@norte.example ".to_string()),
             phone: Some(" 555-0199 ".to_string()),
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -131,6 +137,8 @@ async fn rejects_blank_name_and_invalid_email(pool: PgPool) {
             email: Some("not-an-email".to_string()),
             phone: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -152,6 +160,8 @@ async fn tax_id_is_optional_and_case_insensitively_unique(pool: PgPool) {
             email: None,
             phone: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -173,6 +183,8 @@ async fn tax_id_is_optional_and_case_insensitively_unique(pool: PgPool) {
             email: None,
             phone: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -192,6 +204,8 @@ async fn updates_only_sent_fields_and_rejects_duplicate_tax_id(pool: PgPool) {
             email: Some("a@example.com".to_string()),
             phone: Some("111".to_string()),
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -208,6 +222,8 @@ async fn updates_only_sent_fields_and_rejects_duplicate_tax_id(pool: PgPool) {
             phone: None,
             is_active: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -229,6 +245,8 @@ async fn updates_only_sent_fields_and_rejects_duplicate_tax_id(pool: PgPool) {
             phone: None,
             is_active: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -477,6 +495,8 @@ async fn list_orders_suppliers_case_insensitively_by_lower_name(pool: PgPool) {
                 email: None,
                 phone: None,
                 credit_limit: None,
+
+                payment_term_days: None,
             },
         )
         .await
@@ -903,6 +923,8 @@ async fn get_and_list_suppliers_return_derived_balance_and_available_credit(pool
             email: None,
             phone: None,
             credit_limit: Some(dec!(500.00)),
+
+            payment_term_days: None,
         },
     )
     .await
@@ -915,6 +937,8 @@ async fn get_and_list_suppliers_return_derived_balance_and_available_credit(pool
             email: None,
             phone: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -1244,6 +1268,8 @@ async fn deactivation_routes_answer_409_when_supplier_account_is_busy(pool: PgPo
             email: None,
             phone: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -1355,4 +1381,156 @@ async fn credit_limit_check_constraint_rejects_negative_values_at_database_layer
             .credit_limit,
         None
     );
+}
+
+#[sqlx::test]
+async fn payment_term_days_create_patch_tri_state_and_validation_via_http(pool: PgPool) {
+    use axum::http::header;
+    let (_, pw) = seed_user_with_password(&pool, "owner@test.com", Role::Owner).await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "owner@test.com", &pw).await;
+
+    // Create with 45 days.
+    let create_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/suppliers")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "name": "Vendor 45", "payment_term_days": 45 }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let id = json_body(create_resp).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // GET single and list both expose payment_term_days.
+    let get_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/suppliers/{id}"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    assert_eq!(json_body(get_resp).await["payment_term_days"], 45);
+
+    let list_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/suppliers?search=Vendor%2045")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(list_resp).await["items"][0]["payment_term_days"],
+        45
+    );
+
+    // PATCH omitting payment_term_days preserves 45.
+    let omit_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/suppliers/{id}"))
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "phone": "555-9999" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(omit_resp.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        service::get_supplier(&pool, Uuid::parse_str(&id).unwrap())
+            .await
+            .unwrap()
+            .payment_term_days,
+        Some(45)
+    );
+
+    // PATCH to 0 succeeds; explicit null clears.
+    let zero_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/suppliers/{id}"))
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "payment_term_days": 0 }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(zero_resp.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        service::get_supplier(&pool, Uuid::parse_str(&id).unwrap())
+            .await
+            .unwrap()
+            .payment_term_days,
+        Some(0)
+    );
+
+    let clear_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/suppliers/{id}"))
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "payment_term_days": null }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(clear_resp.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        service::get_supplier(&pool, Uuid::parse_str(&id).unwrap())
+            .await
+            .unwrap()
+            .payment_term_days,
+        None
+    );
+
+    // Invalid values return 422.
+    for bad in [-1, 3651] {
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/suppliers")
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "name": "Bad Term", "payment_term_days": bad }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
 }

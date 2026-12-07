@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE purchases\n        SET supplier_id = $2,\n            due_date = $3\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Date"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fb9e12c3e62991ca9c28c86326f27e8962f2a5cb89abfc6a541ca402967fe4fb"
+}

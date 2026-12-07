@@ -89,6 +89,8 @@ pub struct Purchase {
     pub supplier_name: Option<String>,
     /// Business/invoice date of the purchase (YYYY-MM-DD).
     pub purchase_date: NaiveDate,
+    /// Optional payment due date (YYYY-MM-DD).
+    pub due_date: Option<NaiveDate>,
     pub note: Option<String>,
     /// Reference to the document the supplier issued for this purchase.
     pub external_reference: Option<String>,
@@ -136,6 +138,7 @@ mod tests {
             supplier_id: None,
             supplier_name: None,
             purchase_date: NaiveDate::from_ymd_opt(2026, 5, 12).unwrap(),
+            due_date: None,
             note: None,
             external_reference: None,
             created_by: Uuid::now_v7(),

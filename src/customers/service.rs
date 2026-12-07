@@ -56,6 +56,8 @@ pub struct CreateCustomerInput {
     /// `None` is unlimited; `0` is cash only. Validated here, never left to
     /// the column to round or reject.
     pub credit_limit: Option<Decimal>,
+    /// Optional default payment term in days (`0` = same day, `None` = no default).
+    pub payment_term_days: Option<i32>,
 }
 
 pub async fn create_customer(
@@ -70,6 +72,10 @@ pub async fn create_customer(
         .credit_limit
         .map(validation::validate_credit_limit)
         .transpose()?;
+    let payment_term_days = input
+        .payment_term_days
+        .map(validation::validate_payment_term_days)
+        .transpose()?;
 
     let id = repository::create_customer(
         pool,
@@ -79,6 +85,7 @@ pub async fn create_customer(
             email: email.as_deref(),
             phone: phone.as_deref(),
             credit_limit,
+            payment_term_days,
         },
     )
     .await
@@ -143,6 +150,9 @@ pub struct UpdateCustomerInput {
     /// same shape `PUT /sales/{id}/customer` uses for `customer_id`, for the
     /// same reason: serde collapses a missing field and an explicit `null`.
     pub credit_limit: Option<Option<Decimal>>,
+    /// `None` leaves the payment term untouched, `Some(None)` clears it to
+    /// `NULL`, `Some(Some(days))` sets it.
+    pub payment_term_days: Option<Option<i32>>,
 }
 
 pub async fn update_customer(
@@ -173,6 +183,13 @@ pub async fn update_customer(
         Some(raw) => Some(raw.map(validation::validate_credit_limit).transpose()?),
         None => None,
     };
+    let payment_term_days = match input.payment_term_days {
+        Some(raw) => Some(
+            raw.map(validation::validate_payment_term_days)
+                .transpose()?,
+        ),
+        None => None,
+    };
 
     let update = CustomerUpdate {
         name: name.as_deref(),
@@ -181,6 +198,7 @@ pub async fn update_customer(
         phone: phone.as_deref(),
         is_active: input.is_active,
         credit_limit,
+        payment_term_days,
     };
 
     if input.is_active == Some(false) {

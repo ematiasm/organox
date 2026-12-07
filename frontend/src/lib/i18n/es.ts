@@ -33,6 +33,13 @@ export const es = {
 		phone: 'Teléfono',
 		balance: 'Saldo',
 		creditLimit: 'Límite de crédito',
+		paymentTerm: 'Plazo de pago',
+		paymentTermDays_one: '{count} día',
+		paymentTermDays_other: '{count} días',
+		paymentTermSameDay: 'Mismo día (0 días)',
+		paymentTermNone: 'Sin definir',
+		dueDate: 'Fecha de vencimiento',
+		overdue: 'Vencido',
 		status: 'Estado',
 		identification: 'Identificación',
 		pricing: 'Precios',
@@ -228,7 +235,8 @@ export const es = {
 	},
 	validation: {
 		decimal:
-			'Usa solo dígitos, con un "." o "," como separador decimal, sin separador de miles y como máximo {decimals} decimales.'
+			'Usa solo dígitos, con un "." o "," como separador decimal, sin separador de miles y como máximo {decimals} decimales.',
+		paymentTermDays: 'Ingresa un número entero de días entre 0 y {max}, o déjalo vacío.'
 	},
 	products: {
 		title: 'Productos',
@@ -357,6 +365,9 @@ export const es = {
 		details: 'Detalles del cliente',
 		creditLimitHint: 'Deja vacío para no tener límite; escribe 0 para solo efectivo.',
 		creditLimitPlaceholder: 'Sin límite (dejar vacío)',
+		paymentTermPlaceholder: 'Sin definir (dejar vacío)',
+		paymentTermHint:
+			'Días predeterminados para el vencimiento en ventas nuevas. Deja vacío para no fijar plazo; escribe 0 para el mismo día.',
 		notFound: 'Cliente no encontrado',
 		notFoundDescription: 'Este cliente no existe. El enlace puede estar desactualizado.'
 	},
@@ -375,6 +386,9 @@ export const es = {
 		details: 'Detalles del proveedor',
 		creditLimitHint: 'Deja vacío para no tener límite; escribe 0 para solo efectivo.',
 		creditLimitPlaceholder: 'Sin límite (dejar vacío)',
+		paymentTermPlaceholder: 'Sin definir (dejar vacío)',
+		paymentTermHint:
+			'Días predeterminados para el vencimiento en compras nuevas. Deja vacío para no fijar plazo; escribe 0 para el mismo día.',
 		notFound: 'Proveedor no encontrado',
 		notFoundDescription: 'Este proveedor no existe. El enlace puede estar desactualizado.'
 	},
@@ -510,6 +524,7 @@ export const es = {
 		chargeFailed: 'No se pudo cobrar la venta.',
 		cancelFailed: 'No se pudo cancelar.',
 		customerSetFailed: 'No se pudo asignar el cliente.',
+		dueDateUpdateFailed: 'No se pudo actualizar la fecha de vencimiento.',
 		searching: 'Buscando…',
 		searchFailed: 'No se pudo buscar en el catálogo.',
 		equivalents_one: '{count} equivalente',
@@ -694,6 +709,8 @@ export const es = {
 		completeFailed: 'No se pudo completar la compra.',
 		cancelFailed: 'No se pudo cancelar el borrador.',
 		dateUpdateFailed: 'No se pudo actualizar la fecha de compra.',
+		dueDateUpdateFailed: 'No se pudo actualizar la fecha de vencimiento.',
+		dueOn: 'Vence {date}',
 		rejected: 'El servidor rechazó la solicitud (HTTP {status}).',
 		ledgerAria: 'Libro de compras',
 		filterLedgerAria: 'Filtrar libro de compras',
@@ -814,6 +831,7 @@ export const es = {
 		recording: 'Registrando…',
 		due: 'Pendiente',
 		dueSuffix: 'por vencer',
+		dueOn: 'Vence {date}',
 		paid: 'Pagado',
 		credited: 'Acreditado',
 		returned: 'Devuelto',

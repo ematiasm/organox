@@ -44,6 +44,9 @@ pub struct CustomerResponse {
     /// `null` means no limit (the default), `"0.00"` means cash only. Money as
     /// a string with its cents, like every other amount in the tree.
     pub credit_limit: Option<String>,
+    /// Optional default payment term in days (`0` = same day, `null` = no default).
+    #[schema(example = 30)]
+    pub payment_term_days: Option<i32>,
     /// Current account balance derived from the customer's debt ledger.
     /// Positive means the customer owes money; negative means credit in their
     /// favour.
@@ -84,6 +87,9 @@ pub struct CreateCustomerRequest {
     /// cash only. Never negative, at most two decimals.
     #[schema(value_type = Option<String>, example = "100.00")]
     pub credit_limit: Option<Decimal>,
+    /// Optional default payment term in days (`0..=3650`; absent or `null` means no default).
+    #[schema(example = 30)]
+    pub payment_term_days: Option<i32>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -101,6 +107,11 @@ pub struct UpdateCustomerRequest {
     #[serde(default, deserialize_with = "present_decimal_option")]
     #[schema(value_type = Option<String>, example = "100.00")]
     pub credit_limit: Option<Option<Decimal>>,
+    /// Clearable default payment term in days: absent leaves it untouched,
+    /// `null` clears it, an integer (`0..=3650`) sets it.
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<i32>, example = 30)]
+    pub payment_term_days: Option<Option<i32>>,
 }
 
 /// Distinguishes an omitted field (`None`) from an explicit `null`
@@ -200,6 +211,7 @@ async fn create_customer(
             email: body.email,
             phone: body.phone,
             credit_limit: body.credit_limit,
+            payment_term_days: body.payment_term_days,
         },
     )
     .await?;
@@ -272,6 +284,7 @@ async fn update_customer(
             phone: body.phone,
             is_active: body.is_active,
             credit_limit: body.credit_limit,
+            payment_term_days: body.payment_term_days,
         },
     )
     .await?;
@@ -320,6 +333,7 @@ fn to_response(customer: Customer) -> CustomerResponse {
         phone: customer.phone,
         is_active: customer.is_active,
         credit_limit: customer.credit_limit.map(format_money),
+        payment_term_days: customer.payment_term_days,
         balance: format_money(customer.balance),
         available_credit: format_money(customer.available_credit),
         created_at: customer.created_at,

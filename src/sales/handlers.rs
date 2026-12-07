@@ -9,7 +9,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -35,6 +35,7 @@ pub fn router() -> Router<AppState> {
         .route("/sales/{id}/complete", post(complete_sale))
         .route("/sales/{id}/cancel", post(cancel_sale))
         .route("/sales/{id}/customer", put(set_sale_customer))
+        .route("/sales/{id}/due-date", put(set_sale_due_date))
         .route("/sales", get(list_sales))
 }
 
@@ -64,6 +65,8 @@ pub struct SaleResponse {
     /// The live registry name while the sale is a draft; the snapshot frozen
     /// at completion once closed, so a later rename changes nothing.
     pub customer_name: Option<String>,
+    /// Optional payment due date (`YYYY-MM-DD`).
+    pub due_date: Option<NaiveDate>,
     pub created_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
 }
@@ -123,6 +126,11 @@ pub struct CompleteSaleRequest {
     #[serde(default)]
     #[schema(value_type = String, example = "60.00")]
     pub on_account: Decimal,
+    /// Optional payment due date override (`YYYY-MM-DD`). Omitted keeps the
+    /// draft's current `due_date`; explicit `null` clears it; a date overrides it.
+    #[serde(default, deserialize_with = "present_option")]
+    #[schema(value_type = Option<NaiveDate>)]
+    pub due_date: Option<Option<NaiveDate>>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -136,6 +144,13 @@ pub struct AddItemRequest {
 pub struct SetQuantityRequest {
     #[schema(value_type = String, example = "3")]
     pub quantity: Decimal,
+}
+
+/// Sets or clears the payment due date on a draft sale.
+#[derive(Deserialize, ToSchema)]
+pub struct SetSaleDueDateRequest {
+    /// Payment due date (`YYYY-MM-DD`), or `null` to clear it.
+    pub due_date: Option<NaiveDate>,
 }
 
 /// Attaches a customer to the draft, or clears it.
@@ -346,9 +361,15 @@ async fn complete_sale(
         })
         .collect();
 
-    let done =
-        service::complete_with_on_account(&state.pool, id, user.id(), &payments, body.on_account)
-            .await?;
+    let done = service::complete_with_options(
+        &state.pool,
+        id,
+        user.id(),
+        &payments,
+        body.on_account,
+        body.due_date,
+    )
+    .await?;
     Ok(Json(CompletedSaleResponse {
         sale_id: done.sale_id,
         total: format_money(done.total),
@@ -425,6 +446,36 @@ async fn set_sale_customer(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Set or clear the payment due date on a draft sale.
+#[utoipa::path(
+    put,
+    operation_id = "sales_set_sale_due_date",
+    path = "/api/v1/sales/{id}/due-date",
+    tag = "sales",
+    params(("id" = Uuid, Path, description = "Sale ID")),
+    request_body = SetSaleDueDateRequest,
+    responses(
+        (status = 204, description = "Due date updated"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Sale not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Sale is closed", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid due_date", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn set_sale_due_date(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<SetSaleDueDateRequest>,
+) -> Result<StatusCode, AppError> {
+    service::set_due_date(&state.pool, id, body.due_date).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListSalesQuery {
@@ -490,6 +541,7 @@ fn to_response(sale: Sale) -> SaleResponse {
         items,
         customer_id: sale.customer_id,
         customer_name: sale.customer_name,
+        due_date: sale.due_date,
         created_at: sale.created_at,
         completed_at: sale.completed_at,
     }

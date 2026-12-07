@@ -3,6 +3,7 @@
 	import { api, ApiError, type Customer, type Product, type Sale } from '$lib/api/client';
 	import { createCatalogSearch } from '$lib/catalog-search.svelte.ts';
 	import PartyPicker from '$lib/components/party-picker.svelte';
+	import { dueDateOverrideForComplete } from '$lib/dates';
 	import { formatCents, minCents, normalizeDecimalInput, parseCents } from '$lib/money';
 	import { formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { inStock, posRows, productRows, scanTarget, type PosRow } from '$lib/pos.ts';
@@ -16,6 +17,8 @@
 	// navigation. A derived value would require a page reload for each response.
 	let sale = $state<Sale>(untrack(() => data.sale));
 	let selectedCustomer = $state<Customer | null>(untrack(() => data.selectedCustomer));
+	let dueDateInput = $state(untrack(() => data.sale.due_date ?? ''));
+	let updatingDueDate = $state(false);
 	let onAccountInput = $state('');
 	let error = $state<string | null>(null);
 	let busy = $state(false);
@@ -196,7 +199,8 @@
 					? [{ payment_method_id: selectedMethod.id, amount: formatCents(toChargeCents) }]
 					: [];
 
-			const done = await api.completeSale(sale.id, payments, onAccountParam);
+			const dueDateParam = dueDateOverrideForComplete(dueDateInput, sale.due_date);
+			const done = await api.completeSale(sale.id, payments, onAccountParam, dueDateParam);
 			// The sale moved the customer's balance, credit and limit preview;
 			// read the account again instead of showing pre-sale numbers.
 			if (sale.customer_id) {
@@ -287,12 +291,41 @@
 			]);
 			apply(nextSale);
 			selectedCustomer = nextCustomer;
+			dueDateInput = nextSale.due_date ?? '';
 			onAccountInput = '';
 		} catch (e) {
 			error = e instanceof ApiError ? e.message : t('pos.customerSetFailed');
 		} finally {
 			busy = false;
 		}
+	}
+
+	async function commitDueDate(nextDueDate: string | null) {
+		const previousDueDate = sale.due_date ?? null;
+		if (nextDueDate === previousDueDate) return;
+		dueDateInput = nextDueDate ?? '';
+		updatingDueDate = true;
+		error = null;
+		try {
+			await api.setSaleDueDate(sale.id, nextDueDate);
+			sale = { ...sale, due_date: nextDueDate };
+		} catch (e) {
+			dueDateInput = previousDueDate ?? '';
+			error = e instanceof ApiError ? (e.problem?.detail ?? e.message) : t('pos.dueDateUpdateFailed');
+		} finally {
+			updatingDueDate = false;
+		}
+	}
+
+	function onDueDateChange(event: Event) {
+		const target = event.currentTarget as HTMLInputElement;
+		const nextValue = target.value.trim();
+		if (nextValue !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(nextValue)) return;
+		void commitDueDate(nextValue === '' ? null : nextValue);
+	}
+
+	function clearDueDate() {
+		void commitDueDate(null);
 	}
 </script>
 
@@ -597,6 +630,30 @@
 					</div>
 				</div>
 			{/if}
+
+			<div class="due-date-box">
+				<div class="acct-head">
+					<label class="pm-label" for="sale-due-date">{t('common.dueDate')}</label>
+					{#if dueDateInput !== ''}
+						<button
+							type="button"
+							class="acct-chip"
+							disabled={busy || updatingDueDate}
+							onclick={clearDueDate}
+						>
+							{t('common.clear')}
+						</button>
+					{/if}
+				</div>
+				<input
+					id="sale-due-date"
+					class="acct-input"
+					type="date"
+					value={dueDateInput}
+					disabled={busy || updatingDueDate}
+					onchange={onDueDateChange}
+				/>
+			</div>
 
 			<div class="pay-method">
 				<label class="pm-label" for="payment-method">{t('pos.paymentMethod')}</label>
@@ -985,6 +1042,12 @@
 		background: var(--color-card);
 		border: 1px solid var(--color-border);
 		border-radius: var(--radius);
+	}
+
+	.due-date-box {
+		display: grid;
+		gap: 0.35rem;
+		margin-bottom: 0.75rem;
 	}
 
 	.acct-head {

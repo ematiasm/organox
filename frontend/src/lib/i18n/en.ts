@@ -37,6 +37,13 @@ export const en = {
 		phone: 'Phone',
 		balance: 'Balance',
 		creditLimit: 'Credit limit',
+		paymentTerm: 'Payment term',
+		paymentTermDays_one: '{count} day',
+		paymentTermDays_other: '{count} days',
+		paymentTermSameDay: 'Same day (0 days)',
+		paymentTermNone: 'No default',
+		dueDate: 'Due date',
+		overdue: 'Overdue',
 		status: 'Status',
 		identification: 'Identification',
 		pricing: 'Pricing',
@@ -231,7 +238,8 @@ export const en = {
 	},
 	validation: {
 		decimal:
-			'Enter digits only, with one "." or "," as the decimal separator, no thousands separator, and at most {decimals} decimals.'
+			'Enter digits only, with one "." or "," as the decimal separator, no thousands separator, and at most {decimals} decimals.',
+		paymentTermDays: 'Enter a whole number of days between 0 and {max}, or leave empty.'
 	},
 	products: {
 		title: 'Products',
@@ -358,6 +366,9 @@ export const en = {
 		details: 'Customer details',
 		creditLimitHint: 'Leave empty for no limit; enter 0 for cash only.',
 		creditLimitPlaceholder: 'Unlimited (leave empty)',
+		paymentTermPlaceholder: 'No default (leave empty)',
+		paymentTermHint:
+			'Default days until due on new sales. Leave empty for no default; enter 0 for same day.',
 		notFound: 'Customer not found',
 		notFoundDescription: 'This customer does not exist. The link may be stale.'
 	},
@@ -376,6 +387,9 @@ export const en = {
 		details: 'Supplier details',
 		creditLimitHint: 'Leave empty for no limit; enter 0 for cash only.',
 		creditLimitPlaceholder: 'Unlimited (leave empty)',
+		paymentTermPlaceholder: 'No default (leave empty)',
+		paymentTermHint:
+			'Default days until due on new purchases. Leave empty for no default; enter 0 for same day.',
 		notFound: 'Supplier not found',
 		notFoundDescription: 'This supplier does not exist. The link may be stale.'
 	},
@@ -509,6 +523,7 @@ export const en = {
 		chargeFailed: 'Could not charge the sale.',
 		cancelFailed: 'Could not cancel.',
 		customerSetFailed: 'Could not set the customer.',
+		dueDateUpdateFailed: 'Could not update the due date.',
 		searching: 'Searching…',
 		searchFailed: 'Could not search the catalog.',
 		equivalents_one: '{count} equivalent',
@@ -690,6 +705,8 @@ export const en = {
 		completeFailed: 'Could not complete the purchase.',
 		cancelFailed: 'Could not cancel the draft.',
 		dateUpdateFailed: 'Could not update the purchase date.',
+		dueDateUpdateFailed: 'Could not update the due date.',
+		dueOn: 'Due {date}',
 		rejected: 'The server rejected the request (HTTP {status}).',
 		ledgerAria: 'Purchases ledger',
 		filterLedgerAria: 'Filter purchases ledger',
@@ -809,6 +826,7 @@ export const en = {
 		due: 'Due',
 		/** Trails the outstanding total in the ledger header, where it is lowercase. */
 		dueSuffix: 'due',
+		dueOn: 'Due {date}',
 		paid: 'Paid',
 		credited: 'Credited',
 		returned: 'Returned',

@@ -27,6 +27,8 @@ fn new_customer(name: &str) -> CreateCustomerInput {
         email: None,
         phone: None,
         credit_limit: None,
+
+        payment_term_days: None,
     }
 }
 
@@ -39,6 +41,8 @@ async fn seed_customer(pool: &PgPool, name: &str, tax_id: Option<&str>) -> Uuid 
             email: None,
             phone: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -57,6 +61,8 @@ async fn creates_a_customer_and_trims_its_fields(pool: PgPool) {
             email: Some(" ana@example.com ".to_string()),
             phone: Some(" 555-0100 ".to_string()),
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -88,6 +94,8 @@ async fn rejects_a_blank_name_and_a_blank_document(pool: PgPool) {
             email: None,
             phone: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -115,6 +123,8 @@ async fn a_document_exists_at_most_once_but_many_customers_have_none(pool: PgPoo
             email: None,
             phone: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await;
@@ -130,6 +140,8 @@ async fn a_document_exists_at_most_once_but_many_customers_have_none(pool: PgPoo
             email: None,
             phone: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -144,6 +156,8 @@ async fn a_document_exists_at_most_once_but_many_customers_have_none(pool: PgPoo
             email: None,
             phone: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await;
@@ -160,6 +174,8 @@ async fn rejects_an_email_without_at_and_a_too_long_name(pool: PgPool) {
             email: Some("ana.example.com".to_string()),
             phone: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await;
@@ -293,6 +309,8 @@ async fn update_touches_only_the_fields_sent(pool: PgPool) {
             phone: None,
             is_active: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -322,6 +340,8 @@ async fn update_rejects_a_document_another_customer_already_has(pool: PgPool) {
             phone: None,
             is_active: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await;
@@ -338,6 +358,8 @@ async fn update_rejects_a_document_another_customer_already_has(pool: PgPool) {
             phone: None,
             is_active: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -766,6 +788,8 @@ async fn a_negative_credit_limit_is_rejected(pool: PgPool) {
             email: None,
             phone: None,
             credit_limit: Some(dec!(-10.00)),
+
+            payment_term_days: None,
         },
     )
     .await;
@@ -786,6 +810,8 @@ async fn a_negative_credit_limit_is_rejected(pool: PgPool) {
             email: None,
             phone: None,
             credit_limit: Some(dec!(10.005)),
+
+            payment_term_days: None,
         },
     )
     .await;
@@ -809,6 +835,8 @@ async fn a_negative_credit_limit_is_rejected(pool: PgPool) {
             phone: None,
             is_active: None,
             credit_limit: Some(Some(dec!(-1.00))),
+
+            payment_term_days: None,
         },
     )
     .await;
@@ -827,4 +855,151 @@ async fn a_negative_credit_limit_is_rejected(pool: PgPool) {
     assert_eq!(stored, 1, "only Beto, without a limit");
     let beto = service::get_customer(&pool, id).await.expect("customer");
     assert_eq!(beto.credit_limit, None);
+}
+
+#[sqlx::test]
+async fn payment_term_days_create_patch_tri_state_and_validation_via_http(pool: PgPool) {
+    let (_, pw) = seed_user_with_password(&pool, "owner@test.com", Role::Owner).await;
+    let router = app(pool.clone());
+    let cookie = login(&router, "owner@test.com", &pw).await;
+
+    // Create with omitted payment_term_days -> null.
+    let (status, created) = send(
+        &router,
+        "POST",
+        "/api/v1/customers",
+        Some(&cookie),
+        Some(json!({ "name": "No Term" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let no_term_id = created["id"].as_str().unwrap();
+
+    let (status, fetched) = send(
+        &router,
+        "GET",
+        &format!("/api/v1/customers/{no_term_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(fetched["payment_term_days"].is_null());
+
+    // Create with 30 days -> persisted in GET and list.
+    let (status, created) = send(
+        &router,
+        "POST",
+        "/api/v1/customers",
+        Some(&cookie),
+        Some(json!({ "name": "Net 30", "payment_term_days": 30 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let net30_id = created["id"].as_str().unwrap();
+
+    let (status, fetched) = send(
+        &router,
+        "GET",
+        &format!("/api/v1/customers/{net30_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fetched["payment_term_days"], 30);
+
+    let (status, list) = send(
+        &router,
+        "GET",
+        "/api/v1/customers?search=Net%2030",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["items"][0]["payment_term_days"], 30);
+
+    // PATCH omitting payment_term_days leaves 30 untouched.
+    let (status, _) = send(
+        &router,
+        "PATCH",
+        &format!("/api/v1/customers/{net30_id}"),
+        Some(&cookie),
+        Some(json!({ "phone": "555-0101" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, fetched) = send(
+        &router,
+        "GET",
+        &format!("/api/v1/customers/{net30_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(fetched["payment_term_days"], 30);
+
+    // PATCH to 0 (same day) succeeds.
+    let (status, _) = send(
+        &router,
+        "PATCH",
+        &format!("/api/v1/customers/{net30_id}"),
+        Some(&cookie),
+        Some(json!({ "payment_term_days": 0 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, fetched) = send(
+        &router,
+        "GET",
+        &format!("/api/v1/customers/{net30_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(fetched["payment_term_days"], 0);
+
+    // PATCH with explicit null clears back to null.
+    let (status, _) = send(
+        &router,
+        "PATCH",
+        &format!("/api/v1/customers/{net30_id}"),
+        Some(&cookie),
+        Some(json!({ "payment_term_days": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, fetched) = send(
+        &router,
+        "GET",
+        &format!("/api/v1/customers/{net30_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert!(fetched["payment_term_days"].is_null());
+
+    // Out-of-range values rejected with 422 on create and PATCH.
+    for bad in [-1, 3651] {
+        let (status, _) = send(
+            &router,
+            "POST",
+            "/api/v1/customers",
+            Some(&cookie),
+            Some(json!({ "name": "Bad Term", "payment_term_days": bad })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let (status, _) = send(
+            &router,
+            "PATCH",
+            &format!("/api/v1/customers/{no_term_id}"),
+            Some(&cookie),
+            Some(json!({ "payment_term_days": bad })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
 }

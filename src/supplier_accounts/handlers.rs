@@ -9,7 +9,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -198,6 +198,8 @@ pub struct SupplierAccountStatementEntryResponse {
 pub struct OutstandingPurchaseResponse {
     pub purchase_id: Uuid,
     pub completed_at: DateTime<Utc>,
+    /// Optional payment due date (`YYYY-MM-DD`).
+    pub due_date: Option<NaiveDate>,
     #[schema(value_type = String, example = "200.00")]
     pub charged: String,
     #[schema(value_type = String, example = "20.00")]
@@ -638,6 +640,7 @@ fn to_outstanding_purchase(purchase: PurchaseOutstanding) -> OutstandingPurchase
     OutstandingPurchaseResponse {
         purchase_id: purchase.purchase_id,
         completed_at: purchase.completed_at,
+        due_date: purchase.due_date,
         charged: format_money(purchase.charged),
         cancelled: format_money(purchase.cancelled),
         allocated: format_money(purchase.allocated),

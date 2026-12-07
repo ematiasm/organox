@@ -1,15 +1,15 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE sales SET customer_id = $2 WHERE id = $1",
+  "query": "UPDATE sales SET due_date = $2 WHERE id = $1",
   "describe": {
     "columns": [],
     "parameters": {
       "Left": [
         "Uuid",
-        "Uuid"
+        "Date"
       ]
     },
     "nullable": []
   },
-  "hash": "11b2211f5df55b4193e3193561a2b41649728377b3d5973c385cdef06f3bd361"
+  "hash": "0c06c18414a2b7a106c5ead4de3f193ad9f92977bc4ef247b9fe898362b3d3ec"
 }

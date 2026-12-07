@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE customers\n        SET name      = COALESCE($2, name),\n            tax_id    = COALESCE($3, tax_id),\n            email     = COALESCE($4, email),\n            phone     = COALESCE($5, phone),\n            is_active = COALESCE($6, is_active),\n            credit_limit = CASE WHEN $7::bool THEN $8 ELSE credit_limit END,\n            payment_term_days = CASE WHEN $9::bool THEN $10 ELSE payment_term_days END\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Bool",
+        "Bool",
+        "Numeric",
+        "Bool",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "34d5a1897e54e884749f06a0ed4964a306179e044852dacf88b411b29d5ce2cc"
+}

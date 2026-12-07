@@ -714,6 +714,8 @@ async fn seed_customer_with_limit(pool: &PgPool, name: &str, limit: Option<Decim
             email: None,
             phone: None,
             credit_limit: limit,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -731,6 +733,8 @@ async fn rename_customer(pool: &PgPool, id: Uuid, name: &str) {
             phone: None,
             is_active: None,
             credit_limit: None,
+
+            payment_term_days: None,
         },
     )
     .await
@@ -3694,4 +3698,177 @@ async fn midpoint_rounding_line_subtotals_and_frozen_total_stay_consistent(pool:
         .await
         .unwrap();
     assert_eq!(db_cap, organox::money::MAX_AMOUNT);
+}
+
+#[sqlx::test]
+async fn sale_due_date_defaults_override_tri_state_and_open_account_exposure(pool: PgPool) {
+    use axum::body::Body;
+    use axum::http::StatusCode;
+    use serde_json::json;
+    use tower::ServiceExt;
+
+    let (actor, draft, product, cookie) = draft_at_price(&pool, dec!(100)).await;
+    let method = cash(&pool).await;
+
+    // Customer with 15-day default payment term.
+    let net15_customer = customers::create_customer(
+        &pool,
+        CreateCustomerInput {
+            name: "Net 15 Customer".into(),
+            tax_id: None,
+            email: None,
+            phone: None,
+            credit_limit: None,
+            payment_term_days: Some(15),
+        },
+    )
+    .await
+    .unwrap();
+
+    // 1. Attaching net15_customer auto-sets due_date = business_today + 15.
+    let expected_today = organox::settings::repository::business_today(&pool)
+        .await
+        .unwrap();
+    let expected_due = expected_today
+        .checked_add_days(chrono::Days::new(15))
+        .unwrap()
+        .to_string();
+
+    let res = app(pool.clone())
+        .oneshot(
+            with_session("PUT", &format!("/api/v1/sales/{draft}/customer"), &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "customer_id": net15_customer }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let res = app(pool.clone())
+        .oneshot(
+            with_session("GET", &format!("/api/v1/sales/{draft}"), &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = completed_body(res).await;
+    assert_eq!(body["due_date"], expected_due);
+
+    // 2. PUT /sales/{id}/due-date overrides and clears on draft.
+    let res = app(pool.clone())
+        .oneshot(
+            with_session("PUT", &format!("/api/v1/sales/{draft}/due-date"), &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "due_date": "2026-12-31" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let sale = sales::get(&pool, draft).await.unwrap();
+    assert_eq!(
+        sale.due_date,
+        Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap())
+    );
+
+    // 3. Completing on account omitting due_date preserves 2026-12-31.
+    let res = http_complete(
+        &pool,
+        &cookie,
+        draft,
+        json!({ "payments": [], "on_account": "100.00" }),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Closed sale refuses PUT /due-date with 409 Conflict.
+    let res = app(pool.clone())
+        .oneshot(
+            with_session("PUT", &format!("/api/v1/sales/{draft}/due-date"), &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "due_date": "2027-01-01" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    // GET /sales list and GET /customers/{id}/account open_sales expose due_date.
+    let res = app(pool.clone())
+        .oneshot(
+            with_session("GET", "/api/v1/sales", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let list = completed_body(res).await;
+    assert_eq!(list["items"][0]["due_date"], "2026-12-31");
+
+    let res = app(pool.clone())
+        .oneshot(
+            with_session(
+                "GET",
+                &format!("/api/v1/customers/{net15_customer}/account"),
+                &cookie,
+            )
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let account = completed_body(res).await;
+    assert_eq!(
+        account["outstanding_sales"][0]["sale_id"],
+        draft.to_string()
+    );
+    assert_eq!(account["outstanding_sales"][0]["due_date"], "2026-12-31");
+
+    // 4. Complete tri-state: explicit null clears pre-filled due_date; explicit date overrides it.
+    let (d2, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, d2, product, dec!(1)).await.unwrap();
+    sales::set_customer(&pool, d2, Some(net15_customer))
+        .await
+        .unwrap();
+    let res = http_complete(
+        &pool,
+        &cookie,
+        d2,
+        json!({
+            "payments": [{ "payment_method_id": method, "amount": "100.00" }],
+            "due_date": null
+        }),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(sales::get(&pool, d2).await.unwrap().due_date, None);
+
+    let (d3, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, d3, product, dec!(1)).await.unwrap();
+    sales::set_customer(&pool, d3, Some(net15_customer))
+        .await
+        .unwrap();
+    let res = http_complete(
+        &pool,
+        &cookie,
+        d3,
+        json!({
+            "payments": [{ "payment_method_id": method, "amount": "100.00" }],
+            "due_date": "2027-02-14"
+        }),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        sales::get(&pool, d3).await.unwrap().due_date,
+        Some(chrono::NaiveDate::from_ymd_opt(2027, 2, 14).unwrap())
+    );
 }

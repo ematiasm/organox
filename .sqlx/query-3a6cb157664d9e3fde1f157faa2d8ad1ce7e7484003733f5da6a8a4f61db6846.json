@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO purchases (id, status, created_by, purchase_date)\n            VALUES (\n                $1,\n                'draft',\n                $2,\n                (NOW() AT TIME ZONE (SELECT timezone FROM app_settings WHERE id = true))::date\n            )\n            ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING\n            RETURNING id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3a6cb157664d9e3fde1f157faa2d8ad1ce7e7484003733f5da6a8a4f61db6846"
+}

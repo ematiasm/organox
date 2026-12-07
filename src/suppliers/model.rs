@@ -21,6 +21,8 @@ pub struct Supplier {
     pub is_active: bool,
     /// `None` = unlimited, `Some(0)` = cash only, `Some(x)` = exposure cap.
     pub credit_limit: Option<Decimal>,
+    /// Optional default payment term in days (`0` = same day, `None` = no default).
+    pub payment_term_days: Option<i32>,
     /// Derived signed sum of `supplier_account_entries` (+ = we owe, - = credit).
     pub balance: Decimal,
     /// Derived unapplied advance/credit paid to this supplier (`U >= 0`).

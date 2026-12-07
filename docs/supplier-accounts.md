@@ -243,8 +243,9 @@ completions inside — what it serializes is who writes the ledger next.
   `total_outstanding`) and 4 aging buckets (`0-30`,
   `31-60`, `61-90`, `90+`) computed from each open purchase's
   `purchases.completed_at` timestamp in whole elapsed days
-  (`FLOOR(EXTRACT(EPOCH FROM (NOW() - completed_at)) / 86400)`). There is no
-  due date in this delivery.
+  (`FLOOR(EXTRACT(EPOCH FROM (NOW() - completed_at)) / 86400)`). Aging buckets
+  remain `completed_at`-based in this delivery; individual open purchases in
+  `GET /api/v1/suppliers/{id}/account` expose `due_date`.
 - **`GET /api/v1/suppliers` and `GET /api/v1/suppliers/{id}`**: include derived
   `balance` and `available_credit` alongside `credit_limit`.
 
@@ -282,9 +283,9 @@ receiving the first page again.
 
 ## What is missing
 
-- **Due dates and payment terms**: aging buckets count elapsed days from
-  `purchases.completed_at`; there is no per-supplier term or per-purchase due
-  date.
+- **Due-date-based aging**: open purchases expose `due_date` and suppliers carry
+  `payment_term_days`, while payables aging buckets still count elapsed days
+  from `purchases.completed_at`.
 - **Interest or late fees**: balances do not accrue interest automatically.
 - **Statement export**: statements and payables are viewed in the UI or via
   JSON, not exported to PDF or CSV.

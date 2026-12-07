@@ -127,8 +127,13 @@ pub async fn open_or_find_draft(pool: &PgPool, actor: Uuid) -> Result<(Uuid, boo
         let candidate_id = Uuid::now_v7();
         let inserted = sqlx::query_scalar!(
             r#"
-            INSERT INTO purchases (id, status, created_by)
-            VALUES ($1, 'draft', $2)
+            INSERT INTO purchases (id, status, created_by, purchase_date)
+            VALUES (
+                $1,
+                'draft',
+                $2,
+                (NOW() AT TIME ZONE (SELECT timezone FROM app_settings WHERE id = true))::date
+            )
             ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING
             RETURNING id
             "#,
@@ -172,12 +177,19 @@ async fn refresh_total_in(
     Ok(())
 }
 
+fn add_term_days(base: NaiveDate, days: i32) -> Option<NaiveDate> {
+    u64::try_from(days)
+        .ok()
+        .and_then(|d| base.checked_add_days(chrono::Days::new(d)))
+}
+
 /// Attach or clear the supplier on a draft inside a single transaction.
 ///
 /// Locks the `purchases` row (`FOR NO KEY UPDATE`) before locking the
 /// `suppliers` row (`FOR SHARE`), matching `complete()`'s lock order to
 /// prevent deadlocks while serializing against concurrent supplier
-/// deactivation.
+/// deactivation. Automatically sets `due_date = purchase_date + supplier.payment_term_days`
+/// (or clears it to `NULL` when the supplier is cleared or has no default term).
 pub async fn set_supplier(
     pool: &PgPool,
     purchase_id: Uuid,
@@ -185,40 +197,53 @@ pub async fn set_supplier(
 ) -> Result<(), RepoError> {
     let mut tx = pool.begin().await?;
 
-    let status = sqlx::query_scalar!(
-        r#"SELECT status AS "status: PurchaseStatus" FROM purchases WHERE id = $1 FOR NO KEY UPDATE"#,
+    let row = sqlx::query!(
+        r#"
+        SELECT status AS "status: PurchaseStatus", purchase_date
+        FROM purchases
+        WHERE id = $1
+        FOR NO KEY UPDATE
+        "#,
         purchase_id
     )
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(RepoError::NotFound)?;
 
-    if status != PurchaseStatus::Draft {
+    if row.status != PurchaseStatus::Draft {
         return Err(RepoError::NotEditable);
     }
 
-    if let Some(sid) = supplier_id {
-        let is_active = sqlx::query_scalar!(
-            r#"SELECT is_active FROM suppliers WHERE id = $1 FOR SHARE"#,
+    let due_date = if let Some(sid) = supplier_id {
+        let supplier = sqlx::query!(
+            r#"SELECT is_active, payment_term_days FROM suppliers WHERE id = $1 FOR SHARE"#,
             sid
         )
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(RepoError::SupplierNotFound)?;
 
-        if !is_active {
+        if !supplier.is_active {
             return Err(RepoError::SupplierInactive);
         }
-    }
+
+        supplier
+            .payment_term_days
+            .and_then(|days| add_term_days(row.purchase_date, days))
+    } else {
+        None
+    };
 
     sqlx::query!(
         r#"
         UPDATE purchases
-        SET supplier_id = $2
+        SET supplier_id = $2,
+            due_date = $3
         WHERE id = $1
         "#,
         purchase_id,
         supplier_id,
+        due_date,
     )
     .execute(&mut *tx)
     .await?;
@@ -228,10 +253,76 @@ pub async fn set_supplier(
 }
 
 /// Update the business/invoice date on a draft purchase.
+///
+/// If a supplier with a default `payment_term_days` is attached and the draft's
+/// current `due_date` still equals `old_purchase_date + payment_term_days`,
+/// shifts `due_date` automatically to `new_purchase_date + payment_term_days`.
+/// Manual overrides and explicit clears are preserved untouched.
 pub async fn set_purchase_date(
     pool: &PgPool,
     purchase_id: Uuid,
     purchase_date: NaiveDate,
+) -> Result<(), RepoError> {
+    let mut tx = pool.begin().await?;
+
+    let row = sqlx::query!(
+        r#"
+        SELECT status AS "status: PurchaseStatus", supplier_id, purchase_date, due_date
+        FROM purchases
+        WHERE id = $1
+        FOR NO KEY UPDATE
+        "#,
+        purchase_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::NotFound)?;
+
+    if row.status != PurchaseStatus::Draft {
+        return Err(RepoError::NotEditable);
+    }
+
+    let mut next_due_date = row.due_date;
+    if let Some(sid) = row.supplier_id {
+        let payment_term_days = sqlx::query_scalar!(
+            r#"SELECT payment_term_days FROM suppliers WHERE id = $1 FOR SHARE"#,
+            sid
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+        .flatten();
+
+        if let Some(days) = payment_term_days
+            && row.due_date.is_some()
+            && row.due_date == add_term_days(row.purchase_date, days)
+        {
+            next_due_date = add_term_days(purchase_date, days);
+        }
+    }
+
+    sqlx::query!(
+        r#"
+        UPDATE purchases
+        SET purchase_date = $2,
+            due_date = $3
+        WHERE id = $1
+        "#,
+        purchase_id,
+        purchase_date,
+        next_due_date,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Set or clear the payment due date on a draft purchase.
+pub async fn set_due_date(
+    pool: &PgPool,
+    purchase_id: Uuid,
+    due_date: Option<NaiveDate>,
 ) -> Result<(), RepoError> {
     let mut tx = pool.begin().await?;
 
@@ -250,11 +341,11 @@ pub async fn set_purchase_date(
     sqlx::query!(
         r#"
         UPDATE purchases
-        SET purchase_date = $2
+        SET due_date = $2
         WHERE id = $1
         "#,
         purchase_id,
-        purchase_date,
+        due_date,
     )
     .execute(&mut *tx)
     .await?;
@@ -548,6 +639,7 @@ pub async fn find_purchase(
             p.supplier_id,
             COALESCE(p.supplier_name, s.name) AS supplier_name,
             p.purchase_date AS "purchase_date!",
+            p.due_date,
             p.note,
             p.external_reference,
             p.created_by AS "created_by!",
@@ -606,6 +698,7 @@ pub async fn find_purchase(
         supplier_id: row.supplier_id,
         supplier_name: row.supplier_name,
         purchase_date: row.purchase_date,
+        due_date: row.due_date,
         note: row.note,
         external_reference: row.external_reference,
         created_by: row.created_by,
@@ -632,6 +725,7 @@ pub async fn list_purchases(
             p.supplier_id,
             COALESCE(p.supplier_name, s.name) AS supplier_name,
             p.purchase_date AS "purchase_date!",
+            p.due_date,
             p.note,
             p.external_reference,
             p.created_by AS "created_by!",
@@ -729,6 +823,7 @@ pub async fn list_purchases(
             supplier_id: row.supplier_id,
             supplier_name: row.supplier_name,
             purchase_date: row.purchase_date,
+            due_date: row.due_date,
             note: row.note,
             external_reference: row.external_reference,
             created_by: row.created_by,
@@ -1150,8 +1245,13 @@ async fn close_purchase(
     note: Option<&str>,
     purchase_date: Option<NaiveDate>,
     external_reference: Option<Option<&str>>,
+    due_date: Option<Option<NaiveDate>>,
 ) -> Result<DateTime<Utc>, RepoError> {
     let (replace_reference, reference) = match external_reference {
+        Some(value) => (true, value),
+        None => (false, None),
+    };
+    let (replace_due_date, due_date_value) = match due_date {
         Some(value) => (true, value),
         None => (false, None),
     };
@@ -1166,7 +1266,8 @@ async fn close_purchase(
             completed_at  = now(),
             note          = $5,
             purchase_date = COALESCE($6, purchase_date),
-            external_reference = CASE WHEN $7::boolean THEN $8::text ELSE external_reference END
+            external_reference = CASE WHEN $7::boolean THEN $8::text ELSE external_reference END,
+            due_date      = CASE WHEN $9::boolean THEN $10::date ELSE due_date END
         WHERE id = $1
         RETURNING completed_at AS "completed_at!"
         "#,
@@ -1178,6 +1279,8 @@ async fn close_purchase(
         purchase_date,
         replace_reference,
         reference,
+        replace_due_date,
+        due_date_value,
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -1243,6 +1346,7 @@ pub async fn complete(
     note: Option<&str>,
     purchase_date: Option<NaiveDate>,
     external_reference: Option<Option<&str>>,
+    due_date: Option<Option<NaiveDate>>,
 ) -> Result<CompletedPurchase, RepoError> {
     let mut tx = pool.begin().await?;
 
@@ -1269,6 +1373,7 @@ pub async fn complete(
         note,
         purchase_date,
         external_reference,
+        due_date,
     )
     .await?;
     let credit_applied = charge_supplier_account(

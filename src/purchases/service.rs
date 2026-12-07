@@ -205,6 +205,17 @@ pub async fn set_purchase_date(
         .map_err(map_repo_error)
 }
 
+/// Set or clear the payment due date on a draft purchase.
+pub async fn set_due_date(
+    pool: &PgPool,
+    purchase_id: Uuid,
+    due_date: Option<NaiveDate>,
+) -> Result<(), PurchaseError> {
+    repository::set_due_date(pool, purchase_id, due_date)
+        .await
+        .map_err(map_repo_error)
+}
+
 /// Replace the supplier's own document reference on a draft purchase.
 ///
 /// The operator's text is trimmed and bounded; a blank value clears the field
@@ -319,6 +330,34 @@ pub async fn complete_with_reference(
     purchase_date: Option<NaiveDate>,
     external_reference: Option<&str>,
 ) -> Result<CompletedPurchase, PurchaseError> {
+    complete_with_options(
+        pool,
+        purchase_id,
+        actor,
+        payments,
+        on_account,
+        note,
+        purchase_date,
+        external_reference,
+        None,
+    )
+    .await
+}
+
+/// Complete a draft, optionally replacing its `purchase_date`,
+/// `external_reference`, and/or `due_date`.
+#[allow(clippy::too_many_arguments)]
+pub async fn complete_with_options(
+    pool: &PgPool,
+    purchase_id: Uuid,
+    actor: Uuid,
+    payments: &[PurchasePaymentInput],
+    on_account: Decimal,
+    note: Option<&str>,
+    purchase_date: Option<NaiveDate>,
+    external_reference: Option<&str>,
+    due_date: Option<Option<NaiveDate>>,
+) -> Result<CompletedPurchase, PurchaseError> {
     let clean_note = crate::text::truncate_note(note);
     let clean_reference =
         external_reference.map(|raw| crate::text::truncate_external_reference(Some(raw)));
@@ -331,6 +370,7 @@ pub async fn complete_with_reference(
         clean_note.as_deref(),
         purchase_date,
         clean_reference.as_ref().map(|value| value.as_deref()),
+        due_date,
     )
     .await
     .map_err(map_repo_error)

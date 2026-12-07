@@ -50,6 +50,7 @@ pub struct CreateSupplierInput {
     pub email: Option<String>,
     pub phone: Option<String>,
     pub credit_limit: Option<Decimal>,
+    pub payment_term_days: Option<i32>,
 }
 
 pub async fn create_supplier(
@@ -64,6 +65,10 @@ pub async fn create_supplier(
         .credit_limit
         .map(validation::validate_credit_limit)
         .transpose()?;
+    let payment_term_days = input
+        .payment_term_days
+        .map(validation::validate_payment_term_days)
+        .transpose()?;
 
     let id = repository::create_supplier(
         pool,
@@ -73,6 +78,7 @@ pub async fn create_supplier(
             email: email.as_deref(),
             phone: phone.as_deref(),
             credit_limit,
+            payment_term_days,
         },
     )
     .await
@@ -128,6 +134,8 @@ pub struct UpdateSupplierInput {
     pub is_active: Option<bool>,
     /// `None` leaves untouched, `Some(None)` clears to unlimited, `Some(Some(x))` sets cap.
     pub credit_limit: Option<Option<Decimal>>,
+    /// `None` leaves untouched, `Some(None)` clears to `NULL`, `Some(Some(days))` sets days.
+    pub payment_term_days: Option<Option<i32>>,
 }
 
 pub async fn update_supplier(
@@ -156,6 +164,13 @@ pub async fn update_supplier(
         Some(raw) => Some(raw.map(validation::validate_credit_limit).transpose()?),
         None => None,
     };
+    let payment_term_days = match input.payment_term_days {
+        Some(raw) => Some(
+            raw.map(validation::validate_payment_term_days)
+                .transpose()?,
+        ),
+        None => None,
+    };
 
     let update = SupplierUpdate {
         name: name.as_deref(),
@@ -164,6 +179,7 @@ pub async fn update_supplier(
         phone: phone.as_deref(),
         is_active: input.is_active,
         credit_limit,
+        payment_term_days,
     };
 
     if input.is_active == Some(false) {
