@@ -181,6 +181,7 @@ pub async fn setup_initial_owner(
             &mut *tx,
             validated_timezone.as_deref(),
             validated_locale,
+            None,
         )
         .await?;
     }

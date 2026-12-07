@@ -164,6 +164,7 @@ pub struct Problem {
         crate::auth::handlers::ResetPasswordRequest,
         crate::auth::model::Role,
         crate::settings::model::AppLocale,
+        crate::settings::model::AppTimeFormat,
         crate::settings::handlers::SettingsResponse,
         crate::settings::handlers::UpdateSettingsRequest,
         crate::catalog::handlers::ProductResponse,
@@ -283,7 +284,7 @@ pub struct Problem {
     )),
     tags(
         (name = "auth", description = "Sessions and users"),
-        (name = "settings", description = "General store configuration (timezone and default locale)"),
+        (name = "settings", description = "General store configuration (timezone, default locale and hour format)"),
         (name = "catalog", description = "Products, services and stock ledger"),
         (name = "customers", description = "Customers and their documents"),
         (name = "customer_accounts", description = "Customer accounts: debt and collections"),

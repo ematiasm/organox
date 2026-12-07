@@ -1055,7 +1055,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read general store settings (business timezone and default locale).
+         * Read general store settings (business timezone, default locale and hour format).
          * @description Available to any authenticated user so the client can format timestamps and
          *     compute the store's local calendar day.
          */
@@ -1446,6 +1446,11 @@ export interface components {
          * @enum {string}
          */
         AppLocale: "en" | "es";
+        /**
+         * @description Store-wide hour format for displayed timestamps.
+         * @enum {string}
+         */
+        AppTimeFormat: "auto" | "h12" | "h23";
         /**
          * @description What a catalog search hit is.
          *
@@ -2812,6 +2817,12 @@ export interface components {
             /** @description Default store UI locale (`en` or `es`). */
             locale: components["schemas"]["AppLocale"];
             /**
+             * @description Store-wide hour format for displayed timestamps: `auto` (the locale's own
+             *     convention), `h12` (AM/PM) or `h23` (24-hour). Presentation only; wire
+             *     timestamps stay ISO 8601.
+             */
+            time_format: components["schemas"]["AppTimeFormat"];
+            /**
              * @description IANA timezone name used for business calendar dates (for example
              *     `America/Argentina/Buenos_Aires` or `UTC`).
              * @example America/Argentina/Buenos_Aires
@@ -3182,6 +3193,7 @@ export interface components {
         /** @description Partial update for general store settings (`owner`-only). */
         UpdateSettingsRequest: {
             locale?: components["schemas"]["AppLocale"] | null;
+            time_format?: components["schemas"]["AppTimeFormat"] | null;
             /**
              * @description IANA timezone name recognized by PostgreSQL (`pg_timezone_names`).
              * @example America/Argentina/Buenos_Aires
@@ -6474,7 +6486,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Invalid timezone or locale */
+            /** @description Invalid timezone, locale or hour format */
             422: {
                 headers: {
                     [name: string]: unknown;

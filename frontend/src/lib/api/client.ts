@@ -15,6 +15,7 @@ import type { components } from './schema';
 
 export type Product = components['schemas']['ProductResponse'];
 export type AppLocale = components['schemas']['AppLocale'];
+export type AppTimeFormat = components['schemas']['AppTimeFormat'];
 export type AppSettings = components['schemas']['SettingsResponse'];
 export type UpdateSettingsRequest = components['schemas']['UpdateSettingsRequest'];
 export type ProductList = components['schemas']['ProductListResponse'];

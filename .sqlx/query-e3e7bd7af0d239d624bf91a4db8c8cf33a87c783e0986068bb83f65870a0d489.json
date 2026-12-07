@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        UPDATE app_settings\n        SET timezone = COALESCE($1, timezone),\n            locale = COALESCE($2, locale)\n        WHERE id = true\n        RETURNING timezone, locale, updated_at\n        ",
+  "query": "\n        SELECT timezone, locale, time_format, updated_at\n        FROM app_settings\n        WHERE id = true\n        ",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,17 @@
       },
       {
         "ordinal": 2,
+        "name": "time_format",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_settings",
+            "name": "time_format"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -38,16 +49,14 @@
       }
     ],
     "parameters": {
-      "Left": [
-        "Text",
-        "Text"
-      ]
+      "Left": []
     },
     "nullable": [
+      false,
       false,
       false,
       false
     ]
   },
-  "hash": "0c436e9ed8e30746a938b741e58dd40da9fe6e01d99c77c74937fab4c76fe531"
+  "hash": "e3e7bd7af0d239d624bf91a4db8c8cf33a87c783e0986068bb83f65870a0d489"
 }

@@ -170,7 +170,7 @@ export const es = {
 		general: {
 			title: 'Configuración general',
 			description:
-				'La zona horaria del negocio se usa para fechas calendario y horarios. El idioma predeterminado se aplica a sesiones nuevas.',
+				'La zona horaria del negocio se usa para fechas calendario y horarios. El idioma predeterminado se aplica a sesiones nuevas. El formato de hora se aplica a todos los horarios de la interfaz.',
 			timezone: 'Zona horaria del negocio',
 			timezoneFilter: 'Buscar zona horaria…',
 			timezoneNoMatch: 'Ninguna zona horaria coincide con "{term}".',
@@ -178,6 +178,14 @@ export const es = {
 			localeOptions: {
 				en: 'Inglés (en-US)',
 				es: 'Español (es-AR)'
+			},
+			timeFormat: 'Formato de hora',
+			timeFormatHint:
+				'Automático sigue al idioma elegido. Elige un formato fijo si quieres que todos los horarios usen el mismo reloj.',
+			timeFormatOptions: {
+				auto: 'Automático (según el idioma)',
+				h12: 'AM/PM (1:30 p. m.)',
+				h23: '24 horas (13:30)'
 			},
 			save: 'Guardar cambios',
 			saving: 'Guardando…',

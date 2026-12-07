@@ -5,27 +5,32 @@ use std::str::FromStr;
 use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::PgExecutor;
 
-use crate::settings::model::{AppLocale, AppSettings};
+use crate::settings::model::{AppLocale, AppSettings, AppTimeFormat};
 
 struct SettingsRow {
     timezone: String,
     locale: String,
+    time_format: String,
     updated_at: DateTime<Utc>,
+}
+
+fn decode_error(msg: String) -> sqlx::Error {
+    sqlx::Error::Decode(Box::new(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        msg,
+    )))
 }
 
 impl TryFrom<SettingsRow> for AppSettings {
     type Error = sqlx::Error;
 
     fn try_from(row: SettingsRow) -> Result<Self, Self::Error> {
-        let locale = AppLocale::from_str(&row.locale).map_err(|msg| {
-            sqlx::Error::Decode(Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                msg,
-            )))
-        })?;
+        let locale = AppLocale::from_str(&row.locale).map_err(decode_error)?;
+        let time_format = AppTimeFormat::from_str(&row.time_format).map_err(decode_error)?;
         Ok(AppSettings {
             timezone: row.timezone,
             locale,
+            time_format,
             updated_at: row.updated_at,
         })
     }
@@ -36,7 +41,7 @@ pub async fn get<'e, E: PgExecutor<'e>>(executor: E) -> Result<AppSettings, sqlx
     let row = sqlx::query_as!(
         SettingsRow,
         r#"
-        SELECT timezone, locale, updated_at
+        SELECT timezone, locale, time_format, updated_at
         FROM app_settings
         WHERE id = true
         "#
@@ -69,19 +74,23 @@ pub async fn update<'e, E: PgExecutor<'e>>(
     executor: E,
     timezone: Option<&str>,
     locale: Option<AppLocale>,
+    time_format: Option<AppTimeFormat>,
 ) -> Result<AppSettings, sqlx::Error> {
     let locale_str = locale.map(AppLocale::as_str);
+    let time_format_str = time_format.map(AppTimeFormat::as_str);
     let row = sqlx::query_as!(
         SettingsRow,
         r#"
         UPDATE app_settings
         SET timezone = COALESCE($1, timezone),
-            locale = COALESCE($2, locale)
+            locale = COALESCE($2, locale),
+            time_format = COALESCE($3, time_format)
         WHERE id = true
-        RETURNING timezone, locale, updated_at
+        RETURNING timezone, locale, time_format, updated_at
         "#,
         timezone,
-        locale_str
+        locale_str,
+        time_format_str
     )
     .fetch_one(executor)
     .await?;

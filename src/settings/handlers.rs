@@ -11,7 +11,7 @@ use crate::AppState;
 use crate::auth::extract::AuthUser;
 use crate::error::AppError;
 use crate::extract::AppJson;
-use crate::settings::model::{AppLocale, AppSettings};
+use crate::settings::model::{AppLocale, AppSettings, AppTimeFormat};
 use crate::settings::service::{self, SettingsError};
 
 pub fn router() -> Router<AppState> {
@@ -28,6 +28,10 @@ pub struct SettingsResponse {
     pub timezone: String,
     /// Default store UI locale (`en` or `es`).
     pub locale: AppLocale,
+    /// Store-wide hour format for displayed timestamps: `auto` (the locale's own
+    /// convention), `h12` (AM/PM) or `h23` (24-hour). Presentation only; wire
+    /// timestamps stay ISO 8601.
+    pub time_format: AppTimeFormat,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -36,6 +40,7 @@ impl From<AppSettings> for SettingsResponse {
         Self {
             timezone: settings.timezone,
             locale: settings.locale,
+            time_format: settings.time_format,
             updated_at: settings.updated_at,
         }
     }
@@ -50,11 +55,14 @@ pub struct UpdateSettingsRequest {
     /// Default store UI locale (`en` or `es`).
     #[schema(value_type = Option<AppLocale>, example = "es")]
     pub locale: Option<String>,
+    /// Store-wide hour format (`auto`, `h12` or `h23`). Omitted keeps the current value.
+    #[schema(value_type = Option<AppTimeFormat>, example = "h23")]
+    pub time_format: Option<String>,
 }
 
 // --- Handlers -----------------------------------------------------------
 
-/// Read general store settings (business timezone and default locale).
+/// Read general store settings (business timezone, default locale and hour format).
 ///
 /// Available to any authenticated user so the client can format timestamps and
 /// compute the store's local calendar day.
@@ -90,7 +98,7 @@ pub async fn get_settings(
          content_type = "application/problem+json"),
         (status = 403, description = "Only owners can update general store settings", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 422, description = "Invalid timezone or locale", body = crate::openapi::Problem,
+        (status = 422, description = "Invalid timezone, locale or hour format", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
     )
 )]
@@ -105,6 +113,7 @@ pub async fn update_settings(
         user.role(),
         body.timezone.as_deref(),
         body.locale.as_deref(),
+        body.time_format.as_deref(),
     )
     .await?;
     Ok(Json(updated.into()))
@@ -115,9 +124,9 @@ pub async fn update_settings(
 impl From<SettingsError> for AppError {
     fn from(err: SettingsError) -> Self {
         match err {
-            SettingsError::InvalidTimezone(msg) | SettingsError::InvalidLocale(msg) => {
-                AppError::Validation(msg)
-            }
+            SettingsError::InvalidTimezone(msg)
+            | SettingsError::InvalidLocale(msg)
+            | SettingsError::InvalidTimeFormat(msg) => AppError::Validation(msg),
             SettingsError::Forbidden => AppError::Forbidden,
             SettingsError::Internal(db_err) => {
                 tracing::error!(error = %db_err, "settings database error");
