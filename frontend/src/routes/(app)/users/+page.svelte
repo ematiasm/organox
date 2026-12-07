@@ -39,7 +39,7 @@
 		</TabsContent>
 
 		<TabsContent value="users">
-			<SystemUsersTab users={data.users} />
+			<SystemUsersTab users={data.users} currentUserId={data.currentUserId} />
 		</TabsContent>
 	</Tabs>
 {/if}

@@ -9,7 +9,7 @@
  * P6: with no active method the POS says so and Charge stays disabled.
  *
  * Usage: E2E_BASE=http://localhost:5173 node e2e/payments.cjs
- * Requires a running app and E2E_EMAIL/E2E_PASSWORD for an owner or manager
+ * Requires a running app and E2E_USERNAME/E2E_PASSWORD for an owner or manager
  * account. The probe seeds its own product with stock through the API, so a
  * fresh database (or a solo run) is enough: it never leans on another probe's
  * leftovers for the till to have something to charge, and it cancels the cart it
@@ -18,11 +18,11 @@
 const { chromium } = require('playwright');
 
 const BASE = process.env.E2E_BASE ?? 'http://localhost:3000';
-const EMAIL = process.env.E2E_EMAIL;
+const EMAIL = process.env.E2E_USERNAME;
 const PASSWORD = process.env.E2E_PASSWORD;
 
 if (!EMAIL || !PASSWORD) {
-	console.error('missing E2E_EMAIL / E2E_PASSWORD');
+	console.error('missing E2E_USERNAME / E2E_PASSWORD');
 	process.exit(2);
 }
 

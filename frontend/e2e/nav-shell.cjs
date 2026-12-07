@@ -5,16 +5,16 @@
  * R3: The expanded rail shows icons and labels and persists across navigation.
  * R4: Sign out lives in the user menu and ends the session.
  * R5: The rail never grows past the viewport and stays visible while the page scrolls.
- * Usage: node e2e/nav-shell.cjs (requires `vite dev` on :3000 and E2E_EMAIL/E2E_PASSWORD)
+ * Usage: node e2e/nav-shell.cjs (requires `vite dev` on :3000 and E2E_USERNAME/E2E_PASSWORD)
  */
 const { chromium } = require('playwright');
 
 const BASE = process.env.E2E_BASE ?? 'http://localhost:3000';
-const EMAIL = process.env.E2E_EMAIL;
+const EMAIL = process.env.E2E_USERNAME;
 const PASSWORD = process.env.E2E_PASSWORD;
 
 if (!EMAIL || !PASSWORD) {
-	console.error('missing E2E_EMAIL / E2E_PASSWORD');
+	console.error('missing E2E_USERNAME / E2E_PASSWORD');
 	process.exit(2);
 }
 

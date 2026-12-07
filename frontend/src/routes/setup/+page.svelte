@@ -10,6 +10,8 @@
 
 	const allTimezones = listSupportedTimezones();
 
+	let username = $state('');
+	let displayName = $state('');
 	let email = $state('');
 	let password = $state('');
 	let confirmPassword = $state('');
@@ -41,7 +43,9 @@
 		loading = true;
 		try {
 			await api.setup({
-				email,
+				username,
+				display_name: displayName,
+				email: email.trim() ? email.trim() : null,
 				password,
 				timezone,
 				locale: selectedLocale
@@ -93,14 +97,30 @@
 
 		<form onsubmit={submit} class="flex flex-col gap-4">
 			<div class="flex flex-col gap-1.5">
-				<Label for="setup-email">{t('setup.email')}</Label>
+				<Label for="setup-username">{t('setup.username')}</Label>
 				<Input
-					id="setup-email"
-					type="email"
-					bind:value={email}
+					id="setup-username"
+					type="text"
+					bind:value={username}
 					autocomplete="username"
 					required
 				/>
+			</div>
+
+			<div class="flex flex-col gap-1.5">
+				<Label for="setup-display-name">{t('setup.displayName')}</Label>
+				<Input
+					id="setup-display-name"
+					type="text"
+					bind:value={displayName}
+					autocomplete="name"
+					required
+				/>
+			</div>
+
+			<div class="flex flex-col gap-1.5">
+				<Label for="setup-email">{t('setup.emailOptional')}</Label>
+				<Input id="setup-email" type="email" bind:value={email} autocomplete="email" />
 			</div>
 
 			<div class="flex flex-col gap-1.5">

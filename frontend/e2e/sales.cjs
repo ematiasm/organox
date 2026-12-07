@@ -20,7 +20,7 @@
  * S9: a line returned down to zero shows the fully-returned state with its
  *     input disabled.
  *
- * Usage: E2E_BASE=http://localhost:5173 E2E_EMAIL=owner@example.com \
+ * Usage: E2E_BASE=http://localhost:5173 E2E_USERNAME=owner@example.com \
  *   E2E_PASSWORD=... node e2e/sales.cjs
  * Requires a running app. Every name is stamped so repeated runs against the
  * development database create independent sales and notes.
@@ -29,11 +29,11 @@ const { chromium } = require('playwright');
 const { randomBytes } = require('node:crypto');
 
 const BASE = process.env.E2E_BASE ?? 'http://localhost:3000';
-const EMAIL = process.env.E2E_EMAIL;
+const EMAIL = process.env.E2E_USERNAME;
 const PASSWORD = process.env.E2E_PASSWORD;
 
 if (!EMAIL || !PASSWORD) {
-	console.error('missing E2E_EMAIL / E2E_PASSWORD');
+	console.error('missing E2E_USERNAME / E2E_PASSWORD');
 	process.exit(2);
 }
 
