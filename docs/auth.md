@@ -6,7 +6,10 @@ Single-tenant: there is no `tenant_id`. One deployment = one business.
 
 | Concept | Implementation |
 |---|---|
-| Identity | `users.email` (`citext`, unique). Case-insensitive login. |
+| Identity | `users.username` (`citext`, unique). Case-insensitive login (`3..=32` ASCII `[a-z0-9._-]`). |
+| Public label | `users.display_name` (`text`, `1..=80` non-blank). Projected via `ActorRef { id, display_name }` on operational documents. |
+| Optional contact | `users.email` (`citext`, nullable, partial unique `WHERE email IS NOT NULL`). Reserved for `/auth/me` and owner-only `/users`. |
+| Lifecycle | `users.is_active` (`boolean`, default `true`). Soft deactivation revokes sessions atomically and blocks login without breaking historical ledger joins. |
 | Password | argon2id, PHC hash. Never plaintext, never `bcrypt`. |
 | Session | Row in `sessions`, key = SHA-256 of the token. |
 | Token | 32 bytes from a CSPRNG, base64url. Sent in an `HttpOnly` cookie. |
@@ -53,13 +56,16 @@ denial of service:
 
 `POST /auth/login` returns **the same 401 and the same body** for:
 
-- nonexistent email
+- nonexistent username
 - incorrect password
-- malformed email
+- malformed username
+- deactivated account (`is_active = false`)
 - password exceeding `MAX_PASSWORD_BYTES`
 
-In addition, when the email does not exist, the password is checked against a
-dummy hash of equivalent cost, precomputed at server startup. Without this
+In addition, when the username does not exist, the password is checked against a
+dummy hash of equivalent cost, precomputed at server startup. When the account
+is inactive, Argon2id still runs against the stored hash and `record_success` is
+skipped so neither latency nor lockout state reveals account status. Without
 warm-up, the first failed attempt paid the cost of generating the dummy hash,
 and the latency exposed it as an oracle (measured: 773 ms vs 391 ms).
 
@@ -145,11 +151,11 @@ development:
 
 ```bash
 # interactive (prompts without echo)
-cargo run --bin create-user -- --email owner@pyme.com --role owner --upsert
+cargo run --bin create-user -- --username owner --display-name "Store Owner" --role owner --upsert
 
 # in Docker (interactive recovery)
 docker compose -f compose.prod.yaml --env-file .env.prod exec app \
-  create-user --email owner@pyme.com --role owner --upsert
+  create-user --username owner --display-name "Store Owner" --role owner --upsert
 ```
 
 The password is never passed as an argument: it would be visible in `ps aux` to
@@ -168,7 +174,8 @@ make dev-user    # reads the variables below from .env, like every other target
 | Variable | Default | Notes |
 |---|---|---|
 | `DEV_PASSWORD` | none, required | The only accepted home for a literal; the file is gitignored. The same 12-character minimum the tool always enforced applies. Avoid `#` and `$`: that file is parsed as make syntax before the tool sees it, so `#` starts a comment and `$` expands |
-| `DEV_EMAIL` | `owner@pyme.com` | Not a secret |
+| `DEV_USERNAME` | `owner` | Not a secret |
+| `DEV_DISPLAY_NAME` | `Store Owner` | Public label shown in the UI and `ActorRef` |
 | `DEV_ROLE` | `owner` | Applied on creation only; a reset keeps the existing role |
 
 A reset does not clear a failed-login lockout (`docs/ratelimit.md`): if the
@@ -219,6 +226,12 @@ Two routes, both answering `204` on success:
 - `PUT /api/v1/users/{id}/password` — an `owner` resets anyone's password. Body
   `{new_password}` only: an owner cannot know another user's password, so asking
   for it would be theatre. A `manager` gets `403`, an unknown id `404`.
+- `PATCH /api/v1/users/{id}` — an `owner` updates `display_name`, tri-state
+  optional `email` (absent leaves untouched, `null`/blank clears, value sets),
+  or `is_active`. Deactivating (`is_active: false`) forbids self-deactivation
+  and deactivating the last active `owner` (`409 Conflict`), and atomically
+  revokes all sessions of the target in the same transaction. `find_session_user`
+  also filters `AND u.is_active` as defense in depth.
 
 Both apply `validation::validate_password` to the new password and answer `422`
 with that detail when it fails. The new password is validated **before** the
@@ -256,6 +269,6 @@ connection pool cleanly.
 
 - **Manual unlock.** None, and none is wanted: the per-account lockout is soft on
   purpose and expires on its own (`APP_LOGIN_BLOCK_MINUTES`, 5 by default). A
-  hard lockout would let anyone who knows the owner's email lock them out of
+  hard lockout would let anyone who knows the owner's username lock them out of
   their own system by typing the wrong password. `docs/ratelimit.md` has the
   reasoning and the accepted trade-off.

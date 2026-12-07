@@ -72,7 +72,7 @@ make e2e PROBE=drawer     # single legacy probe
 ```bash
 curl -c jar.txt -X POST http://localhost:3000/api/v1/auth/login \
   -H 'content-type: application/json' \
-  -d '{"email":"owner@pyme.com","password":"..."}'
+  -d '{"username":"owner","password":"..."}'
 curl -b jar.txt http://localhost:3000/api/v1/auth/me
 ```
 
@@ -115,7 +115,7 @@ If the sole `owner` loses their password, reset it out of band:
 
 ```bash
 docker compose -f compose.prod.yaml --env-file .env.prod exec app \
-  create-user --email owner@pyme.com --role owner --upsert
+  create-user --username owner --display-name "Store Owner" --role owner --upsert
 ```
 
 ### Backups
