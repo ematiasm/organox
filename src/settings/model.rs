@@ -48,9 +48,9 @@ impl FromStr for AppLocale {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum AppTimeFormat {
-    /// The locale's own convention: 12-hour in `en`, 24-hour in `es`.
+    /// The UI locale's own convention, as CLDR resolves it.
     Auto,
-    /// 12-hour clock with an AM/PM marker.
+    /// 12-hour clock with a meridiem marker.
     H12,
     /// 24-hour clock, `00:00` through `23:59`.
     H23,

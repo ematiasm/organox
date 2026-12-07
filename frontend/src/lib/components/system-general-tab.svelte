@@ -55,17 +55,20 @@
 		error = null;
 		saving = true;
 		try {
-			const updated = await api.updateSettings({
+			const patch = {
 				...(timezone !== saved.timezone ? { timezone } : {}),
 				...(locale !== saved.locale ? { locale } : {}),
 				...(timeFormat !== saved.time_format ? { time_format: timeFormat } : {})
-			});
+			};
+			const updated = await api.updateSettings(patch);
 			saved = updated;
 			timezone = updated.timezone;
 			locale = updated.locale;
 			timeFormat = updated.time_format;
 			setAppSettings(updated);
-			setLocale(updated.locale);
+			// Only a language change replaces the operator's session choice; saving the
+			// timezone or the hour format must not switch the UI language.
+			if ('locale' in patch) setLocale(updated.locale);
 			toast.success(t('system.general.saved'));
 			onSaved?.(updated);
 		} catch (err) {
@@ -112,6 +115,7 @@
 			<select
 				id="system-locale"
 				bind:value={locale}
+				disabled={saving}
 				class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
 			>
 				<option value="en">{t('system.general.localeOptions.en')}</option>
@@ -124,6 +128,7 @@
 			<select
 				id="system-time-format"
 				bind:value={timeFormat}
+				disabled={saving}
 				class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
 			>
 				<option value="auto">{t('system.general.timeFormatOptions.auto')}</option>

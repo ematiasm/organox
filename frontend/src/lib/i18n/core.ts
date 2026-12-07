@@ -79,20 +79,27 @@ function dateTimeFormat(
 	hourFormat: HourFormat = 'auto'
 ): Intl.DateTimeFormat {
 	const tz = timeZone?.trim() || undefined;
-	const cacheKey = `${tag}|${tz ?? ''}|${hourFormat}`;
+	// Only the two explicit cycles reach `Intl`; `auto` and any value this bundle
+	// does not know mean "whatever the locale does", so an unexpected value can
+	// never throw here.
+	const cycle = hourFormat === 'h12' || hourFormat === 'h23' ? hourFormat : undefined;
+	const cacheKey = `${tag}|${tz ?? ''}|${cycle ?? ''}`;
 	const cached = dateTimeFormats.get(cacheKey);
 	if (cached) return cached;
 	try {
 		const created = new Intl.DateTimeFormat(tag, {
 			dateStyle: 'short',
 			timeStyle: 'short',
-			...(hourFormat === 'auto' ? {} : { hourCycle: hourFormat }),
+			...(cycle ? { hourCycle: cycle } : {}),
 			...(tz ? { timeZone: tz } : {})
 		});
 		dateTimeFormats.set(cacheKey, created);
 		return created;
-	} catch {
-		return dateTimeFormat(tag, undefined, hourFormat);
+	} catch (error) {
+		// The timezone is the only recoverable input left, so dropping it converges
+		// in one step; anything else is a bug here and must surface, not recurse.
+		if (tz) return dateTimeFormat(tag, undefined, hourFormat);
+		throw error;
 	}
 }
 

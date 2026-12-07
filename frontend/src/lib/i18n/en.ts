@@ -184,7 +184,8 @@ export const en = {
 				es: 'Spanish (es-AR)'
 			},
 			timeFormat: 'Hour format',
-			timeFormatHint: 'Automatic follows the selected language: English shows AM/PM, Spanish shows a 24-hour clock.',
+			timeFormatHint:
+				'Automatic follows the selected language. Pick a fixed format when every timestamp should use the same clock.',
 			timeFormatOptions: {
 				auto: 'Automatic (from the language)',
 				h12: 'AM/PM (1:30 PM)',

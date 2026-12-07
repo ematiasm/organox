@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+	type HourFormat,
 	LOCALE_TAG,
 	formatDateTime,
 	formatMoney,
@@ -148,13 +149,49 @@ test('formatDateTime honours an explicit hour format over the locale default', (
 		assert.equal(formatDateTime(iso, locale, 'UTC', 'h23'), reference(locale, 'h23'));
 	}
 
-	// The 24-hour clock drops the meridiem marker English adds by itself.
-	assert.doesNotMatch(formatDateTime(iso, 'en', 'UTC', 'h23'), /AM|PM/);
-	// And the 12-hour clock forces one where Spanish has none.
+	// `h23` never prints a meridiem marker, whatever the locale.
+	for (const locale of ['en', 'es'] as const) {
+		assert.doesNotMatch(formatDateTime(iso, locale, 'UTC', 'h23'), /AM|PM|m\./);
+	}
+
+	// The two explicit formats are genuinely different clocks in either locale.
 	assert.notEqual(
 		formatDateTime(iso, 'es', 'UTC', 'h12'),
 		formatDateTime(iso, 'es', 'UTC', 'h23')
 	);
+});
+
+test('the shipped locales resolve auto to a 12-hour cycle', () => {
+	// `auto` delegates to CLDR, so the hints in System -> General must not promise
+	// a 24-hour clock for Spanish. If CLDR changes either tag, this fails here
+	// instead of the copy silently lying.
+	for (const locale of ['en', 'es'] as const) {
+		const tag = LOCALE_TAG[locale];
+		assert.equal(
+			new Intl.DateTimeFormat(tag, { dateStyle: 'short', timeStyle: 'short' }).resolvedOptions()
+				.hourCycle,
+			'h12',
+			`${tag} no longer resolves to a 12-hour cycle: update the hour format hints`
+		);
+	}
+});
+
+test('formatDateTime degrades an unknown hour format to the locale convention', () => {
+	const iso = '2024-03-05T13:05:00.000Z';
+	// A newer API can send a value this bundle does not know. `h24` is a valid
+	// `Intl` cycle that this module does not offer, and `xyz` is not a cycle at
+	// all: the first must not be applied behind the user's back and the second
+	// must not make the formatter's retry path recurse.
+	for (const raw of ['h24', 'xyz']) {
+		const unknown = raw as unknown as HourFormat;
+		for (const locale of ['en', 'es'] as const) {
+			assert.equal(
+				formatDateTime(iso, locale, 'UTC', unknown),
+				formatDateTime(iso, locale, 'UTC'),
+				`${raw} in ${locale} must render the locale convention`
+			);
+		}
+	}
 });
 
 test('formatNumber uses the locale separators and keeps the fraction cap', () => {

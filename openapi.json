@@ -9868,7 +9868,7 @@
     },
     {
       "name": "settings",
-      "description": "General store configuration (timezone and default locale)"
+      "description": "General store configuration (timezone, default locale and hour format)"
     },
     {
       "name": "catalog",

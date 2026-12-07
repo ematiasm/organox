@@ -181,7 +181,7 @@ export const es = {
 			},
 			timeFormat: 'Formato de hora',
 			timeFormatHint:
-				'Automático sigue al idioma elegido: el inglés muestra AM/PM y el español, un reloj de 24 horas.',
+				'Automático sigue al idioma elegido. Elegí un formato fijo si querés que todos los horarios usen el mismo reloj.',
 			timeFormatOptions: {
 				auto: 'Automático (según el idioma)',
 				h12: 'AM/PM (1:30 p. m.)',

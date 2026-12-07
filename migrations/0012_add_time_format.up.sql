@@ -1,10 +1,10 @@
 -- Store-wide hour format for displayed timestamps.
 --
 -- `auto` is the default on purpose. Before this column existed the hour format
--- came from the UI locale (en-US renders `5:30 PM`, es-AR renders `17:30`), so
--- a fixed default would silently restyle every timestamp of every existing
--- installation. `auto` keeps that convention until the owner picks `h12` or
--- `h23` in System -> General.
+-- came from the UI locale (both `en-US` and `es-AR` render a meridiem marker),
+-- so a fixed default would have silently restyled every timestamp of every
+-- existing installation. `auto` keeps that convention until the owner picks
+-- `h12` or `h23` in System -> General.
 
 --
 -- Name: app_settings.time_format; Type: COLUMN; Schema: public; Owner: -

@@ -284,7 +284,7 @@ pub struct Problem {
     )),
     tags(
         (name = "auth", description = "Sessions and users"),
-        (name = "settings", description = "General store configuration (timezone and default locale)"),
+        (name = "settings", description = "General store configuration (timezone, default locale and hour format)"),
         (name = "catalog", description = "Products, services and stock ledger"),
         (name = "customers", description = "Customers and their documents"),
         (name = "customer_accounts", description = "Customer accounts: debt and collections"),
