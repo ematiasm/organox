@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id AS \"id!\",\n            p.status AS \"status!: PurchaseStatus\",\n            p.total,\n            p.supplier_id,\n            COALESCE(p.supplier_name, s.name) AS supplier_name,\n            p.purchase_date AS \"purchase_date!\",\n            p.due_date,\n            p.note,\n            p.external_reference,\n            p.created_by AS \"created_by!\",\n            p.created_at AS \"created_at!\",\n            p.completed_at,\n            COUNT(*) OVER () AS \"row_total!\"\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        WHERE ($1::purchase_status IS NULL OR p.status = $1)\n          AND ($2::uuid IS NULL OR p.supplier_id = $2)\n          AND (\n              $3::text IS NULL\n              OR COALESCE(p.supplier_name, s.name) ILIKE $3 ESCAPE E'\\\\'\n              OR s.tax_id ILIKE $3 ESCAPE E'\\\\'\n              OR p.external_reference ILIKE $3 ESCAPE E'\\\\'\n          )\n          AND (\n              $4::text IS NULL\n              OR EXISTS (\n                  SELECT 1\n                  FROM purchase_items pi\n                  JOIN products pr ON pr.id = pi.product_id\n                  WHERE pi.purchase_id = p.id\n                    AND (\n                        pr.name ILIKE $4 ESCAPE E'\\\\'\n                        OR pr.sku ILIKE $4 ESCAPE E'\\\\'\n                    )\n              )\n          )\n        ORDER BY p.created_at DESC, p.id DESC\n        LIMIT $5 OFFSET $6\n        ",
+  "query": "\n        SELECT\n            p.id AS \"id!\",\n            p.status AS \"status!: PurchaseStatus\",\n            p.total,\n            p.supplier_id,\n            COALESCE(p.supplier_name, s.name) AS supplier_name,\n            p.purchase_date AS \"purchase_date!\",\n            p.due_date,\n            p.note,\n            p.external_reference,\n            p.created_by AS \"created_by!\",\n            p.created_at AS \"created_at!\",\n            p.completed_at,\n            u.email::text AS \"operator_email?\",\n            COUNT(*) OVER () AS \"row_total!\"\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        LEFT JOIN users u ON u.id = COALESCE(p.completed_by, p.created_by)\n        WHERE ($1::purchase_status IS NULL OR p.status = $1)\n          AND ($2::uuid IS NULL OR p.supplier_id = $2)\n          AND (\n              $3::text IS NULL\n              OR COALESCE(p.supplier_name, s.name) ILIKE $3 ESCAPE E'\\\\'\n              OR s.tax_id ILIKE $3 ESCAPE E'\\\\'\n              OR p.external_reference ILIKE $3 ESCAPE E'\\\\'\n          )\n          AND (\n              $4::text IS NULL\n              OR EXISTS (\n                  SELECT 1\n                  FROM purchase_items pi\n                  JOIN products pr ON pr.id = pi.product_id\n                  WHERE pi.purchase_id = p.id\n                    AND (\n                        pr.name ILIKE $4 ESCAPE E'\\\\'\n                        OR pr.sku ILIKE $4 ESCAPE E'\\\\'\n                    )\n              )\n          )\n        ORDER BY p.created_at DESC, p.id DESC\n        LIMIT $5 OFFSET $6\n        ",
   "describe": {
     "columns": [
       {
@@ -143,6 +143,12 @@
       },
       {
         "ordinal": 12,
+        "name": "operator_email?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
         "name": "row_total!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -182,8 +188,9 @@
       false,
       false,
       true,
+      null,
       null
     ]
   },
-  "hash": "dbb2384e1fb5c457624b98a81f2d5246333864cc291192de9070ddc609fe7bca"
+  "hash": "89386394e0211211d6a1a6d61dba0f86d72823078551539e9ed66b752e871225"
 }

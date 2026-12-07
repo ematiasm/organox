@@ -207,8 +207,8 @@ All routes require a session (`401` without a cookie). Errors use
 | Method | Route | What it does |
 |---|---|---|
 | POST | `/api/v1/purchases/draft` | Opens a draft or reuses the operator's open one (`201` created, `200` reused) |
-| GET | `/api/v1/purchases?status=&supplier_id=&supplier_search=&product_search=&limit=&offset=` | Paginated purchases (`{items, limit, offset, total}`), newest first |
-| GET | `/api/v1/purchases/{id}` | Full purchase with items (including `product_sku`), `purchase_date`, `due_date`, `external_reference`, supplier snapshot/live name, and calculated/frozen total |
+| GET | `/api/v1/purchases?status=&supplier_id=&supplier_search=&product_search=&limit=&offset=` | Paginated purchases (`{items, limit, offset, total}`), newest first; every item carries `operator_email`: the e-mail of the user who completed the purchase, or of its creator while it is still a draft (`null` once that account is gone) |
+| GET | `/api/v1/purchases/{id}` | Full purchase with items (including `product_sku`), `purchase_date`, `due_date`, `external_reference`, `operator_email`, supplier snapshot/live name, and calculated/frozen total |
 | PUT | `/api/v1/purchases/{id}/supplier` | Attaches or clears the draft's supplier (`{"supplier_id": "<uuid>"}` or `null`) and applies/clears default `due_date` from `payment_term_days` |
 | PUT | `/api/v1/purchases/{id}/date` | Updates the draft's `purchase_date` (`{"purchase_date": "YYYY-MM-DD"}`) and shifts default `due_date` if untouched |
 | PUT | `/api/v1/purchases/{id}/due-date` | Sets or clears the draft's `due_date` (`{"due_date": "YYYY-MM-DD"}` or `null`) |

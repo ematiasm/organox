@@ -97,6 +97,9 @@ pub struct Purchase {
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
+    /// E-mail of the operator behind the purchase: the user who completed it,
+    /// or its creator while it is still a draft. `None` when that user is gone.
+    pub operator_email: Option<String>,
 }
 
 impl Purchase {
@@ -144,6 +147,7 @@ mod tests {
             created_by: Uuid::now_v7(),
             created_at: Utc::now(),
             completed_at: None,
+            operator_email: None,
         };
         assert_eq!(purchase.total(), dec!(450.25));
     }

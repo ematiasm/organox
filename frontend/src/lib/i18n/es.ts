@@ -745,6 +745,7 @@ export const es = {
 		externalReferenceUpdateFailed: 'No se pudo actualizar el comprobante externo.',
 		supplierAccountSummary: 'Por pagar: {payable} · Crédito: {credit} · Límite: {limit}',
 		purchaseDate: 'Fecha de compra',
+		registeredBy: 'Registrado por',
 		itemsTotal: 'Total {total}',
 		settlement: 'Liquidación',
 		settlementHelper: 'El crédito se aplica automáticamente antes de sumar saldo por pagar.',

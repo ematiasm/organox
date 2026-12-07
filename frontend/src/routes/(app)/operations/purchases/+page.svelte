@@ -879,20 +879,31 @@
 							</button>
 
 							{#if purchase.status === 'completed'}
-								<div class="mt-1.5 flex items-center justify-between gap-2 border-t border-border/60 pt-1.5">
-									<span class="font-mono text-[0.72rem] text-muted-foreground" title={purchase.id}>
-										#{purchase.id.slice(0, 8)} · {formatIsoDate(purchase.purchase_date, currentLocale(), { includeYear: false })}{#if purchase.due_date} · {t('purchases.dueOn', {
+								<div class="mt-1.5 grid gap-1 border-t border-border/60 pt-1.5">
+									<div class="flex items-center justify-between gap-2">
+										<span class="font-mono text-[0.72rem] text-muted-foreground" title={purchase.id}>
+											#{purchase.id.slice(0, 8)} · {formatIsoDate(purchase.purchase_date, currentLocale(), { includeYear: false })}{#if purchase.due_date} · {t('purchases.dueOn', {
 												date: formatIsoDate(purchase.due_date, currentLocale(), { includeYear: false })
 											})}{/if}
-									</span>
-									<Button
-										variant="ghost"
-										size="xs"
-										href={`/operations/purchases/${purchase.id}/return`}
-										class="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
-									>
-										{t('purchases.returnAction')}
-									</Button>
+										</span>
+										<Button
+											variant="ghost"
+											size="xs"
+											href={`/operations/purchases/${purchase.id}/return`}
+											class="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+										>
+											{t('purchases.returnAction')}
+										</Button>
+									</div>
+									{#if purchase.operator_email}
+										<span
+											class="truncate text-[0.72rem] text-muted-foreground"
+											title={purchase.operator_email}
+										>
+											{t('purchases.registeredBy')}
+											<span class="text-foreground">{purchase.operator_email}</span>
+										</span>
+									{/if}
 								</div>
 							{/if}
 						</div>
