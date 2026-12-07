@@ -1479,6 +1479,63 @@ async fn migration_0010_app_settings_invariants_and_round_trip(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn migration_0012_time_format_invariants_and_round_trip(pool: PgPool) {
+    // The seeded row carries the new column with `auto`, the locale convention.
+    let time_format: String =
+        sqlx::query_scalar("SELECT time_format FROM app_settings WHERE id = true")
+            .fetch_one(&pool)
+            .await
+            .expect("app_settings must carry the 0012 column");
+    assert_eq!(time_format, "auto");
+
+    // CHECK rejects anything outside the three supported values (23514 check_violation).
+    for bad in ["h24", "24", "am-pm"] {
+        let err = sqlx::query("UPDATE app_settings SET time_format = $1 WHERE id = true")
+            .bind(bad)
+            .execute(&pool)
+            .await
+            .expect_err("time_format check must reject unsupported values");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+    }
+
+    // Down drops only the column; the settings row and its other values survive.
+    sqlx::raw_sql(include_str!("../migrations/0012_add_time_format.down.sql"))
+        .execute(&pool)
+        .await
+        .expect("0012 down migration must succeed");
+
+    let column_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'app_settings' AND column_name = 'time_format')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("check column absence");
+    assert!(
+        !column_exists,
+        "0012 down must drop app_settings.time_format"
+    );
+
+    let timezone: String = sqlx::query_scalar("SELECT timezone FROM app_settings WHERE id = true")
+        .fetch_one(&pool)
+        .await
+        .expect("0012 down must keep the settings row");
+    assert_eq!(timezone, "UTC");
+
+    // Up re-applies cleanly and backfills the existing row with the default.
+    sqlx::raw_sql(include_str!("../migrations/0012_add_time_format.up.sql"))
+        .execute(&pool)
+        .await
+        .expect("0012 up migration must re-apply cleanly");
+
+    let time_format: String =
+        sqlx::query_scalar("SELECT time_format FROM app_settings WHERE id = true")
+            .fetch_one(&pool)
+            .await
+            .expect("0012 up must restore the column");
+    assert_eq!(time_format, "auto");
+}
+
+#[sqlx::test]
 async fn migration_0011_due_dates_and_payment_terms_invariants_and_round_trip(pool: PgPool) {
     // customers.payment_term_days CHECK rejects negative and > 3650 (23514).
     for bad in [-1_i32, 3651_i32] {

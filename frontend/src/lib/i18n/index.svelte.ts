@@ -21,7 +21,7 @@ import {
 import { en, type Messages, type MessagesKey, type MessagesPluralKey } from './en.ts';
 import { es } from './es.ts';
 import { LOCALE_STORAGE_KEY, readLocale, readStoredLocale, writeLocale } from './storage.ts';
-import { currentTimezone } from '../settings.svelte.ts';
+import { currentTimeFormat, currentTimezone } from '../settings.svelte.ts';
 
 /** Storage key for the user's choice; see `storage.ts` for the reader and writer. */
 export { LOCALE_STORAGE_KEY };
@@ -85,7 +85,7 @@ export function formatMoney(value: string | bigint | null | undefined): string {
 }
 
 export function formatDateTime(iso: string): string {
-	return formatDateTimeCore(iso, locale, currentTimezone());
+	return formatDateTimeCore(iso, locale, currentTimezone(), currentTimeFormat());
 }
 
 export function formatNumber(value: number, options?: Intl.NumberFormatOptions): string {

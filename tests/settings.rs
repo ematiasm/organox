@@ -6,7 +6,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use organox::auth::model::Role;
-use organox::settings::model::AppLocale;
+use organox::settings::model::{AppLocale, AppTimeFormat};
 use organox::settings::repository;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -109,6 +109,7 @@ async fn defaults_are_readable_by_owner_and_manager_and_writable_only_by_owner(p
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["timezone"], "UTC");
         assert_eq!(body["locale"], "en");
+        assert_eq!(body["time_format"], "auto");
         assert!(body["updated_at"].is_string());
     }
 
@@ -136,6 +137,7 @@ async fn defaults_are_readable_by_owner_and_manager_and_writable_only_by_owner(p
     assert_eq!(status, StatusCode::OK);
     assert_eq!(first["timezone"], "America/Argentina/Buenos_Aires");
     assert_eq!(first["locale"], "en");
+    assert_eq!(first["time_format"], "auto");
 
     // Owner updates locale only; timezone stays untouched.
     let (status, _, second) = send(
@@ -149,6 +151,21 @@ async fn defaults_are_readable_by_owner_and_manager_and_writable_only_by_owner(p
     assert_eq!(status, StatusCode::OK);
     assert_eq!(second["timezone"], "America/Argentina/Buenos_Aires");
     assert_eq!(second["locale"], "es");
+    assert_eq!(second["time_format"], "auto");
+
+    // Owner updates the hour format only; timezone and locale stay untouched.
+    let (status, _, third) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/settings",
+        Some(&owner_cookie),
+        Some(json!({ "time_format": "h23" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(third["timezone"], "America/Argentina/Buenos_Aires");
+    assert_eq!(third["locale"], "es");
+    assert_eq!(third["time_format"], "h23");
 
     // Empty PATCH is a no-op and preserves updated_at.
     let (status, _, noop) = send(
@@ -162,7 +179,8 @@ async fn defaults_are_readable_by_owner_and_manager_and_writable_only_by_owner(p
     assert_eq!(status, StatusCode::OK);
     assert_eq!(noop["timezone"], "America/Argentina/Buenos_Aires");
     assert_eq!(noop["locale"], "es");
-    assert_eq!(noop["updated_at"], second["updated_at"]);
+    assert_eq!(noop["time_format"], "h23");
+    assert_eq!(noop["updated_at"], third["updated_at"]);
 
     // Manager sees the persisted updates on GET.
     let (status, _, readback) = send(
@@ -176,10 +194,11 @@ async fn defaults_are_readable_by_owner_and_manager_and_writable_only_by_owner(p
     assert_eq!(status, StatusCode::OK);
     assert_eq!(readback["timezone"], "America/Argentina/Buenos_Aires");
     assert_eq!(readback["locale"], "es");
+    assert_eq!(readback["time_format"], "h23");
 }
 
 #[sqlx::test]
-async fn patch_rejects_invalid_timezone_and_locale_with_422(pool: PgPool) {
+async fn patch_rejects_invalid_timezone_locale_and_time_format_with_422(pool: PgPool) {
     let (_, owner_pw) = seed_user_with_password(&pool, "owner@test.com", Role::Owner).await;
     let owner_cookie = login_cookie(&pool, "owner@test.com", &owner_pw).await;
 
@@ -213,6 +232,23 @@ async fn patch_rejects_invalid_timezone_and_locale_with_422(pool: PgPool) {
             status,
             StatusCode::UNPROCESSABLE_ENTITY,
             "bad locale {bad_locale:?} must return 422, got {body}"
+        );
+        assert!(content_type.starts_with("application/problem+json"));
+    }
+
+    for bad_format in ["", "   ", "24h", "h24", "am-pm"] {
+        let (status, content_type, body) = send(
+            app(pool.clone()),
+            "PATCH",
+            "/api/v1/settings",
+            Some(&owner_cookie),
+            Some(json!({ "time_format": bad_format })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "bad time format {bad_format:?} must return 422, got {body}"
         );
         assert!(content_type.starts_with("application/problem+json"));
     }
@@ -284,6 +320,8 @@ async fn setup_persists_optional_timezone_and_locale_atomically(pool: PgPool) {
     let saved = repository::get(&pool).await.expect("read settings");
     assert_eq!(saved.timezone, "America/Argentina/Buenos_Aires");
     assert_eq!(saved.locale, AppLocale::Es);
+    // Setup does not offer the hour format; the column keeps its `auto` default.
+    assert_eq!(saved.time_format, AppTimeFormat::Auto);
 }
 
 #[sqlx::test]
@@ -311,14 +349,14 @@ async fn setup_without_timezone_or_locale_keeps_defaults(pool: PgPool) {
 async fn business_today_reflects_configured_timezone(pool: PgPool) {
     // Pacific/Kiritimati (UTC+14) and Pacific/Niue (UTC-11) are 25 hours apart,
     // so their local calendar dates always differ by at least 1 day.
-    repository::update(&pool, Some("Pacific/Kiritimati"), None)
+    repository::update(&pool, Some("Pacific/Kiritimati"), None, None)
         .await
         .expect("set Kiritimati");
     let east_today = repository::business_today(&pool)
         .await
         .expect("business_today east");
 
-    repository::update(&pool, Some("Pacific/Niue"), None)
+    repository::update(&pool, Some("Pacific/Niue"), None, None)
         .await
         .expect("set Niue");
     let west_today = repository::business_today(&pool)

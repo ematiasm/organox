@@ -127,6 +127,36 @@ test('formatDateTime respects an explicit IANA timeZone', () => {
 	);
 });
 
+test('formatDateTime honours an explicit hour format over the locale default', () => {
+	const iso = '2024-03-05T13:05:00.000Z';
+	const reference = (locale: 'en' | 'es', hourCycle: 'h12' | 'h23') =>
+		new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'es-AR', {
+			dateStyle: 'short',
+			timeStyle: 'short',
+			timeZone: 'UTC',
+			hourCycle
+		}).format(new Date(iso));
+
+	// `auto` is the locale convention, which is what the setting defaults to.
+	assert.equal(formatDateTime(iso, 'en', 'UTC', 'auto'), formatDateTime(iso, 'en', 'UTC'));
+	assert.equal(formatDateTime(iso, 'es', 'UTC', 'auto'), formatDateTime(iso, 'es', 'UTC'));
+
+	// Each explicit format matches the same `Intl` request, in either locale:
+	// the setting overrides the convention instead of relying on it.
+	for (const locale of ['en', 'es'] as const) {
+		assert.equal(formatDateTime(iso, locale, 'UTC', 'h12'), reference(locale, 'h12'));
+		assert.equal(formatDateTime(iso, locale, 'UTC', 'h23'), reference(locale, 'h23'));
+	}
+
+	// The 24-hour clock drops the meridiem marker English adds by itself.
+	assert.doesNotMatch(formatDateTime(iso, 'en', 'UTC', 'h23'), /AM|PM/);
+	// And the 12-hour clock forces one where Spanish has none.
+	assert.notEqual(
+		formatDateTime(iso, 'es', 'UTC', 'h12'),
+		formatDateTime(iso, 'es', 'UTC', 'h23')
+	);
+});
+
 test('formatNumber uses the locale separators and keeps the fraction cap', () => {
 	assert.equal(formatNumber(1234.5, 'en'), '1,234.5');
 	assert.equal(formatNumber(1234.5, 'es'), '1.234,5');

@@ -26,6 +26,16 @@ export type LocaleTag = (typeof LOCALE_TAG)[Locale];
 /** Values a message may interpolate as `{name}`. */
 export type MessageParams = Record<string, string | number>;
 
+/**
+ * Hour format for displayed timestamps, as stored in the store settings.
+ *
+ * `auto` keeps whatever the locale already does (`en-US` renders `5:30 PM`,
+ * `es-AR` renders `p. m.`); `h12` and `h23` force one clock through `Intl`'s
+ * `hourCycle`, which is the only way to override a locale convention without
+ * hand-formatting the hour.
+ */
+export type HourFormat = 'auto' | 'h12' | 'h23';
+
 /** A catalog node is either a leaf message or a nested group of them. */
 export type Catalog = { readonly [key: string]: string | Catalog };
 
@@ -63,21 +73,26 @@ function numberFormat(tag: LocaleTag, options?: Intl.NumberFormatOptions): Intl.
 	return created;
 }
 
-function dateTimeFormat(tag: LocaleTag, timeZone?: string): Intl.DateTimeFormat {
+function dateTimeFormat(
+	tag: LocaleTag,
+	timeZone?: string,
+	hourFormat: HourFormat = 'auto'
+): Intl.DateTimeFormat {
 	const tz = timeZone?.trim() || undefined;
-	const cacheKey = `${tag}|${tz ?? ''}`;
+	const cacheKey = `${tag}|${tz ?? ''}|${hourFormat}`;
 	const cached = dateTimeFormats.get(cacheKey);
 	if (cached) return cached;
 	try {
 		const created = new Intl.DateTimeFormat(tag, {
 			dateStyle: 'short',
 			timeStyle: 'short',
+			...(hourFormat === 'auto' ? {} : { hourCycle: hourFormat }),
 			...(tz ? { timeZone: tz } : {})
 		});
 		dateTimeFormats.set(cacheKey, created);
 		return created;
 	} catch {
-		return dateTimeFormat(tag);
+		return dateTimeFormat(tag, undefined, hourFormat);
 	}
 }
 
@@ -152,10 +167,15 @@ export function translatePlural<T>(
 }
 
 /** `dateStyle: 'short'` plus `timeStyle: 'short'` in the locale's tag (and optional IANA timezone). */
-export function formatDateTime(iso: string, locale: Locale, timeZone?: string): string {
+export function formatDateTime(
+	iso: string,
+	locale: Locale,
+	timeZone?: string,
+	hourFormat: HourFormat = 'auto'
+): string {
 	const date = new Date(iso);
 	if (Number.isNaN(date.getTime())) return iso;
-	return dateTimeFormat(LOCALE_TAG[locale], timeZone).format(date);
+	return dateTimeFormat(LOCALE_TAG[locale], timeZone, hourFormat).format(date);
 }
 
 /** A number in the locale's grouping and decimal separators. */

@@ -164,6 +164,7 @@ pub struct Problem {
         crate::auth::handlers::ResetPasswordRequest,
         crate::auth::model::Role,
         crate::settings::model::AppLocale,
+        crate::settings::model::AppTimeFormat,
         crate::settings::handlers::SettingsResponse,
         crate::settings::handlers::UpdateSettingsRequest,
         crate::catalog::handlers::ProductResponse,

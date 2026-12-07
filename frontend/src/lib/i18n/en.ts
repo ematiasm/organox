@@ -174,7 +174,7 @@ export const en = {
 		general: {
 			title: 'General settings',
 			description:
-				'Business timezone is used for calendar dates and timestamps. Default language applies to new sessions.',
+				'Business timezone is used for calendar dates and timestamps. Default language applies to new sessions. Hour format applies to every timestamp in the interface.',
 			timezone: 'Business timezone',
 			timezoneFilter: 'Search timezone…',
 			timezoneNoMatch: 'No timezone matches "{term}".',
@@ -182,6 +182,13 @@ export const en = {
 			localeOptions: {
 				en: 'English (en-US)',
 				es: 'Spanish (es-AR)'
+			},
+			timeFormat: 'Hour format',
+			timeFormatHint: 'Automatic follows the selected language: English shows AM/PM, Spanish shows a 24-hour clock.',
+			timeFormatOptions: {
+				auto: 'Automatic (from the language)',
+				h12: 'AM/PM (1:30 PM)',
+				h23: '24-hour (13:30)'
 			},
 			save: 'Save changes',
 			saving: 'Saving…',

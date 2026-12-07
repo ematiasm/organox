@@ -1,7 +1,7 @@
 //! OpenAPI contract tests for supplier accounts, suppliers, purchases, and
 //! wallet movement kinds.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn spec_json() -> Value {
     serde_json::to_value(organox::openapi::spec()).expect("OpenAPI spec must serialize")
@@ -213,9 +213,30 @@ fn settings_paths_tag_and_setup_fields_are_documented() {
     );
 
     let schemas = &doc["components"]["schemas"];
-    for name in ["AppLocale", "SettingsResponse", "UpdateSettingsRequest"] {
+    for name in [
+        "AppLocale",
+        "AppTimeFormat",
+        "SettingsResponse",
+        "UpdateSettingsRequest",
+    ] {
         assert!(!schemas[name].is_null(), "missing OpenAPI schema {name}");
     }
+
+    // The hour format reaches both the read contract and the partial update.
+    assert!(
+        !schemas["SettingsResponse"]["properties"]["time_format"].is_null(),
+        "SettingsResponse.time_format missing from OpenAPI schemas"
+    );
+    assert!(
+        !schemas["UpdateSettingsRequest"]["properties"]["time_format"].is_null(),
+        "UpdateSettingsRequest.time_format missing from OpenAPI schemas"
+    );
+    // Its values are an enum, not free text, so the client cannot send anything else.
+    assert_eq!(
+        schemas["AppTimeFormat"]["enum"],
+        json!(["auto", "h12", "h23"]),
+        "AppTimeFormat enum must list every accepted value"
+    );
 
     let setup_props = &schemas["SetupRequest"]["properties"];
     assert!(

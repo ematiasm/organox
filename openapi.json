@@ -4223,7 +4223,7 @@
         "tags": [
           "settings"
         ],
-        "summary": "Read general store settings (business timezone and default locale).",
+        "summary": "Read general store settings (business timezone, default locale and hour format).",
         "description": "Available to any authenticated user so the client can format timestamps and\ncompute the store's local calendar day.",
         "operationId": "get_settings",
         "responses": {
@@ -4297,7 +4297,7 @@
             }
           },
           "422": {
-            "description": "Invalid timezone or locale",
+            "description": "Invalid timezone, locale or hour format",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5842,6 +5842,15 @@
         "enum": [
           "en",
           "es"
+        ]
+      },
+      "AppTimeFormat": {
+        "type": "string",
+        "description": "Store-wide hour format for displayed timestamps.",
+        "enum": [
+          "auto",
+          "h12",
+          "h23"
         ]
       },
       "CatalogItemKind": {
@@ -8848,12 +8857,17 @@
         "required": [
           "timezone",
           "locale",
+          "time_format",
           "updated_at"
         ],
         "properties": {
           "locale": {
             "$ref": "#/components/schemas/AppLocale",
             "description": "Default store UI locale (`en` or `es`)."
+          },
+          "time_format": {
+            "$ref": "#/components/schemas/AppTimeFormat",
+            "description": "Store-wide hour format for displayed timestamps: `auto` (the locale's own\nconvention), `h12` (AM/PM) or `h23` (24-hour). Presentation only; wire\ntimestamps stay ISO 8601."
           },
           "timezone": {
             "type": "string",
@@ -9608,6 +9622,17 @@
               {
                 "$ref": "#/components/schemas/AppLocale",
                 "description": "Default store UI locale (`en` or `es`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "time_format": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AppTimeFormat",
+                "description": "Store-wide hour format (`auto`, `h12` or `h23`). Omitted keeps the current value."
               },
               {
                 "type": "null"

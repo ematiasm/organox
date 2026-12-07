@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError, type AppLocale, type AppSettings } from '$lib/api/client';
+	import { api, ApiError, type AppLocale, type AppSettings, type AppTimeFormat } from '$lib/api/client';
 	import { Button } from '$lib/components/ui/button';
 	import { Label } from '$lib/components/ui/label';
 	import TimezoneCombobox from '$lib/components/timezone-combobox.svelte';
@@ -15,9 +15,15 @@
 
 	let { settings, onSaved }: Props = $props();
 
-	let saved = $state<AppSettings>({ timezone: 'UTC', locale: 'en', updated_at: '' });
+	let saved = $state<AppSettings>({
+		timezone: 'UTC',
+		locale: 'en',
+		time_format: 'auto',
+		updated_at: ''
+	});
 	let timezone = $state('UTC');
 	let locale = $state<AppLocale>('en');
+	let timeFormat = $state<AppTimeFormat>('auto');
 	let saving = $state(false);
 	let error = $state<string | null>(null);
 
@@ -26,17 +32,21 @@
 		if (
 			settings.timezone !== saved.timezone ||
 			settings.locale !== saved.locale ||
+			settings.time_format !== saved.time_format ||
 			settings.updated_at !== saved.updated_at
 		) {
 			saved = settings;
 			timezone = settings.timezone;
 			locale = settings.locale;
+			timeFormat = settings.time_format;
 		}
 	});
 
 	let allTimezones = $derived(listSupportedTimezones(timezone));
 
-	let dirty = $derived(timezone !== saved.timezone || locale !== saved.locale);
+	let dirty = $derived(
+		timezone !== saved.timezone || locale !== saved.locale || timeFormat !== saved.time_format
+	);
 
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
@@ -47,11 +57,13 @@
 		try {
 			const updated = await api.updateSettings({
 				...(timezone !== saved.timezone ? { timezone } : {}),
-				...(locale !== saved.locale ? { locale } : {})
+				...(locale !== saved.locale ? { locale } : {}),
+				...(timeFormat !== saved.time_format ? { time_format: timeFormat } : {})
 			});
 			saved = updated;
 			timezone = updated.timezone;
 			locale = updated.locale;
+			timeFormat = updated.time_format;
 			setAppSettings(updated);
 			setLocale(updated.locale);
 			toast.success(t('system.general.saved'));
@@ -105,6 +117,20 @@
 				<option value="en">{t('system.general.localeOptions.en')}</option>
 				<option value="es">{t('system.general.localeOptions.es')}</option>
 			</select>
+		</div>
+
+		<div class="flex flex-col gap-1.5">
+			<Label for="system-time-format">{t('system.general.timeFormat')}</Label>
+			<select
+				id="system-time-format"
+				bind:value={timeFormat}
+				class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+			>
+				<option value="auto">{t('system.general.timeFormatOptions.auto')}</option>
+				<option value="h12">{t('system.general.timeFormatOptions.h12')}</option>
+				<option value="h23">{t('system.general.timeFormatOptions.h23')}</option>
+			</select>
+			<p class="text-xs text-muted-foreground">{t('system.general.timeFormatHint')}</p>
 		</div>
 
 		<div class="mt-2 flex justify-end">
