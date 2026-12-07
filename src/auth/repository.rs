@@ -14,10 +14,13 @@ use super::model::{
     PasswordHash, Role, SESSION_MAX_LIFETIME, SESSION_REFRESH_INTERVAL, SESSION_TTL,
 };
 use super::token::TokenHash;
-use super::validation::ValidatedEmail;
+use super::validation::{ValidatedDisplayName, ValidatedEmail, ValidatedUsername};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RepoError {
+    #[error("the username is already registered")]
+    UsernameTaken,
+
     #[error("the email is already registered")]
     EmailTaken,
 
@@ -30,25 +33,42 @@ pub enum RepoError {
     Database(#[from] sqlx::Error),
 }
 
-fn is_email_unique_violation(err: &sqlx::Error) -> bool {
-    matches!(err, sqlx::Error::Database(db_err) if db_err.constraint() == Some("users_email_unique"))
+fn map_unique_violation(err: sqlx::Error) -> RepoError {
+    if let sqlx::Error::Database(ref db_err) = err {
+        match db_err.constraint() {
+            Some("users_username_unique") => return RepoError::UsernameTaken,
+            Some("users_email_unique") => return RepoError::EmailTaken,
+            _ => {}
+        }
+    }
+    RepoError::Database(err)
 }
 
 pub struct NewUser<'a> {
-    pub email: &'a ValidatedEmail,
+    pub username: &'a ValidatedUsername,
+    pub display_name: &'a ValidatedDisplayName,
+    pub email: Option<&'a ValidatedEmail>,
     pub password_hash: &'a PasswordHash,
     pub role: Role,
 }
 
 pub struct FoundUser {
     pub id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    pub email: Option<String>,
     pub password_hash: PasswordHash,
     pub role: Role,
+    pub is_active: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
 pub struct FoundSession {
     pub id: Uuid,
-    pub email: String,
+    pub username: String,
+    pub display_name: String,
+    pub email: Option<String>,
     pub role: Role,
     pub needs_refresh: bool,
 }
@@ -57,8 +77,19 @@ pub struct FoundSession {
 #[derive(Debug)]
 pub struct ListedUser {
     pub id: Uuid,
-    pub email: String,
+    pub username: String,
+    pub display_name: String,
+    pub email: Option<String>,
     pub role: Role,
+    pub is_active: bool,
+}
+
+/// Tri-state profile/status update applied by an owner via `PATCH /users/{id}`.
+pub struct UserUpdate<'a> {
+    pub display_name: Option<&'a ValidatedDisplayName>,
+    /// `None` leaves `email` untouched; `Some(None)` clears it; `Some(Some(e))` sets it.
+    pub email: Option<Option<&'a ValidatedEmail>>,
+    pub is_active: Option<bool>,
 }
 
 /// The id is a UUID v7 generated in the app: time-sortable and unpredictable.
@@ -73,23 +104,19 @@ where
 
     sqlx::query!(
         r#"
-        INSERT INTO users (id, email, password_hash, role)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO users (id, username, display_name, email, password_hash, role)
+        VALUES ($1, $2, $3, $4, $5, $6)
         "#,
         id,
-        new.email.as_str(),
+        new.username.as_str(),
+        new.display_name.as_str(),
+        new.email.map(ValidatedEmail::as_str),
         new.password_hash.as_str(),
         new.role as Role,
     )
     .execute(executor)
     .await
-    .map_err(|err| {
-        if is_email_unique_violation(&err) {
-            RepoError::EmailTaken
-        } else {
-            RepoError::Database(err)
-        }
-    })?;
+    .map_err(map_unique_violation)?;
 
     Ok(id)
 }
@@ -129,55 +156,94 @@ pub async fn lock_initial_setup(
     Ok(())
 }
 
-pub async fn find_user_by_email(
+pub async fn find_user_by_username(
     pool: &PgPool,
-    email: &ValidatedEmail,
+    username: &ValidatedUsername,
 ) -> Result<Option<FoundUser>, RepoError> {
     let row = sqlx::query!(
         r#"
-        SELECT id, password_hash, role AS "role: Role"
+        SELECT
+            id,
+            username::text AS "username!",
+            display_name,
+            email::text AS "email?",
+            password_hash,
+            role AS "role: Role",
+            is_active,
+            created_at,
+            updated_at
         FROM users
-        WHERE email = $1
+        WHERE username = $1
         "#,
-        email.as_str()
+        username.as_str()
     )
     .fetch_optional(pool)
     .await?;
 
     Ok(row.map(|r| FoundUser {
         id: r.id,
+        username: r.username,
+        display_name: r.display_name,
+        email: r.email,
         password_hash: PasswordHash::from_phc(r.password_hash),
         role: r.role,
+        is_active: r.is_active,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
     }))
 }
 
 /// Find a user by id, including the stored hash needed to check a password.
-pub async fn find_user_by_id(pool: &PgPool, id: Uuid) -> Result<Option<FoundUser>, RepoError> {
+pub async fn find_user_by_id<'e, E>(executor: E, id: Uuid) -> Result<Option<FoundUser>, RepoError>
+where
+    E: Executor<'e, Database = sqlx::Postgres>,
+{
     let row = sqlx::query!(
         r#"
-        SELECT id, password_hash, role AS "role: Role"
+        SELECT
+            id,
+            username::text AS "username!",
+            display_name,
+            email::text AS "email?",
+            password_hash,
+            role AS "role: Role",
+            is_active,
+            created_at,
+            updated_at
         FROM users
         WHERE id = $1
         "#,
         id
     )
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
 
     Ok(row.map(|r| FoundUser {
         id: r.id,
+        username: r.username,
+        display_name: r.display_name,
+        email: r.email,
         password_hash: PasswordHash::from_phc(r.password_hash),
         role: r.role,
+        is_active: r.is_active,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
     }))
 }
 
-/// Every user, in a stable order for the screen and its tests.
+/// Every user, active first then ordered by username.
 pub async fn list_users(pool: &PgPool) -> Result<Vec<ListedUser>, RepoError> {
     let rows = sqlx::query!(
         r#"
-        SELECT id, email::text AS "email!", role AS "role: Role"
+        SELECT
+            id,
+            username::text AS "username!",
+            display_name,
+            email::text AS "email?",
+            role AS "role: Role",
+            is_active
         FROM users
-        ORDER BY email
+        ORDER BY is_active DESC, username ASC
         "#
     )
     .fetch_all(pool)
@@ -187,10 +253,117 @@ pub async fn list_users(pool: &PgPool) -> Result<Vec<ListedUser>, RepoError> {
         .into_iter()
         .map(|r| ListedUser {
             id: r.id,
+            username: r.username,
+            display_name: r.display_name,
             email: r.email,
             role: r.role,
+            is_active: r.is_active,
         })
         .collect())
+}
+
+/// Lock all active `owner` rows in the current transaction and return how many
+/// active owners exist *other* than `exclude_user_id`.
+///
+/// Serializes concurrent deactivations so two owners cannot deactivate each
+/// other simultaneously and brick the single-tenant store.
+pub async fn count_other_active_owners_for_update(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    exclude_user_id: Uuid,
+) -> Result<usize, RepoError> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT id
+        FROM users
+        WHERE role = 'owner'
+          AND is_active
+        FOR UPDATE
+        "#
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+
+    Ok(rows.into_iter().filter(|r| r.id != exclude_user_id).count())
+}
+
+/// Apply a partial profile/status update and return the updated user row.
+pub async fn update_user<'e, E>(
+    executor: E,
+    id: Uuid,
+    patch: UserUpdate<'_>,
+) -> Result<Option<ListedUser>, RepoError>
+where
+    E: Executor<'e, Database = sqlx::Postgres>,
+{
+    let set_email = patch.email.is_some();
+    let email_val = patch.email.flatten().map(ValidatedEmail::as_str);
+
+    let row = sqlx::query!(
+        r#"
+        UPDATE users
+        SET display_name = COALESCE($2, display_name),
+            email        = CASE WHEN $3 THEN $4 ELSE email END,
+            is_active    = COALESCE($5, is_active)
+        WHERE id = $1
+        RETURNING
+            id,
+            username::text AS "username!",
+            display_name,
+            email::text AS "email?",
+            role AS "role: Role",
+            is_active
+        "#,
+        id,
+        patch.display_name.map(ValidatedDisplayName::as_str),
+        set_email,
+        email_val,
+        patch.is_active,
+    )
+    .fetch_optional(executor)
+    .await
+    .map_err(map_unique_violation)?;
+
+    Ok(row.map(|r| ListedUser {
+        id: r.id,
+        username: r.username,
+        display_name: r.display_name,
+        email: r.email,
+        role: r.role,
+        is_active: r.is_active,
+    }))
+}
+
+/// Replace a password hash, optionally updating display_name/email and
+/// ensuring the account is active (used by `create-user --upsert`).
+pub async fn upsert_reset_user<'e, E>(
+    executor: E,
+    id: Uuid,
+    hash: &PasswordHash,
+    display_name: Option<&ValidatedDisplayName>,
+    email: Option<&ValidatedEmail>,
+) -> Result<bool, RepoError>
+where
+    E: Executor<'e, Database = sqlx::Postgres>,
+{
+    let result = sqlx::query!(
+        r#"
+        UPDATE users
+        SET password_hash = $1,
+            display_name  = COALESCE($2, display_name),
+            email         = COALESCE($3, email),
+            is_active     = true
+        WHERE id = $4
+        "#,
+        hash.as_str(),
+        display_name.map(ValidatedDisplayName::as_str),
+        email.map(ValidatedEmail::as_str),
+        id,
+    )
+    .execute(executor)
+    .await
+    .map_err(map_unique_violation)?;
+
+    Ok(result.rows_affected() == 1)
 }
 
 /// Replace a password hash. `false` means the user no longer exists.
@@ -292,7 +465,9 @@ pub async fn find_session_user(
         r#"
         SELECT
             u.id,
-            u.email::text AS "email!",
+            u.username::text AS "username!",
+            u.display_name,
+            u.email::text AS "email?",
             u.role AS "role: Role",
             (
                 LEAST(
@@ -314,6 +489,7 @@ pub async fn find_session_user(
         JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = $1
           AND s.expires_at > now()
+          AND u.is_active
         "#,
         token_hash.as_bytes(),
         SESSION_TTL.as_secs_f64(),
@@ -325,6 +501,8 @@ pub async fn find_session_user(
 
     Ok(row.map(|r| FoundSession {
         id: r.id,
+        username: r.username,
+        display_name: r.display_name,
         email: r.email,
         role: r.role,
         needs_refresh: r.needs_refresh,

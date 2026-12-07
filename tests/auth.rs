@@ -28,15 +28,19 @@ fn short_password() -> String {
 
 /// Inserts a user directly into the database, without HTTP. Returns the
 /// generated password so a caller that logs in reuses the same value.
-async fn seed_user(pool: &sqlx::PgPool, email: &str, role: Role) -> String {
+async fn seed_user(pool: &sqlx::PgPool, username: &str, role: Role) -> String {
     let password = test_password();
-    let email = validation::ValidatedEmail::parse(email).expect("valid email");
+    let username = validation::ValidatedUsername::parse(username).expect("valid username");
+    let display_name =
+        validation::ValidatedDisplayName::parse(username.as_str()).expect("valid display_name");
     let hash = password::hash(&password).expect("hash");
 
     repository::create_user(
         pool,
         NewUser {
-            email: &email,
+            username: &username,
+            display_name: &display_name,
+            email: None,
             password_hash: &hash,
             role,
         },
@@ -54,13 +58,13 @@ async fn body_json(response: axum::response::Response) -> Value {
     serde_json::from_slice(&bytes).expect("json")
 }
 
-fn login_request(email: &str, password: &str) -> Request<Body> {
+fn login_request(username: &str, password: &str) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri("/api/v1/auth/login")
         .header("content-type", "application/json")
         .body(Body::from(
-            json!({ "email": email, "password": password }).to_string(),
+            json!({ "username": username, "password": password }).to_string(),
         ))
         .unwrap()
 }
@@ -69,8 +73,8 @@ fn login_request(email: &str, password: &str) -> Request<Body> {
 /// not a row that grows without limit.
 #[sqlx::test]
 async fn a_long_user_agent_is_stored_truncated(pool: PgPool) {
-    let email = "ua@pyme.com";
-    let (_id, password) = seed_user_with_password(&pool, email, Role::Owner).await;
+    let username = "user_ua";
+    let (_id, password) = seed_user_with_password(&pool, username, Role::Owner).await;
     let long_agent = "agent-".repeat(700);
 
     let response = app(pool.clone())
@@ -81,7 +85,7 @@ async fn a_long_user_agent_is_stored_truncated(pool: PgPool) {
                 .header("content-type", "application/json")
                 .header("user-agent", &long_agent)
                 .body(Body::from(
-                    json!({ "email": email, "password": password }).to_string(),
+                    json!({ "username": username, "password": password }).to_string(),
                 ))
                 .unwrap(),
         )
@@ -133,11 +137,11 @@ fn session_cookie(response: &axum::response::Response) -> String {
 
 #[sqlx::test]
 async fn login_with_valid_credentials_returns_200_and_cookie(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
     let app = app(pool);
 
     let response = app
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
 
@@ -146,19 +150,21 @@ async fn login_with_valid_credentials_returns_200_and_cookie(pool: sqlx::PgPool)
     assert!(!cookie.is_empty());
 
     let body = body_json(response).await;
-    assert_eq!(body["user"]["email"], "owner@pyme.com");
+    assert_eq!(body["user"]["username"], "owner");
+    assert_eq!(body["user"]["display_name"], "owner");
     assert_eq!(body["user"]["role"], "owner");
+    assert_eq!(body["user"]["is_active"], true);
     // The hash is never sent in the response.
     assert!(body["user"].get("password_hash").is_none());
 }
 
 #[sqlx::test]
-async fn login_is_case_insensitive_on_email(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+async fn login_is_case_insensitive_on_username(pool: sqlx::PgPool) {
+    let password = seed_user(&pool, "owner", Role::Owner).await;
     let app = app(pool);
 
     let response = app
-        .oneshot(login_request("  Owner@PyME.COM ", &password))
+        .oneshot(login_request("  OwNeR ", &password))
         .await
         .unwrap();
 
@@ -169,11 +175,11 @@ async fn login_is_case_insensitive_on_email(pool: sqlx::PgPool) {
 /// cannot distinguish whether an email is registered.
 #[sqlx::test]
 async fn login_failures_are_indistinguishable(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
     let wrong = test_password();
 
     let wrong_password = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &wrong))
+        .oneshot(login_request("owner", &wrong))
         .await
         .unwrap();
 
@@ -181,7 +187,7 @@ async fn login_failures_are_indistinguishable(pool: sqlx::PgPool) {
     let wrong_password_body = body_json(wrong_password).await;
 
     let unknown_email = app(pool)
-        .oneshot(login_request("nobody@pyme.com", &password))
+        .oneshot(login_request("nobody", &password))
         .await
         .unwrap();
 
@@ -193,9 +199,9 @@ async fn login_failures_are_indistinguishable(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test]
-async fn login_with_malformed_email_returns_401(pool: sqlx::PgPool) {
+async fn login_with_malformed_username_returns_401(pool: sqlx::PgPool) {
     let response = app(pool)
-        .oneshot(login_request("not-an-email", &test_password()))
+        .oneshot(login_request("bad@username", &test_password()))
         .await
         .unwrap();
 
@@ -206,18 +212,18 @@ async fn login_with_malformed_email_returns_401(pool: sqlx::PgPool) {
 async fn login_rejects_oversized_password_consistently_without_recording_attempts(
     pool: sqlx::PgPool,
 ) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
     let oversized = "a".repeat(validation::MAX_PASSWORD_BYTES + 1);
 
     let existing = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &oversized))
+        .oneshot(login_request("owner", &oversized))
         .await
         .unwrap();
     assert_eq!(existing.status(), StatusCode::UNAUTHORIZED);
     let existing_body = body_json(existing).await;
 
     let unknown = app(pool.clone())
-        .oneshot(login_request("nobody@pyme.com", &oversized))
+        .oneshot(login_request("nobody", &oversized))
         .await
         .unwrap();
     assert_eq!(unknown.status(), StatusCode::UNAUTHORIZED);
@@ -234,7 +240,7 @@ async fn login_rejects_oversized_password_consistently_without_recording_attempt
     // by `service::login` with 401 before Argon2 or rate-limit recording.
     let eight_kib = "x".repeat(8 * 1024);
     let large = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &eight_kib))
+        .oneshot(login_request("owner", &eight_kib))
         .await
         .unwrap();
     assert_eq!(large.status(), StatusCode::UNAUTHORIZED);
@@ -244,7 +250,7 @@ async fn login_rejects_oversized_password_consistently_without_recording_attempt
     // rejected by middleware with 413 Payload Too Large before reaching login.
     let one_mib = "x".repeat(1024 * 1024);
     let huge = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &one_mib))
+        .oneshot(login_request("owner", &one_mib))
         .await
         .unwrap();
     assert_eq!(huge.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -252,7 +258,7 @@ async fn login_rejects_oversized_password_consistently_without_recording_attempt
 
     // Real password still logs in cleanly.
     let ok = app(pool)
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     assert_eq!(ok.status(), StatusCode::OK);
@@ -261,12 +267,16 @@ async fn login_rejects_oversized_password_consistently_without_recording_attempt
 #[sqlx::test]
 async fn login_and_change_password_accept_exact_max_password_bytes(pool: sqlx::PgPool) {
     let max_pw = "a".repeat(validation::MAX_PASSWORD_BYTES);
-    let email = validation::ValidatedEmail::parse("max@pyme.com").expect("valid email");
+    let username = validation::ValidatedUsername::parse("max").expect("valid username");
+    let display_name =
+        validation::ValidatedDisplayName::parse("Max User").expect("valid display_name");
     let hash = password::hash(&max_pw).expect("hash");
     repository::create_user(
         &pool,
         NewUser {
-            email: &email,
+            username: &username,
+            display_name: &display_name,
+            email: None,
             password_hash: &hash,
             role: Role::Owner,
         },
@@ -275,7 +285,7 @@ async fn login_and_change_password_accept_exact_max_password_bytes(pool: sqlx::P
     .expect("create user");
 
     let login = app(pool.clone())
-        .oneshot(login_request("max@pyme.com", &max_pw))
+        .oneshot(login_request("max", &max_pw))
         .await
         .unwrap();
     assert_eq!(login.status(), StatusCode::OK);
@@ -289,7 +299,7 @@ async fn login_and_change_password_accept_exact_max_password_bytes(pool: sqlx::P
     assert_eq!(change.status(), StatusCode::NO_CONTENT);
 
     let relogin = app(pool)
-        .oneshot(login_request("max@pyme.com", &new_max_pw))
+        .oneshot(login_request("max", &new_max_pw))
         .await
         .unwrap();
     assert_eq!(relogin.status(), StatusCode::OK);
@@ -314,10 +324,10 @@ async fn me_requires_session_cookie(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn me_returns_authenticated_user(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
 
     let login = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
@@ -334,7 +344,10 @@ async fn me_returns_authenticated_user(pool: sqlx::PgPool) {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body_json(response).await["email"], "owner@pyme.com");
+    let me = body_json(response).await;
+    assert_eq!(me["username"], "owner");
+    assert_eq!(me["display_name"], "owner");
+    assert_eq!(me["is_active"], true);
 }
 
 #[sqlx::test]
@@ -355,10 +368,10 @@ async fn me_rejects_forged_session_token(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn me_rejects_expired_session(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
 
     let login = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
@@ -386,10 +399,10 @@ async fn me_rejects_expired_session(pool: sqlx::PgPool) {
 /// Logout deletes the database session: a stolen cookie no longer works.
 #[sqlx::test]
 async fn logout_invalidates_session_server_side(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
 
     let login = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
@@ -425,10 +438,10 @@ async fn logout_invalidates_session_server_side(pool: sqlx::PgPool) {
 /// The plaintext token is not persisted: only its SHA-256 is.
 #[sqlx::test]
 async fn session_token_is_not_stored_in_plaintext(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
 
     let login = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
@@ -449,41 +462,44 @@ async fn session_token_is_not_stored_in_plaintext(pool: sqlx::PgPool) {
 
 // --- User creation (RBAC) ----------------------------------------------
 
-fn create_user_request(cookie: &str, email: &str, role: &str, password: &str) -> Request<Body> {
+fn create_user_request(cookie: &str, username: &str, role: &str, password: &str) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri("/api/v1/users")
         .header("content-type", "application/json")
         .header("cookie", format!("session={cookie}"))
         .body(Body::from(
-            json!({ "email": email, "password": password, "role": role }).to_string(),
+            json!({
+                "username": username,
+                "display_name": username,
+                "password": password,
+                "role": role
+            })
+            .to_string(),
         ))
         .unwrap()
 }
 
 #[sqlx::test]
 async fn owner_can_create_user(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
 
     let login = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
 
     let response = app(pool.clone())
         .oneshot(create_user_request(
-            &cookie,
-            "employee@pyme.com",
-            "manager",
-            &password,
+            &cookie, "employee", "manager", &password,
         ))
         .await
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::CREATED);
 
-    let role: Role = sqlx::query_scalar("SELECT role FROM users WHERE email = 'employee@pyme.com'")
+    let role: Role = sqlx::query_scalar("SELECT role FROM users WHERE username = 'employee'")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -494,31 +510,25 @@ async fn owner_can_create_user(pool: sqlx::PgPool) {
 /// created and no hash is computed.
 #[sqlx::test]
 async fn manager_cannot_create_user(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "manager@pyme.com", Role::Manager).await;
+    let password = seed_user(&pool, "manager", Role::Manager).await;
 
     let login = app(pool.clone())
-        .oneshot(login_request("manager@pyme.com", &password))
+        .oneshot(login_request("manager", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
 
     let response = app(pool.clone())
-        .oneshot(create_user_request(
-            &cookie,
-            "other@pyme.com",
-            "owner",
-            &password,
-        ))
+        .oneshot(create_user_request(&cookie, "other", "owner", &password))
         .await
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-    let count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM users WHERE email = 'other@pyme.com'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE username = 'other'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(count, 0, "a 403 must leave no effects");
 }
 
@@ -532,7 +542,7 @@ async fn anonymous_cannot_create_user(pool: sqlx::PgPool) {
                 .uri("/api/v1/users")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({ "email": "x@pyme.com", "password": password, "role": "owner" })
+                    json!({ "username": "user_x", "display_name": "User X", "password": password, "role": "owner" })
                         .to_string(),
                 ))
                 .unwrap(),
@@ -545,40 +555,34 @@ async fn anonymous_cannot_create_user(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn duplicate_email_returns_409_and_keeps_single_row(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
 
     let login = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
 
     let response = app(pool.clone())
-        .oneshot(create_user_request(
-            &cookie,
-            "owner@pyme.com",
-            "manager",
-            &password,
-        ))
+        .oneshot(create_user_request(&cookie, "owner", "manager", &password))
         .await
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::CONFLICT);
 
-    let count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM users WHERE email = 'owner@pyme.com'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE username = 'owner'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(count, 1);
 }
 
 #[sqlx::test]
 async fn weak_password_is_rejected_without_creating_user(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
 
     let login = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
@@ -592,7 +596,7 @@ async fn weak_password_is_rejected_without_creating_user(pool: sqlx::PgPool) {
                 .header("content-type", "application/json")
                 .header("cookie", format!("session={cookie}"))
                 .body(Body::from(
-                    json!({ "email": "weak@pyme.com", "password": weak, "role": "manager" })
+                    json!({ "username": "weak", "display_name": "Weak User", "password": weak, "role": "manager" })
                         .to_string(),
                 ))
                 .unwrap(),
@@ -602,7 +606,7 @@ async fn weak_password_is_rejected_without_creating_user(pool: sqlx::PgPool) {
 
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE email = 'weak@pyme.com'")
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE username = 'weak'")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -611,10 +615,10 @@ async fn weak_password_is_rejected_without_creating_user(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn invalid_role_in_payload_is_rejected(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
 
     let login = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
@@ -622,7 +626,7 @@ async fn invalid_role_in_payload_is_rejected(pool: sqlx::PgPool) {
     let response = app(pool)
         .oneshot(create_user_request(
             &cookie,
-            "x@pyme.com",
+            "user_x",
             "superadmin",
             &password,
         ))
@@ -663,7 +667,7 @@ async fn count_rows(pool: &sqlx::PgPool, table: &str) -> i64 {
 
 #[sqlx::test]
 async fn list_users_requires_session(pool: sqlx::PgPool) {
-    seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    seed_user(&pool, "owner", Role::Owner).await;
     let users_before = count_rows(&pool, "users").await;
     let sessions_before = count_rows(&pool, "sessions").await;
 
@@ -679,9 +683,9 @@ async fn list_users_requires_session(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn manager_cannot_list_users(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "manager@pyme.com", Role::Manager).await;
+    let password = seed_user(&pool, "manager", Role::Manager).await;
     let login = app(pool.clone())
-        .oneshot(login_request("manager@pyme.com", &password))
+        .oneshot(login_request("manager", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
@@ -700,12 +704,12 @@ async fn manager_cannot_list_users(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn owner_lists_all_users_ordered_by_email(pool: sqlx::PgPool) {
-    seed_user(&pool, "zoe@pyme.com", Role::Manager).await;
-    seed_user(&pool, "anna@pyme.com", Role::Manager).await;
-    let password = seed_user(&pool, "mike@pyme.com", Role::Owner).await;
+    seed_user(&pool, "zoe", Role::Manager).await;
+    seed_user(&pool, "anna", Role::Manager).await;
+    let password = seed_user(&pool, "mike", Role::Owner).await;
 
     let login = app(pool.clone())
-        .oneshot(login_request("mike@pyme.com", &password))
+        .oneshot(login_request("mike", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
@@ -720,11 +724,11 @@ async fn owner_lists_all_users_ordered_by_email(pool: sqlx::PgPool) {
     let users = body.as_array().expect("a list of users");
     assert_eq!(users.len(), 3);
 
-    let emails: Vec<&str> = users
+    let usernames: Vec<&str> = users
         .iter()
-        .map(|user| user["email"].as_str().expect("email"))
+        .map(|user| user["username"].as_str().expect("username"))
         .collect();
-    assert_eq!(emails, ["anna@pyme.com", "mike@pyme.com", "zoe@pyme.com"]);
+    assert_eq!(usernames, ["anna", "mike", "zoe"]);
 
     let roles: Vec<&str> = users
         .iter()
@@ -734,19 +738,26 @@ async fn owner_lists_all_users_ordered_by_email(pool: sqlx::PgPool) {
 
     for user in users {
         let fields = user.as_object().expect("a user object");
-        assert_eq!(fields.len(), 3, "only id, email and role are public");
+        assert_eq!(
+            fields.len(),
+            6,
+            "id, username, display_name, email, role and is_active are public"
+        );
         assert!(fields.contains_key("id"));
         assert!(user["id"].as_str().is_some(), "id must be a UUID string");
+        assert!(fields.contains_key("username"));
+        assert!(fields.contains_key("display_name"));
         assert!(fields.contains_key("email"));
         assert!(fields.contains_key("role"));
+        assert!(fields.contains_key("is_active"));
     }
 }
 
 #[sqlx::test]
-async fn service_list_users_enforces_owner_role_and_orders_by_email(pool: sqlx::PgPool) {
-    seed_user(&pool, "zoe@pyme.com", Role::Manager).await;
-    seed_user(&pool, "anna@pyme.com", Role::Manager).await;
-    seed_user(&pool, "mike@pyme.com", Role::Owner).await;
+async fn service_list_users_enforces_owner_role_and_orders_by_username(pool: sqlx::PgPool) {
+    seed_user(&pool, "zoe", Role::Manager).await;
+    seed_user(&pool, "anna", Role::Manager).await;
+    seed_user(&pool, "mike", Role::Owner).await;
 
     let err = service::list_users(&pool, Role::Manager)
         .await
@@ -757,13 +768,16 @@ async fn service_list_users_enforces_owner_role_and_orders_by_email(pool: sqlx::
         .await
         .expect("owner must be able to list users through auth::service");
 
-    let summary: Vec<(&str, Role)> = users.iter().map(|u| (u.email.as_str(), u.role)).collect();
+    let summary: Vec<(&str, Role)> = users
+        .iter()
+        .map(|u| (u.username.as_str(), u.role))
+        .collect();
     assert_eq!(
         summary,
         [
-            ("anna@pyme.com", Role::Manager),
-            ("mike@pyme.com", Role::Owner),
-            ("zoe@pyme.com", Role::Manager),
+            ("anna", Role::Manager),
+            ("mike", Role::Owner),
+            ("zoe", Role::Manager),
         ]
     );
 }
@@ -792,17 +806,17 @@ fn reset_password_request(cookie: &str, id: Uuid, new: &str) -> Request<Body> {
         .unwrap()
 }
 
-async fn password_hash(pool: &sqlx::PgPool, email: &str) -> String {
-    sqlx::query_scalar("SELECT password_hash FROM users WHERE email = $1")
-        .bind(email)
+async fn password_hash(pool: &sqlx::PgPool, username: &str) -> String {
+    sqlx::query_scalar("SELECT password_hash FROM users WHERE username = $1")
+        .bind(username)
         .fetch_one(pool)
         .await
         .unwrap()
 }
 
-async fn user_id(pool: &sqlx::PgPool, email: &str) -> Uuid {
-    sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
-        .bind(email)
+async fn user_id(pool: &sqlx::PgPool, username: &str) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+        .bind(username)
         .fetch_one(pool)
         .await
         .unwrap()
@@ -823,15 +837,15 @@ async fn me_status(app: axum::Router, cookie: &str) -> StatusCode {
 
 #[sqlx::test]
 async fn self_password_change_rejects_wrong_current_password_without_effects(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
     let login = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
     let wrong = test_password();
     let new = test_password();
-    let hash_before = password_hash(&pool, "owner@pyme.com").await;
+    let hash_before = password_hash(&pool, "owner").await;
     let users_before = count_rows(&pool, "users").await;
     let sessions_before = count_rows(&pool, "sessions").await;
 
@@ -845,13 +859,13 @@ async fn self_password_change_rejects_wrong_current_password_without_effects(poo
         body_json(response).await["detail"],
         "Invalid credentials or expired session."
     );
-    assert_eq!(password_hash(&pool, "owner@pyme.com").await, hash_before);
+    assert_eq!(password_hash(&pool, "owner").await, hash_before);
     assert_eq!(count_rows(&pool, "users").await, users_before);
     assert_eq!(count_rows(&pool, "sessions").await, sessions_before);
     // The old password still works and the proposed one was never stored.
     assert_eq!(
         app(pool.clone())
-            .oneshot(login_request("owner@pyme.com", &password))
+            .oneshot(login_request("owner", &password))
             .await
             .unwrap()
             .status(),
@@ -859,7 +873,7 @@ async fn self_password_change_rejects_wrong_current_password_without_effects(poo
     );
     assert_eq!(
         app(pool)
-            .oneshot(login_request("owner@pyme.com", &new))
+            .oneshot(login_request("owner", &new))
             .await
             .unwrap()
             .status(),
@@ -869,15 +883,15 @@ async fn self_password_change_rejects_wrong_current_password_without_effects(poo
 
 #[sqlx::test]
 async fn self_password_change_rejects_oversized_current_password_with_401(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
     let login = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
     let new = test_password();
     let oversized = "a".repeat(validation::MAX_PASSWORD_BYTES + 1);
-    let hash_before = password_hash(&pool, "owner@pyme.com").await;
+    let hash_before = password_hash(&pool, "owner").await;
     let sessions_before = count_rows(&pool, "sessions").await;
 
     let response = app(pool.clone())
@@ -890,13 +904,13 @@ async fn self_password_change_rejects_oversized_current_password_with_401(pool: 
         body_json(response).await["detail"],
         "Invalid credentials or expired session."
     );
-    assert_eq!(password_hash(&pool, "owner@pyme.com").await, hash_before);
+    assert_eq!(password_hash(&pool, "owner").await, hash_before);
     assert_eq!(count_rows(&pool, "sessions").await, sessions_before);
 
     // The old password still works.
     assert_eq!(
         app(pool)
-            .oneshot(login_request("owner@pyme.com", &password))
+            .oneshot(login_request("owner", &password))
             .await
             .unwrap()
             .status(),
@@ -908,13 +922,13 @@ async fn self_password_change_rejects_oversized_current_password_with_401(pool: 
 /// wrong current password AND a weak new one, the answer is 422.
 #[sqlx::test]
 async fn self_password_change_validates_new_password_before_current_password(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
     let login = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
-    let hash_before = password_hash(&pool, "owner@pyme.com").await;
+    let hash_before = password_hash(&pool, "owner").await;
     let users_before = count_rows(&pool, "users").await;
     let sessions_before = count_rows(&pool, "sessions").await;
 
@@ -932,26 +946,26 @@ async fn self_password_change_validates_new_password_before_current_password(poo
         body_json(response).await["detail"],
         "the password must contain at least 12 characters"
     );
-    assert_eq!(password_hash(&pool, "owner@pyme.com").await, hash_before);
+    assert_eq!(password_hash(&pool, "owner").await, hash_before);
     assert_eq!(count_rows(&pool, "users").await, users_before);
     assert_eq!(count_rows(&pool, "sessions").await, sessions_before);
 }
 
 #[sqlx::test]
 async fn self_password_change_rotates_session_and_revokes_all_previous_ones(pool: sqlx::PgPool) {
-    let old = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let old = seed_user(&pool, "owner", Role::Owner).await;
     let first = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &old))
+        .oneshot(login_request("owner", &old))
         .await
         .unwrap();
     let current = session_cookie(&first);
     let second = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &old))
+        .oneshot(login_request("owner", &old))
         .await
         .unwrap();
     let other = session_cookie(&second);
     let new = test_password();
-    let hash_before = password_hash(&pool, "owner@pyme.com").await;
+    let hash_before = password_hash(&pool, "owner").await;
     assert_eq!(count_rows(&pool, "sessions").await, 2);
 
     let response = app(pool.clone())
@@ -971,7 +985,7 @@ async fn self_password_change_rotates_session_and_revokes_all_previous_ones(pool
         "password change must issue a fresh session token instead of reusing the caller's token"
     );
     assert_ne!(rotated, other);
-    assert_ne!(password_hash(&pool, "owner@pyme.com").await, hash_before);
+    assert_ne!(password_hash(&pool, "owner").await, hash_before);
     assert_eq!(count_rows(&pool, "sessions").await, 1);
     assert_eq!(
         me_status(app(pool.clone()), &current).await,
@@ -989,7 +1003,7 @@ async fn self_password_change_rotates_session_and_revokes_all_previous_ones(pool
     );
     assert_eq!(
         app(pool.clone())
-            .oneshot(login_request("owner@pyme.com", &old))
+            .oneshot(login_request("owner", &old))
             .await
             .unwrap()
             .status(),
@@ -997,7 +1011,7 @@ async fn self_password_change_rotates_session_and_revokes_all_previous_ones(pool
     );
     assert_eq!(
         app(pool)
-            .oneshot(login_request("owner@pyme.com", &new))
+            .oneshot(login_request("owner", &new))
             .await
             .unwrap()
             .status(),
@@ -1007,7 +1021,7 @@ async fn self_password_change_rotates_session_and_revokes_all_previous_ones(pool
 
 #[sqlx::test]
 async fn anonymous_cannot_change_password(pool: sqlx::PgPool) {
-    seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    seed_user(&pool, "owner", Role::Owner).await;
     let users_before = count_rows(&pool, "users").await;
     let sessions_before = count_rows(&pool, "sessions").await;
 
@@ -1036,20 +1050,20 @@ async fn anonymous_cannot_change_password(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn manager_cannot_reset_password(pool: sqlx::PgPool) {
-    let manager_password = seed_user(&pool, "manager@pyme.com", Role::Manager).await;
-    let target_password = seed_user(&pool, "target@pyme.com", Role::Manager).await;
+    let manager_password = seed_user(&pool, "manager", Role::Manager).await;
+    let target_password = seed_user(&pool, "target", Role::Manager).await;
     let login = app(pool.clone())
-        .oneshot(login_request("manager@pyme.com", &manager_password))
+        .oneshot(login_request("manager", &manager_password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
     let target_login = app(pool.clone())
-        .oneshot(login_request("target@pyme.com", &target_password))
+        .oneshot(login_request("target", &target_password))
         .await
         .unwrap();
     let target_cookie = session_cookie(&target_login);
-    let target = user_id(&pool, "target@pyme.com").await;
-    let hash_before = password_hash(&pool, "target@pyme.com").await;
+    let target = user_id(&pool, "target").await;
+    let hash_before = password_hash(&pool, "target").await;
     let users_before = count_rows(&pool, "users").await;
     let sessions_before = count_rows(&pool, "sessions").await;
 
@@ -1063,7 +1077,7 @@ async fn manager_cannot_reset_password(pool: sqlx::PgPool) {
         body_json(response).await["detail"],
         "You do not have permission to perform this operation."
     );
-    assert_eq!(password_hash(&pool, "target@pyme.com").await, hash_before);
+    assert_eq!(password_hash(&pool, "target").await, hash_before);
     assert_eq!(count_rows(&pool, "users").await, users_before);
     assert_eq!(count_rows(&pool, "sessions").await, sessions_before);
     assert_eq!(
@@ -1072,7 +1086,7 @@ async fn manager_cannot_reset_password(pool: sqlx::PgPool) {
     );
     assert_eq!(
         app(pool)
-            .oneshot(login_request("target@pyme.com", &target_password))
+            .oneshot(login_request("target", &target_password))
             .await
             .unwrap()
             .status(),
@@ -1082,14 +1096,14 @@ async fn manager_cannot_reset_password(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn owner_reset_of_unknown_user_returns_404_without_effects(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
-    seed_user(&pool, "target@pyme.com", Role::Manager).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
+    seed_user(&pool, "target", Role::Manager).await;
     let login = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
-    let target = user_id(&pool, "target@pyme.com").await;
+    let target = user_id(&pool, "target").await;
     // Prove the route exists: an unregistered path also returns 404.
     let known = app(pool.clone())
         .oneshot(reset_password_request(&cookie, target, &test_password()))
@@ -1097,7 +1111,7 @@ async fn owner_reset_of_unknown_user_returns_404_without_effects(pool: sqlx::PgP
         .unwrap();
     assert_eq!(known.status(), StatusCode::NO_CONTENT);
 
-    let hash_before = password_hash(&pool, "target@pyme.com").await;
+    let hash_before = password_hash(&pool, "target").await;
     let users_before = count_rows(&pool, "users").await;
     let sessions_before = count_rows(&pool, "sessions").await;
 
@@ -1111,22 +1125,22 @@ async fn owner_reset_of_unknown_user_returns_404_without_effects(pool: sqlx::PgP
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(password_hash(&pool, "target@pyme.com").await, hash_before);
+    assert_eq!(password_hash(&pool, "target").await, hash_before);
     assert_eq!(count_rows(&pool, "users").await, users_before);
     assert_eq!(count_rows(&pool, "sessions").await, sessions_before);
 }
 
 #[sqlx::test]
 async fn owner_reset_rejects_forbidden_password_without_effects(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
-    let target_password = seed_user(&pool, "target@pyme.com", Role::Manager).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
+    let target_password = seed_user(&pool, "target", Role::Manager).await;
     let login = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
-    let target = user_id(&pool, "target@pyme.com").await;
-    let hash_before = password_hash(&pool, "target@pyme.com").await;
+    let target = user_id(&pool, "target").await;
+    let hash_before = password_hash(&pool, "target").await;
     let sessions_before = count_rows(&pool, "sessions").await;
 
     // `"123456789012"` is on `FORBIDDEN_PASSWORDS` (`src/auth/validation.rs:28`),
@@ -1143,11 +1157,11 @@ async fn owner_reset_rejects_forbidden_password_without_effects(pool: sqlx::PgPo
         body_json(response).await["detail"],
         "the password is too common"
     );
-    assert_eq!(password_hash(&pool, "target@pyme.com").await, hash_before);
+    assert_eq!(password_hash(&pool, "target").await, hash_before);
     assert_eq!(count_rows(&pool, "sessions").await, sessions_before);
     assert_eq!(
         app(pool)
-            .oneshot(login_request("target@pyme.com", &target_password))
+            .oneshot(login_request("target", &target_password))
             .await
             .unwrap()
             .status(),
@@ -1157,9 +1171,9 @@ async fn owner_reset_rejects_forbidden_password_without_effects(pool: sqlx::PgPo
 
 #[sqlx::test]
 async fn reset_validates_the_password_before_checking_whether_the_user_exists(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
     let login = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
@@ -1185,20 +1199,20 @@ async fn reset_validates_the_password_before_checking_whether_the_user_exists(po
 
 #[sqlx::test]
 async fn owner_reset_revokes_target_sessions_and_allows_new_password(pool: sqlx::PgPool) {
-    let owner_password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
-    let target_password = seed_user(&pool, "target@pyme.com", Role::Manager).await;
+    let owner_password = seed_user(&pool, "owner", Role::Owner).await;
+    let target_password = seed_user(&pool, "target", Role::Manager).await;
     let login = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &owner_password))
+        .oneshot(login_request("owner", &owner_password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
     let target_login = app(pool.clone())
-        .oneshot(login_request("target@pyme.com", &target_password))
+        .oneshot(login_request("target", &target_password))
         .await
         .unwrap();
     let target_cookie = session_cookie(&target_login);
-    let target = user_id(&pool, "target@pyme.com").await;
-    let hash_before = password_hash(&pool, "target@pyme.com").await;
+    let target = user_id(&pool, "target").await;
+    let hash_before = password_hash(&pool, "target").await;
     let new = test_password();
     assert_eq!(count_rows(&pool, "sessions").await, 2);
 
@@ -1212,7 +1226,7 @@ async fn owner_reset_revokes_target_sessions_and_allows_new_password(pool: sqlx:
         response.headers().get("set-cookie").is_none(),
         "resetting another user's password must not rotate the caller's session cookie"
     );
-    assert_ne!(password_hash(&pool, "target@pyme.com").await, hash_before);
+    assert_ne!(password_hash(&pool, "target").await, hash_before);
     // Only the caller's session survives; the caller is not the target.
     assert_eq!(count_rows(&pool, "sessions").await, 1);
     assert_eq!(me_status(app(pool.clone()), &cookie).await, StatusCode::OK);
@@ -1222,7 +1236,7 @@ async fn owner_reset_revokes_target_sessions_and_allows_new_password(pool: sqlx:
     );
     assert_eq!(
         app(pool.clone())
-            .oneshot(login_request("target@pyme.com", &target_password))
+            .oneshot(login_request("target", &target_password))
             .await
             .unwrap()
             .status(),
@@ -1230,7 +1244,7 @@ async fn owner_reset_revokes_target_sessions_and_allows_new_password(pool: sqlx:
     );
     assert_eq!(
         app(pool)
-            .oneshot(login_request("target@pyme.com", &new))
+            .oneshot(login_request("target", &new))
             .await
             .unwrap()
             .status(),
@@ -1242,19 +1256,19 @@ async fn owner_reset_revokes_target_sessions_and_allows_new_password(pool: sqlx:
 async fn owner_reset_of_own_password_rotates_session_and_revokes_all_previous_ones(
     pool: sqlx::PgPool,
 ) {
-    let password = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "owner", Role::Owner).await;
     let first = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let current = session_cookie(&first);
     let second = app(pool.clone())
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
     let other = session_cookie(&second);
-    let id = user_id(&pool, "owner@pyme.com").await;
-    let hash_before = password_hash(&pool, "owner@pyme.com").await;
+    let id = user_id(&pool, "owner").await;
+    let hash_before = password_hash(&pool, "owner").await;
     let new = test_password();
 
     let response = app(pool.clone())
@@ -1274,7 +1288,7 @@ async fn owner_reset_of_own_password_rotates_session_and_revokes_all_previous_on
         "owner self-reset must rotate the caller's session token"
     );
     assert_ne!(rotated, other);
-    assert_ne!(password_hash(&pool, "owner@pyme.com").await, hash_before);
+    assert_ne!(password_hash(&pool, "owner").await, hash_before);
     assert_eq!(count_rows(&pool, "sessions").await, 1);
     assert_eq!(
         me_status(app(pool.clone()), &current).await,
@@ -1292,7 +1306,7 @@ async fn owner_reset_of_own_password_rotates_session_and_revokes_all_previous_on
     );
     assert_eq!(
         app(pool.clone())
-            .oneshot(login_request("owner@pyme.com", &password))
+            .oneshot(login_request("owner", &password))
             .await
             .unwrap()
             .status(),
@@ -1300,7 +1314,7 @@ async fn owner_reset_of_own_password_rotates_session_and_revokes_all_previous_on
     );
     assert_eq!(
         app(pool)
-            .oneshot(login_request("owner@pyme.com", &new))
+            .oneshot(login_request("owner", &new))
             .await
             .unwrap()
             .status(),
@@ -1319,17 +1333,21 @@ async fn owner_reset_of_own_password_rotates_session_and_revokes_all_previous_on
 async fn create_or_reset_creates_a_missing_user(pool: PgPool) {
     // Generated per run: a literal here is a CodeQL hard-coded-credential alert.
     let first = test_password();
-    let outcome = service::create_or_reset_user(&pool, "dev@pyme.com", Role::Owner, &first)
-        .await
-        .expect("upsert creates");
+    let outcome =
+        service::create_or_reset_user(&pool, "dev", Some("Dev User"), None, Role::Owner, &first)
+            .await
+            .expect("upsert creates");
     assert!(matches!(outcome, UpsertOutcome::Created(_)));
 
     let limiter = AccountLimiter::new(pool.clone(), AccountPolicy::default());
-    match service::login(&pool, &limiter, "dev@pyme.com", &first, None)
+    match service::login(&pool, &limiter, "dev", &first, None)
         .await
         .expect("login")
     {
-        LoginOutcome::Authenticated { user, .. } => assert_eq!(user.role, Role::Owner),
+        LoginOutcome::Authenticated { user, .. } => {
+            assert_eq!(user.role, Role::Owner);
+            assert_eq!(user.display_name, "Dev User");
+        }
         LoginOutcome::InvalidCredentials => panic!("the new account must log in"),
         LoginOutcome::Locked { .. } => panic!("the new account must not be locked"),
     }
@@ -1339,13 +1357,21 @@ async fn create_or_reset_creates_a_missing_user(pool: PgPool) {
 async fn create_or_reset_replaces_the_password_and_revokes_sessions(pool: PgPool) {
     let first = test_password();
     let second = test_password();
-    let id = service::create_user(&pool, Role::Owner, "dev@pyme.com", &first, Role::Owner)
-        .await
-        .expect("user");
+    let id = service::create_user(
+        &pool,
+        Role::Owner,
+        "dev",
+        "Dev User",
+        None,
+        &first,
+        Role::Owner,
+    )
+    .await
+    .expect("user");
 
     // A live session for the old password, which the reset must invalidate.
     let limiter = AccountLimiter::new(pool.clone(), AccountPolicy::default());
-    let old_session = match service::login(&pool, &limiter, "dev@pyme.com", &first, None)
+    let old_session = match service::login(&pool, &limiter, "dev", &first, None)
         .await
         .expect("login")
     {
@@ -1356,20 +1382,20 @@ async fn create_or_reset_replaces_the_password_and_revokes_sessions(pool: PgPool
 
     // Reset with a DIFFERENT role: with Owner in and Owner out, the assertion
     // below would pass even if the reset overwrote the stored role.
-    let outcome = service::create_or_reset_user(&pool, "dev@pyme.com", Role::Manager, &second)
+    let outcome = service::create_or_reset_user(&pool, "dev", None, None, Role::Manager, &second)
         .await
         .expect("upsert resets");
     assert!(matches!(outcome, UpsertOutcome::PasswordReset(uid) if uid == id));
 
     // The old password is gone, the new one works.
     assert!(matches!(
-        service::login(&pool, &limiter, "dev@pyme.com", &first, None)
+        service::login(&pool, &limiter, "dev", &first, None)
             .await
             .expect("login is evaluated"),
         LoginOutcome::InvalidCredentials
     ));
     assert!(matches!(
-        service::login(&pool, &limiter, "dev@pyme.com", &second, None)
+        service::login(&pool, &limiter, "dev", &second, None)
             .await
             .expect("login"),
         LoginOutcome::Authenticated { .. }
@@ -1385,8 +1411,8 @@ async fn create_or_reset_replaces_the_password_and_revokes_sessions(pool: PgPool
     );
 
     // The role is left alone: a password reset is not a promotion.
-    let parsed = validation::ValidatedEmail::parse("dev@pyme.com").expect("email");
-    let stored = repository::find_user_by_email(&pool, &parsed)
+    let parsed = validation::ValidatedUsername::parse("dev").expect("username");
+    let stored = repository::find_user_by_username(&pool, &parsed)
         .await
         .expect("user")
         .expect("exists");
@@ -1516,12 +1542,12 @@ async fn login_and_change_password_cut_exactly_at_max_bytes() {
     let over = format!("{exact}b");
     let new_valid = format!("pw-{}", Uuid::new_v4());
 
-    let outcome = service::login(&pool, &limiter, "owner@pyme.com", &over, None)
+    let outcome = service::login(&pool, &limiter, "owner", &over, None)
         .await
         .expect("oversized login must be InvalidCredentials, not a DB error");
     assert!(matches!(outcome, LoginOutcome::InvalidCredentials));
 
-    let err = match service::login(&pool, &limiter, "owner@pyme.com", &exact, None).await {
+    let err = match service::login(&pool, &limiter, "owner", &exact, None).await {
         Ok(_) => panic!("exact-length login must reach the database"),
         Err(err) => err,
     };
@@ -1531,7 +1557,7 @@ async fn login_and_change_password_cut_exactly_at_max_bytes() {
         &pool,
         &limiter,
         Uuid::now_v7(),
-        "owner@pyme.com",
+        "owner",
         &over,
         &new_valid,
         None,
@@ -1544,7 +1570,7 @@ async fn login_and_change_password_cut_exactly_at_max_bytes() {
         &pool,
         &limiter,
         Uuid::now_v7(),
-        "owner@pyme.com",
+        "owner",
         &exact,
         &new_valid,
         None,
@@ -1570,9 +1596,9 @@ fn parse_set_cookie(response: &axum::response::Response) -> tower_cookies::Cooki
 
 #[sqlx::test]
 async fn fresh_session_does_not_emit_redundant_set_cookie(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "fresh@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "fresh", Role::Owner).await;
     let login = app(pool.clone())
-        .oneshot(login_request("fresh@pyme.com", &password))
+        .oneshot(login_request("fresh", &password))
         .await
         .unwrap();
     let cookie = session_cookie(&login);
@@ -1597,9 +1623,9 @@ async fn fresh_session_does_not_emit_redundant_set_cookie(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn session_touch_skips_db_update_within_refresh_interval(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "throttled@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "throttled", Role::Owner).await;
     let login = app(pool.clone())
-        .oneshot(login_request("throttled@pyme.com", &password))
+        .oneshot(login_request("throttled", &password))
         .await
         .unwrap();
     let token = session_cookie(&login);
@@ -1739,9 +1765,9 @@ async fn session_touch_skips_db_update_within_refresh_interval(pool: sqlx::PgPoo
 async fn session_touch_reaches_30_day_cap_within_refresh_interval_then_stops_updating(
     pool: sqlx::PgPool,
 ) {
-    let password = seed_user(&pool, "cap-throttle@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "cap-throttle", Role::Owner).await;
     let login = app(pool.clone())
-        .oneshot(login_request("cap-throttle@pyme.com", &password))
+        .oneshot(login_request("cap-throttle", &password))
         .await
         .unwrap();
     let token = session_cookie(&login);
@@ -1816,9 +1842,9 @@ async fn session_touch_reaches_30_day_cap_within_refresh_interval_then_stops_upd
 
 #[sqlx::test]
 async fn sliding_session_refreshes_db_and_cookie_expiry(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "slide@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "slide", Role::Owner).await;
     let login = app(pool.clone())
-        .oneshot(login_request("slide@pyme.com", &password))
+        .oneshot(login_request("slide", &password))
         .await
         .unwrap();
     let token = session_cookie(&login);
@@ -1902,9 +1928,9 @@ async fn sliding_session_refreshes_db_and_cookie_expiry(pool: sqlx::PgPool) {
 
 #[sqlx::test]
 async fn sliding_session_cookie_respects_30_day_absolute_cap(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "cap30@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "cap30", Role::Owner).await;
     let login = app(pool.clone())
-        .oneshot(login_request("cap30@pyme.com", &password))
+        .oneshot(login_request("cap30", &password))
         .await
         .unwrap();
     let token = session_cookie(&login);
@@ -1970,9 +1996,9 @@ async fn sliding_session_cookie_respects_30_day_absolute_cap(pool: sqlx::PgPool)
 #[sqlx::test]
 async fn logout_and_password_change_on_stale_session_emit_single_set_cookie(pool: sqlx::PgPool) {
     // 1. Logout on a stale session emits only the removal cookie, not a refreshed token.
-    let password = seed_user(&pool, "stale-logout@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "stale-logout", Role::Owner).await;
     let login = app(pool.clone())
-        .oneshot(login_request("stale-logout@pyme.com", &password))
+        .oneshot(login_request("stale-logout", &password))
         .await
         .unwrap();
     let token = session_cookie(&login);
@@ -2010,7 +2036,7 @@ async fn logout_and_password_change_on_stale_session_emit_single_set_cookie(pool
 
     // 2. Password change on a stale session emits only the rotated cookie.
     let login2 = app(pool.clone())
-        .oneshot(login_request("stale-logout@pyme.com", &password))
+        .oneshot(login_request("stale-logout", &password))
         .await
         .unwrap();
     let old_token = session_cookie(&login2);
@@ -2045,15 +2071,15 @@ async fn logout_and_password_change_on_stale_session_emit_single_set_cookie(pool
 
 #[sqlx::test]
 async fn cleanup_run_once_purges_expired_sessions_and_stale_attempts_only(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "cleanup@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "cleanup", Role::Owner).await;
     let active_login = app(pool.clone())
-        .oneshot(login_request("cleanup@pyme.com", &password))
+        .oneshot(login_request("cleanup", &password))
         .await
         .unwrap();
     let active_token = session_cookie(&active_login);
 
     let expired_login = app(pool.clone())
-        .oneshot(login_request("cleanup@pyme.com", &password))
+        .oneshot(login_request("cleanup", &password))
         .await
         .unwrap();
     let expired_token = session_cookie(&expired_login);
@@ -2070,11 +2096,11 @@ async fn cleanup_run_once_purges_expired_sessions_and_stale_attempts_only(pool: 
 
     // Seed one stale attempt, one fresh attempt, and one stale-updated active lock.
     sqlx::query(
-        "INSERT INTO login_attempts (email, failed_count, window_start, blocked_until, updated_at)
+        "INSERT INTO login_attempts (username, failed_count, window_start, blocked_until, updated_at)
          VALUES
-           ('stale@pyme.com', 2, now() - interval '2 days', NULL, now() - interval '2 days'),
-           ('recent@pyme.com', 1, now() - interval '5 minutes', NULL, now() - interval '5 minutes'),
-           ('locked@pyme.com', 5, now() - interval '2 days', now() + interval '10 minutes', now() - interval '2 days')",
+           ('stale', 2, now() - interval '2 days', NULL, now() - interval '2 days'),
+           ('recent', 1, now() - interval '5 minutes', NULL, now() - interval '5 minutes'),
+           ('locked', 5, now() - interval '2 days', now() + interval '10 minutes', now() - interval '2 days')",
     )
     .execute(&pool)
     .await
@@ -2097,21 +2123,18 @@ async fn cleanup_run_once_purges_expired_sessions_and_stale_attempts_only(pool: 
     );
 
     let remaining_attempts: Vec<String> =
-        sqlx::query_scalar("SELECT email::text FROM login_attempts ORDER BY email")
+        sqlx::query_scalar("SELECT username::text FROM login_attempts ORDER BY username")
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(
-        remaining_attempts,
-        vec!["locked@pyme.com", "recent@pyme.com"]
-    );
+    assert_eq!(remaining_attempts, vec!["locked", "recent"]);
 }
 
 #[sqlx::test]
 async fn cleanup_spawn_runs_initial_pass_and_stops_on_shutdown(pool: sqlx::PgPool) {
-    let password = seed_user(&pool, "spawn-cleanup@pyme.com", Role::Owner).await;
+    let password = seed_user(&pool, "spawn-cleanup", Role::Owner).await;
     let login = app(pool.clone())
-        .oneshot(login_request("spawn-cleanup@pyme.com", &password))
+        .oneshot(login_request("spawn-cleanup", &password))
         .await
         .unwrap();
     assert_eq!(login.status(), StatusCode::OK);
@@ -2151,13 +2174,18 @@ async fn cleanup_spawn_runs_initial_pass_and_stops_on_shutdown(pool: sqlx::PgPoo
 
 // --- First-run initial owner setup ---------------------------------------
 
-fn setup_request(email: &str, password: &str) -> Request<Body> {
+fn setup_request(username: &str, password: &str) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri("/api/v1/setup")
         .header("content-type", "application/json")
         .body(Body::from(
-            json!({ "email": email, "password": password }).to_string(),
+            json!({
+                "username": username,
+                "display_name": "Store Owner",
+                "password": password
+            })
+            .to_string(),
         ))
         .unwrap()
 }
@@ -2177,7 +2205,7 @@ async fn setup_status_reports_true_when_empty_and_false_once_a_user_exists(pool:
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body_json(response).await, json!({ "needs_setup": true }));
 
-    seed_user(&pool, "existing@pyme.com", Role::Manager).await;
+    seed_user(&pool, "existing", Role::Manager).await;
 
     let response = app(pool.clone())
         .oneshot(
@@ -2197,15 +2225,17 @@ async fn setup_status_reports_true_when_empty_and_false_once_a_user_exists(pool:
 async fn setup_creates_initial_owner_and_starts_an_authenticated_session(pool: PgPool) {
     let password = test_password();
     let response = app(pool.clone())
-        .oneshot(setup_request("Owner@Pyme.com", &password))
+        .oneshot(setup_request("OwNeR", &password))
         .await
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::CREATED);
     let token = session_cookie(&response);
     let body = body_json(response).await;
-    assert_eq!(body["user"]["email"], "owner@pyme.com");
+    assert_eq!(body["user"]["username"], "owner");
+    assert_eq!(body["user"]["display_name"], "Store Owner");
     assert_eq!(body["user"]["role"], "owner");
+    assert_eq!(body["user"]["is_active"], true);
     assert!(body["expires_at"].as_str().is_some());
 
     // The issued session cookie must authenticate immediately as owner.
@@ -2222,17 +2252,18 @@ async fn setup_creates_initial_owner_and_starts_an_authenticated_session(pool: P
         .unwrap();
     assert_eq!(me.status(), StatusCode::OK);
     let me_body = body_json(me).await;
-    assert_eq!(me_body["email"], "owner@pyme.com");
+    assert_eq!(me_body["username"], "owner");
+    assert_eq!(me_body["display_name"], "Store Owner");
     assert_eq!(me_body["role"], "owner");
 }
 
 #[sqlx::test]
 async fn setup_rejects_with_409_once_any_user_exists(pool: PgPool) {
-    seed_user(&pool, "first@pyme.com", Role::Owner).await;
+    seed_user(&pool, "first", Role::Owner).await;
 
     let password = test_password();
     let response = app(pool.clone())
-        .oneshot(setup_request("second@pyme.com", &password))
+        .oneshot(setup_request("second", &password))
         .await
         .unwrap();
 
@@ -2258,7 +2289,7 @@ async fn concurrent_setup_burst_creates_exactly_one_owner(pool: PgPool) {
         handles.push(tokio::spawn(async move {
             let password = test_password();
             let response = app(pool)
-                .oneshot(setup_request(&format!("owner-{i}@pyme.com"), &password))
+                .oneshot(setup_request(&format!("owner-{i}"), &password))
                 .await
                 .unwrap();
             response.status()
@@ -2292,12 +2323,12 @@ async fn setup_validation_errors_return_422_and_leave_setup_open(pool: PgPool) {
     let valid_pw = test_password();
     let short_pw = short_password();
 
-    for (email, password) in [
-        ("not-an-email", valid_pw.as_str()),
-        ("ok@pyme.com", short_pw.as_str()),
+    for (username, password) in [
+        ("bad@username", valid_pw.as_str()),
+        ("valid_user", short_pw.as_str()),
     ] {
         let response = app(pool.clone())
-            .oneshot(setup_request(email, password))
+            .oneshot(setup_request(username, password))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -2355,9 +2386,333 @@ async fn setup_post_is_ip_rate_limited_while_status_is_not(pool: PgPool) {
         StatusCode::UNPROCESSABLE_ENTITY,
         StatusCode::TOO_MANY_REQUESTS,
     ] {
-        let mut req = setup_request("owner@pyme.com", &short_pw);
+        let mut req = setup_request("owner", &short_pw);
         req.extensions_mut().insert(ConnectInfo(peer));
         let res = router.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), expected);
     }
+}
+
+// --- User profile updates, optional email & deactivation -----------------
+
+fn update_user_request(cookie: &str, id: Uuid, body: Value) -> Request<Body> {
+    Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/users/{id}"))
+        .header("content-type", "application/json")
+        .header("cookie", format!("session={cookie}"))
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[sqlx::test]
+async fn optional_email_allows_multiple_nulls_and_rejects_duplicate_non_null(pool: PgPool) {
+    let password = seed_user(&pool, "owner", Role::Owner).await;
+    let login = app(pool.clone())
+        .oneshot(login_request("owner", &password))
+        .await
+        .unwrap();
+    let cookie = session_cookie(&login);
+
+    // Two users without email succeed (partial unique index).
+    for (u, name) in [("staff1", "Staff One"), ("staff2", "Staff Two")] {
+        let resp = app(pool.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/users")
+                    .header("content-type", "application/json")
+                    .header("cookie", format!("session={cookie}"))
+                    .body(Body::from(
+                        json!({
+                            "username": u,
+                            "display_name": name,
+                            "password": password,
+                            "role": "manager"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+    }
+
+    // Creating with an optional email succeeds.
+    let resp = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/users")
+                .header("content-type", "application/json")
+                .header("cookie", format!("session={cookie}"))
+                .body(Body::from(
+                    json!({
+                        "username": "staff3",
+                        "display_name": "Staff Three",
+                        "email": "Shared@Example.com",
+                        "password": password,
+                        "role": "manager"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    // Duplicate non-null email (case-insensitive) returns 409.
+    let dup = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/users")
+                .header("content-type", "application/json")
+                .header("cookie", format!("session={cookie}"))
+                .body(Body::from(
+                    json!({
+                        "username": "staff4",
+                        "display_name": "Staff Four",
+                        "email": "shared@example.com",
+                        "password": password,
+                        "role": "manager"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup.status(), StatusCode::CONFLICT);
+}
+
+#[sqlx::test]
+async fn owner_can_update_display_name_and_clear_optional_email(pool: PgPool) {
+    let owner_pw = seed_user(&pool, "owner", Role::Owner).await;
+    let mgr_pw = seed_user(&pool, "mgr", Role::Manager).await;
+    let mgr_id = user_id(&pool, "mgr").await;
+
+    let owner_cookie = session_cookie(
+        &app(pool.clone())
+            .oneshot(login_request("owner", &owner_pw))
+            .await
+            .unwrap(),
+    );
+    let mgr_cookie = session_cookie(
+        &app(pool.clone())
+            .oneshot(login_request("mgr", &mgr_pw))
+            .await
+            .unwrap(),
+    );
+
+    // Manager is forbidden from updating users.
+    let forbidden = app(pool.clone())
+        .oneshot(update_user_request(
+            &mgr_cookie,
+            mgr_id,
+            json!({ "display_name": "Nope" }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+    // Owner sets display_name and email.
+    let updated = app(pool.clone())
+        .oneshot(update_user_request(
+            &owner_cookie,
+            mgr_id,
+            json!({ "display_name": "Maria Gomez", "email": "Maria@Store.com" }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(updated.status(), StatusCode::OK);
+    let body = body_json(updated).await;
+    assert_eq!(body["display_name"], "Maria Gomez");
+    assert_eq!(body["email"], "maria@store.com");
+    assert_eq!(body["is_active"], true);
+
+    // Omitting email leaves it untouched.
+    let untouched = app(pool.clone())
+        .oneshot(update_user_request(
+            &owner_cookie,
+            mgr_id,
+            json!({ "display_name": "Maria G." }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(untouched.status(), StatusCode::OK);
+    let body = body_json(untouched).await;
+    assert_eq!(body["display_name"], "Maria G.");
+    assert_eq!(body["email"], "maria@store.com");
+
+    // Explicit null clears email.
+    let cleared = app(pool.clone())
+        .oneshot(update_user_request(
+            &owner_cookie,
+            mgr_id,
+            json!({ "email": null }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(cleared.status(), StatusCode::OK);
+    let body = body_json(cleared).await;
+    assert!(body["email"].is_null());
+}
+
+#[sqlx::test]
+async fn deactivating_user_revokes_sessions_and_blocks_login_indistinguishably(pool: PgPool) {
+    let owner_pw = seed_user(&pool, "owner", Role::Owner).await;
+    let mgr_pw = seed_user(&pool, "mgr", Role::Manager).await;
+    let mgr_id = user_id(&pool, "mgr").await;
+
+    let owner_cookie = session_cookie(
+        &app(pool.clone())
+            .oneshot(login_request("owner", &owner_pw))
+            .await
+            .unwrap(),
+    );
+    let mgr_cookie = session_cookie(
+        &app(pool.clone())
+            .oneshot(login_request("mgr", &mgr_pw))
+            .await
+            .unwrap(),
+    );
+
+    assert_eq!(
+        me_status(app(pool.clone()), &mgr_cookie).await,
+        StatusCode::OK
+    );
+
+    // Deactivate manager -> revokes sessions atomically.
+    let deactivated = app(pool.clone())
+        .oneshot(update_user_request(
+            &owner_cookie,
+            mgr_id,
+            json!({ "is_active": false }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(deactivated.status(), StatusCode::OK);
+    assert_eq!(body_json(deactivated).await["is_active"], false);
+
+    // Existing session is immediately rejected.
+    assert_eq!(
+        me_status(app(pool.clone()), &mgr_cookie).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Even if a session row were inserted directly in Postgres, `find_session_user`
+    // rejects inactive accounts.
+    let forged = organox::auth::SessionToken::generate();
+    repository::create_session(&pool, &forged.hash(), mgr_id, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        me_status(app(pool.clone()), forged.as_str()).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Login with the CORRECT password returns the exact same 401 body as wrong
+    // password and does not clear failed attempts.
+    let inactive_login = app(pool.clone())
+        .oneshot(login_request("mgr", &mgr_pw))
+        .await
+        .unwrap();
+    assert_eq!(inactive_login.status(), StatusCode::UNAUTHORIZED);
+    let inactive_body = body_json(inactive_login).await;
+
+    let unknown_login = app(pool.clone())
+        .oneshot(login_request("unknown_user", &mgr_pw))
+        .await
+        .unwrap();
+    assert_eq!(unknown_login.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(inactive_body, body_json(unknown_login).await);
+
+    let attempts: i32 =
+        sqlx::query_scalar("SELECT failed_count FROM login_attempts WHERE username = 'mgr'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        attempts, 1,
+        "inactive login must not call record_success or leak status"
+    );
+
+    // Reactivating allows login again.
+    let reactivated = app(pool.clone())
+        .oneshot(update_user_request(
+            &owner_cookie,
+            mgr_id,
+            json!({ "is_active": true }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(reactivated.status(), StatusCode::OK);
+    assert_eq!(body_json(reactivated).await["is_active"], true);
+
+    let relogin = app(pool)
+        .oneshot(login_request("mgr", &mgr_pw))
+        .await
+        .unwrap();
+    assert_eq!(relogin.status(), StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn cannot_deactivate_self_or_last_active_owner(pool: PgPool) {
+    let owner1_pw = seed_user(&pool, "owner1", Role::Owner).await;
+    let owner1_id = user_id(&pool, "owner1").await;
+    let owner1_cookie = session_cookie(
+        &app(pool.clone())
+            .oneshot(login_request("owner1", &owner1_pw))
+            .await
+            .unwrap(),
+    );
+
+    // Cannot deactivate own account.
+    let self_deact = app(pool.clone())
+        .oneshot(update_user_request(
+            &owner1_cookie,
+            owner1_id,
+            json!({ "is_active": false }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(self_deact.status(), StatusCode::CONFLICT);
+
+    // Service-level check: cannot deactivate the last active owner even if actor_id differs.
+    let err = service::update_user(
+        &pool,
+        Uuid::now_v7(),
+        Role::Owner,
+        owner1_id,
+        service::UpdateUserPatch {
+            display_name: None,
+            email: None,
+            is_active: Some(false),
+        },
+    )
+    .await
+    .expect_err("must reject deactivating the last active owner");
+    assert!(matches!(err, AuthError::LastActiveOwner));
+
+    // Adding a second owner allows deactivating the first owner.
+    let owner2_pw = seed_user(&pool, "owner2", Role::Owner).await;
+    let owner2_cookie = session_cookie(
+        &app(pool.clone())
+            .oneshot(login_request("owner2", &owner2_pw))
+            .await
+            .unwrap(),
+    );
+    let ok = app(pool)
+        .oneshot(update_user_request(
+            &owner2_cookie,
+            owner1_id,
+            json!({ "is_active": false }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(body_json(ok).await["is_active"], false);
 }

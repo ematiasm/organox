@@ -92,12 +92,25 @@ impl FromStr for Role {
     }
 }
 
+/// Public, non-sensitive attribution for an operator on business documents.
+///
+/// Intentionally omits login credentials (`username`, `email`) and `role` so
+/// operational endpoints can never leak PII or auth metadata by type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct ActorRef {
+    pub id: Uuid,
+    pub display_name: String,
+}
+
 /// User as stored in the database. Never serialized directly to HTTP.
 #[derive(Debug, Clone)]
 pub struct User {
     pub id: Uuid,
-    pub email: String,
+    pub username: String,
+    pub display_name: String,
+    pub email: Option<String>,
     pub role: Role,
+    pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

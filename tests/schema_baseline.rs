@@ -32,15 +32,32 @@ async fn expect_present(pool: &PgPool, probe: &'static str, what: &str, cost: &s
 
 #[sqlx::test]
 async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
-    // 1. The `citext` extension is installed and `users.email` is typed as
-    //    citext; without it the case-insensitive login identity degrades to a
-    //    byte comparison and the unique email index stops deduplicating
-    //    `Alice@x` vs `alice@x`.
+    // 1. The `citext` extension is installed and `users.username` and
+    //    `users.email` are typed as citext; without it the case-insensitive
+    //    login identity degrades to a byte comparison and unique indexes stop
+    //    deduplicating `Alice` vs `alice`.
     expect_present(
         &pool,
         "SELECT count(*) FROM pg_extension WHERE extname = 'citext'",
         "the citext extension",
-        "users.email loses its case-insensitive semantics",
+        "users.username and users.email lose their case-insensitive semantics",
+    )
+    .await;
+    expect_present(
+        &pool,
+        "SELECT count(*) \
+         FROM pg_attribute a \
+         JOIN pg_class tbl ON tbl.oid = a.attrelid \
+         JOIN pg_type t ON t.oid = a.atttypid \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'users' \
+           AND tbl.relkind = 'r' \
+           AND a.attname = 'username' \
+           AND NOT a.attisdropped \
+           AND t.typname = 'citext' \
+           AND t.typnamespace = 'public'::regnamespace",
+        "the citext type on users.username",
+        "login usernames become case-sensitive and duplicates slip past the unique index",
     )
     .await;
     expect_present(
@@ -57,16 +74,12 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
            AND t.typname = 'citext' \
            AND t.typnamespace = 'public'::regnamespace",
         "the citext type on users.email",
-        "login emails become case-sensitive and duplicates slip past the unique index",
+        "optional staff emails become case-sensitive and duplicates slip past the partial unique index",
     )
     .await;
 
-    // 2. A primary key on `users` and a unique index or unique constraint
-    //    whose key columns are exactly `email`; without a single-column unique
-    //    key two rows can claim the same login identity. The index must be
-    //    valid and unconditional: a partial unique index only deduplicates the
-    //    rows its predicate covers, which would let duplicates through while
-    //    this guard stayed green.
+    // 2. A primary key on `users`, an unconditional unique index on `username`
+    //    (the login identity), and a partial unique index on optional `email`.
     expect_present(
         &pool,
         "SELECT count(*) \
@@ -92,10 +105,29 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
            AND i.indisvalid \
            AND i.indpred IS NULL \
            AND i.indnkeyatts = 1 \
+           AND a.attname = 'username' \
+           AND NOT a.attisdropped",
+        "the unconditional unique index covering users.username",
+        "two accounts can register the same login username",
+    )
+    .await;
+    expect_present(
+        &pool,
+        "SELECT count(*) \
+         FROM pg_index i \
+         JOIN pg_class tbl ON tbl.oid = i.indrelid \
+         JOIN pg_attribute a \
+           ON a.attrelid = i.indrelid AND a.attnum = (i.indkey)[0] \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'users' \
+           AND i.indisunique \
+           AND i.indisvalid \
+           AND i.indpred IS NOT NULL \
+           AND i.indnkeyatts = 1 \
            AND a.attname = 'email' \
            AND NOT a.attisdropped",
-        "the unconditional unique index covering users.email",
-        "two accounts can register the same email address",
+        "the partial unique index covering optional users.email",
+        "two accounts with non-null emails can register the same address",
     )
     .await;
 
