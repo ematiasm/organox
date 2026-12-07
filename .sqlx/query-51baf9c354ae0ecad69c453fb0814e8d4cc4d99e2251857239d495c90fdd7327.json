@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT blocked_until AS \"blocked_until!\"\n                FROM login_attempts\n                WHERE email = $1\n                  AND blocked_until IS NOT NULL\n                  AND blocked_until > now()\n                ",
+  "query": "\n                SELECT blocked_until AS \"blocked_until!\"\n                FROM login_attempts\n                WHERE username = $1\n                  AND blocked_until IS NOT NULL\n                  AND blocked_until > now()\n                ",
   "describe": {
     "columns": [
       {
@@ -29,5 +29,5 @@
       true
     ]
   },
-  "hash": "3f8ad7a7203e92caf2fdf5e475fbe7736514efc4a1b8b24223169c834e1f01db"
+  "hash": "51baf9c354ae0ecad69c453fb0814e8d4cc4d99e2251857239d495c90fdd7327"
 }

@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    UPDATE login_attempts\n                    SET failed_count = 0,\n                        blocked_until = NULL,\n                        window_start = now(),\n                        updated_at = now()\n                    WHERE username = $1\n                      AND blocked_until IS NOT NULL\n                      AND blocked_until <= now()\n                    ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "citext",
+            "kind": "Simple"
+          }
+        }
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "37106ea8b97c122c20f8d30469a7c6f43609207281174f33c67304ec0eddd247"
+}

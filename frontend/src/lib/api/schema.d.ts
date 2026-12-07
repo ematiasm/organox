@@ -1279,7 +1279,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List every user, ordered by email. Only `owner`. */
+        /** List every user (active first, then ordered by username). Only `owner`. */
         get: operations["auth_list_users"];
         put?: never;
         /** Create a user. Only `owner`. */
@@ -1288,6 +1288,27 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update a user's display name, optional email, or active status. Only `owner`.
+         * @description Deactivating a user revokes all of their sessions atomically and rejects
+         *     self-deactivation or deactivating the last active `owner`.
+         */
+        patch: operations["auth_update_user"];
         trace?: never;
     };
     "/api/v1/users/{id}/password": {
@@ -1412,6 +1433,17 @@ export interface components {
             sale_id?: string | null;
             /** Format: uuid */
             wallet_movement_id?: string | null;
+        };
+        /**
+         * @description Public, non-sensitive attribution for an operator on business documents.
+         *
+         *     Intentionally omits login credentials (`username`, `email`) and `role` so
+         *     operational endpoints can never leak PII or auth metadata by type.
+         */
+        ActorRef: {
+            display_name: string;
+            /** Format: uuid */
+            id: string;
         };
         AddItemRequest: {
             /** Format: uuid */
@@ -1782,9 +1814,14 @@ export interface components {
             tax_id?: string | null;
         };
         CreateUserRequest: {
-            email: string;
+            /** @example Juan Perez */
+            display_name: string;
+            /** @example juan@example.com */
+            email?: string | null;
             password: string;
             role: components["schemas"]["Role"];
+            /** @example jperez */
+            username: string;
         };
         CreateUserResponse: {
             /** Format: uuid */
@@ -2001,8 +2038,9 @@ export interface components {
             id: string;
         };
         LoginRequest: {
-            email: string;
             password: string;
+            /** @example owner */
+            username: string;
         };
         LoginResponse: {
             /** Format: date-time */
@@ -2380,11 +2418,7 @@ export interface components {
             item_count: number;
             items: components["schemas"]["PurchaseItemResponse"][];
             note?: string | null;
-            /**
-             * @description E-mail of the operator behind the purchase: the user who completed it,
-             *     or its creator while it is still a draft. `null` when that user is gone.
-             */
-            operator_email?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
             /**
              * Format: date
              * @description Business/invoice date (`YYYY-MM-DD`).
@@ -2837,7 +2871,10 @@ export interface components {
             updated_at: string;
         };
         SetupRequest: {
-            email: string;
+            /** @example Store Owner */
+            display_name: string;
+            /** @example owner@example.com */
+            email?: string | null;
             locale?: components["schemas"]["AppLocale"] | null;
             password: string;
             /**
@@ -2845,6 +2882,8 @@ export interface components {
              * @example America/Argentina/Buenos_Aires
              */
             timezone?: string | null;
+            /** @example owner */
+            username: string;
         };
         SetupStatusResponse: {
             needs_setup: boolean;
@@ -3226,15 +3265,29 @@ export interface components {
             /** @description `null` means "leave the document as it is", never "clear it". */
             tax_id?: string | null;
         };
+        UpdateUserRequest: {
+            /** @example Juan Perez */
+            display_name?: string | null;
+            /**
+             * @description Optional staff email: absent leaves it untouched, `null` or empty string
+             *     clears it, a non-empty string sets it.
+             * @example juan@example.com
+             */
+            email?: string | null;
+            is_active?: boolean | null;
+        };
         UpdateWalletRequest: {
             is_active?: boolean | null;
             name?: string | null;
         };
         UserResponse: {
-            email: string;
+            display_name: string;
+            email?: string | null;
             /** Format: uuid */
             id: string;
+            is_active: boolean;
             role: components["schemas"]["Role"];
+            username: string;
         };
         /**
          * @description Why money moved.
@@ -7104,7 +7157,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Users ordered by email */
+            /** @description Users ordered by status and username */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -7173,7 +7226,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Email is already registered */
+            /** @description Username or email is already registered */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7182,7 +7235,79 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Invalid input (email or password) */
+            /** @description Invalid input (username, display name, email, or password) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    auth_update_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target user id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserRequest"];
+            };
+        };
+        responses: {
+            /** @description User updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Role does not permit managing users */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description User not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Email taken, self-deactivation, or last active owner */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid display name or email */
             422: {
                 headers: {
                     [name: string]: unknown;

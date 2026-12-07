@@ -36,7 +36,7 @@ async fn login_cookie(app: &axum::Router, email: &str, password: &str) -> String
                 .uri("/api/v1/auth/login")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({ "email": email, "password": password }).to_string(),
+                    json!({ "username": email, "password": password }).to_string(),
                 ))
                 .unwrap(),
         )
@@ -318,7 +318,7 @@ async fn list_paginates_honestly_filters_inactive_and_escapes_wildcards(pool: Pg
 
 #[sqlx::test]
 async fn http_endpoints_enforce_auth_and_rfc7807_errors(pool: PgPool) {
-    let (_, password) = seed_user_with_password(&pool, "mgr@organox.test", Role::Manager).await;
+    let (_, password) = seed_user_with_password(&pool, "mgr", Role::Manager).await;
     let router = app(pool);
 
     // Unauthenticated request returns 401.
@@ -334,7 +334,7 @@ async fn http_endpoints_enforce_auth_and_rfc7807_errors(pool: PgPool) {
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
-    let cookie = login_cookie(&router, "mgr@organox.test", &password).await;
+    let cookie = login_cookie(&router, "mgr", &password).await;
 
     // POST /suppliers -> 201 { id }
     let res = router
@@ -622,9 +622,9 @@ async fn record_unallocated_supplier_payment(
 
 #[sqlx::test]
 async fn credit_limit_creation_and_validation_via_http(pool: PgPool) {
-    let (_, password) = seed_user_with_password(&pool, "limits@organox.test", Role::Manager).await;
+    let (_, password) = seed_user_with_password(&pool, "limits", Role::Manager).await;
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "limits@organox.test", &password).await;
+    let cookie = login_cookie(&router, "limits", &password).await;
 
     // 1. Omitted credit_limit -> null (unlimited).
     let res = router
@@ -763,9 +763,9 @@ async fn credit_limit_creation_and_validation_via_http(pool: PgPool) {
 
 #[sqlx::test]
 async fn patch_credit_limit_tri_state_via_http(pool: PgPool) {
-    let (_, password) = seed_user_with_password(&pool, "patch@organox.test", Role::Manager).await;
+    let (_, password) = seed_user_with_password(&pool, "patch", Role::Manager).await;
     let router = app(pool);
-    let cookie = login_cookie(&router, "patch@organox.test", &password).await;
+    let cookie = login_cookie(&router, "patch", &password).await;
 
     let res = router
         .clone()
@@ -910,8 +910,7 @@ async fn patch_credit_limit_tri_state_via_http(pool: PgPool) {
 
 #[sqlx::test]
 async fn get_and_list_suppliers_return_derived_balance_and_available_credit(pool: PgPool) {
-    let (actor, password) =
-        seed_user_with_password(&pool, "derived@organox.test", Role::Manager).await;
+    let (actor, password) = seed_user_with_password(&pool, "derived", Role::Manager).await;
     let flour = seed_good(&pool, "Flour").await;
     let (wallet_id, method_id) = seed_method(&pool, "Bank").await;
 
@@ -954,7 +953,7 @@ async fn get_and_list_suppliers_return_derived_balance_and_available_credit(pool
         .await;
 
     let router = app(pool);
-    let cookie = login_cookie(&router, "derived@organox.test", &password).await;
+    let cookie = login_cookie(&router, "derived", &password).await;
 
     // GET /suppliers/{id}
     let res = router
@@ -1019,8 +1018,7 @@ async fn get_and_list_suppliers_return_derived_balance_and_available_credit(pool
 async fn deactivation_guard_blocks_open_balance_or_unapplied_credit_and_allows_once_settled(
     pool: PgPool,
 ) {
-    let (actor, password) =
-        seed_user_with_password(&pool, "guard@organox.test", Role::Manager).await;
+    let (actor, password) = seed_user_with_password(&pool, "guard", Role::Manager).await;
     let flour = seed_good(&pool, "Flour").await;
     let (wallet_id, method_id) = seed_method(&pool, "Cash").await;
 
@@ -1032,7 +1030,7 @@ async fn deactivation_guard_blocks_open_balance_or_unapplied_credit_and_allows_o
         complete_on_account_purchase(&pool, actor, debtor_id, flour, dec!(200.00)).await;
 
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "guard@organox.test", &password).await;
+    let cookie = login_cookie(&router, "guard", &password).await;
 
     // 1. Non-zero balance blocks both POST /deactivate and PATCH is_active=false with 409.
     let res = router
@@ -1258,8 +1256,7 @@ async fn deactivation_guard_blocks_open_balance_or_unapplied_credit_and_allows_o
 
 #[sqlx::test]
 async fn deactivation_routes_answer_409_when_supplier_account_is_busy(pool: PgPool) {
-    let (_actor, password) =
-        seed_user_with_password(&pool, "busy-deact@organox.test", Role::Manager).await;
+    let (_actor, password) = seed_user_with_password(&pool, "busy-deact", Role::Manager).await;
     let supplier_id = service::create_supplier(
         &pool,
         CreateSupplierInput {
@@ -1276,7 +1273,7 @@ async fn deactivation_routes_answer_409_when_supplier_account_is_busy(pool: PgPo
     .unwrap();
 
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "busy-deact@organox.test", &password).await;
+    let cookie = login_cookie(&router, "busy-deact", &password).await;
 
     // Hold the per-supplier advisory lock (seed 1) on another connection.
     let mut holder = pool.begin().await.unwrap();
@@ -1386,9 +1383,9 @@ async fn credit_limit_check_constraint_rejects_negative_values_at_database_layer
 #[sqlx::test]
 async fn payment_term_days_create_patch_tri_state_and_validation_via_http(pool: PgPool) {
     use axum::http::header;
-    let (_, pw) = seed_user_with_password(&pool, "owner@test.com", Role::Owner).await;
+    let (_, pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "owner@test.com", &pw).await;
+    let cookie = login_cookie(&router, "owner", &pw).await;
 
     // Create with 45 days.
     let create_resp = router

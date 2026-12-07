@@ -22,15 +22,18 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const EMAIL: &str = "owner@pyme.com";
+const USERNAME: &str = "owner";
 
 async fn seed_owner(pool: &PgPool, password: &str) {
-    let email = validation::ValidatedEmail::parse(EMAIL).expect("email");
+    let username = validation::ValidatedUsername::parse(USERNAME).expect("username");
+    let display_name = validation::ValidatedDisplayName::parse("Owner").expect("display_name");
     let hash = password::hash(password).expect("hash");
     repository::create_user(
         pool,
         NewUser {
-            email: &email,
+            username: &username,
+            display_name: &display_name,
+            email: None,
             password_hash: &hash,
             role: Role::Owner,
         },
@@ -49,7 +52,7 @@ async fn login(pool: &PgPool) -> String {
                 .uri("/api/v1/auth/login")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({ "email": EMAIL, "password": password }).to_string(),
+                    json!({ "username": USERNAME, "password": password }).to_string(),
                 ))
                 .unwrap(),
         )

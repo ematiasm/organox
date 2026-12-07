@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM login_attempts WHERE email = $1",
+  "query": "DELETE FROM login_attempts WHERE username = $1",
   "describe": {
     "columns": [],
     "parameters": {
@@ -15,5 +15,5 @@
     },
     "nullable": []
   },
-  "hash": "4bc36cc78b72be667530292f908d6f3edd635e5c4687d30ed248ad6709a49559"
+  "hash": "e30860655e60f63a30ed5bc36af9b451fc6097cab6c96be0ecb2210f4058a196"
 }

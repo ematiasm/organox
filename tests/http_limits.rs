@@ -35,14 +35,23 @@ async fn assert_problem_json(response: axum::response::Response, expected: Statu
 }
 
 async fn login_as_owner(pool: &sqlx::PgPool) -> String {
-    let email = "limits-owner@pyme.com";
+    let username = "limits-owner";
     let password = format!("pw-{}", Uuid::new_v4());
-    auth_service::create_user(pool, Role::Owner, email, &password, Role::Owner)
-        .await
-        .expect("seed owner");
+    auth_service::create_user(
+        pool,
+        Role::Owner,
+        username,
+        "Limits Owner",
+        None,
+        &password,
+        Role::Owner,
+    )
+    .await
+    .expect("seed owner");
 
     let app = router(AppState::new(pool.clone(), false));
-    let payload = serde_json::to_vec(&json!({ "email": email, "password": password })).unwrap();
+    let payload =
+        serde_json::to_vec(&json!({ "username": username, "password": password })).unwrap();
     let response = app
         .oneshot(
             Request::builder()
@@ -83,7 +92,7 @@ async fn request_exceeding_timeout_returns_504_problem_json(pool: sqlx::PgPool) 
         .expect("lock users");
 
     let payload = serde_json::to_vec(&json!({
-        "email": "stalled@pyme.com",
+        "username": "stalled",
         "password": format!("pw-{}", Uuid::new_v4()),
     }))
     .unwrap();
@@ -217,7 +226,7 @@ async fn auth_routes_reject_oversized_body_before_handler(pool: sqlx::PgPool) {
 
     let oversized_password = "x".repeat(AUTH_BODY_LIMIT_BYTES + 1024);
     let payload = serde_json::to_vec(&json!({
-        "email": "owner@pyme.com",
+        "username": "owner",
         "password": oversized_password,
     }))
     .unwrap();

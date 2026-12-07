@@ -128,6 +128,7 @@ pub async fn needs_setup(pool: &PgPool) -> Result<bool, AuthError> {
 ///     `has_any_user`, insert the `owner` (role fixed server-side), and issue
 ///     the session in the same transaction so concurrent setup bursts produce
 ///     at most one user.
+#[allow(clippy::too_many_arguments)]
 pub async fn setup_initial_owner(
     pool: &PgPool,
     username: &str,

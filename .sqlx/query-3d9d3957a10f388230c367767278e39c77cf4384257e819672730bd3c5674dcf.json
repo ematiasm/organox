@@ -1,0 +1,86 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            u.id,\n            u.username::text AS \"username!\",\n            u.display_name,\n            u.email::text AS \"email?\",\n            u.role AS \"role: Role\",\n            (\n                LEAST(\n                    now() + make_interval(secs => $2),\n                    s.created_at + make_interval(secs => $3)\n                ) > s.expires_at\n                AND (\n                    LEAST(\n                        now() + make_interval(secs => $2),\n                        s.created_at + make_interval(secs => $3)\n                    ) >= s.expires_at + make_interval(secs => $4)\n                    OR LEAST(\n                        now() + make_interval(secs => $2),\n                        s.created_at + make_interval(secs => $3)\n                    ) = s.created_at + make_interval(secs => $3)\n                )\n            ) AS \"needs_refresh!\"\n        FROM sessions s\n        JOIN users u ON u.id = s.user_id\n        WHERE s.token_hash = $1\n          AND s.expires_at > now()\n          AND u.is_active\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "username!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "email?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "role: Role",
+        "type_info": {
+          "Custom": {
+            "name": "user_role",
+            "kind": {
+              "Enum": [
+                "owner",
+                "manager"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "role"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "needs_refresh!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Float8",
+        "Float8",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "3d9d3957a10f388230c367767278e39c77cf4384257e819672730bd3c5674dcf"
+}

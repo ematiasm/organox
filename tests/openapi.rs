@@ -308,3 +308,56 @@ fn due_date_endpoints_and_schemas_are_documented() {
         );
     }
 }
+
+#[test]
+fn user_identity_and_actor_ref_schemas_are_documented() {
+    let doc = spec_json();
+    let paths = doc["paths"].as_object().expect("paths object");
+
+    let user_id_path = paths
+        .get("/api/v1/users/{id}")
+        .expect("missing /api/v1/users/{id}");
+    assert!(
+        user_id_path.get("patch").is_some(),
+        "missing PATCH /api/v1/users/{{id}}"
+    );
+
+    let schemas = &doc["components"]["schemas"];
+
+    // ActorRef exposes ONLY `id` and `display_name` (never email/username/role).
+    let actor_props = schemas["ActorRef"]["properties"]
+        .as_object()
+        .expect("ActorRef.properties");
+    assert_eq!(
+        actor_props.len(),
+        2,
+        "ActorRef must carry only id and display_name"
+    );
+    assert!(actor_props.contains_key("id"));
+    assert!(actor_props.contains_key("display_name"));
+
+    // PurchaseResponse exposes `operator` and drops `operator_email`.
+    let purchase_props = schemas["PurchaseResponse"]["properties"]
+        .as_object()
+        .expect("PurchaseResponse.properties");
+    assert!(purchase_props.contains_key("operator"));
+    assert!(!purchase_props.contains_key("operator_email"));
+
+    // UserResponse exposes username, display_name, email, role, is_active.
+    let user_props = schemas["UserResponse"]["properties"]
+        .as_object()
+        .expect("UserResponse.properties");
+    for field in [
+        "id",
+        "username",
+        "display_name",
+        "email",
+        "role",
+        "is_active",
+    ] {
+        assert!(
+            user_props.contains_key(field),
+            "UserResponse missing {field}"
+        );
+    }
+}
