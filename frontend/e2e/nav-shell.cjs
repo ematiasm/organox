@@ -78,7 +78,7 @@ async function login(page) {
 			// next to the point of sale in the rail; purchases, suppliers and
 			// payables complete the trading pair next to their sale-side twins.
 			const expected =
-				'Sale, Sales, Purchases, Products, Customers, Suppliers, Receivables, Payables, Movements, Payments, Users';
+				'Sale, Sales, Purchases, Products, Customers, Suppliers, Receivables, Payables, Movements, Payments, System';
 			check('R1', `${path}: canonical navigation`, links === expected, `"${links}" != "${expected}"`);
 		}
 	}
@@ -118,7 +118,7 @@ async function login(page) {
 			const visibleLabels = await page.locator('aside nav a').evaluateAll((els) =>
 				els.filter((el) => el.getBoundingClientRect().width > 40).map((el) => el.textContent.trim())
 			);
-			check('R3', 'the expanded rail shows labels', visibleLabels.includes('Products') && visibleLabels.includes('Users'), JSON.stringify(visibleLabels));
+			check('R3', 'the expanded rail shows labels', visibleLabels.includes('Products') && visibleLabels.includes('System'), JSON.stringify(visibleLabels));
 
 			// persistence across navigation
 			await page.locator('aside nav a[href="/products"]').first().click();

@@ -1,0 +1,116 @@
+<script lang="ts">
+	import { toast } from 'svelte-sonner';
+	import { api, ApiError, type AppLocale, type AppSettings } from '$lib/api/client';
+	import { Button } from '$lib/components/ui/button';
+	import { Label } from '$lib/components/ui/label';
+	import TimezoneCombobox from '$lib/components/timezone-combobox.svelte';
+	import { listSupportedTimezones } from '$lib/dates.ts';
+	import { setLocale, t } from '$lib/i18n/index.svelte.ts';
+	import { setAppSettings } from '$lib/settings.svelte.ts';
+
+	interface Props {
+		settings: AppSettings;
+		onSaved?: (next: AppSettings) => void;
+	}
+
+	let { settings, onSaved }: Props = $props();
+
+	let saved = $state<AppSettings>({ timezone: 'UTC', locale: 'en', updated_at: '' });
+	let timezone = $state('UTC');
+	let locale = $state<AppLocale>('en');
+	let saving = $state(false);
+	let error = $state<string | null>(null);
+
+	// Sync local form state whenever the server snapshot changes (initial mount or reload).
+	$effect(() => {
+		if (
+			settings.timezone !== saved.timezone ||
+			settings.locale !== saved.locale ||
+			settings.updated_at !== saved.updated_at
+		) {
+			saved = settings;
+			timezone = settings.timezone;
+			locale = settings.locale;
+		}
+	});
+
+	let allTimezones = $derived(listSupportedTimezones(timezone));
+
+	let dirty = $derived(timezone !== saved.timezone || locale !== saved.locale);
+
+	async function submit(event: SubmitEvent) {
+		event.preventDefault();
+		if (!dirty || saving) return;
+
+		error = null;
+		saving = true;
+		try {
+			const updated = await api.updateSettings({
+				...(timezone !== saved.timezone ? { timezone } : {}),
+				...(locale !== saved.locale ? { locale } : {})
+			});
+			saved = updated;
+			timezone = updated.timezone;
+			locale = updated.locale;
+			setAppSettings(updated);
+			setLocale(updated.locale);
+			toast.success(t('system.general.saved'));
+			onSaved?.(updated);
+		} catch (err) {
+			if (err instanceof ApiError) {
+				error = err.problem?.detail ?? t('system.general.saveFailed');
+			} else {
+				error = t('system.general.saveFailed');
+			}
+		} finally {
+			saving = false;
+		}
+	}
+</script>
+
+<section class="max-w-lg rounded-lg border border-border bg-card p-6">
+	<h2 class="text-base font-semibold tracking-tight">{t('system.general.title')}</h2>
+	<p class="mt-1 mb-5 text-sm text-muted-foreground">
+		{t('system.general.description')}
+	</p>
+
+	{#if error}
+		<p
+			role="alert"
+			class="mb-4 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+		>
+			{error}
+		</p>
+	{/if}
+
+	<form onsubmit={submit} class="flex flex-col gap-4">
+		<div class="flex flex-col gap-1.5">
+			<Label for="system-timezone">{t('system.general.timezone')}</Label>
+			<TimezoneCombobox
+				id="system-timezone"
+				bind:value={timezone}
+				timezones={allTimezones}
+				disabled={saving}
+				searchPlaceholder={t('system.general.timezoneFilter')}
+			/>
+		</div>
+
+		<div class="flex flex-col gap-1.5">
+			<Label for="system-locale">{t('system.general.locale')}</Label>
+			<select
+				id="system-locale"
+				bind:value={locale}
+				class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+			>
+				<option value="en">{t('system.general.localeOptions.en')}</option>
+				<option value="es">{t('system.general.localeOptions.es')}</option>
+			</select>
+		</div>
+
+		<div class="mt-2 flex justify-end">
+			<Button type="submit" disabled={saving || !dirty}>
+				{saving ? t('system.general.saving') : t('system.general.save')}
+			</Button>
+		</div>
+	</form>
+</section>

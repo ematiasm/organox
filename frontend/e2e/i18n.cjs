@@ -132,12 +132,14 @@ async function main() {
 		'no Productos heading'
 	);
 
-	// I7 — dates follow the active locale, computed independently in Node.
+	// I7 — dates follow the active locale and configured store timezone, computed independently in Node.
 	const fetched = await api(page, `/api/v1/products/${productId}`);
 	const createdAt = fetched.body.created_at;
+	const settings = (await api(page, '/api/v1/settings')).body;
 	const expectedDate = new Intl.DateTimeFormat('es-AR', {
 		dateStyle: 'short',
-		timeStyle: 'short'
+		timeStyle: 'short',
+		timeZone: settings.timezone
 	}).format(new Date(createdAt));
 
 	// I7 — the drawer shows the locale date.

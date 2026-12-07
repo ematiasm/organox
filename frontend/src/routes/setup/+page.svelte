@@ -1,16 +1,33 @@
 <script lang="ts">
-	import { api, ApiError } from '$lib/api/client';
+	import { api, ApiError, type AppLocale } from '$lib/api/client';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import LocaleToggle from '$lib/components/locale-toggle.svelte';
-	import { t, tp } from '$lib/i18n/index.svelte.ts';
+	import TimezoneCombobox from '$lib/components/timezone-combobox.svelte';
+	import { detectBrowserTimezone, listSupportedTimezones } from '$lib/dates.ts';
+	import { currentLocale, setLocale, t, tp } from '$lib/i18n/index.svelte.ts';
+
+	const allTimezones = listSupportedTimezones();
 
 	let email = $state('');
 	let password = $state('');
 	let confirmPassword = $state('');
+	let timezone = $state(detectBrowserTimezone(allTimezones));
+	let selectedLocale = $state<AppLocale>(currentLocale());
 	let error = $state<string | null>(null);
 	let loading = $state(false);
+
+	// Keep the form's locale select aligned when the header toggle is clicked.
+	$effect(() => {
+		selectedLocale = currentLocale();
+	});
+
+	function handleLocaleChange(event: Event) {
+		const value = (event.currentTarget as HTMLSelectElement).value as AppLocale;
+		selectedLocale = value;
+		setLocale(value);
+	}
 
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
@@ -23,7 +40,13 @@
 
 		loading = true;
 		try {
-			await api.setup({ email, password });
+			await api.setup({
+				email,
+				password,
+				timezone,
+				locale: selectedLocale
+			});
+			setLocale(selectedLocale);
 			window.location.href = '/products';
 		} catch (err) {
 			if (err instanceof ApiError) {
@@ -50,7 +73,7 @@
 </script>
 
 <main class="flex min-h-screen items-center justify-center p-4">
-	<div class="w-full max-w-sm rounded-lg border border-border bg-card p-8">
+	<div class="w-full max-w-md rounded-lg border border-border bg-card p-8">
 		<div class="mb-1 flex items-start justify-between gap-2">
 			<h1 class="text-lg font-semibold tracking-tight">{t('setup.title')}</h1>
 			<LocaleToggle class="justify-start" />
@@ -103,6 +126,31 @@
 					minlength={12}
 					required
 				/>
+			</div>
+
+			<div class="flex flex-col gap-1.5">
+				<Label for="setup-timezone">{t('setup.timezone')}</Label>
+				<TimezoneCombobox
+					id="setup-timezone"
+					bind:value={timezone}
+					timezones={allTimezones}
+					disabled={loading}
+					searchPlaceholder={t('setup.timezoneFilter')}
+				/>
+				<p class="text-xs text-muted-foreground">{t('setup.timezoneHint')}</p>
+			</div>
+
+			<div class="flex flex-col gap-1.5">
+				<Label for="setup-locale">{t('setup.locale')}</Label>
+				<select
+					id="setup-locale"
+					value={selectedLocale}
+					onchange={handleLocaleChange}
+					class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+				>
+					<option value="en">{t('system.general.localeOptions.en')}</option>
+					<option value="es">{t('system.general.localeOptions.es')}</option>
+				</select>
 			</div>
 
 			<Button type="submit" disabled={loading} class="mt-2">

@@ -101,13 +101,16 @@ trap cleanup EXIT INT TERM
 shopt -s nullglob
 SPEC_FILES=("$REPO_ROOT"/frontend/e2e/*.spec.ts)
 PROBE_FILES=("$REPO_ROOT"/frontend/e2e/*.cjs)
+RUN_SETUP_SPEC=0
 RUN_SPECS=()
 RUN_PROBES=()
 
 if [ -n "$TARGET" ]; then
     base="${TARGET%.spec.ts}"
     base="${base%.cjs}"
-    if [ -f "$REPO_ROOT/frontend/e2e/${base}.spec.ts" ]; then
+    if [ "$base" = "setup" ] && [ -f "$REPO_ROOT/frontend/e2e/setup.spec.ts" ]; then
+        RUN_SETUP_SPEC=1
+    elif [ -f "$REPO_ROOT/frontend/e2e/${base}.spec.ts" ]; then
         RUN_SPECS=("e2e/${base}.spec.ts")
     elif [ -f "$REPO_ROOT/frontend/e2e/${base}.cjs" ]; then
         RUN_PROBES=("$REPO_ROOT/frontend/e2e/${base}.cjs")
@@ -116,11 +119,16 @@ if [ -n "$TARGET" ]; then
         exit 1
     fi
 else
-    if [ ${#SPEC_FILES[@]} -gt 0 ]; then
-        RUN_SPECS=("ALL")
-    fi
+    for spec in "${SPEC_FILES[@]}"; do
+        rel="e2e/$(basename "$spec")"
+        if [ "$rel" = "e2e/setup.spec.ts" ]; then
+            RUN_SETUP_SPEC=1
+        else
+            RUN_SPECS+=("$rel")
+        fi
+    done
     RUN_PROBES=("${PROBE_FILES[@]}")
-    if [ ${#RUN_SPECS[@]} -eq 0 ] && [ ${#RUN_PROBES[@]} -eq 0 ]; then
+    if [ "$RUN_SETUP_SPEC" -eq 0 ] && [ ${#RUN_SPECS[@]} -eq 0 ] && [ ${#RUN_PROBES[@]} -eq 0 ]; then
         emit_error "no E2E specs or probes found under frontend/e2e"
         exit 1
     fi
@@ -149,8 +157,12 @@ cargo build --quiet --manifest-path "$REPO_ROOT/Cargo.toml" \
 
 "$REPO_ROOT/target/debug/migrate" >/dev/null
 
-printf '%s' "$E2E_PASSWORD" | "$REPO_ROOT/target/debug/create-user" \
-    --email "$E2E_EMAIL" --role owner --password-stdin --upsert >/dev/null
+# When setup.spec.ts is scheduled, leave the database unseeded so the spec
+# exercises first-run /setup to create $E2E_EMAIL. Otherwise seed immediately.
+if [ "$RUN_SETUP_SPEC" -eq 0 ]; then
+    printf '%s' "$E2E_PASSWORD" | "$REPO_ROOT/target/debug/create-user" \
+        --email "$E2E_EMAIL" --role owner --password-stdin --upsert >/dev/null
+fi
 
 mkdir -p "$LOG_DIR"
 (cd "$REPO_ROOT" && exec ./target/debug/organox > "$LOG_DIR/server.log" 2>&1) &
@@ -178,28 +190,29 @@ fi
 
 failed=()
 
-if [ ${#RUN_SPECS[@]} -gt 0 ]; then
-    if [ "${RUN_SPECS[0]}" = "ALL" ]; then
-        group_start "playwright-specs"
-        if (cd "$REPO_ROOT/frontend" && npx playwright test) 2>&1 | tee "$LOG_DIR/playwright.log"; then
-            say "✔ playwright specs"
-        else
-            emit_error "playwright specs failed"
-            failed+=("playwright-specs")
-        fi
-        group_end
+if [ "$RUN_SETUP_SPEC" -eq 1 ]; then
+    group_start "setup"
+    if (cd "$REPO_ROOT/frontend" && npx playwright test e2e/setup.spec.ts) 2>&1 | tee "$LOG_DIR/setup.log"; then
+        say "✔ setup"
     else
-        spec="${RUN_SPECS[0]}"
-        name="$(basename "$spec" .spec.ts)"
-        group_start "$name"
-        if (cd "$REPO_ROOT/frontend" && npx playwright test "$spec") 2>&1 | tee "$LOG_DIR/$name.log"; then
-            say "✔ $name"
-        else
-            emit_error "$name failed"
-            failed+=("$name")
-        fi
-        group_end
+        emit_error "setup failed"
+        failed+=("setup")
+        # Ensure subsequent specs/probes still have the expected owner account.
+        printf '%s' "$E2E_PASSWORD" | "$REPO_ROOT/target/debug/create-user" \
+            --email "$E2E_EMAIL" --role owner --password-stdin --upsert >/dev/null || true
     fi
+    group_end
+fi
+
+if [ ${#RUN_SPECS[@]} -gt 0 ]; then
+    group_start "playwright-specs"
+    if (cd "$REPO_ROOT/frontend" && npx playwright test "${RUN_SPECS[@]}") 2>&1 | tee "$LOG_DIR/playwright.log"; then
+        say "✔ playwright specs"
+    else
+        emit_error "playwright specs failed"
+        failed+=("playwright-specs")
+    fi
+    group_end
 fi
 
 for probe in "${RUN_PROBES[@]}"; do

@@ -1,0 +1,68 @@
+import { expect, test } from '@playwright/test';
+
+function requiredEnv(name: string): string {
+	const value = process.env[name];
+	if (!value) {
+		throw new Error(`Missing required environment variable: ${name}`);
+	}
+	return value;
+}
+
+test('completes initial /setup with timezone combobox and default locale', async ({ page }) => {
+	const email = requiredEnv('E2E_EMAIL');
+	const password = requiredEnv('E2E_PASSWORD');
+
+	const pageErrors: string[] = [];
+	const consoleErrors: string[] = [];
+	page.on('pageerror', (err) => pageErrors.push(`pageerror: ${err.message}`));
+
+	// Fresh database redirects unauthenticated visitors to /setup.
+	await page.goto('/login');
+	await expect(page).toHaveURL(/\/setup$/);
+
+	page.on('console', (msg) => {
+		if (msg.type() === 'error') {
+			consoleErrors.push(`console.error: ${msg.text()}`);
+		}
+	});
+
+	await page.locator('#setup-email').fill(email);
+	await page.locator('#setup-password').fill(password);
+	await page.locator('#setup-confirm-password').fill(password);
+
+	// Use the single searchable timezone combobox.
+	const tzTrigger = page.locator('#setup-timezone');
+	await tzTrigger.click();
+	const dialog = page.locator('[role="dialog"]');
+	await expect(dialog).toBeVisible();
+	await dialog.locator('input[type="search"]').fill('Buenos_Aires');
+	await dialog.getByRole('option', { name: 'America/Argentina/Buenos_Aires', exact: true }).click();
+	await expect(dialog).toBeHidden();
+	await expect(tzTrigger).toContainText('America/Argentina/Buenos_Aires');
+
+	await page.locator('#setup-locale').selectOption('es');
+	await page.locator('button[type="submit"]').click();
+
+	await expect(page).toHaveURL(/\/products$/);
+
+	// Verify persisted settings and closed setup status via API.
+	const settingsRes = await page.request.get('/api/v1/settings');
+	expect(settingsRes.status()).toBe(200);
+	const settings = (await settingsRes.json()) as { timezone?: string; locale?: string };
+	expect(settings.timezone).toBe('America/Argentina/Buenos_Aires');
+	expect(settings.locale).toBe('es');
+
+	const statusRes = await page.request.get('/api/v1/setup/status');
+	expect(statusRes.status()).toBe(200);
+	const status = (await statusRes.json()) as { needs_setup?: boolean };
+	expect(status.needs_setup).toBe(false);
+
+	// Reset defaults so subsequent specs/probes sharing this ephemeral DB see UTC/en.
+	const resetRes = await page.request.patch('/api/v1/settings', {
+		data: { timezone: 'UTC', locale: 'en' }
+	});
+	expect(resetRes.status()).toBe(200);
+
+	expect(pageErrors).toEqual([]);
+	expect(consoleErrors).toEqual([]);
+});

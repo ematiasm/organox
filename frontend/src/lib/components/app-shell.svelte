@@ -26,7 +26,7 @@
 	import ScaleIcon from '@lucide/svelte/icons/scale';
 	import BanknoteArrowUpIcon from '@lucide/svelte/icons/banknote-arrow-up';
 	import ArrowLeftRightIcon from '@lucide/svelte/icons/arrow-left-right';
-	import UsersIcon from '@lucide/svelte/icons/users';
+	import SettingsIcon from '@lucide/svelte/icons/settings';
 	import WalletIcon from '@lucide/svelte/icons/wallet';
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
 	import ChevronUpIcon from '@lucide/svelte/icons/chevron-up';
@@ -133,7 +133,13 @@
 		{
 			labelKey: 'nav.groups.system',
 			items: [
-				{ href: '/users', labelKey: 'nav.items.users', icon: UsersIcon, ownerOnly: true }
+				{
+					href: '/system',
+					labelKey: 'nav.items.system',
+					icon: SettingsIcon,
+					ownerOnly: true,
+					current: (path) => path.startsWith('/system') || path.startsWith('/users')
+				}
 			]
 		}
 	];

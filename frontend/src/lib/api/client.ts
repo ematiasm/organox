@@ -14,6 +14,9 @@ import type { components } from './schema';
 // These aliases propagate backend changes from generated `schema.d.ts` to the UI.
 
 export type Product = components['schemas']['ProductResponse'];
+export type AppLocale = components['schemas']['AppLocale'];
+export type AppSettings = components['schemas']['SettingsResponse'];
+export type UpdateSettingsRequest = components['schemas']['UpdateSettingsRequest'];
 export type ProductList = components['schemas']['ProductListResponse'];
 export type ProductKind = components['schemas']['ProductKind'];
 export type ProductGroup = components['schemas']['ProductGroupResponse'];
@@ -199,6 +202,14 @@ export const api = {
 		}),
 
 	me: () => request<SessionUser>('/api/v1/auth/me', { skipAuthRedirect: true }),
+
+	getSettings: () => request<AppSettings>('/api/v1/settings'),
+
+	updateSettings: (body: UpdateSettingsRequest) =>
+		request<AppSettings>('/api/v1/settings', {
+			method: 'PATCH',
+			body
+		}),
 
 	listUsers: () => request<User[]>('/api/v1/users'),
 

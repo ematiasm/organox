@@ -5,48 +5,7 @@
  * URL query normalization, and product-match extraction directly.
  */
 
-import { LOCALE_TAG, type Locale, type LocaleTag } from './i18n/core.ts';
-
-const dateFormats = new Map<string, Intl.DateTimeFormat>();
-
-function calendarDateFormat(tag: LocaleTag, includeYear: boolean): Intl.DateTimeFormat {
-	const key = `${tag}|${includeYear ? 'full' : 'short'}`;
-	const cached = dateFormats.get(key);
-	if (cached) return cached;
-	const created = new Intl.DateTimeFormat(tag, {
-		month: 'short',
-		day: 'numeric',
-		...(includeYear ? { year: 'numeric' } : {}),
-		timeZone: 'UTC'
-	});
-	dateFormats.set(key, created);
-	return created;
-}
-
-/**
- * Format an ISO calendar date (`YYYY-MM-DD`) in UTC so negative local offsets
- * never shift the displayed day backward.
- */
-export function formatIsoDate(
-	isoDate: string,
-	locale: Locale,
-	options?: { includeYear?: boolean }
-): string {
-	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
-	if (!match) return isoDate;
-	const year = Number(match[1]);
-	const month = Number(match[2]);
-	const day = Number(match[3]);
-	const utc = new Date(Date.UTC(year, month - 1, day));
-	if (
-		utc.getUTCFullYear() !== year ||
-		utc.getUTCMonth() !== month - 1 ||
-		utc.getUTCDate() !== day
-	) {
-		return isoDate;
-	}
-	return calendarDateFormat(LOCALE_TAG[locale], options?.includeYear ?? true).format(utc);
-}
+export { formatIsoDate } from './dates.ts';
 
 /** Build the canonical `/operations/purchases` URL for the active ledger filters. */
 export function buildPurchasesUrl(params: {
