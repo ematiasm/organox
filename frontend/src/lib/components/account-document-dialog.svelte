@@ -32,8 +32,18 @@
 		TableHeader,
 		TableRow
 	} from '$lib/components/ui/table';
-	import { formatDateTime, formatMoney, formatNumber, t } from '$lib/i18n/index.svelte.ts';
+	import {
+		currentLocale,
+		formatDateTime,
+		formatMoney,
+		formatNumber,
+		t
+	} from '$lib/i18n/index.svelte.ts';
+	import { formatIsoDate, isOverdueDate, todayInTimezone } from '$lib/dates';
+	import { currentTimezone } from '$lib/settings.svelte.ts';
 	import type { MessagesKey } from '$lib/i18n/en.ts';
+
+	const todayIso = $derived(todayInTimezone(currentTimezone()));
 
 	export type AccountDocumentTarget =
 		| {
@@ -332,6 +342,17 @@
 							<dd><Badge variant="outline" class="text-[11px]">{t('account.settled')}</Badge></dd>
 						</div>
 					{/if}
+					{#if loaded.sale.due_date}
+						<div class="min-w-0">
+							<dt class="text-[11px] text-muted-foreground">{t('common.dueDate')}</dt>
+							<dd class="flex flex-wrap items-center gap-1.5 font-medium tabular-nums">
+								<span>{formatIsoDate(loaded.sale.due_date, currentLocale())}</span>
+								{#if loaded.openSale && isOverdueDate(loaded.sale.due_date, todayIso)}
+									<Badge variant="destructive" class="text-[11px]">{t('common.overdue')}</Badge>
+								{/if}
+							</dd>
+						</div>
+					{/if}
 				</dl>
 
 				{#if loaded.sale.items.length > 0}
@@ -561,6 +582,17 @@
 						<div>
 							<dt class="text-[11px] text-muted-foreground">{t('account.document.accountStatus')}</dt>
 							<dd><Badge variant="outline" class="text-[11px]">{t('account.settled')}</Badge></dd>
+						</div>
+					{/if}
+					{#if loaded.purchase.due_date}
+						<div class="min-w-0">
+							<dt class="text-[11px] text-muted-foreground">{t('common.dueDate')}</dt>
+							<dd class="flex flex-wrap items-center gap-1.5 font-medium tabular-nums">
+								<span>{formatIsoDate(loaded.purchase.due_date, currentLocale())}</span>
+								{#if loaded.openPurchase && isOverdueDate(loaded.purchase.due_date, todayIso)}
+									<Badge variant="destructive" class="text-[11px]">{t('common.overdue')}</Badge>
+								{/if}
+							</dd>
 						</div>
 					{/if}
 					{#if loaded.purchase.note}

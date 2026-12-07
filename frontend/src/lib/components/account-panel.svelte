@@ -20,7 +20,9 @@
 	} from '$lib/money';
 	import { CUSTOMER_ENTRY_LABEL, SUPPLIER_ENTRY_LABEL, labelKey } from '$lib/i18n/enums.ts';
 	import type { MessagesKey, MessagesPluralKey } from '$lib/i18n/en.ts';
-	import { formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
+	import { currentLocale, formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
+	import { formatIsoDate, isOverdueDate, todayInTimezone } from '$lib/dates';
+	import { currentTimezone } from '$lib/settings.svelte.ts';
 	import AccountDocumentDialog, {
 		type AccountDocumentTarget
 	} from '$lib/components/account-document-dialog.svelte';
@@ -71,7 +73,10 @@
 		allocated: string;
 		cancelled: string;
 		completed_at: string;
+		due_date: string | null;
 	};
+
+	const todayIso = $derived(todayInTimezone(currentTimezone()));
 
 	/** Raw statement fields every ledger row is built from. */
 	type EntrySource = {
@@ -309,7 +314,8 @@
 				outstanding: sale.outstanding,
 				allocated: sale.allocated,
 				cancelled: sale.cancelled,
-				completed_at: sale.completed_at
+				completed_at: sale.completed_at,
+				due_date: sale.due_date ?? null
 			};
 			openBySale.set(sale.sale_id, { doc, raw: sale });
 			outstanding.push(doc);
@@ -336,7 +342,8 @@
 				outstanding: purchase.outstanding,
 				allocated: purchase.allocated,
 				cancelled: purchase.cancelled,
-				completed_at: purchase.completed_at
+				completed_at: purchase.completed_at,
+				due_date: purchase.due_date ?? null
 			};
 			openByPurchase.set(purchase.purchase_id, { doc, raw: purchase });
 			outstanding.push(doc);
@@ -999,12 +1006,22 @@
 						{#each account.outstanding as doc (doc.id)}
 							<div class="flex items-center justify-between gap-3 text-xs">
 								<div class="min-w-0">
-									<div class="font-mono" title={doc.id}>
-										{doc.id.slice(0, 8)}
+									<div class="flex flex-wrap items-center gap-1.5">
+										<span class="font-mono" title={doc.id}>
+											{doc.id.slice(0, 8)}
+										</span>
+										{#if isOverdueDate(doc.due_date, todayIso)}
+											<Badge variant="destructive" class="text-[11px]">
+												{t('common.overdue')}
+											</Badge>
+										{/if}
 									</div>
 									<div class="text-muted-foreground">
 										{formatDateTime(doc.completed_at)} · {t('account.due')}
 										<span class="tabular-nums font-medium">{formatMoney(doc.outstanding)}</span>
+										{#if doc.due_date}
+											· {t('account.dueOn', { date: formatIsoDate(doc.due_date, currentLocale()) })}
+										{/if}
 									</div>
 								</div>
 								<Input
@@ -1252,6 +1269,11 @@
 										{:else}
 											<Badge variant="secondary" class="text-[11px]">{t('account.unpaid')}</Badge>
 										{/if}
+										{#if isOverdueDate(item.openDoc.due_date, todayIso)}
+											<Badge variant="destructive" class="text-[11px]">
+												{t('common.overdue')}
+											</Badge>
+										{/if}
 									{:else}
 										<Badge variant="outline" class="text-[11px] text-muted-foreground">
 											{t('account.settled')}
@@ -1265,6 +1287,11 @@
 										<span class="font-medium text-foreground">
 											{formatMoney(item.openDoc.outstanding)}
 										</span>
+										{#if item.openDoc.due_date}
+											· {t('account.dueOn', {
+												date: formatIsoDate(item.openDoc.due_date, currentLocale())
+											})}
+										{/if}
 										{#if isNonZero(item.openDoc.allocated)}
 											· {t('account.paid')} {formatMoney(item.openDoc.allocated)}
 										{/if}

@@ -22,6 +22,7 @@
 		parseCents,
 		unitCostFromSubtotalCents
 	} from '$lib/money';
+	import { dueDateOverrideForComplete } from '$lib/dates';
 	import {
 		buildPurchasesUrl,
 		externalReferenceOverrideForComplete,
@@ -67,8 +68,10 @@
 	let draft = $state<Purchase>(untrack(() => data.draft));
 	let selectedSupplier = $state<Supplier | null>(untrack(() => data.selectedSupplier));
 	let purchaseDateInput = $state(untrack(() => data.draft.purchase_date));
+	let dueDateInput = $state(untrack(() => data.draft.due_date ?? ''));
 	let externalReferenceInput = $state(untrack(() => data.draft.external_reference ?? ''));
 	let busy = $state(false);
+	let updatingDueDate = $state(false);
 	let error = $state<string | null>(null);
 	let completedBanner = $state<{
 		result: CompletedPurchase;
@@ -109,6 +112,7 @@
 		draft = data.draft;
 		selectedSupplier = data.selectedSupplier;
 		purchaseDateInput = data.draft.purchase_date;
+		dueDateInput = data.draft.due_date ?? '';
 		externalReferenceInput = data.draft.external_reference ?? '';
 	});
 
@@ -313,6 +317,7 @@
 			]);
 			draft = nextDraft;
 			selectedSupplier = nextSupplier;
+			dueDateInput = nextDraft.due_date ?? '';
 			onAccountInput = '';
 			resetPaymentRows();
 		} catch (err) {
@@ -332,13 +337,44 @@
 		error = null;
 		try {
 			await api.setPurchaseDate(draft.id, nextDate);
-			draft = { ...draft, purchase_date: nextDate };
+			const nextDraft = await api.getPurchase(draft.id);
+			draft = nextDraft;
+			purchaseDateInput = nextDraft.purchase_date;
+			dueDateInput = nextDraft.due_date ?? '';
 		} catch (err) {
 			purchaseDateInput = previousDate;
 			error = failure(err, t('purchases.dateUpdateFailed'));
 		} finally {
 			busy = false;
 		}
+	}
+
+	async function commitDueDate(nextDueDate: string | null) {
+		const previousDueDate = draft.due_date ?? null;
+		if (nextDueDate === previousDueDate) return;
+		dueDateInput = nextDueDate ?? '';
+		updatingDueDate = true;
+		error = null;
+		try {
+			await api.setPurchaseDueDate(draft.id, nextDueDate);
+			draft = { ...draft, due_date: nextDueDate };
+		} catch (err) {
+			dueDateInput = previousDueDate ?? '';
+			error = failure(err, t('purchases.dueDateUpdateFailed'));
+		} finally {
+			updatingDueDate = false;
+		}
+	}
+
+	function onDueDateChange(event: Event) {
+		const target = event.currentTarget as HTMLInputElement;
+		const nextValue = target.value.trim();
+		if (nextValue !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(nextValue)) return;
+		void commitDueDate(nextValue === '' ? null : nextValue);
+	}
+
+	function clearDueDate() {
+		void commitDueDate(null);
 	}
 
 	/**
@@ -578,13 +614,15 @@
 				externalReferenceInput,
 				draft.external_reference
 			);
+			const dueDateParam = dueDateOverrideForComplete(dueDateInput, draft.due_date);
 			const result = await api.completePurchase(
 				draft.id,
 				payments,
 				completionNote.trim() || undefined,
 				onAccountParam,
 				dateToSend,
-				externalReferenceParam
+				externalReferenceParam,
+				dueDateParam
 			);
 			const creditAppliedCents = parseCents(result.credit_applied) ?? 0n;
 			completedBanner = {
@@ -594,6 +632,7 @@
 			};
 			onAccountInput = '';
 			completionNote = '';
+			dueDateInput = '';
 			externalReferenceInput = '';
 			paymentRows = [{ key: nextPaymentKey++, paymentMethodId: '', amount: '' }];
 			editingProductId = null;
@@ -612,6 +651,7 @@
 			await api.cancelPurchase(draft.id);
 			onAccountInput = '';
 			completionNote = '';
+			dueDateInput = '';
 			externalReferenceInput = '';
 			paymentRows = [{ key: nextPaymentKey++, paymentMethodId: '', amount: '' }];
 			editingProductId = null;
@@ -730,7 +770,9 @@
 				</div>
 				<div class="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
 					<span class="truncate font-mono text-[0.74rem]" title={draft.id}>
-						#{draft.id.slice(0, 8)} · {draftShortDate} · {tp('common.itemCount', draft.item_count)}
+						#{draft.id.slice(0, 8)} · {draftShortDate}{#if draft.due_date} · {t('purchases.dueOn', {
+								date: formatIsoDate(draft.due_date, currentLocale(), { includeYear: false })
+							})}{/if} · {tp('common.itemCount', draft.item_count)}
 					</span>
 					<span
 						class="inline-flex h-5 flex-none items-center rounded-full border border-warn/50 bg-warn/18 px-2 text-[0.72rem] font-medium text-foreground dark:border-transparent dark:text-warn"
@@ -839,7 +881,9 @@
 							{#if purchase.status === 'completed'}
 								<div class="mt-1.5 flex items-center justify-between gap-2 border-t border-border/60 pt-1.5">
 									<span class="font-mono text-[0.72rem] text-muted-foreground" title={purchase.id}>
-										#{purchase.id.slice(0, 8)} · {formatIsoDate(purchase.purchase_date, currentLocale(), { includeYear: false })}
+										#{purchase.id.slice(0, 8)} · {formatIsoDate(purchase.purchase_date, currentLocale(), { includeYear: false })}{#if purchase.due_date} · {t('purchases.dueOn', {
+												date: formatIsoDate(purchase.due_date, currentLocale(), { includeYear: false })
+											})}{/if}
 									</span>
 									<Button
 										variant="ghost"
@@ -1005,14 +1049,42 @@
 				</div>
 			</div>
 
-			<div class="grid gap-1.5">
-				<Label for="purchase-note">{t('purchases.noteOptional')}</Label>
-				<Input
-					id="purchase-note"
-					bind:value={completionNote}
-					placeholder={t('purchases.notePlaceholder')}
-					disabled={busy}
-				/>
+			<div class="two-col">
+				<div class="grid gap-1.5">
+					<div class="flex items-center justify-between gap-2">
+						<Label for="draft-due-date">{t('common.dueDate')}</Label>
+						{#if dueDateInput !== ''}
+							<Button
+								type="button"
+								variant="ghost"
+								size="xs"
+								class="h-5 px-1.5 text-xs text-muted-foreground hover:text-foreground"
+								disabled={busy || updatingDueDate}
+								onclick={clearDueDate}
+							>
+								{t('common.clear')}
+							</Button>
+						{/if}
+					</div>
+					<Input
+						id="draft-due-date"
+						type="date"
+						value={dueDateInput}
+						onchange={onDueDateChange}
+						disabled={busy || updatingDueDate}
+						class="tabular-nums"
+					/>
+				</div>
+
+				<div class="grid gap-1.5">
+					<Label for="purchase-note">{t('purchases.noteOptional')}</Label>
+					<Input
+						id="purchase-note"
+						bind:value={completionNote}
+						placeholder={t('purchases.notePlaceholder')}
+						disabled={busy}
+					/>
+				</div>
 			</div>
 		</section>
 
@@ -1552,6 +1624,14 @@
 							<dt class="text-muted-foreground">{t('purchases.externalReference')}</dt>
 							<dd class="text-right font-medium">
 								{inspected.external_reference ?? t('common.none')}
+							</dd>
+						</div>
+						<div class="flex items-baseline justify-between gap-4">
+							<dt class="text-muted-foreground">{t('common.dueDate')}</dt>
+							<dd class="text-right font-medium tabular-nums">
+								{inspected.due_date
+									? formatIsoDate(inspected.due_date, currentLocale())
+									: t('common.none')}
 							</dd>
 						</div>
 						<div class="flex items-baseline justify-between gap-4">

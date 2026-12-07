@@ -2,7 +2,8 @@
 	import { goto } from '$app/navigation';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
-	import { formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
+	import { formatIsoDate } from '$lib/dates';
+	import { currentLocale, formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import {
 		Table,
 		TableBody,
@@ -61,6 +62,7 @@
 					<TableHead>{t('common.when')}</TableHead>
 					<TableHead>{t('sales.sale')}</TableHead>
 					<TableHead>{t('common.customer')}</TableHead>
+					<TableHead>{t('common.dueDate')}</TableHead>
 					<TableHead>{t('common.items')}</TableHead>
 					<TableHead class="text-right">{t('common.total')}</TableHead>
 					<TableHead class="text-right">{t('sales.action')}</TableHead>
@@ -77,6 +79,9 @@
 						<!-- The name the server carries: for a charged sale it is the one
 						     frozen at checkout, never the registry's live name. -->
 						<TableCell>{sale.customer_name ?? t('common.none')}</TableCell>
+						<TableCell class="whitespace-nowrap text-muted-foreground tabular-nums">
+							{sale.due_date ? formatIsoDate(sale.due_date, currentLocale()) : t('common.none')}
+						</TableCell>
 						<TableCell>
 							<Badge variant="secondary">
 								{tp('common.itemCount', sale.item_count)}

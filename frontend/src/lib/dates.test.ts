@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+	dueDateOverrideForComplete,
 	formatIsoDate,
 	isOverdueDate,
 	listSupportedTimezones,
@@ -42,4 +43,15 @@ test('listSupportedTimezones includes UTC, Buenos Aires, and any current value',
 	assert.ok(zones.includes('UTC'));
 	assert.ok(zones.includes('America/Argentina/Buenos_Aires'));
 	assert.ok(zones.includes('Custom/Zone'));
+});
+
+test('dueDateOverrideForComplete preserves tri-state semantics for draft completion', () => {
+	assert.equal(dueDateOverrideForComplete('2026-05-01', '2026-05-01'), undefined);
+	assert.equal(dueDateOverrideForComplete('', null), undefined);
+	assert.equal(dueDateOverrideForComplete('', undefined), undefined);
+	assert.equal(dueDateOverrideForComplete('   ', null), undefined);
+	assert.equal(dueDateOverrideForComplete('2026-05-10', null), '2026-05-10');
+	assert.equal(dueDateOverrideForComplete('2026-05-15', '2026-05-10'), '2026-05-15');
+	assert.equal(dueDateOverrideForComplete('', '2026-05-10'), null);
+	assert.equal(dueDateOverrideForComplete('  ', '2026-05-10'), null);
 });
