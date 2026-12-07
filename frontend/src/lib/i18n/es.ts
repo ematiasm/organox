@@ -181,7 +181,7 @@ export const es = {
 			},
 			timeFormat: 'Formato de hora',
 			timeFormatHint:
-				'Automático sigue al idioma elegido. Elegí un formato fijo si querés que todos los horarios usen el mismo reloj.',
+				'Automático sigue al idioma elegido. Elige un formato fijo si quieres que todos los horarios usen el mismo reloj.',
 			timeFormatOptions: {
 				auto: 'Automático (según el idioma)',
 				h12: 'AM/PM (1:30 p. m.)',

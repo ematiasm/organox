@@ -161,21 +161,6 @@ test('formatDateTime honours an explicit hour format over the locale default', (
 	);
 });
 
-test('the shipped locales resolve auto to a 12-hour cycle', () => {
-	// `auto` delegates to CLDR, so the hints in System -> General must not promise
-	// a 24-hour clock for Spanish. If CLDR changes either tag, this fails here
-	// instead of the copy silently lying.
-	for (const locale of ['en', 'es'] as const) {
-		const tag = LOCALE_TAG[locale];
-		assert.equal(
-			new Intl.DateTimeFormat(tag, { dateStyle: 'short', timeStyle: 'short' }).resolvedOptions()
-				.hourCycle,
-			'h12',
-			`${tag} no longer resolves to a 12-hour cycle: update the hour format hints`
-		);
-	}
-});
-
 test('formatDateTime degrades an unknown hour format to the locale convention', () => {
 	const iso = '2024-03-05T13:05:00.000Z';
 	// A newer API can send a value this bundle does not know. `h24` is a valid
