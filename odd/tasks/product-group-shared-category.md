@@ -106,3 +106,15 @@ review slice, so publishing needs a chained shape whose reviewable split is back
 versus UI, and a native review candidate is one commit, never the accumulated branch. Final gate
 before the commits: `make check` exit 0 (fmt, clippy `-D warnings`, `cargo test`, frontend
 test/check/build) plus the three e2e suites quoted in L6.
+
+L9 (native review stop): `gentle_review` assess read the committed range as high risk
+(`reviewDue: true`, 44 paths, 5336 changed lines) and `review.start` stopped twice with
+`lens_context_budget_exceeded`: preflight judged the reviewer evidence larger than the native
+context budget and created **no** authority (`mutation_outcome: not_started`). The first attempt
+carried four lenses plus this document as request context; the second carried two lenses and no
+request context and hit the same stop, so the candidate size, not the request, is what does not
+fit. The only continuation the provider offers is smaller candidates, one commit at a time
+(`--base-ref HEAD~1 --committed-only`). The feature therefore stays unreviewed by a native
+transaction; the pre-delivery guard will ask for the due review when a push or a PR is
+attempted, and the branch has to be published as a chained series whose slices each fit the
+budget. The outside view that did happen is the independent verifier in L4.
