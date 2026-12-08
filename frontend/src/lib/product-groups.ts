@@ -36,9 +36,11 @@ export type GroupSyncCheck = {
 	confirmed: boolean;
 };
 
-/** The warning the drawer shows: which policy spreads, and over how many siblings. */
+/** The warning the drawer shows: which policies spread, and over how many siblings. */
 export type GroupSyncPending = {
-	policy: GroupSyncPolicy;
+	/** The policies this save propagates; the cost comes first when both change, and
+	 * a single answer covers both because one consent covers the whole save. */
+	policies: GroupSyncPolicy[];
 	/** The variants other than the edited one that the save rewrites. */
 	siblings: number;
 };
@@ -64,9 +66,10 @@ function categoryChanges(check: GroupSyncCheck): boolean {
  * An unknown count is not a reason to ask: a guess is worse than letting the
  * server be the guard, and its `409` names the real number. An unchanged value
  * is not an edit, and a membership change is not a propagation. One consent
- * covers both policies, because the server has one `confirm_group_sync` flag;
- * when a save changes both values the cost is reported first, since it is the
- * one that also moves a sale price.
+ * covers both policies, because the server has one `confirm_group_sync` flag,
+ * so a save that changes both values answers once naming both: the operator
+ * must see that confirming rewrites the cost *and* the category, and the cost
+ * comes first because it is the one that also moves a sale price.
  */
 export function groupSyncConfirmation(check: GroupSyncCheck): GroupSyncPending | null {
 	if (check.confirmed) return null;
@@ -75,7 +78,8 @@ export function groupSyncConfirmation(check: GroupSyncCheck): GroupSyncPending |
 	const siblings = check.siblingCount !== null && check.siblingCount > 0 ? check.siblingCount : null;
 	if (siblings === null) return null;
 
-	if (costChanges(check)) return { policy: 'cost', siblings };
-	if (categoryChanges(check)) return { policy: 'category', siblings };
-	return null;
+	const policies: GroupSyncPolicy[] = [];
+	if (costChanges(check)) policies.push('cost');
+	if (categoryChanges(check)) policies.push('category');
+	return policies.length > 0 ? { policies, siblings } : null;
 }

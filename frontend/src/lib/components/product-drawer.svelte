@@ -125,7 +125,7 @@
 	let formError = $state<string | null>(null);
 	let form = $state<Form>(emptyForm());
 
-	/** The sibling count the operator still has to consent to, or `null`. */
+	/** The policies the operator still has to consent to, or `null`. */
 	let pendingGroupSync = $state<GroupSyncPending | null>(null);
 	/** The loaded members of the product's group, keyed by the group they belong
 	 * to so a stale response cannot be read as the current group's members. */
@@ -371,6 +371,14 @@
 	function editCategory(value: string) {
 		pendingGroupSync = null;
 		form.category_id = value;
+	}
+
+	/** A different group is a different question too: another group means other
+	 * members and another count, so a confirmation opened for the previous group
+	 * must never be confirmed against this one. */
+	function editGroup(value: string) {
+		pendingGroupSync = null;
+		form.group_id = value;
 	}
 
 	function categoryLabel(id: string): string {
@@ -675,7 +683,11 @@
 							<Label for="group">{t('productGroups.group')}</Label>
 							<!-- Only an active group can receive variants; the one the product
 							     already belongs to stays listed even when it was deactivated. -->
-							<Select.Root type="single" bind:value={form.group_id}>
+							<Select.Root
+								type="single"
+								value={form.group_id}
+								onValueChange={editGroup}
+							>
 								<Select.Trigger id="group" class="w-full">
 									{groupLabel(form.group_id)}
 								</Select.Trigger>
@@ -777,16 +789,31 @@
 				</section>
 
 				{#if pendingGroupSync !== null}
+					<!-- One block, one Confirm button: the server has one consent flag, so
+					     a save that changes both values is still one consent. The copy names
+					     every policy it rewrites, cost first: that is the one that also moves
+					     a sale price. -->
+					{@const costFirst = pendingGroupSync.policies[0] === 'cost'}
+					{@const both = pendingGroupSync.policies.length > 1}
+					{@const targetCategory = categoryLabel(form.category_id)}
 					<div class="rounded-lg border border-destructive/40 bg-destructive/5 p-3" role="alert">
 						<p class="text-sm font-medium">
-							{pendingGroupSync.policy === 'cost'
-								? t('productGroups.costSyncTitle')
-								: t('productGroups.categorySyncTitle')}
+							{both
+								? t('productGroups.bothSyncTitle')
+								: costFirst
+									? t('productGroups.costSyncTitle')
+									: t('productGroups.categorySyncTitle')}
 						</p>
 						<p class="mt-1 text-xs">
-							{pendingGroupSync.policy === 'cost'
-								? tp('productGroups.costSyncWarning', pendingGroupSync.siblings)
-								: tp('productGroups.categorySyncWarning', pendingGroupSync.siblings)}
+							{both
+								? tp('productGroups.bothSyncWarning', pendingGroupSync.siblings, {
+										category: targetCategory
+									})
+								: costFirst
+									? tp('productGroups.costSyncWarning', pendingGroupSync.siblings)
+									: tp('productGroups.categorySyncWarning', pendingGroupSync.siblings, {
+											category: targetCategory
+										})}
 						</p>
 						<div class="mt-2.5 flex justify-end gap-2">
 							<Button
@@ -802,7 +829,7 @@
 								disabled={saving}
 								onclick={() => saveEdit(true)}
 							>
-								{pendingGroupSync.policy === 'cost'
+								{costFirst
 									? t('productGroups.costSyncConfirm')
 									: t('productGroups.categorySyncConfirm')}
 							</Button>

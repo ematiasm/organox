@@ -58,10 +58,16 @@
 
 	// The unifying candidate is chosen from the active categories. The dialog owns
 	// the fetch because the groups panel does not: nothing else in it names a
-	// category. A failure is reported once and never blocks the cost policy.
+	// category. Only the edit mode asks for one (a new group has no members to
+	// unify, so the field is hidden and nothing is sent), and every open reloads
+	// the list: a category created or deactivated elsewhere must reach this
+	// selector, since a deactivated one left in it answers 422 on save.
 	$effect(() => {
-		if (!open || categories.length > 0) return;
+		if (!open || !group) return;
 		categoriesError = null;
+		// Drop the previous list while the reload is in flight: the stale entry is
+		// exactly what the operator must not pick.
+		categories = [];
 		let cancelled = false;
 		api
 			.listCategories({ limit: 200 })
@@ -69,7 +75,7 @@
 				if (!cancelled) categories = list.items.filter((category) => category.is_active);
 			})
 			.catch(() => {
-				if (!cancelled) categoriesError = t('common.serverUnreachable');
+				if (!cancelled) categoriesError = t('productGroups.categoriesLoadFailed');
 			});
 		return () => {
 			cancelled = true;
@@ -90,9 +96,11 @@
 	 * Empty means "no cost": the group keeps the cost its members already agree
 	 * on, and the server answers 422 when they do not agree. `null` means the
 	 * operator typed something that is not a two-decimal amount, so nothing is
-	 * sent. A cost never travels with the policy off: that pair is a 422.
+	 * sent. A cost never travels with the policy off: that pair is a 422. A new
+	 * group has no members to unify, so it never travels either.
 	 */
 	function unifyingCost(): string | undefined | null {
+		if (!group) return undefined;
 		if (!shareCost || !cost.trim()) return undefined;
 		const normalized = normalizeDecimalInput(cost, 2);
 		if (normalized === null) {
@@ -107,9 +115,11 @@
 	 *
 	 * Empty means the group keeps the category its members already agree on, and
 	 * the server answers 422 when they do not agree. A category never travels
-	 * with the policy off: that pair is a 422.
+	 * with the policy off: that pair is a 422, and a new group has no members to
+	 * unify, so it never travels there either.
 	 */
 	function unifyingCategory(): string | undefined {
+		if (!group) return undefined;
 		if (!shareCategory || categoryId === NO_UNIFYING) return undefined;
 		return categoryId;
 	}
@@ -198,7 +208,7 @@
 				<p class="text-xs text-muted-foreground">{t('productGroups.shareCostHint')}</p>
 			</div>
 
-			{#if shareCost}
+			{#if shareCost && group}
 				<div class="grid gap-2">
 					<Label for="group-cost">{t('productGroups.unifyingCost')}</Label>
 					<Input
@@ -223,7 +233,7 @@
 				<p class="text-xs text-muted-foreground">{t('productGroups.shareCategoryHint')}</p>
 			</div>
 
-			{#if shareCategory}
+			{#if shareCategory && group}
 				<div class="grid gap-2">
 					<Label for="group-category">{t('productGroups.unifyingCategory')}</Label>
 					<!-- The group carries the policy, never the category: leaving this as
@@ -246,9 +256,18 @@
 						</Select.Content>
 					</Select.Root>
 					<p class="text-xs text-muted-foreground">{t('productGroups.unifyingCategoryHint')}</p>
-					{#if categoriesError}
-						<p class="text-xs text-destructive" role="alert">{categoriesError}</p>
-					{/if}
+				</div>
+			{/if}
+
+			{#if categoriesError}
+				<!-- The selector is the only place a matching server category can be
+				     chosen, so its failure is stated instead of hidden: without the list a
+				     divergent group cannot be unified from here. -->
+				<div
+					class="rounded-lg border border-border p-3 text-center text-sm text-muted-foreground"
+					role="alert"
+				>
+					{categoriesError}
 				</div>
 			{/if}
 

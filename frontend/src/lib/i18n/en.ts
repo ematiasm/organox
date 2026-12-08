@@ -317,20 +317,21 @@ export const en = {
 		shareCost: 'Shared cost',
 		shareCostHint:
 			'Each variant keeps its own sale price. A shared cost means the group owns the number.',
-		costShared: 'Shared',
-		costIndependent: 'Independent',
+		costShared: 'Cost shared',
+		costIndependent: 'Cost independent',
 		unifyingCost: 'Unifying cost',
 		unifyingCostHint:
 			'Every variant, inactive ones included, receives this cost and keeps its own margin in its sale price. Leave it empty when the members already share one cost; a group whose member costs differ needs it.',
 		shareCategory: 'Shared category',
 		shareCategoryHint:
 			'A shared category means the group owns which category its variants are filed under.',
-		categoryShared: 'Shared',
-		categoryIndependent: 'Independent',
+		categoryShared: 'Category shared',
+		categoryIndependent: 'Category independent',
 		unifyingCategory: 'Unifying category',
 		unifyingCategoryHint:
 			'Every variant, inactive ones included, is filed under this category. Leave it as it is when the members already share one category; a group whose member categories differ needs it.',
 		unifyingCategoryKeep: 'Keep the members’ category',
+		categoriesLoadFailed: 'Could not load the categories.',
 		createDescription:
 			'The group name joins the variants of one item. Membership is set per product, in the product drawer.',
 		editDescription:
@@ -352,10 +353,15 @@ export const en = {
 		costSyncConfirm: 'Update every variant',
 		categorySyncTitle: 'This category belongs to the whole group',
 		categorySyncWarning_one:
-			'The group shares one category: saving also changes the category of {count} other variant.',
+			'The group shares one category: saving also files {count} other variant under {category}.',
 		categorySyncWarning_other:
-			'The group shares one category: saving also changes the category of {count} other variants.',
-		categorySyncConfirm: 'Update every variant'
+			'The group shares one category: saving also files {count} other variants under {category}.',
+		categorySyncConfirm: 'Update every variant',
+		bothSyncTitle: 'This cost and this category belong to the whole group',
+		bothSyncWarning_one:
+			'The group shares one cost and one category: saving also sets the cost of {count} other variant, recalculates its sale price from its own margin and files it under {category}.',
+		bothSyncWarning_other:
+			'The group shares one cost and one category: saving also sets the cost of {count} other variants, recalculates their sale prices from their own margins and files them under {category}.'
 	},
 	categories: {
 		title: 'Categories',

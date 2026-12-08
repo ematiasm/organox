@@ -38,9 +38,9 @@ const CATEGORY_CHECK: GroupSyncCheck = {
 };
 
 test('a changed cost in a shared-cost group asks once, naming the sibling count', () => {
-	assert.deepEqual(groupSyncConfirmation(CHECK), { policy: 'cost', siblings: 2 });
+	assert.deepEqual(groupSyncConfirmation(CHECK), { policies: ['cost'], siblings: 2 });
 	assert.deepEqual(groupSyncConfirmation({ ...CHECK, siblingCount: 1 }), {
-		policy: 'cost',
+		policies: ['cost'],
 		siblings: 1
 	});
 });
@@ -52,7 +52,7 @@ test('the same cost written differently is not a change', () => {
 
 test('a first cost on a variant with none is a change', () => {
 	assert.deepEqual(groupSyncConfirmation({ ...CHECK, storedCost: null }), {
-		policy: 'cost',
+		policies: ['cost'],
 		siblings: 2
 	});
 });
@@ -82,9 +82,9 @@ test('consent already given never asks again', () => {
 });
 
 test('a changed category in a shared-category group asks once, naming the sibling count', () => {
-	assert.deepEqual(groupSyncConfirmation(CATEGORY_CHECK), { policy: 'category', siblings: 2 });
+	assert.deepEqual(groupSyncConfirmation(CATEGORY_CHECK), { policies: ['category'], siblings: 2 });
 	assert.deepEqual(groupSyncConfirmation({ ...CATEGORY_CHECK, siblingCount: 1 }), {
-		policy: 'category',
+		policies: ['category'],
 		siblings: 1
 	});
 });
@@ -98,14 +98,14 @@ test('the same category is not a change', () => {
 
 test('clearing the category of a variant with one is a change', () => {
 	assert.deepEqual(groupSyncConfirmation({ ...CATEGORY_CHECK, nextCategory: null }), {
-		policy: 'category',
+		policies: ['category'],
 		siblings: 2
 	});
 });
 
 test('a first category on a variant with none is a change', () => {
 	assert.deepEqual(groupSyncConfirmation({ ...CATEGORY_CHECK, storedCategory: null }), {
-		policy: 'category',
+		policies: ['category'],
 		siblings: 2
 	});
 });
@@ -127,12 +127,26 @@ test('a save that moves the product out of the group never asks for its category
 	assert.equal(groupSyncConfirmation({ ...CATEGORY_CHECK, staysInGroup: false }), null);
 });
 
-test('one save that changes both values warns about the cost first', () => {
-	// The server has one `confirm_group_sync` flag, so one consent authorizes
-	// every propagation of that save. The cost is reported first because it is
-	// the one that moves a sale price.
-	assert.deepEqual(groupSyncConfirmation({ ...CHECK, shareCategory: true }), {
-		policy: 'cost',
+/** A save that names a new cost and a new category in a group that shares both. */
+const BOTH_CHECK: GroupSyncCheck = {
+	...CHECK,
+	shareCategory: true,
+	storedCategory: 'category-a',
+	nextCategory: 'category-b'
+};
+
+test('one save that changes both values names both policies, cost first, under one consent', () => {
+	// `{ ...CHECK, shareCategory: true }` carries `nextCategory: undefined`, so that
+	// fixture never changed the category: the only policy it could report was the
+	// cost, and the test passed whatever the priority was. BOTH_CHECK changes both.
+	assert.deepEqual(groupSyncConfirmation(BOTH_CHECK), {
+		policies: ['cost', 'category'],
 		siblings: 2
 	});
+});
+
+test('one consent covers both policies of the same save', () => {
+	// The server has one `confirm_group_sync` flag, so a single consent authorizes
+	// every propagation of that save and a second prompt would be a second consent.
+	assert.equal(groupSyncConfirmation({ ...BOTH_CHECK, confirmed: true }), null);
 });
