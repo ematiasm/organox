@@ -1,0 +1,39 @@
+# Architecture docs in the repository
+
+Bring `/skill:architecture-docs init` to `organox`: a `docs/` tree whose every claim points at the code it describes, with front matter so staleness is computable, and Mermaid diagrams that render on GitHub. Runs on branch `feat/product-group-shared-category`.
+
+## Specs
+
+- **S1** — The user asked for the `architecture-docs` command `update`, then chose to target this repository: "organox".
+- **S2** — Because neither `organox` nor `tempox` carries the skill's front matter, the user chose "Full init first": "I map the repo and create docs/README.md, glossary, architecture/, adr/, security/, operations/, api/, features/ from the templates, then update them. This is a large restructure, not an update."
+- **S3** — Scope confirmed as "Proceed as planned": "**Touches:** the 13 existing docs (front matter only, plus one appended `## Lifecycle` section in 6 of them) and ~24 new files under `docs/`. Nothing existing is rewritten or moved; `README.md` keeps its 13 links."
+  - Corrected by L7 after reading the schema: the `## Lifecycle` section goes only to the documents whose entity owns a real status field — **3, not 6**. Nothing else in S3 changed.
+- **S4** — Landing: "Commit in slices" — "I stage exactly the `docs/` paths I write (and `README.md` if a link changes). Your dirty `design/system.html`, `design/system.md` and `design/purchases-workspace/` are never staged."
+- **S5** — Skill rules that bind the work: every statement names the file, symbol or command it comes from; never invent numbers or policy (SLOs, retention, scale, roles) — leave `TBD (owner: …)` plus an Open questions section; mark deduced intent `> Inferred: …`; generated contracts carry the generated marker and a regeneration command; one fact one place (link, don't copy); never delete a human-written section.
+- **S6** — Diagrams are Mermaid only (`flowchart`, `sequenceDiagram`, `stateDiagram-v2`, `erDiagram`, `classDiagram`); C4 levels are drawn with `flowchart` + subgraphs, not `C4Context`; one idea per diagram, under ~25 nodes, no emoji.
+- **S7** — Front matter on every hand-written document: `title`, `owner`, `sources`, `verified`, `status`. `verified` is the short HEAD of the commit checked against. `docs/README.md` is written last and is the map.
+
+## Tasks
+
+| ID | Spec | What | Route | Commit |
+| --- | --- | --- | --- | --- |
+| T1 | S1-S3, S5-S7 | Front matter on the 13 existing docs; `## Lifecycle` state diagrams appended to the 6 that own a status enum | worker, surfaces `docs/*.md` (explicit list) | `docs(arch): front matter and lifecycles on the feature docs` |
+| T2 | S5-S7 | `architecture/` (c4-context, c4-containers, deployment, nfr) + `data-model.md` + `api/README.md` | worker, surfaces `docs/architecture/**`, `docs/data-model.md`, `docs/api/**` | `docs(arch): system context, containers, deployment and the data model` |
+| T3 | S5-S7 | `adr/0001…0012` from decisions the repo already states | worker, surfaces `docs/adr/**` | `docs(adr): record the decisions the code already makes` |
+| T4 | S5-S7 | `security/` (data-classification, threat-model) + `operations/` (config, errors, local-setup, deploy-and-rollback, runbooks) | worker, surfaces `docs/security/**`, `docs/operations/**` | `docs(ops): config, errors, deploy and the security posture` |
+| T5 | S5-S7 | `glossary.md`, then `docs/README.md` last; `docs-check.mjs` clean | parent | `docs(arch): index the documentation` |
+
+## Log
+
+- **L1** (user) `<skill name="architecture-docs" …>update` — the skill's `update` command, no other instruction.
+- **L2** (parent) The session cwd is `/home/ematiasm`, a git repository with no commits, so `update` had no target. Asked which repository and how to treat the missing front matter.
+- **L3** (user) Target: **organox**. Missing front matter: **Full init first**.
+- **L4** (parent) Repository facts that shaped the plan: 13 hand-written feature docs at `docs/*.md` (3.4k lines, all linked from `README.md`), zero Mermaid, zero front matter; `odd/tasks/` already holds 18 feature specs and their decisions.
+- **L5** (user) Scope stands as planned; commits in slices on the current branch.
+- **L6** (parent) Convention decision, declared in `docs/README.md`: feature docs stay at `docs/<feature>.md` (the project's own convention, already linked from `README.md`) instead of moving the 13 files to `docs/features/<name>/`; the skill's typed folders hold the system-wide layer around them.
+- **L7** (parent) T1 landed as `971ceeb` with 13 front-matter blocks and **3** Lifecycle sections: `users.is_active` + sessions (auth), `sale_status` (sales), `purchase_status` (purchases). `credit_notes`, `customer_account_entries` and `supplier_account_entries` have no status column — only a `kind` enum and an append-only ledger — so S3's "6 of them" was an estimate that the schema refuted. Deactivation lifecycles (`customers.is_active`, `suppliers.is_active`, `products.is_active`) exist but were **not** added: a two-state boolean is already documented in prose (`docs/customers.md:7-15`), and S3 freezes the existing bodies apart from the Lifecycle append.
+- **L8** (parent) HEAD moved during this session: a parallel session committed `6acaa1d` (catalog group-category work) which also edited `docs/catalog.md`. T1 edited the post-commit tree, so the combination is intact (`git diff` on `docs/catalog.md` is prepend-only). `verified` was restamped from `22c5c94` to `6acaa1d` for accuracy.
+- **L9** (parent) Findings raised by T1 that stay **open** because S3 freezes the existing bodies — recorded, not fixed:
+  - `docs/purchases.md` states that `suppliers.credit_limit` is enforced at completion with a `409` naming remaining credit. It is not: `authorize_credit` (`src/supplier_accounts/repository/writes.rs:134-154`) takes `_amount` unused and checks only `is_active`.
+  - Six documents cite migrations that no longer exist after the pre-production schema squash (`0024_purchases.sql`, `0026_supplier_credit_limit.sql`, `0027`-`0031`, `0040`-`0042`): customers, customer-accounts, supplier-accounts, suppliers, payments, purchase-returns.
+  - `close_sale` (`src/sales/repository.rs:1032-1045`) omits `AND status = 'draft'` from its `UPDATE`, unlike `cancel` (`:481`): the guard is the earlier `FOR UPDATE` read, so a bypass surfaces the trigger's exception as `500` instead of `409`.
