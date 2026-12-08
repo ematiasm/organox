@@ -1,0 +1,42 @@
+---
+title: 0002 — Server-side sessions instead of JWTs
+owner: TBD
+sources:
+  - src/auth/service.rs
+  - src/auth/repository.rs
+  - src/auth/extract.rs
+verified: b60b781
+status: current
+---
+
+# 0002. Server-side sessions instead of JWTs
+
+- **Status:** accepted
+- **Date:** 2026-12-07
+- **Deciders:** TBD
+- **Affects:** auth, sessions, every authenticated route
+
+## Context
+
+Authentication state is a row, not a signed token: "Session | Row in `sessions`, key = SHA-256 of the token" and "Token | 32 bytes from a CSPRNG, base64url. Sent in an `HttpOnly` cookie" (`docs/auth.md:14-15`). `AuthUser` is the only way a handler learns who the actor is (`src/auth/extract.rs:1-5`).
+
+The rationale is stated in full at `docs/auth.md:19-24`: "A web admin needs **real logout** and **immediate revocation**. With JWT, logout is a suggestion to the client and revocation requires a blacklist in the DB—in other words, bringing back the state it avoids. Here logout deletes the row and the token stops working on the next request."
+
+Only the token hash is persisted (`docs/auth.md:26-31`): the token already carries 256 bits of CSPRNG entropy, so SHA-256 suffices, and reading the table reveals that sessions exist, not how to use them.
+
+## Decision
+
+A login inserts a `sessions` row; every authenticated request resolves the cookie to that row (`src/auth/service.rs:699`); logout deletes it (`src/auth/service.rs:747`, `src/auth/repository.rs:603`). Nothing the client holds is self-sufficient.
+
+## Alternatives considered
+
+| Alternative | Why not | Where |
+|---|---|---|
+| Stateless JWT | "logout is a suggestion to the client and revocation requires a blacklist in the DB—in other words, bringing back the state it avoids" | `docs/auth.md:21-24` |
+
+## Consequences
+
+- Good: revocation is immediate and unconditional — a password change or reset revokes every session of the account in the same transaction (`docs/auth.md:241-252`), and deactivation revokes sessions atomically (`docs/auth.md:12`).
+- Good: nothing in the cookie is trusted, so a leaked table dump does not yield usable tokens (`docs/auth.md:26-31`).
+- Bad: every authenticated request costs a database read on `sessions` (`src/auth/service.rs:699`), so the session table sits on the hot path of the whole API.
+- Bad: expiry is managed, not implied. Sliding refresh is throttled to once per `SESSION_REFRESH_INTERVAL` with a 30-day absolute cap (`docs/auth.md:91-97`), and expired rows are purged by an hourly task started in `src/main.rs` (`docs/auth.md:262-266`) — a job that must keep running for the table not to grow.
