@@ -1,3 +1,16 @@
+---
+title: Sales
+owner: TBD
+sources:
+  - src/sales/**
+  - migrations/0001_init_tables.sql
+  - migrations/0002_init_functions_triggers.sql
+  - migrations/0004_init_indexes_comments.sql
+  - tests/sales.rs
+verified: 6acaa1d
+status: current
+---
+
 # Sales
 
 ## The central decision: the cart lives on the server
@@ -167,3 +180,29 @@ routes and the refund ledger.
   `docs/customer-accounts.md`, though there is still no per-customer view of
   cash-only sales.
 - **Orphan drafts**: there is no cleanup of old drafts.
+
+## Lifecycle
+
+`sales.status` is `public.sale_status`, whose values are `draft`, `completed` and
+`cancelled` (`migrations/0001_init_tables.sql:95`), defaulted to `draft`
+(`migrations/0001_init_tables.sql:387`). `SaleStatus::is_editable` is `true` for
+`draft` alone (`src/sales/model.rs:37`), and every mutation of the row and its
+lines consults that predicate.
+
+```mermaid
+stateDiagram-v2
+    [*] --> draft: POST /api/v1/sales/draft
+    draft --> completed: POST /api/v1/sales/{id}/complete
+    draft --> cancelled: POST /api/v1/sales/{id}/cancel
+    completed --> [*]
+    cancelled --> [*]
+```
+
+| Transition | Trigger | Guard | Code |
+|---|---|---|---|
+| (none) -> `draft` | `POST /api/v1/sales/draft` | one open draft per user: the partial unique index `sales_one_open_draft_per_user_idx`, with `INSERT ... ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING` | `src/sales/repository.rs:113` `open_or_find_draft`; `migrations/0004_init_indexes_comments.sql:267` |
+| `draft` -> `completed` | `POST /api/v1/sales/{id}/complete` | the row is locked and `SaleStatus::is_editable()` must hold; stock available for every line under `products FOR UPDATE`; `Σ payments + on_account == total`; `on_account > 0` also needs an active customer whose `balance + on_account` fits `credit_limit` | guard `src/sales/repository.rs:772` `lock_draft`, stock `src/sales/repository.rs:838` `lock_products_and_check_stock`, transition `src/sales/repository.rs:1018` `close_sale`, reached from `src/sales/repository.rs:1128` `complete` |
+| `draft` -> `cancelled` | `POST /api/v1/sales/{id}/cancel` | `WHERE status = 'draft'` in the `UPDATE` itself; a closed sale matches no row and answers `NotEditable` | `src/sales/repository.rs:479` `cancel` |
+| `completed` or `cancelled` -> anything | — | refused: the trigger raises `closed sales are immutable` on every `UPDATE` and `DELETE` of a row whose old status is not `draft` | `migrations/0002_init_functions_triggers.sql:391` `sales_closed_are_immutable`, installed at `migrations/0002_init_functions_triggers.sql:830` |
+
+**Findings.** None found.

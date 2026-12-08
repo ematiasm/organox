@@ -1,3 +1,17 @@
+---
+title: Authentication and authorization
+owner: TBD
+sources:
+  - src/auth/**
+  - src/config.rs
+  - src/main.rs
+  - src/bin/create-user.rs
+  - migrations/0001_init_tables.sql
+  - migrations/0013_user_identity_and_status.up.sql
+verified: 6acaa1d
+status: current
+---
+
 # Authentication and authorization
 
 ## Model
@@ -272,3 +286,52 @@ connection pool cleanly.
   hard lockout would let anyone who knows the owner's username lock them out of
   their own system by typing the wrong password. `docs/ratelimit.md` has the
   reasoning and the accepted trade-off.
+
+## Lifecycle
+
+Two pieces of state decide whether a request is authenticated: `users.is_active`, a
+boolean defaulting to `true` (`migrations/0013_user_identity_and_status.up.sql:12`),
+and a `sessions` row, which is live only while `expires_at > now()`
+(`src/auth/repository.rs:545`). Neither is a database enum, so the state names
+below are the column values and the row shapes the code reads.
+
+```mermaid
+stateDiagram-v2
+    %% Account state: users.is_active
+    [*] --> active: setup_initial_owner or create_user
+    active --> inactive: PATCH /api/v1/users/{id} with is_active false
+    inactive --> active: PATCH /api/v1/users/{id} with is_active true, or create-user --upsert
+    %% Session state: one sessions row, live while expires_at > now()
+    [*] --> no_session
+    no_session --> live: login, setup, password change or password reset
+    live --> live: authenticated request that slides expires_at
+    live --> no_session: logout, password change or reset, deactivation
+    live --> expired: expires_at passed
+    expired --> [*]: purge_expired_sessions
+```
+
+| Transition | Trigger | Guard | Code |
+|---|---|---|---|
+| (none) -> `active` | `POST /api/v1/setup` | no user exists yet, serialized by `pg_advisory_xact_lock` | `src/auth/service.rs:132` `setup_initial_owner` |
+| (none) -> `active` | `POST /api/v1/users` | actor `Role::can_manage_users()`; unique `username`, unique `email` when present | `src/auth/service.rs:244` `create_user` -> `src/auth/repository.rs:99` `create_user` |
+| `active` -> `inactive` | `PATCH /api/v1/users/{id}` with `is_active: false` | not the caller's own account; another active `owner` must remain; every session of the target is deleted in the same transaction | `src/auth/service.rs:314` `update_user`, guards at `src/auth/service.rs:342-351`, revocation at `src/auth/service.rs:371`; row write `src/auth/repository.rs:330` |
+| `inactive` -> `active` | `PATCH /api/v1/users/{id}` with `is_active: true` | actor `Role::can_manage_users()` | `src/auth/service.rs:314` `update_user` -> `src/auth/repository.rs:333` |
+| `inactive` -> `active` | `create-user --upsert` on an existing username | the command's own username match; the role is left alone | `src/auth/repository.rs:365` `upsert_reset_user`, `is_active = true` at `src/auth/repository.rs:381` |
+| `no_session` -> `live` | `POST /api/v1/auth/login`, `POST /api/v1/setup`, `POST /api/v1/auth/password`, `PUT /api/v1/users/{id}/password` | the password verified against the stored argon2id hash and the account is `active`; `expires_at = now() + SESSION_TTL` | `src/auth/repository.rs:481` `create_session`, called from `src/auth/service.rs:662`, `:208`, `:528`, `:569` |
+| `live` -> `live` | any authenticated request | sliding forward advances `expires_at` by at least `SESSION_REFRESH_INTERVAL` or reaches the absolute cap | gate `src/auth/repository.rs:514` `find_session_user` (`needs_refresh`), write `src/auth/repository.rs:572` `touch_session` |
+| `live` -> `no_session` | `POST /api/v1/auth/logout` | none; a token that matches no row deletes nothing and still answers success | `src/auth/service.rs:747` `logout` -> `src/auth/repository.rs:601` `delete_session` |
+| `live` -> `no_session` | password change, password reset, user deactivation | none beyond the caller's permission; every session of the target dies | `src/auth/repository.rs:424` `delete_sessions_for_user`, called from `src/auth/service.rs:526`, `:565`, `:449`, `:371` |
+| `live` -> `expired` | time passes | `expires_at <= now()`; never later than `created_at + SESSION_MAX_LIFETIME` (30 days) | cap `src/auth/model.rs:142`, comparison `src/auth/repository.rs:545`, cap applied at `src/auth/repository.rs:577` |
+| `expired` -> gone | the hourly cleanup task | none; expired rows are deleted regardless of who owns them | `src/auth/repository.rs:613` `purge_expired_sessions`, driven by `run_once` in `src/auth/cleanup.rs` |
+
+**Findings.** The schema constrains the account's state less than the API
+promises. `users.is_active` is a bare `boolean NOT NULL DEFAULT true` with no
+`CHECK` (`migrations/0013_user_identity_and_status.up.sql:12`), so nothing in the
+database refuses self-deactivation or deactivating the last active `owner`;
+both rules exist only in code (`src/auth/service.rs:342-351`). Deactivation's
+promise to revoke every session is code-only in the same way: `sessions` has no
+trigger and its only coupling to `users` is `ON DELETE CASCADE` on user deletion
+(`migrations/0003_init_constraints.sql:388`), so a session row can outlive
+`is_active = false` until `src/auth/repository.rs:424` `delete_sessions_for_user`
+runs; what stops such a token is the `AND u.is_active` filter in
+`src/auth/repository.rs:546`.

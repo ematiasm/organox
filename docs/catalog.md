@@ -1,3 +1,20 @@
+---
+title: Catalog and stock
+owner: TBD
+sources:
+  - src/catalog/**
+  - src/money.rs
+  - src/search.rs
+  - migrations/0001_init_tables.sql
+  - migrations/0005_add_product_groups.up.sql
+  - migrations/0006_add_product_barcode.up.sql
+  - migrations/0007_add_categories.up.sql
+  - migrations/0014_add_product_group_share_category.up.sql
+  - tests/catalog.rs
+verified: 6acaa1d
+status: current
+---
+
 # Catalog and stock
 
 ## The central decision: stock is not stored, it is calculated

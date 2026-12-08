@@ -1,3 +1,16 @@
+---
+title: Suppliers
+owner: TBD
+sources:
+  - src/suppliers/**
+  - src/search.rs
+  - migrations/0001_init_tables.sql
+  - migrations/0004_init_indexes_comments.sql
+  - migrations/0011_add_due_dates_and_payment_terms.up.sql
+verified: 6acaa1d
+status: current
+---
+
 # Suppliers
 
 The registry of the businesses and people the shop buys inventory from, and the

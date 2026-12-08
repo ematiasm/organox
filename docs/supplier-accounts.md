@@ -1,3 +1,14 @@
+---
+title: Supplier accounts (on-account purchases)
+owner: TBD
+sources:
+  - src/supplier_accounts/**
+  - src/accounts/**
+  - migrations/0001_init_tables.sql
+verified: 6acaa1d
+status: current
+---
+
 # Supplier accounts (on-account purchases)
 
 How organox tracks what the business owes a supplier, pays against it, applies

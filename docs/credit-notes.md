@@ -1,3 +1,15 @@
+---
+title: Credit notes
+owner: TBD
+sources:
+  - src/credit_notes/**
+  - src/customer_accounts/**
+  - src/payments/**
+  - migrations/0001_init_tables.sql
+verified: 6acaa1d
+status: current
+---
+
 # Credit notes
 
 ## The central decision: the note is a document, the sale is a fact

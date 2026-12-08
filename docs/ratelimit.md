@@ -1,3 +1,18 @@
+---
+title: Login rate limiting
+owner: TBD
+sources:
+  - src/ratelimit/**
+  - src/auth/**
+  - src/config.rs
+  - src/main.rs
+  - migrations/0001_init_tables.sql
+  - migrations/0013_user_identity_and_status.up.sql
+  - tests/ratelimit.rs
+verified: 6acaa1d
+status: current
+---
+
 # Login rate limiting
 
 ## What it is and what it is not

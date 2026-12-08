@@ -1,3 +1,18 @@
+---
+title: Purchases
+owner: TBD
+sources:
+  - src/purchases/**
+  - migrations/0001_init_tables.sql
+  - migrations/0002_init_functions_triggers.sql
+  - migrations/0004_init_indexes_comments.sql
+  - migrations/0008_add_purchase_date_and_search_indexes.up.sql
+  - migrations/0009_add_purchase_external_reference.up.sql
+  - migrations/0011_add_due_dates_and_payment_terms.up.sql
+verified: 6acaa1d
+status: current
+---
+
 # Purchases
 
 ## The central decision: the purchase draft lives on the server
@@ -227,3 +242,28 @@ All routes require a session (`401` without a cookie). Errors use
 
 See `docs/purchase-returns.md` for returning merchandise against a completed
 purchase.
+
+## Lifecycle
+
+`purchases.status` is `public.purchase_status`, whose values are `draft`,
+`completed` and `cancelled` (`migrations/0001_init_tables.sql:85`), defaulted to
+`draft` (`migrations/0001_init_tables.sql:349`). `PurchaseStatus::is_editable`
+is `true` for `draft` alone (`src/purchases/model.rs:30`).
+
+```mermaid
+stateDiagram-v2
+    [*] --> draft: POST /api/v1/purchases/draft
+    draft --> completed: POST /api/v1/purchases/{id}/complete
+    draft --> cancelled: POST /api/v1/purchases/{id}/cancel
+    completed --> [*]
+    cancelled --> [*]
+```
+
+| Transition | Trigger | Guard | Code |
+|---|---|---|---|
+| (none) -> `draft` | `POST /api/v1/purchases/draft` | one open draft per user: the partial unique index `purchases_one_open_draft_per_user_idx`, with `INSERT ... ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING` | `src/purchases/repository.rs:121` `open_or_find_draft`; `migrations/0004_init_indexes_comments.sql:219` |
+| `draft` -> `completed` | `POST /api/v1/purchases/{id}/complete` | the row is locked and `PurchaseStatus::is_editable()` must hold; a supplier is attached; at least one line; every product active and not a service; `Σ payments + on_account == total`; `on_account > 0` takes the supplier advisory lock (seed `1`) and requires an active supplier | guard `src/purchases/repository.rs:1008` `lock_draft`, lines and products `src/purchases/repository.rs:1042` `load_draft_lines` + `src/purchases/repository.rs:1073` `lock_products_and_compute_total`, transition `src/purchases/repository.rs:1253` `close_purchase`, reached from `src/purchases/repository.rs:1354` `complete` |
+| `draft` -> `cancelled` | `POST /api/v1/purchases/{id}/cancel` | `WHERE status = 'draft'` in the `UPDATE` itself; a closed purchase matches no row and answers `NotEditable` | `src/purchases/repository.rs:606` `cancel` |
+| `completed` or `cancelled` -> anything | — | refused: the trigger raises `closed purchases are immutable` on every `UPDATE` and `DELETE` of a row whose old status is not `draft` | `migrations/0002_init_functions_triggers.sql:330` `purchases_closed_are_immutable`, installed at `migrations/0002_init_functions_triggers.sql:812` |
+
+**Findings.** None found.

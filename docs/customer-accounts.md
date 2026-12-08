@@ -1,3 +1,14 @@
+---
+title: Customer accounts (credit sales)
+owner: TBD
+sources:
+  - src/customer_accounts/**
+  - src/accounts/**
+  - migrations/0001_init_tables.sql
+verified: 6acaa1d
+status: current
+---
+
 # Customer accounts (credit sales)
 
 How organox tracks what a customer owes, collects against it, applies credit
