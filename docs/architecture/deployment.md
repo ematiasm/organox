@@ -1,0 +1,138 @@
+---
+title: Deployment
+owner: TBD
+sources:
+  - compose.yaml
+  - compose.prod.yaml
+  - Dockerfile
+  - Makefile
+  - scripts/dev.sh
+  - scripts/e2e.sh
+  - scripts/backup.sh
+  - src/bin/migrate.rs
+  - migrations/0001_init_tables.sql
+  - .github/workflows/ci.yml
+  - .github/workflows/e2e.yml
+verified: b60b781
+status: current
+---
+
+# Deployment
+
+## Where each piece runs
+
+| Environment | Postgres | Application | SPA | Source |
+|---|---|---|---|---|
+| Development | Container `organox_db` from `compose.yaml`, publishing `5432:5432` | `target/debug/organox` on `:3000`, run by `scripts/dev.sh` | Vite dev server on `:5173`, proxying `/api` to `:3000` | `compose.yaml:1-14`, `scripts/dev.sh:26-49` |
+| Production | Container `db` in compose project `organox-prod`, **no published port** | Container `app`, publishing `${APP_PORT:-3003}:3000` | `frontend/build` inside the `app` image, served by the same process | `compose.prod.yaml:8-63`, `compose.prod.yaml:78-98` |
+
+`make dev` is the only entry point needed locally: it starts Postgres and waits
+for its healthcheck, builds and runs the one-shot `migrate` binary, then starts
+the backend and Vite in the same terminal (`Makefile:18-19`, `scripts/dev.sh:26-49`).
+`make check` is the fast gate and `make e2e` the browser suite (`Makefile:21-30`).
+
+> Inferred: development deliberately keeps a published `5432` and a Vite proxy
+> so `SameSite=Strict` cookies work on one origin, while production has no Vite
+> at all — the SPA is static files behind the same Axum router
+> (`compose.yaml:12`, `README.md:19`).
+
+## Production release
+
+```bash
+docker compose -f compose.prod.yaml --env-file .env.prod build
+docker compose -f compose.prod.yaml --env-file .env.prod up -d
+```
+
+(`README.md:108-110`.) Every app-side container uses the same image
+`organox:local`, built from the repository `Dockerfile`
+(`compose.prod.yaml:65-68`, `compose.prod.yaml:78-81`).
+
+## Migration ordering is a compose guarantee
+
+`migrate` waits for `db` to be healthy and `app` waits for `migrate` to *complete
+successfully*, not merely to start:
+
+```yaml
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+```
+
+(`compose.prod.yaml:87-91`.) `migrate` itself has `restart: "no"`, so a failed
+migration stops the release instead of being retried into a half-applied state
+(`compose.prod.yaml:76`).
+
+The server never migrates on startup, and the reason is recorded in the binary
+that does: "A restarting process that migrates races itself, and a fresh
+instance would apply migrations concurrently with the old one. One guarded step,
+then the server." (`src/bin/migrate.rs:13-15`.) The development path applies the
+same rule by running `target/debug/migrate` before `target/debug/organox`
+(`scripts/dev.sh:29`, `scripts/dev.sh:45`).
+
+## CI pipelines
+
+### `.github/workflows/ci.yml`
+
+Runs on every push to `main`, every pull request, and by hand
+(`ci.yml:3-7`). Four jobs, all compiled with `SQLX_OFFLINE=true` so no job needs
+a database to build (`ci.yml:17-22`):
+
+| Job | What it proves | Source |
+|---|---|---|
+| `lint` | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` | `ci.yml:25-51` |
+| `test` | `cargo test` against a `postgres:19-alpine` service; `#[sqlx::test]` creates and drops one database per test, so there is no migrate step | `ci.yml:53-97` |
+| `frontend` | `npm ci`, `npm test`, `npm run check` (`svelte-check`), `npm run build` | `ci.yml:99-125` |
+| `generated` | Regenerates with `make fe-schema`, then fails if `openapi.json` or `frontend/src/lib/api/schema.d.ts` changed | `ci.yml:127-169` |
+
+### `.github/workflows/e2e.yml`
+
+Browser probes only, and only on demand: `workflow_dispatch` with an optional
+`probe` input, a 45-minute timeout, Chromium installed and cached, then
+`scripts/e2e.sh` (`e2e.yml:9-17`, `e2e.yml:32-110`). It is deliberately not part
+of `make check`, which stays fast and browser-free (`e2e.yml:3-7`). The same
+script runs locally through `make e2e`, using an ephemeral database on the
+running Postgres instance and port `3001` so it can run beside `make dev`
+(`scripts/e2e.sh:1-14`, `README.md:55`).
+
+## Rollback
+
+### Migrations are forward-only
+
+**A release moves the schema forward; nothing in the repository moves it back.**
+The baseline makes applied migrations immutable (`migrations/0001_init_tables.sql:8-10`),
+the only entry point applies and never reverts (`src/bin/migrate.rs:43-44`), and
+the `*.down.sql` files that exist are exercised by tests alone, never by a
+deployment path (`tests/db_invariants.rs:1372`, `tests/schema_baseline.rs:321`).
+
+Rolling back is therefore a redeploy of the previous image, not an undo. It works
+only when the newer migration was additive, and nothing in the repository checks
+that, so it stays a judgement call at deploy time — TBD (owner: operations) for a
+written rule.
+
+The procedure, and the restore that is the only real way back, live in
+[deploy-and-rollback](../operations/deploy-and-rollback.md) and
+[restore-from-backup](../operations/runbooks/restore-from-backup.md). One home
+for the procedure; this section states only the architectural constraint.
+
+### Application rollback mechanics
+
+- The image tag used by compose is fixed at `organox:local`, built locally, so a
+  rollback means rebuilding from the previous commit and running `up -d` again
+  (`compose.prod.yaml:66-68`, `README.md:112`).
+- Data-bearing volumes are not part of a release: `db_data` is a named volume
+  and survives `up -d` (`compose.prod.yaml:44-56`, `compose.prod.yaml:100-101`).
+- A Postgres **major** bump has its own volume-swap procedure, including a
+  rollback copy of the old volume (`docs/backup.md:105-186`).
+
+## Open questions
+
+- **What is the supported rollback window and who decides it?** Nothing in the
+  repository states one. TBD (owner: operations).
+- **Is any migration guaranteed additive?** No rule or check exists today.
+  TBD (owner: engineering lead).
+- **Who runs the release, and from which machine?** `README.md:103-111` shows
+  the commands but names no operator or access model. TBD (owner: operations).
+- **Is there a staging environment?** None is configured in
+  `compose.prod.yaml` or the workflows. TBD (owner: operations).
