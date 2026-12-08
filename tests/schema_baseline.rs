@@ -421,17 +421,17 @@ async fn migration_0013_up_and_down_handle_collisions_sanitization_lockouts_and_
         .await
         .expect("up.sql must backfill colliding and malformed local parts cleanly");
 
-    let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT username::text, display_name FROM public.users ORDER BY id")
+    let rows: Vec<(Uuid, String, String)> =
+        sqlx::query_as("SELECT id, username::text, display_name FROM public.users ORDER BY id")
             .fetch_all(&pool)
             .await
             .unwrap();
     assert_eq!(rows.len(), 5);
-    for (username, display_name) in &rows {
+    for (id, username, display_name) in &rows {
         ValidatedUsername::parse(username)
-            .unwrap_or_else(|e| panic!("backfilled username {username:?} invalid: {e}"));
+            .unwrap_or_else(|e| panic!("backfilled username for user {id} invalid: {e}"));
         ValidatedDisplayName::parse(display_name)
-            .unwrap_or_else(|e| panic!("backfilled display_name {display_name:?} invalid: {e}"));
+            .unwrap_or_else(|e| panic!("backfilled display_name for user {id} invalid: {e}"));
     }
 
     // Confirm login_attempts translated back to the backfilled username ('alice').
