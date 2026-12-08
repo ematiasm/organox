@@ -57,7 +57,7 @@ make e2e PROBE=drawer     # single legacy probe
 ## What it includes
 
 - **Auth & security:** revocable DB sessions, `HttpOnly` + `SameSite=Strict` cookies, Argon2id, `owner`/`manager` RBAC, and per-account + per-IP login rate limiting (`429` + `Retry-After`).
-- **Catalog & stock:** products and services, categories, product groups/variants with optional shared cost, SKU and barcode lookup, and an append-only stock ledger (stock is always derived, never stored).
+- **Catalog & stock:** products and services, categories, product groups/variants with optional shared cost and shared category, SKU and barcode lookup, and an append-only stock ledger (stock is always derived, never stored).
 - **Sales & POS:** server-persisted cart with barcode scanning, split till payments, on-account checkout with credit limits and FIFO credit application, and partial/full credit notes.
 - **Purchases & returns:** draft-to-complete purchase workspace, upfront wallet and on-account payments, and partial/full purchase returns settling debt first and refunding wallets or supplier credit.
 - **Accounts & wallets:** append-only customer receivables and supplier payables ledgers, `0–30` / `31–60` / `61–90` / `90+` aging reports, wallets, and payment methods.

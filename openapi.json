@@ -1724,7 +1724,7 @@
           "catalog"
         ],
         "summary": "Update only the fields sent.",
-        "description": "Enabling `share_cost` on members whose costs disagree is rejected with `422`\nunless the request also sends the `cost` that unifies them. Members with no\ncost recorded are unified by that cost and never block it.",
+        "description": "Enabling `share_cost` on members whose costs disagree is rejected with `422`\nunless the request also sends the `cost` that unifies them. Members with no\ncost recorded are unified by that cost and never block it.\n\n`share_category` works the same way with the unifying `category_id`, which\nmust name an active category, with one difference: a member that carries no\ncategory does not agree with one that does, so `[A, none]` needs the target\ntoo. A group whose members all carry none shares that \"none\", so enabling it\nneeds no target and writes no row.",
         "operationId": "catalog_update_product_group",
         "parameters": [
           {
@@ -2124,7 +2124,7 @@
           "catalog"
         ],
         "summary": "Update only the fields sent.",
-        "description": "A cost edit inside a group with `share_cost = true` is a group write: every\nother variant shares that cost, so it needs `confirm_group_sync`. Without\nit the request is rejected with `409` and a detail naming how many variants\nwould be updated. Editing only `price` or `markup_percent` always stays on\nthis variant.\n\nMoving the product into a group that already shares a cost inherits that\ncost when `cost` is omitted, and rejects a conflicting one with `422` unless\n`confirm_group_sync` unifies the whole target group.",
+        "description": "A cost edit inside a group with `share_cost = true` is a group write: every\nother variant shares that cost, so it needs `confirm_group_sync`. Without\nit the request is rejected with `409` and a detail naming how many variants\nwould be updated. The same guard applies to a category edit inside a group\nwith `share_category = true`. Editing only `price` or `markup_percent` always\nstays on this variant.\n\nMoving the product into a group that already shares a cost (or a category)\ninherits it when the field is omitted, and rejects a conflicting one with\n`422` unless `confirm_group_sync` unifies the whole target group. A group that\nshares no category is one of those values: joining it with a category\ndiverges, and an explicit `category_id: null` states a clear rather than the\nomission that would inherit.",
         "operationId": "catalog_update_product",
         "parameters": [
           {
@@ -2173,7 +2173,7 @@
             }
           },
           "409": {
-            "description": "SKU or barcode is already in use, shared cost change needs confirm_group_sync, or the group changed concurrently",
+            "description": "SKU or barcode is already in use, a shared cost or category change needs confirm_group_sync, or the group changed concurrently",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6481,6 +6481,9 @@
           "name": {
             "type": "string"
           },
+          "share_category": {
+            "type": "boolean"
+          },
           "share_cost": {
             "type": "boolean"
           }
@@ -7599,6 +7602,7 @@
           "id",
           "name",
           "share_cost",
+          "share_category",
           "is_active",
           "member_count",
           "created_at",
@@ -7630,6 +7634,10 @@
           "name": {
             "type": "string"
           },
+          "share_category": {
+            "type": "boolean",
+            "description": "When true the group's variants share one category, enforced by\npropagation to every member."
+          },
           "share_cost": {
             "type": "boolean",
             "description": "When true the group's variants share one cost. The sale price stays\nindependent per variant."
@@ -7642,11 +7650,12 @@
       },
       "ProductGroupSummary": {
         "type": "object",
-        "description": "The group a product belongs to, in the shape a product response carries it.\n\nDeliberately small: enough to render membership (and the shared-cost badge)\nwithout a second request.",
+        "description": "The group a product belongs to, in the shape a product response carries it.\n\nDeliberately small: enough to render membership (and the shared-cost and\nshared-category badges) without a second request.",
         "required": [
           "id",
           "name",
-          "share_cost"
+          "share_cost",
+          "share_category"
         ],
         "properties": {
           "id": {
@@ -7655,6 +7664,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "share_category": {
+            "type": "boolean"
           },
           "share_cost": {
             "type": "boolean"
@@ -9701,6 +9713,14 @@
       "UpdateProductGroupRequest": {
         "type": "object",
         "properties": {
+          "category_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional unifying category. Every member, inactive ones included,\nreceives it. Rejected with `422` when the resulting `share_category` is\n`false` (a category nothing keeps in step is not a policy) and when the\ncategory is inactive (a category has an active state, a cost does not)."
+          },
           "cost": {
             "type": [
               "string",
@@ -9725,6 +9745,12 @@
           "name": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "share_category": {
+            "type": [
+              "boolean",
               "null"
             ]
           },

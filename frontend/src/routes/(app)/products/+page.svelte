@@ -15,12 +15,29 @@
 		TableHeader,
 		TableRow
 	} from '$lib/components/ui/table';
+	import { Tabs, TabsContent, TabsList, TabsTrigger } from '$lib/components/ui/tabs';
 	import { PRODUCT_KIND_LABEL, activeLabelKey, labelKey } from '$lib/i18n/enums.ts';
 	import { formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 
 	let { data } = $props();
 
 	const ALL_CATEGORIES = 'all';
+
+	/**
+	 * The page hosts three panels and the tab says which one is on screen. The URL
+	 * is the source of truth for it too, for the same reason as the search and the
+	 * page: Back returns to the previous tab and a link opens the panel it names.
+	 */
+	const TABS = ['products', 'groups', 'categories'] as const;
+	type Tab = (typeof TABS)[number];
+
+	/** Local state so the trigger reacts before the navigation completes; the
+	 * effect re-syncs it from the load, which is the source of truth. */
+	let activeTab = $state<Tab>('products');
+
+	$effect(() => {
+		activeTab = data.tab;
+	});
 
 	// Use `$derived` instead of seeded `$state`: the URL is the source of truth
 	// for search, keeping the input in sync after using Back.
@@ -51,6 +68,8 @@
 	 *
 	 * `new` and `id` are mutually exclusive drawer states; search, page and
 	 * include-inactive changes drop both, because a new result set closes the peek.
+	 * Switching tabs drops them as well, so the drawer never floats over the groups
+	 * or the categories panel, while the product filters survive the trip.
 	 */
 	function productsUrl(params: {
 		search?: string;
@@ -59,6 +78,7 @@
 		includeInactive?: boolean;
 		id?: string | null;
 		new?: boolean;
+		tab?: Tab;
 	}): string {
 		const query = new URLSearchParams();
 		const term = (params.search ?? search).trim();
@@ -67,11 +87,22 @@
 		if (catId) query.set('category_id', catId);
 		if ((params.page ?? data.page) > 1) query.set('page', String(params.page ?? data.page));
 		if (params.includeInactive ?? data.includeInactive) query.set('include_inactive', '1');
+		// The products panel is the default view, so it stays out of the URL.
+		const tab = params.tab ?? data.tab;
+		if (tab !== 'products') query.set('tab', tab);
 		if (params.new) query.set('new', '1');
 		else if (params.id) query.set('id', params.id);
 
 		const qs = query.toString();
 		return qs ? `/products?${qs}` : '/products';
+	}
+
+	/** bits-ui hands over a plain string; anything unknown is the products panel. */
+	function onTabChange(value: string) {
+		const next: Tab = TABS.find((tab) => tab === value) ?? 'products';
+		if (next === activeTab) return;
+		activeTab = next;
+		goto(productsUrl({ tab: next }));
 	}
 
 	function onInput(event: Event) {
@@ -133,162 +164,180 @@
 </script>
 
 <!-- Starting a sale lives in the rail; the page does not repeat the link. -->
-<div class="mb-4 flex items-center justify-between gap-4">
+<div class="mb-4">
 	<h1 class="text-xl font-semibold tracking-tight">{t('products.title')}</h1>
-	<Button size="sm" onclick={startCreate}>{t('products.new')}</Button>
 </div>
 
-<div class="mb-4 flex flex-wrap items-center gap-4">
-	<div class="max-w-sm grow">
-		<Input
-			type="search"
-			placeholder={t('products.searchPlaceholder')}
-			value={search}
-			oninput={onInput}
-		/>
-	</div>
-	<div class="w-52">
-		<Select.Root
-			type="single"
-			value={selectedCategory}
-			onValueChange={(value) => {
-				goto(
-					productsUrl({
-						categoryId: value === ALL_CATEGORIES ? null : value,
-						page: 1
-					}),
-					{ reset: false }
-				);
-			}}
-		>
-			<Select.Trigger id="filter-category" class="w-full" aria-label={t('products.category')}>
-				{filterCategoryLabel(selectedCategory)}
-			</Select.Trigger>
-			<Select.Content>
-				<Select.Item value={ALL_CATEGORIES} label={t('products.allCategories')} />
-				{#each filterCategoryOptions as category (category.id)}
-					<Select.Item value={category.id} label={filterCategoryLabel(category.id)} />
-				{/each}
-			</Select.Content>
-		</Select.Root>
-	</div>
-	<label class="flex items-center gap-2 text-sm text-muted-foreground">
-		<input
-			id="include-inactive"
-			type="checkbox"
-			class="size-4 accent-primary"
-			checked={data.includeInactive}
-			onchange={(e) =>
-				goto(productsUrl({ includeInactive: (e.target as HTMLInputElement).checked }), {
-					reset: false
-				})}
-		/>
-		{t('common.includeInactive')}
-	</label>
-</div>
+<!-- One page, three panels: the catalog, the groups that join variants and the
+     categories that classify them. Assignments between the three stay in the
+     product drawer. -->
+<Tabs value={activeTab} onValueChange={onTabChange}>
+	<TabsList class="mb-4">
+		<TabsTrigger value="products">{t('products.tabs.products')}</TabsTrigger>
+		<TabsTrigger value="groups">{t('products.tabs.groups')}</TabsTrigger>
+		<TabsTrigger value="categories">{t('products.tabs.categories')}</TabsTrigger>
+	</TabsList>
 
-{#if data.items.length === 0}
-	<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
-		{#if data.search}
-			{t('products.emptySearch', { term: data.search })}
-		{:else if data.categoryId}
-			{t('products.emptyCategory')}
+	<TabsContent value="products">
+		<div class="mb-4 flex flex-wrap items-center gap-4">
+			<div class="max-w-sm grow">
+				<Input
+					type="search"
+					placeholder={t('products.searchPlaceholder')}
+					value={search}
+					oninput={onInput}
+				/>
+			</div>
+			<div class="w-52">
+				<Select.Root
+					type="single"
+					value={selectedCategory}
+					onValueChange={(value) => {
+						goto(
+							productsUrl({
+								categoryId: value === ALL_CATEGORIES ? null : value,
+								page: 1
+							}),
+							{ reset: false }
+						);
+					}}
+				>
+					<Select.Trigger id="filter-category" class="w-full" aria-label={t('products.category')}>
+						{filterCategoryLabel(selectedCategory)}
+					</Select.Trigger>
+					<Select.Content>
+						<Select.Item value={ALL_CATEGORIES} label={t('products.allCategories')} />
+						{#each filterCategoryOptions as category (category.id)}
+							<Select.Item value={category.id} label={filterCategoryLabel(category.id)} />
+						{/each}
+					</Select.Content>
+				</Select.Root>
+			</div>
+			<label class="flex items-center gap-2 text-sm text-muted-foreground">
+				<input
+					id="include-inactive"
+					type="checkbox"
+					class="size-4 accent-primary"
+					checked={data.includeInactive}
+					onchange={(e) =>
+						goto(productsUrl({ includeInactive: (e.target as HTMLInputElement).checked }), {
+							reset: false
+						})}
+				/>
+				{t('common.includeInactive')}
+			</label>
+			<!-- The create button closes the panel's first row, exactly where the groups
+			     and categories panels put theirs: top-right, same variant, same size. -->
+			<Button class="ml-auto" size="sm" onclick={startCreate}>{t('products.new')}</Button>
+		</div>
+
+		{#if data.items.length === 0}
+			<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
+				{#if data.search}
+					{t('products.emptySearch', { term: data.search })}
+				{:else if data.categoryId}
+					{t('products.emptyCategory')}
+				{:else}
+					{t('products.empty')}
+				{/if}
+			</div>
 		{:else}
-			{t('products.empty')}
-		{/if}
-	</div>
-{:else}
-	<div class="overflow-hidden rounded-lg border border-border">
-		<Table>
-			<TableHeader>
-				<TableRow>
-					<TableHead>{t('common.name')}</TableHead>
-					<TableHead>{t('products.category')}</TableHead>
-					<TableHead>{t('products.sku')}</TableHead>
-					<TableHead>{t('products.barcode')}</TableHead>
-					<TableHead>{t('common.type')}</TableHead>
-					<TableHead class="text-right">{t('products.cost')}</TableHead>
-					<TableHead class="text-right">{t('products.markup')}</TableHead>
-					<TableHead class="text-right">{t('products.price')}</TableHead>
-					<TableHead class="text-right">{t('common.stock')}</TableHead>
-					<TableHead>{t('common.status')}</TableHead>
-				</TableRow>
-			</TableHeader>
-			<TableBody>
-				{#each data.items as product (product.id)}
-					<TableRow class="cursor-pointer" onclick={() => openProduct(product.id)}>
-						<TableCell class="font-medium">
-							<!-- A real button so the row is reachable by keyboard; the click bubbles
-							     to the row handler. -->
-							<button type="button" class="text-left">{product.name}</button>
-						</TableCell>
-						<TableCell class="text-muted-foreground">
-							{product.category?.name ?? t('common.none')}
-						</TableCell>
-						<TableCell class="text-muted-foreground">{product.sku ?? t('common.none')}</TableCell>
-						<TableCell class="font-mono text-muted-foreground">
-							{product.barcode ?? t('common.none')}
-						</TableCell>
-						<TableCell>
-							{kindLabel(product.kind)}
-						</TableCell>
-						<TableCell class="text-right tabular-nums">{formatMoney(product.cost)}</TableCell>
-						<TableCell class="text-right tabular-nums">
-							{product.markup_percent ? `${product.markup_percent}%` : t('common.none')}
-						</TableCell>
-						<TableCell class="text-right tabular-nums">{formatMoney(product.price)}</TableCell>
-						<TableCell class="text-right tabular-nums">
-							{stock(product)}
-							{#if product.low_stock}
-								<Badge variant="outline" class="ml-1.5 text-[10px] uppercase"
-									>{t('products.low')}</Badge
-								>
-							{/if}
-						</TableCell>
-						<TableCell>
-							<Badge variant={product.is_active ? 'outline' : 'secondary'}>
-								{t(activeLabelKey(product.is_active))}
-							</Badge>
-						</TableCell>
-					</TableRow>
-				{/each}
-			</TableBody>
-		</Table>
-	</div>
+			<div class="overflow-hidden rounded-lg border border-border">
+				<Table>
+					<TableHeader>
+						<TableRow>
+							<TableHead>{t('common.name')}</TableHead>
+							<TableHead>{t('products.category')}</TableHead>
+							<TableHead>{t('products.sku')}</TableHead>
+							<TableHead>{t('products.barcode')}</TableHead>
+							<TableHead>{t('common.type')}</TableHead>
+							<TableHead class="text-right">{t('products.cost')}</TableHead>
+							<TableHead class="text-right">{t('products.markup')}</TableHead>
+							<TableHead class="text-right">{t('products.price')}</TableHead>
+							<TableHead class="text-right">{t('common.stock')}</TableHead>
+							<TableHead>{t('common.status')}</TableHead>
+						</TableRow>
+					</TableHeader>
+					<TableBody>
+						{#each data.items as product (product.id)}
+							<TableRow class="cursor-pointer" onclick={() => openProduct(product.id)}>
+								<TableCell class="font-medium">
+									<!-- A real button so the row is reachable by keyboard; the click bubbles
+									     to the row handler. -->
+									<button type="button" class="text-left">{product.name}</button>
+								</TableCell>
+								<TableCell class="text-muted-foreground">
+									{product.category?.name ?? t('common.none')}
+								</TableCell>
+								<TableCell class="text-muted-foreground">{product.sku ?? t('common.none')}</TableCell>
+								<TableCell class="font-mono text-muted-foreground">
+									{product.barcode ?? t('common.none')}
+								</TableCell>
+								<TableCell>
+									{kindLabel(product.kind)}
+								</TableCell>
+								<TableCell class="text-right tabular-nums">{formatMoney(product.cost)}</TableCell>
+								<TableCell class="text-right tabular-nums">
+									{product.markup_percent ? `${product.markup_percent}%` : t('common.none')}
+								</TableCell>
+								<TableCell class="text-right tabular-nums">{formatMoney(product.price)}</TableCell>
+								<TableCell class="text-right tabular-nums">
+									{stock(product)}
+									{#if product.low_stock}
+										<Badge variant="outline" class="ml-1.5 text-[10px] uppercase"
+											>{t('products.low')}</Badge
+										>
+									{/if}
+								</TableCell>
+								<TableCell>
+									<Badge variant={product.is_active ? 'outline' : 'secondary'}>
+										{t(activeLabelKey(product.is_active))}
+									</Badge>
+								</TableCell>
+							</TableRow>
+						{/each}
+					</TableBody>
+				</Table>
+			</div>
 
-	<div class="mt-3 flex items-center justify-between gap-4 text-sm text-muted-foreground">
-		<span>{counter}</span>
+			<div class="mt-3 flex items-center justify-between gap-4 text-sm text-muted-foreground">
+				<span>{counter}</span>
 
-		{#if data.lastPage > 1}
-			<div class="flex items-center gap-2">
-				<Button
-					variant="outline"
-					size="sm"
-					disabled={data.page <= 1}
-					onclick={() => goTo(data.page - 1)}>{t('common.previous')}</Button
-				>
-				<span class="tabular-nums"
-					>{t('common.pageOf', { page: data.page, total: data.lastPage })}</span
-				>
-				<Button
-					variant="outline"
-					size="sm"
-					disabled={data.page >= data.lastPage}
-					onclick={() => goTo(data.page + 1)}>{t('common.next')}</Button
-				>
+				{#if data.lastPage > 1}
+					<div class="flex items-center gap-2">
+						<Button
+							variant="outline"
+							size="sm"
+							disabled={data.page <= 1}
+							onclick={() => goTo(data.page - 1)}>{t('common.previous')}</Button
+						>
+						<span class="tabular-nums"
+							>{t('common.pageOf', { page: data.page, total: data.lastPage })}</span
+						>
+						<Button
+							variant="outline"
+							size="sm"
+							disabled={data.page >= data.lastPage}
+							onclick={() => goTo(data.page + 1)}>{t('common.next')}</Button
+						>
+					</div>
+				{/if}
 			</div>
 		{/if}
-	</div>
-{/if}
+	</TabsContent>
 
-<!-- Secondary to the product table: categories and groups are managed here,
-     assignments in the product drawer. -->
-<CategoryPanel
-	categories={data.categories}
-	total={data.categoriesTotal}
-	onChanged={invalidateAll}
-/>
-<ProductGroupPanel groups={data.groups} total={data.groupsTotal} onChanged={invalidateAll} />
+	<TabsContent value="groups">
+		<ProductGroupPanel groups={data.groups} total={data.groupsTotal} onChanged={invalidateAll} />
+	</TabsContent>
+
+	<TabsContent value="categories">
+		<CategoryPanel
+			categories={data.categories}
+			total={data.categoriesTotal}
+			onChanged={invalidateAll}
+		/>
+	</TabsContent>
+</Tabs>
 
 <ProductDrawer
 	open={data.id !== '' || data.creating}

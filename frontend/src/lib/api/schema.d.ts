@@ -463,6 +463,12 @@ export interface paths {
          * @description Enabling `share_cost` on members whose costs disagree is rejected with `422`
          *     unless the request also sends the `cost` that unifies them. Members with no
          *     cost recorded are unified by that cost and never block it.
+         *
+         *     `share_category` works the same way with the unifying `category_id`, which
+         *     must name an active category, with one difference: a member that carries no
+         *     category does not agree with one that does, so `[A, none]` needs the target
+         *     too. A group whose members all carry none shares that "none", so enabling it
+         *     needs no target and writes no row.
          */
         patch: operations["catalog_update_product_group"];
         trace?: never;
@@ -562,12 +568,16 @@ export interface paths {
          * @description A cost edit inside a group with `share_cost = true` is a group write: every
          *     other variant shares that cost, so it needs `confirm_group_sync`. Without
          *     it the request is rejected with `409` and a detail naming how many variants
-         *     would be updated. Editing only `price` or `markup_percent` always stays on
-         *     this variant.
+         *     would be updated. The same guard applies to a category edit inside a group
+         *     with `share_category = true`. Editing only `price` or `markup_percent` always
+         *     stays on this variant.
          *
-         *     Moving the product into a group that already shares a cost inherits that
-         *     cost when `cost` is omitted, and rejects a conflicting one with `422` unless
-         *     `confirm_group_sync` unifies the whole target group.
+         *     Moving the product into a group that already shares a cost (or a category)
+         *     inherits it when the field is omitted, and rejects a conflicting one with
+         *     `422` unless `confirm_group_sync` unifies the whole target group. A group that
+         *     shares no category is one of those values: joining it with a category
+         *     diverges, and an explicit `category_id: null` states a clear rather than the
+         *     omission that would inherit.
          */
         patch: operations["catalog_update_product"];
         trace?: never;
@@ -1733,6 +1743,7 @@ export interface components {
         CreateProductGroupRequest: {
             description?: string | null;
             name: string;
+            share_category?: boolean;
             share_cost?: boolean;
         };
         CreateProductRequest: {
@@ -2270,6 +2281,11 @@ export interface components {
             member_count: number;
             name: string;
             /**
+             * @description When true the group's variants share one category, enforced by
+             *     propagation to every member.
+             */
+            share_category: boolean;
+            /**
              * @description When true the group's variants share one cost. The sale price stays
              *     independent per variant.
              */
@@ -2280,13 +2296,14 @@ export interface components {
         /**
          * @description The group a product belongs to, in the shape a product response carries it.
          *
-         *     Deliberately small: enough to render membership (and the shared-cost badge)
-         *     without a second request.
+         *     Deliberately small: enough to render membership (and the shared-cost and
+         *     shared-category badges) without a second request.
          */
         ProductGroupSummary: {
             /** Format: uuid */
             id: string;
             name: string;
+            share_category: boolean;
             share_cost: boolean;
         };
         /**
@@ -3173,6 +3190,14 @@ export interface components {
         };
         UpdateProductGroupRequest: {
             /**
+             * Format: uuid
+             * @description Optional unifying category. Every member, inactive ones included,
+             *     receives it. Rejected with `422` when the resulting `share_category` is
+             *     `false` (a category nothing keeps in step is not a policy) and when the
+             *     category is inactive (a category has an active state, a cost does not).
+             */
+            category_id?: string | null;
+            /**
              * @description Optional unifying cost. Every member, inactive ones included, receives
              *     it and keeps its own margin ratio in its sale price. Rejected with `422`
              *     when the resulting `share_cost` is `false`: a cost nothing keeps in step
@@ -3184,6 +3209,7 @@ export interface components {
             description?: string | null;
             is_active?: boolean | null;
             name?: string | null;
+            share_category?: boolean | null;
             share_cost?: boolean | null;
         };
         UpdateProductRequest: {
@@ -4918,7 +4944,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description SKU or barcode is already in use, shared cost change needs confirm_group_sync, or the group changed concurrently */
+            /** @description SKU or barcode is already in use, a shared cost or category change needs confirm_group_sync, or the group changed concurrently */
             409: {
                 headers: {
                     [name: string]: unknown;
