@@ -53,9 +53,9 @@ S8. Docs and probes describe the new policy next to `share_cost`: `docs/catalog.
 
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
-| T1 | S3, S4, S5, S6 | gentle-ai-worker (backend: migration, model/DTO/repository, service rule, validation, sqlx cache, openapi regen, integration tests) | `feat: share one category inside a product group` |
-| T2 | S7, S8 | gentle-ai-worker (frontend: group dialog, product drawer, `product-groups.ts` predicate + unit tests, i18n, badges, e2e probe, docs) | `feat(catalog-ui): edit the shared group category from the product panels` |
-| T3 | S1-S8 | gentle-ai-verify + gentle-ai-worker (independent read-only verification of the whole change against the cost mirror, then the four regression tests it asked for; `Risk: item 1` and `item 4`) | `test: pin the shared group category edges` |
+| T1 | S3, S4, S5, S6 | gentle-ai-worker (backend: migration, model/DTO/repository, service rule, validation, sqlx cache, openapi regen, integration tests) | `926de7a` `feat: share one category inside a product group` (2024/304, 27 files) |
+| T2 | S7, S8 | gentle-ai-worker (frontend: group dialog, product drawer, `product-groups.ts` predicate + unit tests, i18n, badges, e2e probe, docs) | `1b65fc3` `feat(catalog-ui): edit the shared group category from the product panels` (478/55, 9 files) |
+| T3 | S1-S8 | gentle-ai-verify + gentle-ai-worker (independent read-only verification, then the four regression tests it asked for; `Risk: item 1` and `item 4`) | tests land inside `926de7a`; verification report in L4 |
 
 ## Log
 
@@ -99,3 +99,10 @@ L7 (slice boundary): the backend unit is one commit although it passes ~400 auth
 because its risk is item 1 — a rule that rewrites stored member rows — and the rule must be
 reviewed together with the tests that enforce it. The UI is the second commit and the probe
 travels with it; this tracking document rides with the backend unit.
+
+L8 (delivered): `926de7a` backend (2024 insertions / 304 deletions across 27 files, Rust tests
+and docs included) and `1b65fc3` UI (478/55 across 9 files). Both slices pass the ~400-line
+review slice, so publishing needs a chained shape whose reviewable split is backend rule+tests
+versus UI, and a native review candidate is one commit, never the accumulated branch. Final gate
+before the commits: `make check` exit 0 (fmt, clippy `-D warnings`, `cargo test`, frontend
+test/check/build) plus the three e2e suites quoted in L6.
