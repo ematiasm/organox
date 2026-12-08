@@ -310,3 +310,135 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
     )
     .await;
 }
+
+#[sqlx::test]
+async fn migration_0013_up_and_down_handle_collisions_sanitization_lockouts_and_null_emails(
+    pool: sqlx::PgPool,
+) {
+    use organox::auth::validation::{ValidatedDisplayName, ValidatedUsername};
+    use uuid::Uuid;
+
+    const DOWN_SQL: &str = include_str!("../migrations/0013_user_identity_and_status.down.sql");
+    const UP_SQL: &str = include_str!("../migrations/0013_user_identity_and_status.up.sql");
+
+    // 1. Rollback must refuse to fabricate emails when any user has email IS NULL.
+    let null_email_id = Uuid::now_v7();
+    const DUMMY_PHC: &str = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNo";
+    sqlx::query(
+        "INSERT INTO public.users (id, username, display_name, email, password_hash, role, is_active)
+         VALUES ($1, 'noemail', 'No Email', NULL, $2, 'owner', true)",
+    )
+    .bind(null_email_id)
+    .bind(DUMMY_PHC)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut failing_tx = pool.begin().await.unwrap();
+    let rollback_err = sqlx::raw_sql(DOWN_SQL)
+        .execute(&mut *failing_tx)
+        .await
+        .expect_err("down.sql must fail when any user has NULL email");
+    assert!(
+        rollback_err.to_string().contains("NULL email"),
+        "unexpected rollback error: {rollback_err}"
+    );
+    failing_tx.rollback().await.unwrap();
+
+    let synthetic_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.users WHERE email::text LIKE '%@local.invalid'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        synthetic_count, 0,
+        "down.sql must never synthesize fake emails"
+    );
+
+    // 2. Give the user a real email, seed login_attempts (known + unknown username),
+    //    and verify down.sql translates known lockouts to email and drops unknown ones.
+    sqlx::query("UPDATE public.users SET email = 'alice@shop.test' WHERE id = $1")
+        .bind(null_email_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO public.login_attempts (username, failed_count)
+         VALUES ('noemail', 3), ('ghost_user', 2)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::raw_sql(DOWN_SQL)
+        .execute(&pool)
+        .await
+        .expect("down.sql must succeed when all users have real emails");
+
+    let translated_attempts: Vec<String> =
+        sqlx::query_scalar("SELECT email::text FROM public.login_attempts ORDER BY email")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        translated_attempts,
+        vec!["alice@shop.test".to_string()],
+        "down.sql must translate known user attempts to email and drop untranslatable usernames"
+    );
+
+    // 3. On the pre-0013 schema, seed tricky email local parts:
+    //    - two rows sharing base 'abc'
+    //    - a third row whose local part collides with the second row's disambiguated `abc-<id8>`
+    //    - a row with >80 chars, control chars, and trailing punctuation near char 32
+    let id1 = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
+    let id2 = Uuid::parse_str("00000000-0000-0000-0000-000000000002").unwrap();
+    let id3 = Uuid::parse_str("00000000-0000-0000-0000-000000000003").unwrap();
+    let id4 = Uuid::parse_str("00000000-0000-0000-0000-000000000004").unwrap();
+    let colliding_local = format!("abc-{}", &id2.to_string()[..8]);
+    let long_ctrl_local = format!("{}\t\x07{}", "a".repeat(31), ".-".repeat(35));
+
+    for (id, email) in [
+        (id1, "abc@one.test".to_string()),
+        (id2, "abc@two.test".to_string()),
+        (id3, format!("{colliding_local}@three.test")),
+        (id4, format!("{long_ctrl_local}@four.test")),
+    ] {
+        sqlx::query(
+            "INSERT INTO public.users (id, email, password_hash, role)
+             VALUES ($1, $2, $3, 'manager')",
+        )
+        .bind(id)
+        .bind(email)
+        .bind(DUMMY_PHC)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    sqlx::raw_sql(UP_SQL)
+        .execute(&pool)
+        .await
+        .expect("up.sql must backfill colliding and malformed local parts cleanly");
+
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT username::text, display_name FROM public.users ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 5);
+    for (username, display_name) in &rows {
+        ValidatedUsername::parse(username)
+            .unwrap_or_else(|e| panic!("backfilled username {username:?} invalid: {e}"));
+        ValidatedDisplayName::parse(display_name)
+            .unwrap_or_else(|e| panic!("backfilled display_name {display_name:?} invalid: {e}"));
+    }
+
+    // Confirm login_attempts translated back to the backfilled username ('alice').
+    let up_attempts: Vec<String> =
+        sqlx::query_scalar("SELECT username::text FROM public.login_attempts")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(up_attempts, vec!["alice".to_string()]);
+}

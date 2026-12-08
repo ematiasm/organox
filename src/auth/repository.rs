@@ -446,6 +446,33 @@ where
     Ok(result.rows_affected())
 }
 
+/// Re-check `is_active` under a `FOR SHARE` row lock inside a session-issuance
+/// transaction. `UPDATE users SET is_active = false` acquires `FOR NO KEY UPDATE`,
+/// which conflicts with `FOR SHARE` (unlike `FOR KEY SHARE`), serializing login
+/// session insertion against concurrent deactivation while still allowing
+/// concurrent logins for the same account.
+pub async fn is_user_active_for_share<'e, E>(
+    executor: E,
+    id: Uuid,
+) -> Result<Option<bool>, RepoError>
+where
+    E: Executor<'e, Database = sqlx::Postgres>,
+{
+    let active = sqlx::query_scalar!(
+        r#"
+        SELECT is_active
+        FROM users
+        WHERE id = $1
+        FOR SHARE
+        "#,
+        id,
+    )
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(active)
+}
+
 /// Issue a session. `expires_at` is calculated in the DB to avoid depending on
 /// the app clock (which may be out of sync with Postgres).
 ///

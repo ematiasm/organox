@@ -641,14 +641,32 @@ pub async fn login(
         return Ok(LoginOutcome::InvalidCredentials);
     }
 
+    // Re-check `is_active` under `FOR SHARE` in the same transaction that
+    // inserts the session so a concurrent deactivation (`UPDATE users` +
+    // `DELETE FROM sessions`) cannot race with Argon2id verification and leave
+    // behind a zombie session that would revive on reactivation.
+    let mut tx = pool.begin().await?;
+    if repository::is_user_active_for_share(&mut *tx, found.id).await? != Some(true) {
+        if let Some(until) = locked_until {
+            tracing::warn!(
+                username = %username,
+                blocked_until = %until,
+                "account locked by failed attempts; applies from the next attempt"
+            );
+        }
+        return Ok(LoginOutcome::InvalidCredentials);
+    }
+
+    let token = SessionToken::generate();
+    let expires_at =
+        repository::create_session(&mut *tx, &token.hash(), found.id, user_agent).await?;
+    tx.commit().await?;
+
     // Successful login proves this is not an attacker, so clear the count
     // (including any lockout armed by this attempt). Without this, someone who
     // made 2 mistakes and then remembered their password on attempt 3 would
     // still be locked out.
     limiter.record_success(&username).await?;
-
-    let token = SessionToken::generate();
-    let expires_at = repository::create_session(pool, &token.hash(), found.id, user_agent).await?;
 
     Ok(LoginOutcome::Authenticated {
         user: User {

@@ -12,45 +12,68 @@ ALTER TABLE public.users
     ADD COLUMN is_active boolean NOT NULL DEFAULT true;
 
 -- Safe backfill for any existing development rows before enforcing NOT NULL
--- and uniqueness. Derive a lowercase ASCII username from the local part of
--- `email`, falling back to `user` when shorter than 3 chars, and disambiguate
--- collisions with the first 8 hex characters of `id`.
-WITH derived AS (
-    SELECT
-        id,
-        CASE
-            WHEN length(cleaned) >= 3 THEN left(cleaned, 32)
-            ELSE 'user'
-        END AS base_username,
-        COALESCE(NULLIF(btrim(split_part(email::text, '@', 1)), ''), 'User') AS base_display_name
-    FROM (
-        SELECT
-            id,
-            email,
-            btrim(
-                regexp_replace(lower(split_part(email::text, '@', 1)), '[^a-z0-9._-]+', '-', 'g'),
-                '._-'
-            ) AS cleaned
+-- and uniqueness. Derive a lowercase ASCII username (3..=32 chars, starting and
+-- ending with [a-z0-9]) from the local part of `email`, checking global
+-- uniqueness against every already-assigned row to prevent cross-partition
+-- collisions. Sanitize `display_name` (strip control characters, trim, cap at
+-- 80 chars, fallback to 'User') so backfilled rows match `ValidatedDisplayName`.
+DO $$
+DECLARE
+    r RECORD;
+    cleaned text;
+    base_username text;
+    candidate text;
+    attempt integer;
+    clean_display text;
+BEGIN
+    FOR r IN
+        SELECT id, email::text AS email_text
         FROM public.users
-    ) raw
-),
-numbered AS (
-    SELECT
-        id,
-        CASE
-            WHEN row_number() OVER (PARTITION BY base_username ORDER BY id) = 1 THEN base_username
-            ELSE left(base_username, 23) || '-' || left(id::text, 8)
-        END AS final_username,
-        base_display_name
-    FROM derived
-)
-UPDATE public.users u
-SET
-    username = n.final_username,
-    display_name = n.base_display_name
-FROM numbered n
-WHERE u.id = n.id
-  AND (u.username IS NULL OR u.display_name IS NULL);
+        WHERE username IS NULL OR display_name IS NULL
+        ORDER BY id
+    LOOP
+        cleaned := btrim(
+            regexp_replace(lower(split_part(r.email_text, '@', 1)), '[^a-z0-9._-]+', '-', 'g'),
+            '._-'
+        );
+        base_username := btrim(left(cleaned, 32), '._-');
+        IF length(base_username) < 3 THEN
+            base_username := 'user';
+        END IF;
+
+        candidate := base_username;
+        IF EXISTS (SELECT 1 FROM public.users WHERE username = candidate::public.citext) THEN
+            candidate := COALESCE(NULLIF(btrim(left(base_username, 23), '._-'), ''), 'user')
+                || '-' || left(r.id::text, 8);
+        END IF;
+
+        attempt := 0;
+        WHILE EXISTS (SELECT 1 FROM public.users WHERE username = candidate::public.citext) LOOP
+            attempt := attempt + 1;
+            IF attempt = 1 THEN
+                candidate := replace(r.id::text, '-', '');
+            ELSE
+                candidate := 'u' || left(md5(r.id::text || ':' || attempt::text), 31);
+            END IF;
+        END LOOP;
+
+        clean_display := btrim(
+            left(
+                btrim(regexp_replace(split_part(r.email_text, '@', 1), '[[:cntrl:]]+', '', 'g')),
+                80
+            )
+        );
+        IF clean_display = '' THEN
+            clean_display := 'User';
+        END IF;
+
+        UPDATE public.users
+        SET
+            username = COALESCE(username, candidate::public.citext),
+            display_name = COALESCE(display_name, clean_display)
+        WHERE id = r.id;
+    END LOOP;
+END $$;
 
 ALTER TABLE public.users
     ALTER COLUMN username SET NOT NULL,
@@ -73,6 +96,13 @@ CREATE UNIQUE INDEX users_username_unique
 --
 -- Name: login_attempts.username; Type: COLUMN; Schema: public; Owner: -
 --
+
+-- Translate existing per-account attempt keys from email to the backfilled
+-- username so active lockouts stay attached after the column rename.
+UPDATE public.login_attempts la
+SET email = u.username
+FROM public.users u
+WHERE la.email = u.email;
 
 ALTER TABLE public.login_attempts
     RENAME COLUMN email TO username;

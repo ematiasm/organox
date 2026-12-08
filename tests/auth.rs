@@ -2716,3 +2716,47 @@ async fn cannot_deactivate_self_or_last_active_owner(pool: PgPool) {
     assert_eq!(ok.status(), StatusCode::OK);
     assert_eq!(body_json(ok).await["is_active"], false);
 }
+
+#[sqlx::test]
+async fn login_serializes_against_concurrent_deactivation_leaving_no_zombie_session(pool: PgPool) {
+    let pw = seed_user(&pool, "race_mgr", Role::Manager).await;
+    let mgr_id = user_id(&pool, "race_mgr").await;
+
+    // Hold an uncommitted deactivation lock (`FOR NO KEY UPDATE`) on the user row.
+    // `login` reads `found` before Argon2id, then acquires `FOR SHARE` inside the
+    // session-issuance transaction — so it must wait for this transaction and
+    // observe `is_active = false` instead of inserting a zombie session.
+    let mut deact_tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE users SET is_active = false WHERE id = $1")
+        .bind(mgr_id)
+        .execute(&mut *deact_tx)
+        .await
+        .unwrap();
+
+    let login_pool = pool.clone();
+    let login_pw = pw.clone();
+    let login_task = tokio::spawn(async move {
+        let limiter = AccountLimiter::new(login_pool.clone(), AccountPolicy::default());
+        service::login(&login_pool, &limiter, "race_mgr", &login_pw, None).await
+    });
+
+    // Give Argon2id time to finish and reach the `FOR SHARE` lock before committing.
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    deact_tx.commit().await.unwrap();
+
+    let outcome = login_task.await.unwrap().unwrap();
+    assert!(
+        matches!(outcome, service::LoginOutcome::InvalidCredentials),
+        "login racing with deactivation must fail with InvalidCredentials"
+    );
+
+    let session_count: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE user_id = $1")
+        .bind(mgr_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        session_count, 0,
+        "deactivated user must have zero sessions left behind"
+    );
+}

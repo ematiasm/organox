@@ -108,13 +108,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         drop(plain);
 
         match outcome {
-            auth_service::UpsertOutcome::Created(_) => {
-                println!("user created: {} (role {})", username.as_str(), args.role)
+            auth_service::UpsertOutcome::Created(id) => {
+                println!("user created: {id} (role {})", args.role)
             }
-            auth_service::UpsertOutcome::PasswordReset(_) => println!(
-                "password reset: {} (role unchanged, sessions revoked)",
-                username.as_str()
-            ),
+            auth_service::UpsertOutcome::PasswordReset(id) => {
+                println!("password reset: {id} (role unchanged, sessions revoked)")
+            }
         }
         return Ok(());
     }
@@ -138,22 +137,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await
     .map_err(|err| match err {
-        repository::RepoError::UsernameTaken => {
-            format!("username {} is already registered", username.as_str())
-        }
-        repository::RepoError::EmailTaken => format!(
-            "email {} is already registered",
-            email.as_ref().map(|e| e.as_str()).unwrap_or("")
-        ),
+        repository::RepoError::UsernameTaken => "username is already registered".to_string(),
+        repository::RepoError::EmailTaken => "email is already registered".to_string(),
         other => other.to_string(),
     })?;
 
-    println!(
-        "user created: {} ({}, role {})",
-        username.as_str(),
-        id,
-        args.role
-    );
+    println!("user created: {id} (role {})", args.role);
     Ok(())
 }
 
