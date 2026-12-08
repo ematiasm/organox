@@ -3871,8 +3871,8 @@ async fn enabling_share_category_rejects_divergent_categories_and_unifies_them_w
         create_categorized_product(&pool, &cookie, "Bread", Some(group), Some(bakery)).await;
     let retired =
         create_categorized_product(&pool, &cookie, "Bun", Some(group), Some(bakery)).await;
-    // A member with no category never blocks enabling: there is nothing to
-    // disagree with.
+    // A member with no category is the "none" the divergence message names:
+    // S9 makes it disagree with a member that carries one.
     let uncategorized =
         create_categorized_product(&pool, &cookie, "Water", Some(group), None).await;
     let (status, _) = request_json(
