@@ -251,6 +251,11 @@ export const es = {
 	},
 	products: {
 		title: 'Productos',
+		tabs: {
+			products: 'Productos',
+			groups: 'Grupos',
+			categories: 'Categorías'
+		},
 		new: 'Nuevo producto',
 		create: 'Crear producto',
 		edit: 'Editar producto',

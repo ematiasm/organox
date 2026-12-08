@@ -66,7 +66,7 @@
 	}
 </script>
 
-<section class="mt-8">
+<section>
 	<div class="mb-3 flex flex-wrap items-start justify-between gap-3">
 		<div>
 			<h2 class="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
@@ -76,7 +76,7 @@
 		</div>
 		<div class="flex items-center gap-3">
 			<span class="text-xs text-muted-foreground">{tp('categories.total', total)}</span>
-			<Button variant="outline" size="sm" onclick={startCreate}>
+			<Button size="sm" onclick={startCreate}>
 				{t('categories.new')}
 			</Button>
 		</div>
