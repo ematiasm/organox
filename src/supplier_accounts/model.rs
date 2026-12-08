@@ -102,6 +102,7 @@ pub struct SupplierAccountEntry {
     pub wallet_movement_id: Option<Uuid>,
     pub note: Option<String>,
     pub created_by: Uuid,
+    pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -177,6 +178,7 @@ pub struct SupplierPaymentLogItem {
     /// Stored on the linked `wallet_movements` row.
     pub note: Option<String>,
     pub created_by: Uuid,
+    pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
 }
 

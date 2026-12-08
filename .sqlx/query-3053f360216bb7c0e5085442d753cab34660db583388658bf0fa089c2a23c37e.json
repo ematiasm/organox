@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            id,\n            reason AS \"reason: MovementReason\",\n            quantity,\n            CASE reason\n                WHEN 'purchase'        THEN quantity\n                WHEN 'return'          THEN quantity\n                WHEN 'adjustment'      THEN quantity\n                WHEN 'sale'            THEN -quantity\n                WHEN 'purchase_return' THEN -quantity\n                WHEN 'loss'            THEN -quantity\n            END AS \"signed_quantity!\",\n            unit_cost,\n            note,\n            created_by,\n            created_at\n        FROM stock_movements\n        WHERE product_id = $1\n        ORDER BY created_at DESC, id DESC\n        LIMIT $2\n        ",
+  "query": "\n        SELECT\n            m.id,\n            m.reason AS \"reason: MovementReason\",\n            m.quantity,\n            CASE m.reason\n                WHEN 'purchase'        THEN m.quantity\n                WHEN 'return'          THEN m.quantity\n                WHEN 'adjustment'      THEN m.quantity\n                WHEN 'sale'            THEN -m.quantity\n                WHEN 'purchase_return' THEN -m.quantity\n                WHEN 'loss'            THEN -m.quantity\n            END AS \"signed_quantity!\",\n            m.unit_cost,\n            m.note,\n            m.created_by,\n            u.id AS \"operator_id?\",\n            u.display_name AS \"operator_display_name?\",\n            m.created_at\n        FROM stock_movements m\n        LEFT JOIN users u ON u.id = m.created_by\n        WHERE m.product_id = $1\n        ORDER BY m.created_at DESC, m.id DESC\n        LIMIT $2\n        ",
   "describe": {
     "columns": [
       {
@@ -91,6 +91,28 @@
       },
       {
         "ordinal": 7,
+        "name": "operator_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "operator_display_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -115,8 +137,10 @@
       true,
       true,
       true,
+      false,
+      false,
       false
     ]
   },
-  "hash": "c83692b7b4703c7471308bd945b1a80aad845284e54774f940a00e9264e76977"
+  "hash": "3053f360216bb7c0e5085442d753cab34660db583388658bf0fa089c2a23c37e"
 }

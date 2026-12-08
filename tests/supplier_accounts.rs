@@ -618,7 +618,7 @@ async fn supplier_statement_newest_first_pages_from_the_end(pool: PgPool) {
 /// one lookup by id returns wallet, method, allocations and positive amount.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_single_supplier_payment_lookup_returns_wallet_method_allocations_and_note(pool: PgPool) {
-    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (owner_id, pw) = seed_owner(&pool).await;
     let (wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let product_id = seed_good(&pool, "Dialog Goods").await;
     let app = app(pool);
@@ -666,6 +666,9 @@ async fn a_single_supplier_payment_lookup_returns_wallet_method_allocations_and_
     assert_eq!(found["wallet_id"], wallet_id.to_string());
     assert_eq!(found["payment_method_id"], method_id.to_string());
     assert_eq!(found["note"], "partial payment");
+    assert_eq!(found["operator"]["id"], owner_id.to_string());
+    assert_eq!(found["operator"]["display_name"], "Owner");
+    assert!(found.get("created_by").is_none());
     let allocations = found["allocations"].as_array().unwrap();
     assert_eq!(allocations.len(), 1);
     assert_eq!(allocations[0]["purchase_id"], purchase_id.to_string());

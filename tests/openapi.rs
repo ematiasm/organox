@@ -336,12 +336,36 @@ fn user_identity_and_actor_ref_schemas_are_documented() {
     assert!(actor_props.contains_key("id"));
     assert!(actor_props.contains_key("display_name"));
 
-    // PurchaseResponse exposes `operator` and drops `operator_email`.
-    let purchase_props = schemas["PurchaseResponse"]["properties"]
-        .as_object()
-        .expect("PurchaseResponse.properties");
-    assert!(purchase_props.contains_key("operator"));
-    assert!(!purchase_props.contains_key("operator_email"));
+    // Every operational document and ledger DTO exposes `operator` (`ActorRef`)
+    // and never exposes raw `created_by` or `operator_email`.
+    for schema_name in [
+        "PurchaseResponse",
+        "SaleResponse",
+        "CreditNoteResponse",
+        "PurchaseReturnResponse",
+        "MovementResponse",
+        "WalletMovementResponse",
+        "AccountStatementEntryResponse",
+        "ReceiptLogResponse",
+        "SupplierAccountStatementEntryResponse",
+        "SupplierPaymentLogResponse",
+    ] {
+        let props = schemas[schema_name]["properties"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{schema_name}.properties missing"));
+        assert!(
+            props.contains_key("operator"),
+            "{schema_name} must expose operator"
+        );
+        assert!(
+            !props.contains_key("operator_email"),
+            "{schema_name} must not expose operator_email"
+        );
+        assert!(
+            !props.contains_key("created_by"),
+            "{schema_name} must not expose raw created_by"
+        );
+    }
 
     // UserResponse exposes username, display_name, email, role, is_active.
     let user_props = schemas["UserResponse"]["properties"]

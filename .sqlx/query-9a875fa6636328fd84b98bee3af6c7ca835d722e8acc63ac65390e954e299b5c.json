@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT cn.id,\n                   cn.sale_id,\n                   cn.surplus_mode AS \"surplus_mode: CreditNoteSurplusMode\",\n                   cn.reason,\n                   cn.total,\n                   cn.created_by,\n                   cn.created_at AS \"created_at!\"\n            FROM credit_notes cn\n            WHERE cn.sale_id = $1\n            ORDER BY cn.created_at, cn.id\n            ",
+  "query": "\n            SELECT cn.id,\n                   cn.sale_id,\n                   cn.surplus_mode AS \"surplus_mode: CreditNoteSurplusMode\",\n                   cn.reason,\n                   cn.total,\n                   cn.created_by,\n                   cn.created_at AS \"created_at!\",\n                   u.id AS \"operator_id?\",\n                   u.display_name AS \"operator_display_name?\"\n            FROM credit_notes cn\n            LEFT JOIN users u ON u.id = cn.created_by\n            WHERE cn.sale_id = $1 AND cn.idempotency_key = $2\n            ORDER BY cn.created_at, cn.id\n            ",
   "describe": {
     "columns": [
       {
@@ -89,11 +89,34 @@
             "name": "created_at"
           }
         }
+      },
+      {
+        "ordinal": 7,
+        "name": "operator_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "operator_display_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Uuid",
+        "Text"
       ]
     },
     "nullable": [
@@ -103,8 +126,10 @@
       false,
       false,
       false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "1c634038ac3fa18172b070c007814da766a86b2d48615b505e2929ef9ca2cf08"
+  "hash": "9a875fa6636328fd84b98bee3af6c7ca835d722e8acc63ac65390e954e299b5c"
 }

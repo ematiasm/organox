@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT e.id AS entry_id,\n                   e.wallet_movement_id AS \"wallet_movement_id!: Uuid\",\n                   wm.wallet_id,\n                   wm.payment_method_id,\n                   (-e.amount)::numeric(14, 2) AS \"amount!: Decimal\",\n                   wm.note,\n                   e.created_by,\n                   e.created_at\n            FROM customer_account_entries e\n            JOIN wallet_movements wm ON wm.id = e.wallet_movement_id\n            WHERE e.customer_id = $1\n              AND e.kind = 'receipt'\n            ORDER BY e.created_at DESC, e.id DESC\n            LIMIT $2\n            ",
+  "query": "\n            SELECT e.id AS entry_id,\n                   e.wallet_movement_id AS \"wallet_movement_id!: Uuid\",\n                   wm.wallet_id,\n                   wm.payment_method_id,\n                   (-e.amount)::numeric(14, 2) AS \"amount!: Decimal\",\n                   wm.note,\n                   e.created_by,\n                   u.id AS \"operator_id?\",\n                   u.display_name AS \"operator_display_name?\",\n                   e.created_at\n            FROM customer_account_entries e\n            JOIN wallet_movements wm ON wm.id = e.wallet_movement_id\n            LEFT JOIN users u ON u.id = e.created_by\n            WHERE e.customer_id = $1\n              AND e.kind = 'receipt'\n            ORDER BY e.created_at DESC, e.id DESC\n            LIMIT $2\n            ",
   "describe": {
     "columns": [
       {
@@ -77,6 +77,28 @@
       },
       {
         "ordinal": 7,
+        "name": "operator_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "operator_display_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -101,8 +123,10 @@
       null,
       true,
       false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "52f9e86861ba8193837b108972b00e1c9182466f56640ff6f31507eeafa73925"
+  "hash": "43798aaed6196322e59c6ebbf17996b0f859902517bb8452e593a7239fbead5b"
 }

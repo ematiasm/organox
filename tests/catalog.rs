@@ -888,7 +888,7 @@ async fn catalog_endpoints_require_authentication(pool: PgPool) {
 
 #[sqlx::test]
 async fn http_flow_creates_product_and_moves_stock(pool: PgPool) {
-    let (_, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let (user_id, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
     let cookie = login_cookie(&pool, "user_a", &password).await;
 
     let created = app(pool.clone())
@@ -942,6 +942,24 @@ async fn http_flow_creates_product_and_moves_stock(pool: PgPool) {
     assert_eq!(body["stock"], "12.5");
     assert_eq!(body["price"], "1500.50");
     assert_eq!(body["kind"], "product");
+
+    let movements_resp = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/products/{id}/movements"))
+                .header("cookie", format!("session={cookie}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(movements_resp.status(), StatusCode::OK);
+    let movements = body_json(movements_resp).await;
+    let items = movements.as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["operator"]["id"], user_id.to_string());
+    assert_eq!(items[0]["operator"]["display_name"], "user_a");
+    assert!(items[0].get("created_by").is_none());
 }
 
 #[sqlx::test]

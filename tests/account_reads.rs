@@ -864,7 +864,11 @@ async fn receipts_log_returns_newest_first_with_allocations_wallet_and_note(pool
     assert_eq!(allocs0[0]["sale_id"], sale_id.to_string());
     assert_eq!(allocs0[0]["amount"], "40.00");
     assert!(items[0]["note"].is_null());
-    assert_eq!(items[0]["created_by"], owner_id.to_string());
+    assert_eq!(
+        items[0]["operator"],
+        json!({ "id": owner_id.to_string(), "display_name": "Owner" })
+    );
+    assert!(items[0].get("created_by").is_none());
 
     assert_eq!(items[1]["receipt_id"], r1["receipt_id"]);
     assert_eq!(items[1]["amount"], "80.00");

@@ -213,6 +213,7 @@ pub struct WalletMovement {
     pub payment_method_id: Option<Uuid>,
     pub note: Option<String>,
     pub created_by: Option<Uuid>,
+    pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
 }
 

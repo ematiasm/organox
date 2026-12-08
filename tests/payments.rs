@@ -372,6 +372,9 @@ async fn wallet_movements_page_with_before_id_and_reject_unknown_wallet(pool: Pg
     let page0 = page0.as_array().unwrap();
     assert_eq!(page0.len(), 1);
     assert_eq!(page0[0]["amount"], "50.00");
+    assert!(page0[0]["operator"]["id"].as_str().is_some());
+    assert!(page0[0]["operator"]["display_name"].as_str().is_some());
+    assert!(page0[0].get("created_by").is_none());
     let newest: Uuid = Uuid::parse_str(page0[0]["id"].as_str().unwrap()).unwrap();
 
     let (s1, page1) = call(

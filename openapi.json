@@ -5805,7 +5805,6 @@
           "kind",
           "amount",
           "running_balance",
-          "created_by",
           "created_at"
         ],
         "properties": {
@@ -5817,10 +5816,6 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
-          },
-          "created_by": {
-            "type": "string",
-            "format": "uuid"
           },
           "credit_note_id": {
             "type": [
@@ -5840,6 +5835,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who recorded the entry."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "running_balance": {
@@ -6808,6 +6814,17 @@
               "$ref": "#/components/schemas/CreditNoteItemResponse"
             }
           },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who issued the credit note."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "reason": {
             "type": "string"
           },
@@ -7199,13 +7216,6 @@
             "type": "string",
             "format": "date-time"
           },
-          "created_by": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid"
-          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -7214,6 +7224,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who recorded the movement."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "quantity": {
@@ -8129,6 +8150,17 @@
               "$ref": "#/components/schemas/PurchaseReturnItemResponse"
             }
           },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who registered the return."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "purchase_id": {
             "type": "string",
             "format": "uuid"
@@ -8295,7 +8327,6 @@
           "amount",
           "allocated_total",
           "allocations",
-          "created_by",
           "created_at"
         ],
         "properties": {
@@ -8319,14 +8350,21 @@
             "type": "string",
             "format": "date-time"
           },
-          "created_by": {
-            "type": "string",
-            "format": "uuid"
-          },
           "note": {
             "type": [
               "string",
               "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who recorded the entry."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "payment_method_id": {
@@ -8859,6 +8897,17 @@
               "$ref": "#/components/schemas/SaleItemResponse"
             }
           },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution: the user who completed the sale, or its\ncreator while still a draft. `null` only when that user row is gone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "$ref": "#/components/schemas/SaleStatus"
           },
@@ -9154,7 +9203,6 @@
           "kind",
           "amount",
           "running_balance",
-          "created_by",
           "created_at"
         ],
         "properties": {
@@ -9167,10 +9215,6 @@
             "type": "string",
             "format": "date-time"
           },
-          "created_by": {
-            "type": "string",
-            "format": "uuid"
-          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -9182,6 +9226,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who recorded the entry."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "purchase_id": {
@@ -9357,7 +9412,6 @@
           "amount",
           "allocated_total",
           "allocations",
-          "created_by",
           "created_at"
         ],
         "properties": {
@@ -9381,14 +9435,21 @@
             "type": "string",
             "format": "date-time"
           },
-          "created_by": {
-            "type": "string",
-            "format": "uuid"
-          },
           "note": {
             "type": [
               "string",
               "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who recorded the entry."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "payment_id": {
@@ -9963,13 +10024,6 @@
             "type": "string",
             "format": "date-time"
           },
-          "created_by": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid"
-          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -9981,6 +10035,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who recorded the movement."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "payment_method_id": {

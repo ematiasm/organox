@@ -1417,13 +1417,12 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
-            created_by: string;
-            /** Format: uuid */
             credit_note_id?: string | null;
             /** Format: uuid */
             id: string;
             kind: components["schemas"]["CustomerAccountEntryKind"];
             note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
             /**
              * @description Customer's running balance immediately after this entry.
              * @example 150.00
@@ -1865,6 +1864,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             items: components["schemas"]["CreditNoteItemResponse"][];
+            operator?: components["schemas"]["ActorRef"] | null;
             reason: string;
             refunds: components["schemas"]["CreditNoteRefundResponse"][];
             /**
@@ -2072,10 +2072,9 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
-            created_by?: string | null;
-            /** Format: uuid */
             id: string;
             note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
             quantity: string;
             reason: components["schemas"]["MovementReason"];
             /**
@@ -2470,6 +2469,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             items: components["schemas"]["PurchaseReturnItemResponse"][];
+            operator?: components["schemas"]["ActorRef"] | null;
             /** Format: uuid */
             purchase_id: string;
             reason: string;
@@ -2539,9 +2539,8 @@ export interface components {
             amount: string;
             /** Format: date-time */
             created_at: string;
-            /** Format: uuid */
-            created_by: string;
             note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
             /** Format: uuid */
             payment_method_id?: string | null;
             /** Format: uuid */
@@ -2776,6 +2775,7 @@ export interface components {
             id: string;
             item_count: number;
             items: components["schemas"]["SaleItemResponse"][];
+            operator?: components["schemas"]["ActorRef"] | null;
             status: components["schemas"]["SaleStatus"];
             /** @description Calculated on the server. The client displays it, not decides it. */
             total: string;
@@ -2955,11 +2955,10 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
-            created_by: string;
-            /** Format: uuid */
             id: string;
             kind: components["schemas"]["SupplierAccountEntryKind"];
             note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
             /** Format: uuid */
             purchase_id?: string | null;
             /** Format: uuid */
@@ -3058,9 +3057,8 @@ export interface components {
             amount: string;
             /** Format: date-time */
             created_at: string;
-            /** Format: uuid */
-            created_by: string;
             note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
             /** Format: uuid */
             payment_id: string;
             /** Format: uuid */
@@ -3304,11 +3302,10 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
-            created_by?: string | null;
-            /** Format: uuid */
             id: string;
             kind: components["schemas"]["WalletMovementKind"];
             note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
             /**
              * Format: uuid
              * @description Set for `sale_payment`, `sale_refund`, `account_payment`,

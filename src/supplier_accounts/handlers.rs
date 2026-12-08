@@ -188,7 +188,8 @@ pub struct SupplierAccountStatementEntryResponse {
     pub purchase_return_id: Option<Uuid>,
     pub wallet_movement_id: Option<Uuid>,
     pub note: Option<String>,
-    pub created_by: Uuid,
+    /// Public operator attribution for the user who recorded the entry.
+    pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -261,7 +262,8 @@ pub struct SupplierPaymentLogResponse {
     pub allocated_total: String,
     pub allocations: Vec<SupplierPaymentLogAllocationResponse>,
     pub note: Option<String>,
-    pub created_by: Uuid,
+    /// Public operator attribution for the user who recorded the entry.
+    pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -631,7 +633,7 @@ fn to_statement_entry(
         purchase_return_id: item.entry.purchase_return_id,
         wallet_movement_id: item.entry.wallet_movement_id,
         note: item.entry.note,
-        created_by: item.entry.created_by,
+        operator: item.entry.operator,
         created_at: item.entry.created_at,
     }
 }
@@ -686,7 +688,7 @@ fn to_payment_log(item: SupplierPaymentLogItem) -> SupplierPaymentLogResponse {
             })
             .collect(),
         note: item.note,
-        created_by: item.created_by,
+        operator: item.operator,
         created_at: item.created_at,
     }
 }
