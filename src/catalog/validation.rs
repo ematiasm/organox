@@ -109,13 +109,28 @@ pub enum ValidationError {
     #[error("a unifying cost requires share_cost: enable it to give every member the same cost")]
     CostRequiresShareCost,
 
+    #[error(
+        "a unifying category requires share_category: enable it to give every member the same category"
+    )]
+    CategoryRequiresShareCategory,
+
     #[error("the group members have different costs: {costs}. Send a cost to unify them")]
     GroupCostsDiverge { costs: String },
+
+    #[error(
+        "the group members have different categories: {categories}. Send a category to unify them"
+    )]
+    GroupCategoriesDiverge { categories: String },
 
     #[error(
         "the group shares the cost {cost}: send that cost, or update the product with confirm_group_sync to unify the group"
     )]
     GroupSharedCost { cost: Decimal },
+
+    #[error(
+        "the group shares the category {category}: send that category, or update the product with confirm_group_sync to unify the group"
+    )]
+    GroupSharedCategory { category: String },
 }
 
 pub const MAX_NAME_LEN: usize = 200;

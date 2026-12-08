@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id,\n            p.kind AS \"kind: ProductKind\",\n            p.sku,\n            p.barcode,\n            p.name,\n            p.description,\n            p.cost,\n            p.price,\n            p.min_stock,\n            p.group_id,\n            g.name AS \"group_name?\",\n            g.share_cost AS \"group_share_cost?\",\n            p.category_id,\n            c.name AS \"category_name?\",\n            p.is_active,\n            p.created_at,\n            p.updated_at,\n            s.stock,\n            (\n                SELECT pi.unit_cost\n                FROM purchase_items pi\n                JOIN purchases pu ON pu.id = pi.purchase_id\n                WHERE pi.product_id = p.id\n                  AND pu.status = 'completed'\n                ORDER BY pu.completed_at DESC, pu.id DESC\n                LIMIT 1\n            ) AS last_purchase_unit_cost\n        FROM products p\n        LEFT JOIN public.product_groups g ON g.id = p.group_id\n        LEFT JOIN public.categories c ON c.id = p.category_id\n        LEFT JOIN LATERAL (\n            SELECT COALESCE(SUM(\n                CASE m.reason\n                    WHEN 'purchase'        THEN m.quantity\n                    WHEN 'return'          THEN m.quantity\n                    WHEN 'adjustment'      THEN m.quantity\n                    WHEN 'sale'            THEN -m.quantity\n                    WHEN 'purchase_return' THEN -m.quantity\n                    WHEN 'loss'            THEN -m.quantity\n                END\n            ), 0) AS stock\n            FROM stock_movements m\n            WHERE m.product_id = p.id\n        ) s ON true\n        WHERE ($1::bool OR p.is_active)\n          AND (p.id = ANY($2::uuid[]) OR p.group_id = ANY($3::uuid[]))\n        ORDER BY p.name, p.id\n        ",
+  "query": "\n        SELECT\n            p.id,\n            p.kind AS \"kind: ProductKind\",\n            p.sku,\n            p.barcode,\n            p.name,\n            p.description,\n            p.cost,\n            p.price,\n            p.min_stock,\n            p.group_id,\n            g.name AS \"group_name?\",\n            g.share_cost AS \"group_share_cost?\",\n            g.share_category AS \"group_share_category?\",\n            p.category_id,\n            c.name AS \"category_name?\",\n            p.is_active,\n            p.created_at,\n            p.updated_at,\n            s.stock,\n            -- Latest unit cost actually paid, for the UI warning that compares\n            -- it with the manual cost. `purchase_items_product_id_idx` serves\n            -- the lookup and the join keeps returned goods out: a purchase\n            -- return is a separate document, not a lower price.\n            (\n                SELECT pi.unit_cost\n                FROM purchase_items pi\n                JOIN purchases pu ON pu.id = pi.purchase_id\n                WHERE pi.product_id = p.id\n                  AND pu.status = 'completed'\n                ORDER BY pu.completed_at DESC, pu.id DESC\n                LIMIT 1\n            ) AS last_purchase_unit_cost,\n            -- Window function, not a second query: the count of every matching\n            -- row is computed in the same pass as the page. `COUNT(*) OVER ()`\n            -- is evaluated after the WHERE clause and before LIMIT/OFFSET, so it\n            -- is the total, and it survives an empty page because the row set\n            -- it counts is the filtered one.\n            COUNT(*) OVER () AS \"total!\"\n        FROM products p\n        LEFT JOIN public.product_groups g ON g.id = p.group_id\n        LEFT JOIN public.categories c ON c.id = p.category_id\n        LEFT JOIN LATERAL (\n            SELECT COALESCE(SUM(\n                CASE m.reason\n                    WHEN 'purchase'        THEN m.quantity\n                    WHEN 'return'          THEN m.quantity\n                    WHEN 'adjustment'      THEN m.quantity\n                    WHEN 'sale'            THEN -m.quantity\n                    WHEN 'purchase_return' THEN -m.quantity\n                    WHEN 'loss'            THEN -m.quantity\n                END\n            ), 0) AS stock\n            FROM stock_movements m\n            WHERE m.product_id = p.id\n        ) s ON true\n        WHERE ($1::product_kind IS NULL OR p.kind = $1::product_kind)\n          AND ($2::bool OR p.is_active)\n          -- A product matches the search through its own name or SKU, or\n          -- through the name of its group: searching a group name lists its\n          -- variants, which is what makes the group a catalog item.\n          AND (\n              $3::text IS NULL\n              OR p.name ILIKE $3::text ESCAPE E'\\\\'\n              OR p.sku ILIKE $3::text ESCAPE E'\\\\'\n              OR p.barcode ILIKE $3::text ESCAPE E'\\\\'\n              OR g.name ILIKE $3::text ESCAPE E'\\\\'\n          )\n          AND ($4::uuid IS NULL OR p.group_id = $4::uuid)\n          AND ($5::uuid IS NULL OR p.category_id = $5::uuid)\n        ORDER BY p.name, p.id\n        LIMIT $6 OFFSET $7\n        ",
   "describe": {
     "columns": [
       {
@@ -147,6 +147,17 @@
       },
       {
         "ordinal": 12,
+        "name": "group_share_category?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "product_groups",
+            "name": "share_category"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
         "name": "category_id",
         "type_info": "Uuid",
         "origin": {
@@ -157,7 +168,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "category_name?",
         "type_info": "Text",
         "origin": {
@@ -168,7 +179,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "is_active",
         "type_info": "Bool",
         "origin": {
@@ -179,7 +190,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -190,7 +201,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -201,23 +212,43 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "stock",
         "type_info": "Numeric",
         "origin": "Expression"
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "last_purchase_unit_cost",
         "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 20,
+        "name": "total!",
+        "type_info": "Int8",
         "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
+        {
+          "Custom": {
+            "name": "product_kind",
+            "kind": {
+              "Enum": [
+                "product",
+                "service"
+              ]
+            }
+          }
+        },
         "Bool",
-        "UuidArray",
-        "UuidArray"
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8"
       ]
     },
     "nullable": [
@@ -233,14 +264,16 @@
       true,
       false,
       false,
+      false,
       true,
       false,
       false,
       false,
       false,
       null,
+      null,
       null
     ]
   },
-  "hash": "be5f021a5a2c0a9f29a75413f1987086093242546dee2f5906c24ade0df9beb0"
+  "hash": "cb10effdaa6172ba3f3b7aba35291f01c35f6000ad3b4ffff96486368b851b43"
 }

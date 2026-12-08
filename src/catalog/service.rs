@@ -52,6 +52,11 @@ pub enum CatalogError {
     #[error("the edit also updates {siblings} other variant(s) in the group")]
     GroupSyncNotConfirmed { siblings: i64 },
 
+    /// The same guard for the shared category: a category edit that would
+    /// spread to the group needs the operator's consent (S5).
+    #[error("the edit also updates the category of {siblings} other variant(s) in the group")]
+    GroupCategorySyncNotConfirmed { siblings: i64 },
+
     /// The membership the decision was based on moved while this transaction
     /// waited for the group row (D6). No retry loop: the client retries.
     #[error("the product group changed concurrently; retry the request")]
@@ -100,11 +105,15 @@ pub async fn create_product_with_group(
 ///
 /// Both stockable products and services may be assigned to a category; only
 /// stockable products may belong to a product group.
+///
+/// A group that shares its category states one category for all its members, so
+/// a create either inherits it (when the request omits `category_id`) or is
+/// rejected with 422, exactly like the shared cost (S6, S18).
 pub async fn create_product_with_relations(
     pool: &PgPool,
     input: CreateProductInput,
     group_id: Option<Uuid>,
-    category_id: Option<Uuid>,
+    mut category_id: Option<Uuid>,
 ) -> Result<Uuid, CatalogError> {
     let name = validation::validate_name(&input.name)?;
     let sku = validation::validate_sku(input.sku.as_deref())?;
@@ -135,6 +144,23 @@ pub async fn create_product_with_relations(
                 Some(explicit) if explicit == shared => {}
                 Some(_) => {
                     return Err(ValidationError::GroupSharedCost { cost: shared }.into());
+                }
+            }
+        }
+        // The same inheritance for the shared category (S6). A create never
+        // propagates, so a category that disagrees with the group's is rejected
+        // instead of unifying the target group.
+        if group.share_category
+            && let Some(shared) = shared_group_category(&mut tx, target).await?
+        {
+            match category_id {
+                None => category_id = Some(shared.id),
+                Some(explicit) if explicit == shared.id => {}
+                Some(_) => {
+                    return Err(ValidationError::GroupSharedCategory {
+                        category: shared.name,
+                    }
+                    .into());
                 }
             }
         }
@@ -348,9 +374,13 @@ pub async fn update_product_with_group(
 
 /// [`update_product_with_group`], plus tri-state `category_id` assignment.
 ///
-/// Updating `category_id` alone never triggers group cost-sync locks. Leaving
-/// `category_id` unchanged (omitted or equal to the current value) is allowed
-/// even if the existing category was later deactivated.
+/// A `category_id` edit on a member of a `share_category` group is a group
+/// write exactly like a cost edit on a member of a `share_cost` one: it needs
+/// `confirm_group_sync` and then propagates the category to every member,
+/// inactive ones included (S5). Updating `category_id` on any other group stays
+/// one product row. Leaving `category_id` unchanged (omitted or equal to the
+/// current value) is allowed even if the existing category was later
+/// deactivated.
 pub async fn update_product_with_relations(
     pool: &PgPool,
     id: Uuid,
@@ -404,10 +434,13 @@ pub async fn update_product_with_relations(
         None => preview.group_id,
     };
 
-    // A supplied cost and a stated membership are the only two things whose
-    // meaning depends on the group, and the only two that can read or rewrite
-    // its shared cost (S32, S33). Everything else is one product row.
+    // A supplied cost, a supplied category and a stated membership are the only
+    // things whose meaning depends on the group, and the only ones that can read
+    // or rewrite its shared cost or category (S32, S33). Everything else is one
+    // product row.
     let cost_write = input_cost.is_some() || assigning;
+    let category_write = category_id.is_some();
+    let group_write = cost_write || category_write;
 
     // (2) ONE group row FIRST (S13, S34), and it is always the group the
     // product belongs to *after* the write: the destination when the request
@@ -416,7 +449,7 @@ pub async fn update_product_with_relations(
     // therefore never holds the group it leaves — PostgreSQL keeps a row lock
     // until commit, so it is the product lock ORDER below that has to exclude
     // the deadlock, not a second group row.
-    let locked_group: Option<(Uuid, repository::LockedGroup)> = if !cost_write {
+    let locked_group: Option<(Uuid, repository::LockedGroup)> = if !group_write {
         None
     } else if let Some(target) = assigning_target {
         // The destination's policy comes with its exists/active/service rules.
@@ -439,20 +472,22 @@ pub async fn update_product_with_relations(
     };
 
     // (3) The product rows in ONE statement ordered by id: the edited row plus,
-    // only when the locked group shares its cost (the one case where the member
-    // set decides an inheritance or a rewrite), every member of that group. The
-    // ascending order is the global order (S13, S34): two crossing moves ask for
-    // their rows the same way and one waits at the first shared row instead of
-    // forming a cycle. Locking the edited row on its own first would break it.
+    // only when the locked group shares its cost or its category (the cases
+    // where the member set decides an inheritance or a rewrite), every member of
+    // that group. The ascending order is the global order (S13, S34): two
+    // crossing moves ask for their rows the same way and one waits at the first
+    // shared row instead of forming a cycle. Locking the edited row on its own
+    // first would break it.
     //
     // The row is re-read here, under its own lock, because the membership the
     // decision above was taken from can have moved while this transaction waited
-    // for the group (D6). A cost write or an assignment derived from that
-    // membership would propagate to variants that are no longer siblings, so
-    // abort instead of guessing. Any other edit does not depend on the group at
-    // all: it writes this one row and leaves `group_id` untouched (S32).
+    // for the group (D6). A cost or category write, or an assignment derived
+    // from that membership, would propagate to variants that are no longer
+    // siblings, so abort instead of guessing. Any other edit does not depend on
+    // the group at all: it writes this one row and leaves `group_id` untouched
+    // (S32).
     let locked = match &locked_group {
-        Some((gid, group)) if group.share_cost => {
+        Some((gid, group)) if group.share_cost || group.share_category => {
             repository::lock_product_cost_state_and_members(&mut *tx, id, *gid)
                 .await
                 .map_err(map_repo_error)?
@@ -462,11 +497,11 @@ pub async fn update_product_with_relations(
             .map_err(map_repo_error)?,
     }
     .ok_or(CatalogError::NotFound)?;
-    if cost_write && locked.group_id != preview.group_id {
+    if group_write && locked.group_id != preview.group_id {
         return Err(CatalogError::GroupChangedConcurrently);
     }
 
-    let (category_id_changed, category_id_value) = match category_id {
+    let (mut category_id_changed, mut category_id_value) = match category_id {
         None => (false, None),
         Some(None) => (true, None),
         Some(Some(target)) => {
@@ -478,14 +513,18 @@ pub async fn update_product_with_relations(
     };
 
     // The policy that applies after the write, read from the one group this
-    // transaction locked: it is always the post-write group, so no lock means no
-    // shared cost. `None` when the product ends up standalone (a clear leaves a
-    // group whose siblings are never rewritten) and `None` when this transaction
-    // took no group lock: with no group row there is no shared-cost decision, no
-    // confirmation guard and no propagation (S33).
+    // transaction locked: it is always the post-write group, so no lock means
+    // neither a shared cost nor a shared category. `None` when the product ends
+    // up standalone (a clear leaves a group whose siblings are never rewritten)
+    // and `None` when this transaction took no group lock: with no group row
+    // there is no policy decision, no confirmation guard and no propagation
+    // (S33).
     let shares_cost = locked_group
         .as_ref()
         .is_some_and(|(gid, group)| Some(*gid) == new_group_id && group.share_cost);
+    let shares_category = locked_group
+        .as_ref()
+        .is_some_and(|(gid, group)| Some(*gid) == new_group_id && group.share_category);
     let moved = assigning_target.is_some() && new_group_id != preview.group_id;
 
     // (4) The writes. The stored pair decides what a lone cost edit means: it
@@ -543,6 +582,64 @@ pub async fn update_product_with_relations(
         }
     }
 
+    // The same guard for the shared category (S5). Only the category spreads,
+    // and a category edit that keeps the stored value needs no confirmation.
+    // The nested `Option` is the same three states the request has: no
+    // propagation, propagate a clear, or propagate one category.
+    let mut unify_category: Option<Option<Uuid>> = None;
+    if shares_category {
+        let destination = new_group_id.expect("a shared-category destination is a group");
+        if moved {
+            // Joining a group that already shares one category (S6): inherit it
+            // when the request omits the field, accept it when it agrees, and
+            // reject a different one unless the operator accepted rewriting the
+            // whole target group.
+            if let Some(shared) = shared_group_category(&mut tx, destination).await? {
+                match category_id_value {
+                    Some(explicit) if explicit == shared.id => {}
+                    Some(explicit) => {
+                        if !confirm_group_sync {
+                            return Err(ValidationError::GroupSharedCategory {
+                                category: shared.name,
+                            }
+                            .into());
+                        }
+                        // The unifying category must be active: the rule that
+                        // lets this member keep a grandfathered inactive one
+                        // does not extend to a new assignment on its siblings.
+                        validate_category_for_assignment(&mut tx, explicit).await?;
+                        unify_category = Some(Some(explicit));
+                    }
+                    // An omitted category — or an explicit `null`, which states
+                    // no category at all — inherits the group's, exactly like an
+                    // omitted cost: joining a group that states one category
+                    // means adopting it.
+                    None => {
+                        if Some(shared.id) != locked.category_id {
+                            validate_category_for_assignment(&mut tx, shared.id).await?;
+                        }
+                        category_id_value = Some(shared.id);
+                        category_id_changed = true;
+                    }
+                }
+            }
+        } else if category_id_changed && category_id_value != locked.category_id {
+            // An edit on a product that stays where it is (S5): the category
+            // spreads, and nothing else does.
+            let siblings = repository::count_group_siblings(&mut *tx, destination, id)
+                .await
+                .map_err(map_repo_error)?;
+            if siblings > 0 {
+                if !confirm_group_sync {
+                    return Err(CatalogError::GroupCategorySyncNotConfirmed { siblings });
+                }
+                // A confirmed clear spreads too: every member ends up with no
+                // category, which is the one state they can all agree on.
+                unify_category = Some(category_id_value);
+            }
+        }
+    }
+
     repository::update_product(
         &mut *tx,
         id,
@@ -574,6 +671,12 @@ pub async fn update_product_with_relations(
         // group size and deliberately uncapped.
         let destination = new_group_id.expect("a shared-cost destination is a group");
         propagate_group_cost(&mut tx, destination, Some(id), target_cost).await?;
+    }
+
+    if let Some(target_category) = unify_category {
+        // Same rewrite for the category, on the same locked group row (S5).
+        let destination = new_group_id.expect("a shared-category destination is a group");
+        propagate_group_category(&mut tx, destination, Some(id), target_category).await?;
     }
 
     tx.commit().await.map_err(RepoError::Database)?;
@@ -691,6 +794,78 @@ fn format_costs(costs: &[Decimal]) -> String {
         .join(", ")
 }
 
+/// A group's shared category (S3).
+///
+/// Derived, never stored: the single distinct non-null member category when
+/// every member agrees, and `None` when they disagree or nobody has one.
+/// `product_groups` carries the policy, not the category.
+async fn shared_group_category(
+    conn: &mut PgConnection,
+    group_id: Uuid,
+) -> Result<Option<repository::GroupCategory>, CatalogError> {
+    let categories = repository::distinct_group_categories(&mut *conn, group_id)
+        .await
+        .map_err(map_repo_error)?;
+    let mut categories = categories.into_iter();
+    match (categories.next(), categories.next()) {
+        (Some(only), None) => Ok(Some(only)),
+        _ => Ok(None),
+    }
+}
+
+/// The categories of a group, as the divergence message names them.
+fn format_categories(categories: &[repository::GroupCategory]) -> String {
+    categories
+        .iter()
+        .map(|category| category.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Give every member of a group the same category, or clear it on all of them.
+///
+/// The category is validated once, by the caller, as an active one: propagation
+/// is not a new assignment for a member that already carries it, and it must
+/// never be one for a member that would newly receive an inactive category
+/// (S4). A `None` target clears the category on every member, the only value
+/// they can all carry together when the group stops being categorized.
+async fn propagate_group_category(
+    conn: &mut PgConnection,
+    group_id: Uuid,
+    exclude: Option<Uuid>,
+    target_category: Option<Uuid>,
+) -> Result<(), CatalogError> {
+    let members = repository::lock_group_member_categories(&mut *conn, group_id, exclude)
+        .await
+        .map_err(map_repo_error)?;
+
+    for member in members {
+        repository::update_product(
+            &mut *conn,
+            member,
+            ProductUpdate {
+                sku: None,
+                barcode_changed: false,
+                barcode_value: None,
+                name: None,
+                description: None,
+                cost: None,
+                price: None,
+                min_stock: None,
+                is_active: None,
+                group_id_changed: false,
+                group_id_value: None,
+                category_id_changed: true,
+                category_id_value: target_category,
+            },
+        )
+        .await
+        .map_err(map_repo_error)?;
+    }
+
+    Ok(())
+}
+
 pub async fn deactivate_product(pool: &PgPool, id: Uuid) -> Result<(), CatalogError> {
     repository::deactivate_product(pool, id)
         .await
@@ -703,6 +878,7 @@ pub struct CreateGroupInput {
     pub name: String,
     pub description: Option<String>,
     pub share_cost: bool,
+    pub share_category: bool,
 }
 
 /// Create a group and return it, so the caller never has to re-read the row it
@@ -720,6 +896,7 @@ pub async fn create_group(
             name: &name,
             description: input.description.as_deref(),
             share_cost: input.share_cost,
+            share_category: input.share_category,
         },
     )
     .await
@@ -792,18 +969,24 @@ pub struct UpdateGroupInput {
     pub name: Option<String>,
     pub description: Option<String>,
     pub share_cost: Option<bool>,
+    pub share_category: Option<bool>,
     pub is_active: Option<bool>,
     /// The optional unifying cost: every member receives it when `share_cost`
     /// is, or becomes, `true` (S17).
     pub cost: Option<Decimal>,
+    /// The optional unifying category: every member receives it when
+    /// `share_category` is, or becomes, `true` (S4).
+    pub category_id: Option<Uuid>,
 }
 
-/// Update only the fields sent, and unify the members when a cost is sent.
+/// Update only the fields sent, and unify the members when a cost or a category
+/// is sent.
 ///
-/// Enabling `share_cost` on members with divergent costs is the one case a flag
-/// alone cannot settle: there is no single cost to agree on, so it is rejected
-/// unless the request names the cost that unifies them (S17). Locking the group
-/// row first serializes this with every other write of its members' costs (S13).
+/// Enabling `share_cost` (or `share_category`) on members that disagree is the
+/// one case a flag alone cannot settle: there is no single cost (or category) to
+/// agree on, so it is rejected unless the request names the value that unifies
+/// them (S17, S4). Locking the group row first serializes this with every other
+/// write of its members' costs and categories (S13).
 pub async fn update_group(
     pool: &PgPool,
     id: Uuid,
@@ -832,6 +1015,13 @@ pub async fn update_group(
         return Err(ValidationError::CostRequiresShareCost.into());
     }
 
+    let share_category = input.share_category.unwrap_or(group.share_category);
+    // The same contradiction for the category: one category nothing keeps in
+    // step is not a policy.
+    if input.category_id.is_some() && !share_category {
+        return Err(ValidationError::CategoryRequiresShareCategory.into());
+    }
+
     // Enabling the policy on members that disagree needs a target. Members with
     // no cost do not block it: they are unified by one, they never conflict.
     if !group.share_cost && share_cost && cost.is_none() {
@@ -846,6 +1036,27 @@ pub async fn update_group(
         }
     }
 
+    // The same for the category: two distinct non-null member categories are a
+    // divergence, members with no category never block it.
+    if !group.share_category && share_category && input.category_id.is_none() {
+        let divergent = repository::distinct_group_categories(&mut *tx, id)
+            .await
+            .map_err(map_repo_error)?;
+        if divergent.len() > 1 {
+            return Err(ValidationError::GroupCategoriesDiverge {
+                categories: format_categories(&divergent),
+            }
+            .into());
+        }
+    }
+
+    // The unifying category must be an active one. This is the one place the
+    // mirror of the cost rule cannot be literal: a cost has no active state, a
+    // category does (S4).
+    if let Some(target_category) = input.category_id {
+        validate_category_for_assignment(&mut tx, target_category).await?;
+    }
+
     repository::update_group(
         &mut *tx,
         id,
@@ -853,6 +1064,7 @@ pub async fn update_group(
             name: name.as_deref(),
             description: input.description.as_deref(),
             share_cost: input.share_cost,
+            share_category: input.share_category,
             is_active: input.is_active,
         },
     )
@@ -861,6 +1073,10 @@ pub async fn update_group(
 
     if let Some(target_cost) = cost {
         propagate_group_cost(&mut tx, id, None, target_cost).await?;
+    }
+
+    if let Some(target_category) = input.category_id {
+        propagate_group_category(&mut tx, id, None, Some(target_category)).await?;
     }
 
     tx.commit().await.map_err(RepoError::Database)?;
