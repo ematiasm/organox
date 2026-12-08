@@ -9,7 +9,7 @@ sources:
   - migrations/0008_add_purchase_date_and_search_indexes.up.sql
   - migrations/0009_add_purchase_external_reference.up.sql
   - migrations/0011_add_due_dates_and_payment_terms.up.sql
-verified: 6acaa1d
+verified: b60b781
 status: current
 ---
 

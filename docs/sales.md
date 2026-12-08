@@ -7,7 +7,7 @@ sources:
   - migrations/0002_init_functions_triggers.sql
   - migrations/0004_init_indexes_comments.sql
   - tests/sales.rs
-verified: 6acaa1d
+verified: b60b781
 status: current
 ---
 

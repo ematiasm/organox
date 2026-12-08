@@ -9,7 +9,7 @@ sources:
   - migrations/0001_init_tables.sql
   - migrations/0013_user_identity_and_status.up.sql
   - tests/ratelimit.rs
-verified: 6acaa1d
+verified: b60b781
 status: current
 ---
 

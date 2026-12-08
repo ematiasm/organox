@@ -5,7 +5,7 @@ sources:
   - src/customer_accounts/**
   - src/accounts/**
   - migrations/0001_init_tables.sql
-verified: 6acaa1d
+verified: b60b781
 status: current
 ---
 

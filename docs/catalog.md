@@ -11,7 +11,7 @@ sources:
   - migrations/0007_add_categories.up.sql
   - migrations/0014_add_product_group_share_category.up.sql
   - tests/catalog.rs
-verified: 6acaa1d
+verified: b60b781
 status: current
 ---
 

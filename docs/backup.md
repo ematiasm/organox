@@ -7,7 +7,7 @@ sources:
   - scripts/install-timer.sh
   - compose.prod.yaml
   - .github/workflows/ci.yml
-verified: 6acaa1d
+verified: b60b781
 status: current
 ---
 

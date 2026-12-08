@@ -8,7 +8,7 @@ sources:
   - src/bin/create-user.rs
   - migrations/0001_init_tables.sql
   - migrations/0013_user_identity_and_status.up.sql
-verified: 6acaa1d
+verified: b60b781
 status: current
 ---
 
