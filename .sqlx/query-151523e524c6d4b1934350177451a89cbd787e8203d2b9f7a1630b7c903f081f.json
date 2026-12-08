@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT DISTINCT p.category_id AS \"category_id!\", c.name AS \"name!\"\n        FROM products p\n        JOIN categories c ON c.id = p.category_id\n        WHERE p.group_id = $1 AND p.category_id IS NOT NULL\n        ORDER BY c.name\n        ",
+  "query": "\n        SELECT DISTINCT p.category_id AS \"category_id?\", c.name AS \"name?\"\n        FROM products p\n        LEFT JOIN categories c ON c.id = p.category_id\n        WHERE p.group_id = $1\n        ORDER BY c.name\n        ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "category_id!",
+        "name": "category_id?",
         "type_info": "Uuid",
         "origin": {
           "Table": {
@@ -16,7 +16,7 @@
       },
       {
         "ordinal": 1,
-        "name": "name!",
+        "name": "name?",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -36,5 +36,5 @@
       false
     ]
   },
-  "hash": "173066cd2ca46942bb87b4a8378c22bde6c9ec81cc46ed6c145c1ddd55f1db69"
+  "hash": "151523e524c6d4b1934350177451a89cbd787e8203d2b9f7a1630b7c903f081f"
 }

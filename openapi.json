@@ -1724,7 +1724,7 @@
           "catalog"
         ],
         "summary": "Update only the fields sent.",
-        "description": "Enabling `share_cost` on members whose costs disagree is rejected with `422`\nunless the request also sends the `cost` that unifies them. Members with no\ncost recorded are unified by that cost and never block it. The same holds for\n`share_category` and its unifying `category_id`, which must name an active\ncategory.",
+        "description": "Enabling `share_cost` on members whose costs disagree is rejected with `422`\nunless the request also sends the `cost` that unifies them. Members with no\ncost recorded are unified by that cost and never block it.\n\n`share_category` works the same way with the unifying `category_id`, which\nmust name an active category, with one difference: a member that carries no\ncategory does not agree with one that does, so `[A, none]` needs the target\ntoo. A group whose members all carry none shares that \"none\", so enabling it\nneeds no target and writes no row.",
         "operationId": "catalog_update_product_group",
         "parameters": [
           {
@@ -2124,7 +2124,7 @@
           "catalog"
         ],
         "summary": "Update only the fields sent.",
-        "description": "A cost edit inside a group with `share_cost = true` is a group write: every\nother variant shares that cost, so it needs `confirm_group_sync`. Without\nit the request is rejected with `409` and a detail naming how many variants\nwould be updated. The same guard applies to a category edit inside a group\nwith `share_category = true`. Editing only `price` or `markup_percent` always\nstays on this variant.\n\nMoving the product into a group that already shares a cost (or a category)\ninherits it when the field is omitted, and rejects a conflicting one with\n`422` unless `confirm_group_sync` unifies the whole target group.",
+        "description": "A cost edit inside a group with `share_cost = true` is a group write: every\nother variant shares that cost, so it needs `confirm_group_sync`. Without\nit the request is rejected with `409` and a detail naming how many variants\nwould be updated. The same guard applies to a category edit inside a group\nwith `share_category = true`. Editing only `price` or `markup_percent` always\nstays on this variant.\n\nMoving the product into a group that already shares a cost (or a category)\ninherits it when the field is omitted, and rejects a conflicting one with\n`422` unless `confirm_group_sync` unifies the whole target group. A group that\nshares no category is one of those values: joining it with a category\ndiverges, and an explicit `category_id: null` states a clear rather than the\nomission that would inherit.",
         "operationId": "catalog_update_product",
         "parameters": [
           {

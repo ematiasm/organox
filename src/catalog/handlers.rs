@@ -595,7 +595,10 @@ async fn get_product(
 ///
 /// Moving the product into a group that already shares a cost (or a category)
 /// inherits it when the field is omitted, and rejects a conflicting one with
-/// `422` unless `confirm_group_sync` unifies the whole target group.
+/// `422` unless `confirm_group_sync` unifies the whole target group. A group that
+/// shares no category is one of those values: joining it with a category
+/// diverges, and an explicit `category_id: null` states a clear rather than the
+/// omission that would inherit.
 #[utoipa::path(
     patch,
     operation_id = "catalog_update_product",
@@ -860,9 +863,13 @@ async fn get_product_group(
 ///
 /// Enabling `share_cost` on members whose costs disagree is rejected with `422`
 /// unless the request also sends the `cost` that unifies them. Members with no
-/// cost recorded are unified by that cost and never block it. The same holds for
-/// `share_category` and its unifying `category_id`, which must name an active
-/// category.
+/// cost recorded are unified by that cost and never block it.
+///
+/// `share_category` works the same way with the unifying `category_id`, which
+/// must name an active category, with one difference: a member that carries no
+/// category does not agree with one that does, so `[A, none]` needs the target
+/// too. A group whose members all carry none shares that "none", so enabling it
+/// needs no target and writes no row.
 #[utoipa::path(
     patch,
     operation_id = "catalog_update_product_group",

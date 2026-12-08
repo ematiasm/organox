@@ -3901,7 +3901,7 @@ async fn enabling_share_category_rejects_divergent_categories_and_unifies_them_w
     );
     assert_eq!(
         body["detail"],
-        "the group members have different categories: Bakery, Drinks. \
+        "the group members have different categories: Bakery, Drinks and none. \
          Send a category to unify them"
     );
     assert_eq!(
@@ -4406,6 +4406,478 @@ async fn a_category_edit_stays_local_when_the_group_does_not_share_categories(po
     assert_eq!(status, StatusCode::NO_CONTENT, "shared cost: {body}");
     assert_eq!(stored_category(&pool, bosch).await, Some(snacks));
     assert_eq!(stored_category(&pool, wega).await, None);
+}
+
+/// S9: a member with no category diverges from one that has one, so enabling on
+/// `[A, none]` needs the unifying category exactly like `[A, B]`, and the
+/// rejection says that a member carries none.
+#[sqlx::test]
+async fn enabling_share_category_on_a_mixed_group_needs_a_category(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
+    let drinks = create_category(&pool, &cookie, "Drinks").await;
+    let group = create_group(&pool, &cookie, "Soda 500ml", false).await;
+    let uri = format!("/api/v1/product-groups/{group}");
+
+    let cola = create_categorized_product(&pool, &cookie, "Cola", Some(group), Some(drinks)).await;
+    let retired =
+        create_categorized_product(&pool, &cookie, "Fanta", Some(group), Some(drinks)).await;
+    let water = create_categorized_product(&pool, &cookie, "Water", Some(group), None).await;
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/products/{retired}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // `[Drinks, none]`: one named category is not agreement, because "no
+    // category" is a value the members do not all share.
+    let (status, body) = request_json(
+        &pool,
+        "PATCH",
+        &uri,
+        &cookie,
+        Some(json!({ "share_category": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "mixed: {body}");
+    assert_eq!(
+        body["detail"],
+        "the group members have different categories: Drinks and none. Send a category to unify \
+         them"
+    );
+    assert_eq!(
+        group_detail(&pool, &cookie, group).await["group"]["share_category"],
+        false,
+        "a rejected enable must not flip the flag"
+    );
+    for (product, expected) in [(cola, Some(drinks)), (retired, Some(drinks)), (water, None)] {
+        assert_eq!(
+            stored_category(&pool, product).await,
+            expected,
+            "a rejected enable must not write {product}"
+        );
+    }
+
+    // The unifying category reaches the uncategorized variant too, inactive
+    // members included.
+    let (status, body) = request_json(
+        &pool,
+        "PATCH",
+        &uri,
+        &cookie,
+        Some(json!({ "share_category": true, "category_id": drinks })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "unify: {body}");
+    for product in [cola, retired, water] {
+        assert_eq!(
+            stored_category(&pool, product).await,
+            Some(drinks),
+            "the unifying category must reach {product}"
+        );
+    }
+    assert_eq!(
+        group_detail(&pool, &cookie, group).await["group"]["share_category"],
+        true
+    );
+}
+
+/// S9: a group whose members all carry no category shares "none". A create
+/// there inherits none by staying uncategorized, and naming a category answers
+/// `422` because a create has no confirmation channel.
+#[sqlx::test]
+async fn creating_a_product_in_a_share_none_group_inherits_none_or_is_rejected(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
+    let drinks = create_category(&pool, &cookie, "Drinks").await;
+    let group = create_shared_category_group(&pool, &cookie, "Soda 500ml").await;
+    let cola = create_categorized_product(&pool, &cookie, "Cola", Some(group), None).await;
+    let fanta = create_categorized_product(&pool, &cookie, "Fanta", Some(group), None).await;
+
+    // Omitted: the group's one category is none, so the new variant carries
+    // none.
+    let (status, body) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Water",
+            "price": "100.00",
+            "group_id": group,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "inherit none: {body}");
+    let water: Uuid = body["id"].as_str().expect("id").parse().expect("uuid");
+    assert_eq!(stored_category(&pool, water).await, None);
+
+    // A named category would diverge from the group's "none", and a create
+    // cannot propagate.
+    let (status, body) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/products",
+        &cookie,
+        Some(json!({
+            "kind": "product",
+            "name": "Sparkling",
+            "price": "120.00",
+            "group_id": group,
+            "category_id": drinks,
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "named category: {body}"
+    );
+    assert_eq!(
+        body["detail"],
+        "the group shares no category: send no category, or update the product with \
+         confirm_group_sync to unify the group"
+    );
+    for product in [cola, fanta, water] {
+        assert_eq!(
+            stored_category(&pool, product).await,
+            None,
+            "a rejected create must not write {product}"
+        );
+    }
+    let (_, list) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products?group_id={group}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(list["total"], 3, "the rejected create must not persist");
+}
+
+/// S9: a product that carries a category cannot join a group whose members
+/// share none without diverging. Without the confirmation the move is a `422`;
+/// with it, the whole target group is unified to the category the request
+/// states. An uncategorized product joins freely, because it shares the group's
+/// none.
+#[sqlx::test]
+async fn moving_a_categorized_product_into_a_share_none_group_is_rejected_or_unifies(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
+    let drinks = create_category(&pool, &cookie, "Drinks").await;
+    let share_none = create_shared_category_group(&pool, &cookie, "Soda 500ml").await;
+    let promo = create_group(&pool, &cookie, "Promo", false).await;
+
+    let cola = create_categorized_product(&pool, &cookie, "Cola", Some(share_none), None).await;
+    let fanta = create_categorized_product(&pool, &cookie, "Fanta", Some(share_none), None).await;
+    let wega = create_categorized_product(&pool, &cookie, "Wega", Some(promo), Some(drinks)).await;
+    let spare = create_categorized_product(&pool, &cookie, "Mann", Some(promo), None).await;
+
+    // An omitted category keeps the moved variant's own, which the target does
+    // not share: rejected, and nothing moves.
+    let (status, body) =
+        patch_product(&pool, &cookie, wega, json!({ "group_id": share_none })).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "divergence: {body}"
+    );
+    assert_eq!(
+        body["detail"],
+        "the group shares no category: send no category, or update the product with \
+         confirm_group_sync to unify the group"
+    );
+    assert_eq!(stored_group(&pool, wega).await, Some(promo));
+    assert_eq!(stored_category(&pool, wega).await, Some(drinks));
+    for product in [cola, fanta] {
+        assert_eq!(
+            stored_category(&pool, product).await,
+            None,
+            "a rejected move must not write {product}"
+        );
+    }
+
+    // An uncategorized product agrees with the group: it joins with no
+    // confirmation and nothing is rewritten.
+    let (status, body) =
+        patch_product(&pool, &cookie, spare, json!({ "group_id": share_none })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "uncategorized join: {body}");
+    assert_eq!(stored_group(&pool, spare).await, Some(share_none));
+    assert_eq!(stored_category(&pool, spare).await, None);
+    for product in [cola, fanta] {
+        assert_eq!(stored_category(&pool, product).await, None);
+    }
+
+    // Confirmed: the target group is unified to the category the moved variant
+    // carries.
+    let (status, body) = patch_product(
+        &pool,
+        &cookie,
+        wega,
+        json!({ "group_id": share_none, "confirm_group_sync": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "unify: {body}");
+    assert_eq!(stored_group(&pool, wega).await, Some(share_none));
+    for product in [wega, cola, fanta, spare] {
+        assert_eq!(
+            stored_category(&pool, product).await,
+            Some(drinks),
+            "the confirmed move must unify {product}"
+        );
+    }
+}
+
+/// S9: `category_id: null` on a join states a clear instead of counting as an
+/// omission. Against a group that shares one category it diverges (`422`), and
+/// a confirmation unifies the whole target group to "no category". Against a
+/// group that already shares none it is the state the group has, so it needs no
+/// confirmation and rewrites nothing.
+#[sqlx::test]
+async fn an_explicit_category_clear_on_a_join_is_not_an_omission(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
+    let drinks = create_category(&pool, &cookie, "Drinks").await;
+    let bakery = create_category(&pool, &cookie, "Bakery").await;
+    let oil = create_shared_category_group(&pool, &cookie, "Oil Filter").await;
+    let promo = create_group(&pool, &cookie, "Promo", false).await;
+
+    let bosch = create_categorized_product(&pool, &cookie, "Bosch", Some(oil), Some(drinks)).await;
+    let retired = create_categorized_product(&pool, &cookie, "Wega", Some(oil), Some(drinks)).await;
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/products/{retired}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let mann = create_categorized_product(&pool, &cookie, "Mann", Some(promo), Some(bakery)).await;
+
+    // The clear is a divergence, not the omission that would inherit Drinks.
+    let (status, body) = patch_product(
+        &pool,
+        &cookie,
+        mann,
+        json!({ "group_id": oil, "category_id": null }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "clear: {body}");
+    assert_eq!(
+        body["detail"],
+        "the group shares the category Drinks: send that category, or update the product with \
+         confirm_group_sync to unify the group"
+    );
+    assert_eq!(stored_group(&pool, mann).await, Some(promo));
+    assert_eq!(stored_category(&pool, mann).await, Some(bakery));
+    for product in [bosch, retired] {
+        assert_eq!(
+            stored_category(&pool, product).await,
+            Some(drinks),
+            "a rejected clear must not write {product}"
+        );
+    }
+
+    // Confirmed: the whole target group ends uncategorized, inactive members
+    // included.
+    let (status, body) = patch_product(
+        &pool,
+        &cookie,
+        mann,
+        json!({ "group_id": oil, "category_id": null, "confirm_group_sync": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "confirmed clear: {body}");
+    assert_eq!(stored_group(&pool, mann).await, Some(oil));
+    for product in [mann, bosch, retired] {
+        assert_eq!(
+            stored_category(&pool, product).await,
+            None,
+            "the confirmed clear must reach {product}"
+        );
+    }
+
+    // A clear on a join into a group that already shares none is a no-op: no
+    // confirmation, and the members are left as they are.
+    let share_none = create_shared_category_group(&pool, &cookie, "Gomitas").await;
+    let osito = create_categorized_product(&pool, &cookie, "Osito", Some(share_none), None).await;
+    let extreme =
+        create_categorized_product(&pool, &cookie, "Osito Extreme", Some(promo), Some(bakery))
+            .await;
+    let (status, body) = patch_product(
+        &pool,
+        &cookie,
+        extreme,
+        json!({ "group_id": share_none, "category_id": null }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "share-none join: {body}");
+    assert_eq!(stored_group(&pool, extreme).await, Some(share_none));
+    assert_eq!(stored_category(&pool, extreme).await, None);
+    assert_eq!(stored_category(&pool, osito).await, None);
+}
+
+/// S4: `category_id` is not only an enabling argument. A group patch that
+/// carries it while `share_category` is already on rewrites every member,
+/// inactive ones included, and leaves the policy on.
+#[sqlx::test]
+async fn a_group_patch_rewrites_every_member_when_the_policy_is_already_on(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
+    let drinks = create_category(&pool, &cookie, "Drinks").await;
+    let snacks = create_category(&pool, &cookie, "Snacks").await;
+    let oil = create_shared_category_group(&pool, &cookie, "Oil Filter").await;
+
+    let bosch = create_categorized_product(&pool, &cookie, "Bosch", Some(oil), Some(drinks)).await;
+    let wega = create_categorized_product(&pool, &cookie, "Wega", Some(oil), Some(drinks)).await;
+    let retired =
+        create_categorized_product(&pool, &cookie, "Mahle", Some(oil), Some(drinks)).await;
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/products/{retired}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/product-groups/{oil}"),
+        &cookie,
+        Some(json!({ "category_id": snacks })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "already on: {body}");
+    for product in [bosch, wega, retired] {
+        assert_eq!(
+            stored_category(&pool, product).await,
+            Some(snacks),
+            "the unifying category must reach {product}"
+        );
+    }
+    assert_eq!(
+        group_detail(&pool, &cookie, oil).await["group"]["share_category"],
+        true,
+        "the patch must not touch the policy it did not send"
+    );
+}
+
+/// S5/S9: a patch that clears the membership and states a category at once
+/// applies both to that one row. The product ends standalone, so there is no
+/// group-sync guard and nothing propagates to the group it left.
+#[sqlx::test]
+async fn a_patch_that_leaves_the_group_and_changes_the_category_stays_local(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
+    let drinks = create_category(&pool, &cookie, "Drinks").await;
+    let snacks = create_category(&pool, &cookie, "Snacks").await;
+    let oil = create_shared_category_group(&pool, &cookie, "Oil Filter").await;
+    let bosch = create_categorized_product(&pool, &cookie, "Bosch", Some(oil), Some(drinks)).await;
+    let wega = create_categorized_product(&pool, &cookie, "Wega", Some(oil), Some(drinks)).await;
+
+    let (status, body) = patch_product(
+        &pool,
+        &cookie,
+        bosch,
+        json!({ "group_id": null, "category_id": snacks }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "leaving: {body}");
+    assert_eq!(stored_group(&pool, bosch).await, None);
+    assert_eq!(stored_category(&pool, bosch).await, Some(snacks));
+    assert_eq!(
+        stored_category(&pool, wega).await,
+        Some(drinks),
+        "nothing propagates to the group the product left"
+    );
+}
+
+/// S4: the one rule the cost policy has no counterpart for. The unifying
+/// category must be active, and a confirmation does not lift that.
+///
+/// Two paths reach the check. A category the request states is validated as an
+/// assignment before anything is written; a category the moved variant already
+/// carries is not a new assignment for that variant, so the check that matters
+/// is the one on the unification it would force on its new siblings.
+#[sqlx::test]
+async fn a_move_with_an_inactive_category_is_rejected_even_confirmed(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
+    let drinks = create_category(&pool, &cookie, "Drinks").await;
+    let bakery = create_category(&pool, &cookie, "Bakery").await;
+    let closed = create_category(&pool, &cookie, "Closed").await;
+    let oil = create_shared_category_group(&pool, &cookie, "Oil Filter").await;
+    let promo = create_group(&pool, &cookie, "Promo", false).await;
+    let bosch = create_categorized_product(&pool, &cookie, "Bosch", Some(oil), Some(drinks)).await;
+    let wega = create_categorized_product(&pool, &cookie, "Wega", Some(promo), None).await;
+    // Created while `Bakery` is still active: an inactive category is never a new
+    // assignment, so the grandfathering has to predate the deactivation.
+    let grandfathered =
+        create_categorized_product(&pool, &cookie, "Mahle", Some(promo), Some(bakery)).await;
+
+    for category in [closed, bakery] {
+        let (status, _) = request_json(
+            &pool,
+            "PATCH",
+            &format!("/api/v1/categories/{category}"),
+            &cookie,
+            Some(json!({ "is_active": false })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    // A category the request states, even confirmed: rejected before any write.
+    let (status, body) = patch_product(
+        &pool,
+        &cookie,
+        wega,
+        json!({ "group_id": oil, "category_id": closed, "confirm_group_sync": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "inactive: {body}");
+    assert_eq!(
+        body["detail"],
+        "the category is inactive: reactivate it before assigning products"
+    );
+    assert_eq!(stored_group(&pool, wega).await, Some(promo));
+    assert_eq!(stored_category(&pool, wega).await, None);
+
+    // A category the variant already carries is not a new assignment for it, but
+    // confirming the move would assign it to every sibling: rejected too.
+    let (status, body) = patch_product(
+        &pool,
+        &cookie,
+        grandfathered,
+        json!({ "group_id": oil, "category_id": bakery, "confirm_group_sync": true }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "inactive unify: {body}"
+    );
+    assert_eq!(
+        body["detail"],
+        "the category is inactive: reactivate it before assigning products"
+    );
+    assert_eq!(stored_group(&pool, grandfathered).await, Some(promo));
+    assert_eq!(stored_category(&pool, grandfathered).await, Some(bakery));
+    assert_eq!(
+        stored_category(&pool, bosch).await,
+        Some(drinks),
+        "a rejected unify must not write the target group"
+    );
 }
 
 /// A shared-cost edit queues on the `product_groups` row before it writes (S13).
@@ -4977,6 +5449,307 @@ async fn crossing_moves_between_shared_cost_groups_do_not_deadlock(pool: PgPool)
         stored_group(&pool, beta).await,
         Some(first),
         "B must end in the group it joined"
+    );
+}
+
+/// S13/S34 for the category policy: two sibling category edits queue on the one
+/// group row instead of meeting later on each other's product rows.
+///
+/// A product-first lock order deadlocks here (one edit fails with `40P01`); the
+/// group-first order serializes both, so the group still shares one category
+/// after both committed.
+#[sqlx::test]
+async fn concurrent_sibling_category_edits_leave_one_category(pool: PgPool) {
+    use organox::catalog::service::{CreateCategoryInput, UpdateProductInput};
+
+    let group = service::create_group(
+        &pool,
+        service::CreateGroupInput {
+            name: "Soda 500ml".into(),
+            description: None,
+            share_cost: false,
+            share_category: true,
+        },
+    )
+    .await
+    .unwrap();
+    let gid = group.group.id;
+    let mut category_ids = Vec::new();
+    for name in ["Drinks", "Snacks"] {
+        let category = service::create_category(
+            &pool,
+            CreateCategoryInput {
+                name: name.into(),
+                description: None,
+            },
+        )
+        .await
+        .unwrap();
+        category_ids.push(category.category.id);
+    }
+    let (drinks, snacks) = (category_ids[0], category_ids[1]);
+
+    let mut ids = Vec::new();
+    for (name, sku) in [("Alpha", "A-1"), ("Beta", "B-1")] {
+        ids.push(
+            service::create_product_with_relations(
+                &pool,
+                CreateProductInput {
+                    kind: ProductKind::Product,
+                    sku: Some(sku.into()),
+                    barcode: None,
+                    name: name.into(),
+                    description: None,
+                    cost: None,
+                    price: Some(dec!(100)),
+                    markup_percent: None,
+                    min_stock: None,
+                },
+                Some(gid),
+                Some(drinks),
+            )
+            .await
+            .unwrap(),
+        );
+    }
+    let (p1, p2) = (ids[0], ids[1]);
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM product_groups WHERE id = $1 FOR UPDATE")
+        .bind(gid)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+
+    // Dummy first waiter: the request behind it waits on a tuple lock, which is
+    // what `pg_locks` can observe. It releases as soon as it acquires.
+    let dummy_pool = pool.clone();
+    let (pid_tx, pid_rx) = tokio::sync::oneshot::channel::<i32>();
+    let dummy = tokio::spawn(async move {
+        let mut tx = dummy_pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        pid_tx.send(pid).expect("test needs the dummy pid");
+        let _ = sqlx::query("SELECT id FROM product_groups WHERE id = $1 FOR UPDATE")
+            .bind(gid)
+            .fetch_one(&mut *tx)
+            .await;
+        drop(tx); // rolls back and releases as soon as the blocker commits
+    });
+    let dummy_pid = pid_rx.await.unwrap();
+
+    let edit = |product: Uuid, category: Uuid| {
+        let pool = pool.clone();
+        async move {
+            service::update_product_with_relations(
+                &pool,
+                product,
+                UpdateProductInput {
+                    sku: None,
+                    barcode: None,
+                    name: None,
+                    description: None,
+                    cost: None,
+                    price: None,
+                    markup_percent: None,
+                    min_stock: None,
+                    is_active: None,
+                },
+                None,
+                Some(Some(category)),
+                true,
+            )
+            .await
+        }
+    };
+
+    let a = tokio::spawn(edit(p1, snacks));
+    wait_pending(&mut blocker, 1, dummy_pid)
+        .await
+        .expect("edit A queued");
+    let b = tokio::spawn(edit(p2, drinks));
+    wait_pending(&mut blocker, 2, dummy_pid)
+        .await
+        .expect("edit B queued");
+
+    blocker.commit().await.unwrap();
+    dummy.await.unwrap();
+    let ra = a.await.unwrap();
+    let rb = b.await.unwrap();
+    assert!(
+        ra.is_ok() && rb.is_ok(),
+        "the sibling edits deadlocked: {ra:?}, {rb:?}"
+    );
+    let c1 = stored_category(&pool, p1).await;
+    let c2 = stored_category(&pool, p2).await;
+    assert_eq!(
+        c1, c2,
+        "the group still shares one category after both edits"
+    );
+    assert!(
+        c1 == Some(snacks) || c1 == Some(drinks),
+        "one of the two stated categories has to win: {c1:?}"
+    );
+}
+
+/// S31/S34 for the category policy: two products crossing between two
+/// `share_category` groups serialize on the same ascending product row order as
+/// the cost policy, so neither is aborted with `40P01`.
+#[sqlx::test]
+async fn crossing_moves_between_shared_category_groups_do_not_deadlock(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
+    let drinks = create_category(&pool, &cookie, "Drinks").await;
+    let snacks = create_category(&pool, &cookie, "Snacks").await;
+    let first = create_shared_category_group(&pool, &cookie, "First").await;
+    let second = create_shared_category_group(&pool, &cookie, "Second").await;
+    let alpha =
+        create_categorized_product(&pool, &cookie, "Alpha", Some(first), Some(drinks)).await;
+    let beta = create_categorized_product(&pool, &cookie, "Beta", Some(second), Some(drinks)).await;
+
+    let mut blocker = pool.begin().await.unwrap();
+    for product in [alpha, beta] {
+        sqlx::query("SELECT id FROM products WHERE id = $1 FOR UPDATE")
+            .bind(product)
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+    }
+
+    // Each move states a category that conflicts with the destination's shared
+    // one and accepts the rewrite, so both transactions reach the sibling
+    // rewrite instead of stopping at the confirmation guard.
+    let move_a = {
+        let (pool, cookie) = (pool.clone(), cookie.clone());
+        tokio::spawn(async move {
+            patch_product(
+                &pool,
+                &cookie,
+                alpha,
+                json!({ "group_id": second, "category_id": snacks, "confirm_group_sync": true }),
+            )
+            .await
+        })
+    };
+    let move_b = {
+        let (pool, cookie) = (pool.clone(), cookie.clone());
+        tokio::spawn(async move {
+            patch_product(
+                &pool,
+                &cookie,
+                beta,
+                json!({ "group_id": first, "category_id": snacks, "confirm_group_sync": true }),
+            )
+            .await
+        })
+    };
+
+    let waiters = wait_lock_waiters(&mut blocker, 2).await;
+    assert!(
+        waiters.len() >= 2,
+        "both crossing moves must be queued before the blocker releases them, saw {waiters:?}"
+    );
+
+    blocker.commit().await.unwrap();
+    let (status_a, body_a) = move_a.await.unwrap();
+    let (status_b, body_b) = move_b.await.unwrap();
+    assert_eq!(status_a, StatusCode::NO_CONTENT, "move A: {body_a}");
+    assert_eq!(status_b, StatusCode::NO_CONTENT, "move B: {body_b}");
+
+    assert_eq!(
+        stored_group(&pool, alpha).await,
+        Some(second),
+        "A must end in the group it joined"
+    );
+    assert_eq!(
+        stored_group(&pool, beta).await,
+        Some(first),
+        "B must end in the group it joined"
+    );
+    // Both confirmed moves unify their destination to the category they state,
+    // so every member ends on that same one category.
+    for product in [alpha, beta] {
+        assert_eq!(
+            stored_category(&pool, product).await,
+            Some(snacks),
+            "the confirmed move must unify {product}"
+        );
+    }
+}
+
+/// D6/S5: a category write whose membership changed while it waited for the
+/// group row aborts with `409` instead of spreading to variants that are no
+/// longer siblings.
+#[sqlx::test]
+async fn a_category_write_during_a_membership_change_aborts_with_conflict(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
+    let drinks = create_category(&pool, &cookie, "Drinks").await;
+    let first = create_group(&pool, &cookie, "First", false).await;
+    let second = create_group(&pool, &cookie, "Second", false).await;
+    let product = create_product_json(&pool, &cookie, "Probe item", Some(first)).await;
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM products WHERE id = $1 FOR UPDATE")
+        .bind(product)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+
+    let worker = {
+        let (pool, cookie) = (pool.clone(), cookie.clone());
+        tokio::spawn(async move {
+            patch_product(&pool, &cookie, product, json!({ "category_id": drinks })).await
+        })
+    };
+
+    // The write queues on the product row, which is the row the blocker holds.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut pending = false;
+    while std::time::Instant::now() < deadline {
+        sqlx::query("SELECT pg_stat_clear_snapshot()")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        pending = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid() \
+               AND wait_event_type = 'Lock' AND query LIKE '%products%FOR UPDATE%')",
+        )
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+        if pending {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        pending,
+        "the category write never queued on the product row"
+    );
+
+    // The blocker itself moves the membership, then releases the row.
+    sqlx::query("UPDATE products SET group_id = $2 WHERE id = $1")
+        .bind(product)
+        .bind(second)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    blocker.commit().await.unwrap();
+
+    let (status, body) = worker.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "concurrent: {body}");
+    assert_eq!(
+        body["detail"],
+        "the product group changed concurrently; retry the request"
+    );
+    assert_eq!(
+        stored_category(&pool, product).await,
+        None,
+        "an aborted write must not land"
     );
 }
 

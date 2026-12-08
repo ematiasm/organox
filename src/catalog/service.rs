@@ -108,7 +108,9 @@ pub async fn create_product_with_group(
 ///
 /// A group that shares its category states one category for all its members, so
 /// a create either inherits it (when the request omits `category_id`) or is
-/// rejected with 422, exactly like the shared cost (S6, S18).
+/// rejected with 422, exactly like the shared cost (S6, S18). That inherited
+/// value may be "no category": a group whose members all carry none shares that
+/// none, and a create that names a category diverges from it (S9).
 pub async fn create_product_with_relations(
     pool: &PgPool,
     input: CreateProductInput,
@@ -147,21 +149,33 @@ pub async fn create_product_with_relations(
                 }
             }
         }
-        // The same inheritance for the shared category (S6). A create never
+        // The same inheritance for the shared category (S6, S9). A create never
         // propagates, so a category that disagrees with the group's is rejected
-        // instead of unifying the target group.
-        if group.share_category
-            && let Some(shared) = shared_group_category(&mut tx, target).await?
-        {
-            match category_id {
-                None => category_id = Some(shared.id),
-                Some(explicit) if explicit == shared.id => {}
-                Some(_) => {
-                    return Err(ValidationError::GroupSharedCategory {
-                        category: shared.name,
+        // instead of unifying the target group. A group whose members all carry
+        // no category shares that "none": the product inherits it by staying
+        // uncategorized, and a category the request names would diverge.
+        if group.share_category {
+            match shared_group_category(&mut tx, target).await? {
+                SharedGroupCategory::One(shared) => match category_id {
+                    // Inherit: the group states the category, so the request does
+                    // not have to repeat it.
+                    None => category_id = Some(shared.id),
+                    Some(explicit) if explicit == shared.id => {}
+                    Some(_) => {
+                        return Err(ValidationError::GroupSharedCategory {
+                            category: shared.name,
+                        }
+                        .into());
                     }
-                    .into());
+                },
+                SharedGroupCategory::None => {
+                    if category_id.is_some() {
+                        return Err(ValidationError::GroupSharesNoCategory.into());
+                    }
                 }
+                // Nobody shares anything: no members, or members that disagree.
+                // There is no value to inherit and none to diverge from.
+                SharedGroupCategory::Unset => {}
             }
         }
     }
@@ -381,6 +395,12 @@ pub async fn update_product_with_group(
 /// one product row. Leaving `category_id` unchanged (omitted or equal to the
 /// current value) is allowed even if the existing category was later
 /// deactivated.
+///
+/// "No category" is a value under that policy (S9): joining a group whose
+/// members all carry none with a category diverges (`422` unless confirmed,
+/// which unifies the target group to that category), and an explicit
+/// `category_id: null` on a join states a clear instead of the omission that
+/// would inherit the group's category.
 pub async fn update_product_with_relations(
     pool: &PgPool,
     id: Uuid,
@@ -585,17 +605,17 @@ pub async fn update_product_with_relations(
     // The same guard for the shared category (S5). Only the category spreads,
     // and a category edit that keeps the stored value needs no confirmation.
     // The nested `Option` is the same three states the request has: no
-    // propagation, propagate a clear, or propagate one category.
+    // propagation, propagate a clear, or propagate one category. The move
+    // branch also has to tell an omitted category from an explicit `null`, and
+    // `category_id_value` alone cannot: both are `None` (S9).
+    let category_cleared = matches!(category_id, Some(None));
     let mut unify_category: Option<Option<Uuid>> = None;
     if shares_category {
         let destination = new_group_id.expect("a shared-category destination is a group");
         if moved {
-            // Joining a group that already shares one category (S6): inherit it
-            // when the request omits the field, accept it when it agrees, and
-            // reject a different one unless the operator accepted rewriting the
-            // whole target group.
-            if let Some(shared) = shared_group_category(&mut tx, destination).await? {
-                match category_id_value {
+            // Joining a group that already states one category (S6, S9).
+            match shared_group_category(&mut tx, destination).await? {
+                SharedGroupCategory::One(shared) => match category_id_value {
                     Some(explicit) if explicit == shared.id => {}
                     Some(explicit) => {
                         if !confirm_group_sync {
@@ -610,8 +630,20 @@ pub async fn update_product_with_relations(
                         validate_category_for_assignment(&mut tx, explicit).await?;
                         unify_category = Some(Some(explicit));
                     }
-                    // An omitted category — or an explicit `null`, which states
-                    // no category at all — inherits the group's, exactly like an
+                    // An explicit `null` states a clear, which diverges from a
+                    // group that shares one category exactly like a different
+                    // category does: it needs the consent that unifies the whole
+                    // target group to "no category" (S9).
+                    None if category_cleared => {
+                        if !confirm_group_sync {
+                            return Err(ValidationError::GroupSharedCategory {
+                                category: shared.name,
+                            }
+                            .into());
+                        }
+                        unify_category = Some(None);
+                    }
+                    // An omitted category inherits the group's, exactly like an
                     // omitted cost: joining a group that states one category
                     // means adopting it.
                     None => {
@@ -621,7 +653,32 @@ pub async fn update_product_with_relations(
                         category_id_value = Some(shared.id);
                         category_id_changed = true;
                     }
+                },
+                // The target group's one category is "no category" (S9): a
+                // member that carries one would diverge from it, and a clear is
+                // the state the group already has. A create inherits that none;
+                // a move that states a category needs the confirmation that
+                // unifies the whole target group to it.
+                SharedGroupCategory::None => {
+                    let stated = if category_cleared {
+                        None
+                    } else if category_id_changed {
+                        category_id_value
+                    } else {
+                        locked.category_id
+                    };
+                    if let Some(explicit) = stated {
+                        if !confirm_group_sync {
+                            return Err(ValidationError::GroupSharesNoCategory.into());
+                        }
+                        validate_category_for_assignment(&mut tx, explicit).await?;
+                        unify_category = Some(Some(explicit));
+                    }
                 }
+                // Nobody shares anything (no members, or members that disagree):
+                // there is no value to inherit and none to diverge from, so the
+                // members are left as they are.
+                SharedGroupCategory::Unset => {}
             }
         } else if category_id_changed && category_id_value != locked.category_id {
             // An edit on a product that stays where it is (S5): the category
@@ -796,20 +853,38 @@ fn format_costs(costs: &[Decimal]) -> String {
 
 /// A group's shared category (S3).
 ///
-/// Derived, never stored: the single distinct non-null member category when
-/// every member agrees, and `None` when they disagree or nobody has one.
+/// Derived, never stored: what the members agree on. "No category" is one of
+/// the values they can agree on, so a group whose members all carry none shares
+/// none — that is not the same as having no shared value at all (S9).
 /// `product_groups` carries the policy, not the category.
+enum SharedGroupCategory {
+    /// Every member carries this one category.
+    One(repository::GroupCategory),
+    /// Every member carries no category: the group shares none, and a product
+    /// that carries one would diverge from it.
+    None,
+    /// No value to share: no members at all, or members that disagree.
+    Unset,
+}
+
+/// What a group's members share, as S9 defines it (see [`SharedGroupCategory`]).
 async fn shared_group_category(
     conn: &mut PgConnection,
     group_id: Uuid,
-) -> Result<Option<repository::GroupCategory>, CatalogError> {
-    let categories = repository::distinct_group_categories(&mut *conn, group_id)
+) -> Result<SharedGroupCategory, CatalogError> {
+    let repository::GroupCategories {
+        named,
+        uncategorized,
+    } = repository::distinct_group_categories(&mut *conn, group_id)
         .await
         .map_err(map_repo_error)?;
-    let mut categories = categories.into_iter();
-    match (categories.next(), categories.next()) {
-        (Some(only), None) => Ok(Some(only)),
-        _ => Ok(None),
+    let mut named = named.into_iter();
+    match (named.next(), named.next(), uncategorized) {
+        (Some(only), None, false) => Ok(SharedGroupCategory::One(only)),
+        // No named category and at least one uncategorized member: every member
+        // carries none, so the group's one category is "no category".
+        (None, None, true) => Ok(SharedGroupCategory::None),
+        _ => Ok(SharedGroupCategory::Unset),
     }
 }
 
@@ -1036,15 +1111,18 @@ pub async fn update_group(
         }
     }
 
-    // The same for the category: two distinct non-null member categories are a
-    // divergence, members with no category never block it.
+    // The same for the category, with one difference S9 makes explicit: a
+    // member with no category does not agree with one that has a category, so
+    // `[A, none]` diverges. `[none, none]` is still an agreement and needs no
+    // target, exactly like `[A, A]`.
     if !group.share_category && share_category && input.category_id.is_none() {
-        let divergent = repository::distinct_group_categories(&mut *tx, id)
+        let found = repository::distinct_group_categories(&mut *tx, id)
             .await
             .map_err(map_repo_error)?;
-        if divergent.len() > 1 {
+        if found.diverge() {
             return Err(ValidationError::GroupCategoriesDiverge {
-                categories: format_categories(&divergent),
+                categories: format_categories(&found.named),
+                uncategorized: found.uncategorized,
             }
             .into());
         }

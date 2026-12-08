@@ -1512,26 +1512,56 @@ pub struct GroupCategory {
     pub name: String,
 }
 
-/// The distinct non-null categories of a group's members, ordered by name.
+/// The categories a group's members carry, derived from them (S3).
+pub struct GroupCategories {
+    /// One entry per distinct category, ordered by name.
+    pub named: Vec<GroupCategory>,
+    /// Whether at least one member carries no category at all. Members that
+    /// carry none are a value of their own: a member with no category diverges
+    /// from one that has one (S9).
+    pub uncategorized: bool,
+}
+
+impl GroupCategories {
+    /// Whether the members disagree, counting "no category" as one value (S9):
+    /// `[A, none]` diverges, `[none, none]` and `[A, A]` do not.
+    ///
+    /// `[none, none]` is still an agreement, so enabling the policy on it needs
+    /// no target, and `[A, A]` is the ordinary case where there is nothing to
+    /// unify.
+    pub fn diverge(&self) -> bool {
+        self.named.len() > 1 || (self.named.len() == 1 && self.uncategorized)
+    }
+}
+
+/// The distinct categories of a group's members, ordered by name, and whether a
+/// member carries none (S9).
 ///
 /// One value means the members agree and the group has a shared category (S3);
-/// zero means no member has one; two or more means the members diverge, which
-/// S4 rejects when `share_category` is being enabled.
+/// zero values with no uncategorized member means the group has no members; and
+/// anything else is where the members disagree — two or more categories, or one
+/// category next to a member that has none — which S4 rejects when
+/// `share_category` is being enabled.
 pub async fn distinct_group_categories<'e, E>(
     executor: E,
     group_id: Uuid,
-) -> Result<Vec<GroupCategory>, RepoError>
+) -> Result<GroupCategories, RepoError>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     // Names are unique, so a distinct pair is a distinct category, and ordering
-    // by name is what makes the divergence message stable.
+    // by name is what makes the divergence message stable. `LEFT JOIN` keeps a
+    // member with no category in the set: it is a value the group either shares
+    // or diverges on (S9), never an absence the rule can ignore. Both columns are
+    // annotated nullable because the outer join's row is: sqlx infers `name` as
+    // NOT NULL from the table it comes from, and a member with no category has
+    // no name to decode.
     let rows = sqlx::query!(
         r#"
-        SELECT DISTINCT p.category_id AS "category_id!", c.name AS "name!"
+        SELECT DISTINCT p.category_id AS "category_id?", c.name AS "name?"
         FROM products p
-        JOIN categories c ON c.id = p.category_id
-        WHERE p.group_id = $1 AND p.category_id IS NOT NULL
+        LEFT JOIN categories c ON c.id = p.category_id
+        WHERE p.group_id = $1
         ORDER BY c.name
         "#,
         group_id,
@@ -1539,13 +1569,21 @@ where
     .fetch_all(executor)
     .await?;
 
-    Ok(rows
-        .into_iter()
-        .map(|r| GroupCategory {
-            id: r.category_id,
-            name: r.name,
-        })
-        .collect())
+    let mut named = Vec::new();
+    let mut uncategorized = false;
+    for row in rows {
+        // `products.category_id` is the nullable side of the join: a member with
+        // no category is the row the message has to mention.
+        match (row.category_id, row.name) {
+            (Some(id), Some(name)) => named.push(GroupCategory { id, name }),
+            _ => uncategorized = true,
+        }
+    }
+
+    Ok(GroupCategories {
+        named,
+        uncategorized,
+    })
 }
 
 /// Lock a group's member rows in ascending id order, inactive ones included,

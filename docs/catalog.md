@@ -241,8 +241,8 @@ no ratio to preserve.
 
 The second policy, default `false`, mirrors `share_cost` in every rule that does
 not depend on what a cost is. The group stores **no** category either: the
-shared category is derived from the members (the single distinct non-null member
-category when they agree), so `products.category_id` stays the read contract.
+shared category is derived from the members (the category they all carry), so
+`products.category_id` stays the read contract.
 
 | Rule | Behavior |
 |---|---|
@@ -250,16 +250,37 @@ category when they agree), so `products.category_id` stays the read contract.
 | `share_category = true`, edit with `confirm_group_sync: false` | `409 Conflict`; the detail names how many other variants would change category |
 | `share_category = true`, edit with `confirm_group_sync: true` | The new category is written to every member, inactive ones included; a confirmed clear removes it from all of them |
 | Editing anything but the category | Never propagates: only the category is shared |
-| Enabling on divergent members, no `category_id` | `422`: there is no single category to agree on |
+| Enabling on divergent members, no `category_id` | `422`: there is no single category to agree on, and the detail says when a member carries none |
+| Enabling on members that all carry no category | `204` with no target and no row written: they already agree on "no category" |
 | Enabling with `category_id` | Every member receives it atomically, inactive ones included |
-| Creating/joining a shared-category group with no `category_id` | The group's category is inherited by that product |
+| Creating in a group that shares no category | The product inherits none and stays uncategorized |
+| Creating in a group that shares a category, no `category_id` | The group's category is inherited by the new product |
 | Creating/joining with a conflicting `category_id` | `422`: a create or an assign cannot propagate, only a confirmed PATCH can |
+| Joining a group that shares no category, carrying a category | `422`; `confirm_group_sync` unifies the whole target group to that category |
+| Joining a group that shares one category, `category_id: null` | `422`, like any other divergence; `confirm_group_sync` unifies the whole target group to "no category" |
 | `category_id` on a group whose resulting `share_category` is `false` | `422`: a category nothing keeps in step is not a policy |
 | `category_id` naming an inactive category | `422`, the one rule a cost has no counterpart for: a cost has no active state |
 
+"No category" is a value like any other under this policy: a member that
+carries no category does not agree with one that carries a category, so
+`[Drinks, none]` is a divergence and enabling it needs the unifying category,
+while `[none, none]` enables with no target and touches no row. Once a group
+shares none, a product that carries a category cannot join it without
+diverging: the move answers `422` unless it confirms, and confirming unifies the
+whole target group to the category it names; a create has no confirmation
+channel, so it is rejected instead. An explicit `category_id: null` on a join
+states that clear and is not an omission: against a group that shares one
+category it diverges (`422`, then the whole group ends uncategorized), and
+against one that already shares none it is the state the group has, so it needs
+no confirmation and rewrites nothing.
+
 Propagation reaches **inactive members too**, so reactivating a variant never
-resurrects a stale category. Members that share no category are not a
-divergence: they are unified by one, exactly like members with no cost.
+resurrects a stale category.
+
+`share_cost` keeps its earlier behaviour, and that asymmetry is deliberate: a
+member with no cost never blocks enabling and is left as it is when no unifying
+cost is sent, because an absent cost is not a value the members can disagree on
+(`odd/tasks/product-group-shared-category.md` S9 records the decision).
 
 ### Lock ordering: one group row, then the product rows by id
 
@@ -344,7 +365,8 @@ list, with `total` counting every matching variant.
 
 ```json
 {"items": [{"kind": "group",
-             "group": {"id": "...", "name": "Oil Filter VW/Audi", "share_cost": false},
+             "group": {"id": "...", "name": "Oil Filter VW/Audi", "share_cost": false,
+                       "share_category": true},
              "product": null,
              "matched_product_id": "...",
              "members": [/* ProductResponse, the equivalents */]}],
