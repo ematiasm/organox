@@ -1,11 +1,12 @@
 /**
- * Unit tests for the shared-cost confirmation rule (odd/tasks/product-groups.md,
- * T6, S15/S23).
+ * Unit tests for the group-sync confirmation rule (odd/tasks/product-groups.md,
+ * T6, S15/S23; odd/tasks/product-group-shared-category.md, T2, S5/S7).
  *
- * The catalog drawer must warn before it rewrites a sibling variant's cost. The
- * rule is four conditions, so it lives in `product-groups.ts` and the drawer
- * only renders the answer: a cost that actually changes, in a group that shares
- * one cost, with at least one sibling, and without consent already given.
+ * The catalog drawer must warn before it rewrites a sibling variant's cost or
+ * category. The rule is four conditions per policy, so it lives in
+ * `product-groups.ts` and the drawer only renders the answer: a value that
+ * actually changes, in a group that shares that value, with at least one
+ * sibling, and without consent already given.
  */
 
 import assert from 'node:assert/strict';
@@ -13,19 +14,35 @@ import { test } from 'node:test';
 
 import { groupSyncConfirmation, type GroupSyncCheck } from './product-groups.ts';
 
-/** A save that would rewrite the group: every condition satisfied. */
+/** A cost save that would rewrite the group: every condition satisfied. */
 const CHECK: GroupSyncCheck = {
 	shareCost: true,
+	shareCategory: false,
 	siblingCount: 2,
 	storedCost: '12.50',
 	nextCost: '14.00',
+	storedCategory: null,
+	nextCategory: undefined,
 	staysInGroup: true,
 	confirmed: false
 };
 
+/** The same save stated as a category edit instead of a cost one. */
+const CATEGORY_CHECK: GroupSyncCheck = {
+	...CHECK,
+	shareCost: false,
+	shareCategory: true,
+	nextCost: undefined,
+	storedCategory: 'category-a',
+	nextCategory: 'category-b'
+};
+
 test('a changed cost in a shared-cost group asks once, naming the sibling count', () => {
-	assert.equal(groupSyncConfirmation(CHECK), 2);
-	assert.equal(groupSyncConfirmation({ ...CHECK, siblingCount: 1 }), 1);
+	assert.deepEqual(groupSyncConfirmation(CHECK), { policy: 'cost', siblings: 2 });
+	assert.deepEqual(groupSyncConfirmation({ ...CHECK, siblingCount: 1 }), {
+		policy: 'cost',
+		siblings: 1
+	});
 });
 
 test('the same cost written differently is not a change', () => {
@@ -34,7 +51,10 @@ test('the same cost written differently is not a change', () => {
 });
 
 test('a first cost on a variant with none is a change', () => {
-	assert.equal(groupSyncConfirmation({ ...CHECK, storedCost: null }), 2);
+	assert.deepEqual(groupSyncConfirmation({ ...CHECK, storedCost: null }), {
+		policy: 'cost',
+		siblings: 2
+	});
 });
 
 test('an edit that does not name a cost never asks', () => {
@@ -59,4 +79,60 @@ test('a save that moves the product out of the group never asks', () => {
 
 test('consent already given never asks again', () => {
 	assert.equal(groupSyncConfirmation({ ...CHECK, confirmed: true }), null);
+});
+
+test('a changed category in a shared-category group asks once, naming the sibling count', () => {
+	assert.deepEqual(groupSyncConfirmation(CATEGORY_CHECK), { policy: 'category', siblings: 2 });
+	assert.deepEqual(groupSyncConfirmation({ ...CATEGORY_CHECK, siblingCount: 1 }), {
+		policy: 'category',
+		siblings: 1
+	});
+});
+
+test('the same category is not a change', () => {
+	assert.equal(
+		groupSyncConfirmation({ ...CATEGORY_CHECK, nextCategory: CATEGORY_CHECK.storedCategory }),
+		null
+	);
+});
+
+test('clearing the category of a variant with one is a change', () => {
+	assert.deepEqual(groupSyncConfirmation({ ...CATEGORY_CHECK, nextCategory: null }), {
+		policy: 'category',
+		siblings: 2
+	});
+});
+
+test('a first category on a variant with none is a change', () => {
+	assert.deepEqual(groupSyncConfirmation({ ...CATEGORY_CHECK, storedCategory: null }), {
+		policy: 'category',
+		siblings: 2
+	});
+});
+
+test('an edit that does not name a category never asks', () => {
+	assert.equal(groupSyncConfirmation({ ...CATEGORY_CHECK, nextCategory: undefined }), null);
+});
+
+test('a group that does not share the category never asks', () => {
+	assert.equal(groupSyncConfirmation({ ...CATEGORY_CHECK, shareCategory: false }), null);
+});
+
+test('a category edit with no sibling or an unknown count never asks', () => {
+	assert.equal(groupSyncConfirmation({ ...CATEGORY_CHECK, siblingCount: 0 }), null);
+	assert.equal(groupSyncConfirmation({ ...CATEGORY_CHECK, siblingCount: null }), null);
+});
+
+test('a save that moves the product out of the group never asks for its category', () => {
+	assert.equal(groupSyncConfirmation({ ...CATEGORY_CHECK, staysInGroup: false }), null);
+});
+
+test('one save that changes both values warns about the cost first', () => {
+	// The server has one `confirm_group_sync` flag, so one consent authorizes
+	// every propagation of that save. The cost is reported first because it is
+	// the one that moves a sale price.
+	assert.deepEqual(groupSyncConfirmation({ ...CHECK, shareCategory: true }), {
+		policy: 'cost',
+		siblings: 2
+	});
 });

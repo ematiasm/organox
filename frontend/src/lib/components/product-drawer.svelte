@@ -32,7 +32,7 @@
 	} from '$lib/money';
 	import { MOVEMENT_REASON_LABEL, PRODUCT_KIND_LABEL, activeLabelKey, labelKey } from '$lib/i18n/enums.ts';
 	import { formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
-	import { groupSyncConfirmation } from '$lib/product-groups.ts';
+	import { groupSyncConfirmation, type GroupSyncPending } from '$lib/product-groups.ts';
 
 	/** The select value for "belongs to no group". A uuid never equals it. */
 	const NO_GROUP = 'none';
@@ -126,7 +126,7 @@
 	let form = $state<Form>(emptyForm());
 
 	/** The sibling count the operator still has to consent to, or `null`. */
-	let pendingGroupSync = $state<number | null>(null);
+	let pendingGroupSync = $state<GroupSyncPending | null>(null);
 	/** The loaded members of the product's group, keyed by the group they belong
 	 * to so a stale response cannot be read as the current group's members. */
 	let loadedGroup = $state<{ id: string; members: Product[] } | null>(null);
@@ -366,6 +366,13 @@
 		return next;
 	}
 
+	/** A different category is a different question: never carry the previous
+	 * sibling count into a confirmation for the new one. */
+	function editCategory(value: string) {
+		pendingGroupSync = null;
+		form.category_id = value;
+	}
+
 	function categoryLabel(id: string): string {
 		const option = categoryOptions.find((candidate) => candidate.id === id);
 		if (!option) return t('categories.noCategory');
@@ -421,7 +428,7 @@
 	);
 
 	/**
-	 * How many variants a shared-cost edit would rewrite.
+	 * How many variants a shared-cost or shared-category edit would rewrite.
 	 *
 	 * The group detail is authoritative (it includes inactive members). Until it
 	 * arrives, the group's `member_count` from the list answers the same question;
@@ -445,15 +452,20 @@
 		const minStockValue = minStock(product.kind);
 		if (minStockValue === null) return;
 		const membership = groupMembership(product.kind);
+		const category = categoryAssignment();
 
-		// A cost edit inside a group that shares one cost rewrites its siblings too,
-		// so the operator sees how many before anything is sent (S23). The rule
-		// lives in `product-groups.ts`, where the unit tests pin it.
+		// A cost or a category edit inside a group that shares that value rewrites
+		// its siblings too, so the operator sees how many before anything is sent
+		// (S23, S5). The rule lives in `product-groups.ts`, where the unit tests pin
+		// it for both policies.
 		const pending = groupSyncConfirmation({
 			shareCost: product.group?.share_cost,
+			shareCategory: product.group?.share_category,
 			siblingCount,
 			storedCost: product.cost ?? null,
 			nextCost: prices.cost,
+			storedCategory: product.category_id ?? null,
+			nextCategory: category,
 			staysInGroup: membership === undefined,
 			confirmed
 		});
@@ -479,7 +491,7 @@
 				...prices,
 				min_stock: minStockValue,
 				group_id: membership,
-				category_id: categoryAssignment(),
+				category_id: category,
 				// Consent travels only when it was given.
 				...(confirmed ? { confirm_group_sync: true } : {})
 			});
@@ -641,7 +653,11 @@
 						<Label for="category">{t('categories.category')}</Label>
 						<!-- Both products and services may belong to a category. Active categories
 						     are offered, plus the item's current one even if deactivated. -->
-						<Select.Root type="single" bind:value={form.category_id}>
+						<Select.Root
+							type="single"
+							value={form.category_id}
+							onValueChange={editCategory}
+						>
 							<Select.Trigger id="category" class="w-full">
 								{categoryLabel(form.category_id)}
 							</Select.Trigger>
@@ -762,8 +778,16 @@
 
 				{#if pendingGroupSync !== null}
 					<div class="rounded-lg border border-destructive/40 bg-destructive/5 p-3" role="alert">
-						<p class="text-sm font-medium">{t('productGroups.costSyncTitle')}</p>
-						<p class="mt-1 text-xs">{tp('productGroups.costSyncWarning', pendingGroupSync)}</p>
+						<p class="text-sm font-medium">
+							{pendingGroupSync.policy === 'cost'
+								? t('productGroups.costSyncTitle')
+								: t('productGroups.categorySyncTitle')}
+						</p>
+						<p class="mt-1 text-xs">
+							{pendingGroupSync.policy === 'cost'
+								? tp('productGroups.costSyncWarning', pendingGroupSync.siblings)
+								: tp('productGroups.categorySyncWarning', pendingGroupSync.siblings)}
+						</p>
 						<div class="mt-2.5 flex justify-end gap-2">
 							<Button
 								type="button"
@@ -776,8 +800,12 @@
 								variant="destructive"
 								size="sm"
 								disabled={saving}
-								onclick={() => saveEdit(true)}>{t('productGroups.costSyncConfirm')}</Button
+								onclick={() => saveEdit(true)}
 							>
+								{pendingGroupSync.policy === 'cost'
+									? t('productGroups.costSyncConfirm')
+									: t('productGroups.categorySyncConfirm')}
+							</Button>
 						</div>
 					</div>
 				{/if}
@@ -901,6 +929,11 @@
 										{product.group.share_cost
 											? t('productGroups.costShared')
 											: t('productGroups.costIndependent')}
+									</Badge>
+									<Badge variant={product.group.share_category ? 'outline' : 'secondary'}>
+										{product.group.share_category
+											? t('productGroups.categoryShared')
+											: t('productGroups.categoryIndependent')}
 									</Badge>
 								</p>
 							{:else}

@@ -301,7 +301,7 @@ export const en = {
 	productGroups: {
 		title: 'Product groups',
 		description:
-			'Variants of one item share a name. A group can share one cost; sale prices stay independent.',
+			'Variants of one item share a name. A group can share one cost and one category; sale prices stay independent.',
 		new: 'New group',
 		create: 'Create group',
 		edit: 'Edit group',
@@ -322,6 +322,15 @@ export const en = {
 		unifyingCost: 'Unifying cost',
 		unifyingCostHint:
 			'Every variant, inactive ones included, receives this cost and keeps its own margin in its sale price. Leave it empty when the members already share one cost; a group whose member costs differ needs it.',
+		shareCategory: 'Shared category',
+		shareCategoryHint:
+			'A shared category means the group owns which category its variants are filed under.',
+		categoryShared: 'Shared',
+		categoryIndependent: 'Independent',
+		unifyingCategory: 'Unifying category',
+		unifyingCategoryHint:
+			'Every variant, inactive ones included, is filed under this category. Leave it as it is when the members already share one category; a group whose member categories differ needs it.',
+		unifyingCategoryKeep: 'Keep the members’ category',
 		createDescription:
 			'The group name joins the variants of one item. Membership is set per product, in the product drawer.',
 		editDescription:
@@ -340,7 +349,13 @@ export const en = {
 			'The group shares one cost: saving also sets the cost of {count} other variant and recalculates its sale price from its own margin.',
 		costSyncWarning_other:
 			'The group shares one cost: saving also sets the cost of {count} other variants and recalculates their sale prices from their own margins.',
-		costSyncConfirm: 'Update every variant'
+		costSyncConfirm: 'Update every variant',
+		categorySyncTitle: 'This category belongs to the whole group',
+		categorySyncWarning_one:
+			'The group shares one category: saving also changes the category of {count} other variant.',
+		categorySyncWarning_other:
+			'The group shares one category: saving also changes the category of {count} other variants.',
+		categorySyncConfirm: 'Update every variant'
 	},
 	categories: {
 		title: 'Categories',

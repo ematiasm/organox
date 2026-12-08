@@ -357,23 +357,30 @@ export const api = {
 			}
 		}),
 
-	createProductGroup: (body: { name: string; description?: string; share_cost?: boolean }) =>
-		request<ProductGroup>('/api/v1/product-groups', { method: 'POST', body }),
+	createProductGroup: (body: {
+		name: string;
+		description?: string;
+		share_cost?: boolean;
+		share_category?: boolean;
+	}) => request<ProductGroup>('/api/v1/product-groups', { method: 'POST', body }),
 
 	getProductGroup: (id: string) =>
 		request<ProductGroupDetail>(`/api/v1/product-groups/${encodeURIComponent(id)}`),
 
-	// `cost` only travels while the resulting `share_cost` is true: a cost with
-	// no policy has no rule to keep the members in step, and the server answers
-	// 422 for that pair.
+	// `cost` and `category_id` only travel while the resulting `share_cost` and
+	// `share_category` are true: a value with no policy has no rule to keep the
+	// members in step, and the server answers 422 for that pair. The unifying
+	// category must also be active, which a cost has no way to be.
 	updateProductGroup: (
 		id: string,
 		body: {
 			name?: string;
 			description?: string;
 			share_cost?: boolean;
+			share_category?: boolean;
 			is_active?: boolean;
 			cost?: string;
+			category_id?: string;
 		}
 	) =>
 		request<void>(`/api/v1/product-groups/${encodeURIComponent(id)}`, {

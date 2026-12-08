@@ -298,7 +298,7 @@ export const es = {
 	productGroups: {
 		title: 'Grupos de productos',
 		description:
-			'Las variantes de un mismo artículo comparten nombre. Un grupo puede compartir un costo; los precios de venta siguen siendo independientes.',
+			'Las variantes de un mismo artículo comparten nombre. Un grupo puede compartir un costo y una categoría; los precios de venta siguen siendo independientes.',
 		new: 'Grupo nuevo',
 		create: 'Crear grupo',
 		edit: 'Editar grupo',
@@ -320,6 +320,15 @@ export const es = {
 		unifyingCost: 'Costo unificador',
 		unifyingCostHint:
 			'Cada variante, incluidas las inactivas, recibe este costo y mantiene su propio margen en el precio de venta. Déjalo vacío cuando los miembros ya comparten un costo; un grupo con costos distintos lo necesita.',
+		shareCategory: 'Categoría compartida',
+		shareCategoryHint:
+			'La categoría compartida significa que el grupo manda en qué categoría se archivan sus variantes.',
+		categoryShared: 'Compartida',
+		categoryIndependent: 'Independiente',
+		unifyingCategory: 'Categoría unificadora',
+		unifyingCategoryHint:
+			'Cada variante, incluidas las inactivas, queda archivada en esta categoría. Déjala como está cuando los miembros ya comparten una categoría; un grupo con categorías distintas la necesita.',
+		unifyingCategoryKeep: 'Mantener la categoría de los miembros',
 		createDescription:
 			'El nombre del grupo reúne las variantes de un mismo artículo. La pertenencia se define por producto, en el panel del producto.',
 		editDescription:
@@ -338,7 +347,13 @@ export const es = {
 			'El grupo comparte un costo: al guardar también se fija el costo de {count} variante más y su precio de venta se recalcula con su propio margen.',
 		costSyncWarning_other:
 			'El grupo comparte un costo: al guardar también se fija el costo de {count} variantes más y sus precios de venta se recalculan con su propio margen.',
-		costSyncConfirm: 'Actualizar todas las variantes'
+		costSyncConfirm: 'Actualizar todas las variantes',
+		categorySyncTitle: 'Esta categoría es de todo el grupo',
+		categorySyncWarning_one:
+			'El grupo comparte una categoría: al guardar también se cambia la categoría de {count} variante más.',
+		categorySyncWarning_other:
+			'El grupo comparte una categoría: al guardar también se cambia la categoría de {count} variantes más.',
+		categorySyncConfirm: 'Actualizar todas las variantes'
 	},
 	categories: {
 		title: 'Categorías',
