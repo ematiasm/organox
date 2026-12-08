@@ -23,6 +23,27 @@ Bring `/skill:architecture-docs init` to `organox`: a `docs/` tree whose every c
 | T4 | S5-S7 | `security/` (data-classification, threat-model) + `operations/` (config, errors, local-setup, deploy-and-rollback, runbooks) | worker, surfaces `docs/security/**`, `docs/operations/**` | `docs(ops): config, errors, deploy and the security posture` |
 | T5 | S5-S7 | `glossary.md`, then `docs/README.md` last; `docs-check.mjs` clean | parent | `docs(arch): index the documentation` |
 
+## Commits
+
+Branch `docs/architecture-docs`, off `main` (`a8d4b33`) — the work started on `feat/product-group-shared-category`, whose PR #250 merged mid-run, so T1's slice was recovered by cherry-pick onto the new branch.
+
+| Task | Commit | Slice |
+| --- | --- | --- |
+| T1 | `b60b781` | front matter ×13 + 3 Lifecycle sections |
+| T1 | `68d987c` | the `verified` stamp moved to the audited commit |
+| T2 | `6759fcd` | architecture: c4-context, c4-containers, deployment, nfr |
+| T2 | `02e5830` | data-model: 4 erDiagrams, dictionary, money rules |
+| T2 | `74f6a16` | api: the generated contract and how to regenerate it |
+| T3 | `e470329` | ADR 0001-0006: origin, sessions, argon2id, cookie, stock, ledgers |
+| T3 | `4f96f15` | ADR 0007-0012: migrations, roles, tenancy, errors, money, deactivation |
+| T4 | `077e7ef` | security: data classification, threat model |
+| T4 | `19bdd37` | operations: config, errors, local setup |
+| T4 | `0dff4d9` | operations: deploy-and-rollback + 2 runbooks |
+| T5 | `46de133` | docs/README.md index + glossary |
+| T5 | `e4d84b1` | this record |
+
+The set is one branch of 3,612 authored lines, deliberately sliced into per-unit commits because a single 3,600-line documentation commit cannot be reviewed. Delivery shape (one PR, or several) is the maintainer's decision, not this task's.
+
 ## Log
 
 - **L1** (user) `<skill name="architecture-docs" …>update` — the skill's `update` command, no other instruction.
