@@ -5,7 +5,7 @@
 	import LocaleToggle from '$lib/components/locale-toggle.svelte';
 	import { t, tp } from '$lib/i18n/index.svelte.ts';
 
-	let email = $state('');
+	let username = $state('');
 	let password = $state('');
 	let error = $state<string | null>(null);
 	let retryAfter = $state<number | null>(null);
@@ -22,7 +22,7 @@
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				credentials: 'same-origin',
-				body: JSON.stringify({ email, password })
+				body: JSON.stringify({ username, password })
 			});
 
 			if (response.ok) {
@@ -72,8 +72,8 @@
 
 		<form onsubmit={submit} class="flex flex-col gap-4">
 			<div class="flex flex-col gap-1.5">
-				<Label for="email">{t('login.email')}</Label>
-				<Input id="email" type="email" bind:value={email} autocomplete="username" required />
+				<Label for="username">{t('login.username')}</Label>
+				<Input id="username" type="text" bind:value={username} autocomplete="username" required />
 			</div>
 
 			<div class="flex flex-col gap-1.5">

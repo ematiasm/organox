@@ -26,7 +26,7 @@ pub fn router(state: AppState) -> Router<AppState> {
 
 pub fn router_with_body_limit(state: AppState, body_limit_bytes: usize) -> Router<AppState> {
     use axum::middleware::from_fn_with_state;
-    use axum::routing::{get, post, put};
+    use axum::routing::{get, patch, post, put};
     use tower_http::limit::RequestBodyLimitLayer;
 
     // Apply the IP limit ONLY to credential-checking and unauthenticated
@@ -48,8 +48,9 @@ pub fn router_with_body_limit(state: AppState, body_limit_bytes: usize) -> Route
         .route("/auth/logout", post(logout))
         .route("/auth/me", axum::routing::get(me))
         .route("/users", get(list_users).post(create_user))
+        .route("/users/{id}", patch(update_user))
         .route("/users/{id}/password", put(reset_password))
-        // Auth payloads carry at most an email and two bounded passwords, so
+        // Auth payloads carry at most a user profile and two bounded passwords, so
         // cap them well below the global router limit before JSON buffering.
         .route_layer(RequestBodyLimitLayer::new(body_limit_bytes))
 }
@@ -65,7 +66,13 @@ pub struct SetupStatusResponse {
 
 #[derive(Deserialize, ToSchema)]
 pub struct SetupRequest {
-    pub email: String,
+    #[schema(example = "owner")]
+    pub username: String,
+    #[schema(example = "Store Owner")]
+    pub display_name: String,
+    #[serde(default)]
+    #[schema(example = "owner@example.com")]
+    pub email: Option<String>,
     pub password: String,
     /// Optional initial IANA business timezone (defaults to `UTC` when omitted).
     #[serde(default)]
@@ -79,15 +86,19 @@ pub struct SetupRequest {
 
 #[derive(Deserialize, ToSchema)]
 pub struct LoginRequest {
-    pub email: String,
+    #[schema(example = "owner")]
+    pub username: String,
     pub password: String,
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct UserResponse {
     pub id: Uuid,
-    pub email: String,
+    pub username: String,
+    pub display_name: String,
+    pub email: Option<String>,
     pub role: Role,
+    pub is_active: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -98,9 +109,27 @@ pub struct LoginResponse {
 
 #[derive(Deserialize, ToSchema)]
 pub struct CreateUserRequest {
-    pub email: String,
+    #[schema(example = "jperez")]
+    pub username: String,
+    #[schema(example = "Juan Perez")]
+    pub display_name: String,
+    #[serde(default)]
+    #[schema(example = "juan@example.com")]
+    pub email: Option<String>,
     pub password: String,
     pub role: Role,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct UpdateUserRequest {
+    #[schema(example = "Juan Perez")]
+    pub display_name: Option<String>,
+    /// Optional staff email: absent leaves it untouched, `null` or empty string
+    /// clears it, a non-empty string sets it.
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<String>, example = "juan@example.com")]
+    pub email: Option<Option<String>>,
+    pub is_active: Option<bool>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -179,7 +208,9 @@ async fn setup(
     let user_agent = request_user_agent(&headers);
     let (user, session) = service::setup_initial_owner(
         &state.pool,
-        &body.email,
+        &body.username,
+        &body.display_name,
+        body.email.as_deref(),
         &body.password,
         user_agent,
         body.timezone.as_deref(),
@@ -198,8 +229,11 @@ async fn setup(
         Json(LoginResponse {
             user: UserResponse {
                 id: user.id,
+                username: user.username,
+                display_name: user.display_name,
                 email: user.email,
                 role: user.role,
+                is_active: user.is_active,
             },
             expires_at: session.expires_at,
         }),
@@ -239,7 +273,7 @@ async fn login(
     match service::login(
         &state.pool,
         &state.account_limiter,
-        &body.email,
+        &body.username,
         &body.password,
         user_agent,
     )
@@ -251,7 +285,7 @@ async fn login(
             // Without this the client cannot know whether to wait 2 seconds or 2 days.
             let secs = (until - chrono::Utc::now()).num_seconds().max(1) as u64;
             tracing::warn!(
-                email = %body.email,
+                username = %body.username,
                 retry_after_secs = secs,
                 "login locked due to failed attempts"
             );
@@ -269,8 +303,11 @@ async fn login(
             Ok(Json(LoginResponse {
                 user: UserResponse {
                     id: user.id,
+                    username: user.username,
+                    display_name: user.display_name,
                     email: user.email,
                     role: user.role,
+                    is_active: user.is_active,
                 },
                 expires_at: session.expires_at,
             })
@@ -319,19 +356,22 @@ async fn logout(
 async fn me(user: AuthUser) -> Json<UserResponse> {
     Json(UserResponse {
         id: user.id(),
-        email: user.email().to_string(),
+        username: user.username().to_string(),
+        display_name: user.display_name().to_string(),
+        email: user.email().map(str::to_string),
         role: user.role(),
+        is_active: true,
     })
 }
 
-/// List every user, ordered by email. Only `owner`.
+/// List every user (active first, then ordered by username). Only `owner`.
 #[utoipa::path(
     get,
     operation_id = "auth_list_users",
     path = "/api/v1/users",
     tag = "auth",
     responses(
-        (status = 200, description = "Users ordered by email", body = Vec<UserResponse>),
+        (status = 200, description = "Users ordered by status and username", body = Vec<UserResponse>),
         (status = 401, description = "No session", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 403, description = "Role does not permit managing users", body = crate::openapi::Problem,
@@ -352,8 +392,11 @@ async fn list_users(
             .into_iter()
             .map(|found| UserResponse {
                 id: found.id,
+                username: found.username,
+                display_name: found.display_name,
                 email: found.email,
                 role: found.role,
+                is_active: found.is_active,
             })
             .collect(),
     ))
@@ -372,9 +415,9 @@ async fn list_users(
          content_type = "application/problem+json"),
         (status = 403, description = "Role does not permit managing users", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "Email is already registered", body = crate::openapi::Problem,
+        (status = 409, description = "Username or email is already registered", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 422, description = "Invalid input (email or password)", body = crate::openapi::Problem,
+        (status = 422, description = "Invalid input (username, display name, email, or password)", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
     )
 )]
@@ -389,13 +432,71 @@ async fn create_user(
     let id = service::create_user(
         &state.pool,
         user.role(),
-        &body.email,
+        &body.username,
+        &body.display_name,
+        body.email.as_deref(),
         &body.password,
         body.role,
     )
     .await?;
 
     Ok((StatusCode::CREATED, Json(CreateUserResponse { id })))
+}
+
+/// Update a user's display name, optional email, or active status. Only `owner`.
+///
+/// Deactivating a user revokes all of their sessions atomically and rejects
+/// self-deactivation or deactivating the last active `owner`.
+#[utoipa::path(
+    patch,
+    operation_id = "auth_update_user",
+    path = "/api/v1/users/{id}",
+    tag = "auth",
+    request_body = UpdateUserRequest,
+    params(("id" = Uuid, Path, description = "Target user id")),
+    responses(
+        (status = 200, description = "User updated", body = UserResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 403, description = "Role does not permit managing users", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "User not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Email taken, self-deactivation, or last active owner", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid display name or email", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn update_user(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<UpdateUserRequest>,
+) -> Result<Json<UserResponse>, AppError> {
+    user.require_user_management()?;
+
+    let updated = service::update_user(
+        &state.pool,
+        user.id(),
+        user.role(),
+        id,
+        service::UpdateUserPatch {
+            display_name: body.display_name.as_deref(),
+            email: body.email.as_ref().map(|opt| opt.as_deref()),
+            is_active: body.is_active,
+        },
+    )
+    .await?;
+
+    Ok(Json(UserResponse {
+        id: updated.id,
+        username: updated.username,
+        display_name: updated.display_name,
+        email: updated.email,
+        role: updated.role,
+        is_active: updated.is_active,
+    }))
 }
 
 /// Change the current user's password.
@@ -435,7 +536,7 @@ async fn change_password(
         &state.pool,
         &state.account_limiter,
         user.id(),
-        user.email(),
+        user.username(),
         &body.current_password,
         &body.new_password,
         request_user_agent(&headers),
@@ -520,8 +621,17 @@ impl From<AuthError> for AppError {
             },
             AuthError::Validation(v) => AppError::Validation(v.to_string()),
             AuthError::InvalidSettings(msg) => AppError::Validation(msg),
+            AuthError::UsernameTaken => {
+                AppError::Conflict("the username is already registered".to_string())
+            }
             AuthError::EmailTaken => {
                 AppError::Conflict("the email is already registered".to_string())
+            }
+            AuthError::CannotDeactivateSelf => {
+                AppError::Conflict("cannot deactivate your own account".to_string())
+            }
+            AuthError::LastActiveOwner => {
+                AppError::Conflict("cannot deactivate the last active owner".to_string())
             }
             AuthError::AlreadyInitialized => {
                 AppError::Conflict("initial setup has already been completed".to_string())

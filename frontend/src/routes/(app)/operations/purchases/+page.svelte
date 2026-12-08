@@ -895,13 +895,13 @@
 											{t('purchases.returnAction')}
 										</Button>
 									</div>
-									{#if purchase.operator_email}
+									{#if purchase.operator}
 										<span
 											class="truncate text-[0.72rem] text-muted-foreground"
-											title={purchase.operator_email}
+											title={purchase.operator.display_name}
 										>
 											{t('purchases.registeredBy')}
-											<span class="text-foreground">{purchase.operator_email}</span>
+											<span class="text-foreground">{purchase.operator.display_name}</span>
 										</span>
 									{/if}
 								</div>

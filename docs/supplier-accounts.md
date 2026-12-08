@@ -258,9 +258,9 @@ suppliers. Errors use `application/problem+json` (RFC 7807).
 
 | Method | Route | Result |
 |---|---|---|
-| GET | `/api/v1/suppliers/{id}/account` | `200` `SupplierAccountResponse` (position, entries with running balance and `entries_total`, open purchases; `?limit=` default 100, 1..=500, `?offset=` default 0, `?order=` `oldest_first`/`newest_first`); `404` unknown supplier; `400` unknown order |
-| GET | `/api/v1/suppliers/{id}/payments?limit=&before_id=` | `200` `SupplierPaymentLogResponse[]` (newest first, `limit` 1..=200, default 50); `404` unknown supplier |
-| GET | `/api/v1/suppliers/{id}/payments/{payment_id}` | `200` `SupplierPaymentLogResponse` (wallet, method, allocations, note); `404` unknown supplier, unknown payment, or a payment of another supplier |
+| GET | `/api/v1/suppliers/{id}/account` | `200` `SupplierAccountResponse` (position, entries with running balance, `operator: { id, display_name } \| null` `ActorRef` instead of raw `created_by`, and `entries_total`, open purchases; `?limit=` default 100, 1..=500, `?offset=` default 0, `?order=` `oldest_first`/`newest_first`); `404` unknown supplier; `400` unknown order |
+| GET | `/api/v1/suppliers/{id}/payments?limit=&before_id=` | `200` `SupplierPaymentLogResponse[]` (newest first, `limit` 1..=200, default 50; each item carries `operator: { id, display_name } \| null` `ActorRef` instead of raw `created_by`, preserved even if the user is later deactivated); `404` unknown supplier |
+| GET | `/api/v1/suppliers/{id}/payments/{payment_id}` | `200` `SupplierPaymentLogResponse` (wallet, method, allocations, note, `operator` `ActorRef`); `404` unknown supplier, unknown payment, or a payment of another supplier |
 | POST | `/api/v1/suppliers/{id}/payments` | `201` fresh / `200` replay `SupplierPaymentResponse`; `404` unknown supplier or purchase; `409` busy account, reused key with a different payload, or cross-kind key collision; `422` invalid method, amount, key or allocation |
 | POST | `/api/v1/suppliers/{id}/credit-refunds` | `201` fresh / `200` replay `SupplierCreditRefundResponse`; `404` unknown supplier; `409` busy account, reused key with a different payload, or cross-kind key collision; `422` invalid method, blank note, bad amount or insufficient credit |
 | GET | `/api/v1/accounts/payables?limit=&offset=&search=` | `200` `PayablesResponse` (portfolio totals, aging buckets, open-position suppliers, `items_total`; `?limit=` default 50, 1..=200, `?offset=` default 0, `?search=` matches name or tax id) |

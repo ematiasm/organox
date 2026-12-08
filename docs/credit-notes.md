@@ -86,7 +86,9 @@ the first response was lost or the two requests arrive at the same time.
 `CreditNoteResponse` fields:
 
 - `id`, `sale_id`, `surplus_mode`, `reason`, `total`, `debt_cancelled`,
-  `credit_granted`, `created_at`.
+  `credit_granted`, `operator` (`{ id, display_name } | null` — `ActorRef` of
+  the issuing user, populated on both fresh `201` responses and `GET`/`200`
+  replays, preserved even if the user is later deactivated), `created_at`.
 - `items[]`: `product_id`, `product_name`, `quantity`, `unit_price`, `subtotal`.
 - `refunds[]`: `wallet_id`, `wallet_name`, `payment_method_id`,
   `payment_method_name`, `amount`.

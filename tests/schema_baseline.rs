@@ -32,15 +32,32 @@ async fn expect_present(pool: &PgPool, probe: &'static str, what: &str, cost: &s
 
 #[sqlx::test]
 async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
-    // 1. The `citext` extension is installed and `users.email` is typed as
-    //    citext; without it the case-insensitive login identity degrades to a
-    //    byte comparison and the unique email index stops deduplicating
-    //    `Alice@x` vs `alice@x`.
+    // 1. The `citext` extension is installed and `users.username` and
+    //    `users.email` are typed as citext; without it the case-insensitive
+    //    login identity degrades to a byte comparison and unique indexes stop
+    //    deduplicating `Alice` vs `alice`.
     expect_present(
         &pool,
         "SELECT count(*) FROM pg_extension WHERE extname = 'citext'",
         "the citext extension",
-        "users.email loses its case-insensitive semantics",
+        "users.username and users.email lose their case-insensitive semantics",
+    )
+    .await;
+    expect_present(
+        &pool,
+        "SELECT count(*) \
+         FROM pg_attribute a \
+         JOIN pg_class tbl ON tbl.oid = a.attrelid \
+         JOIN pg_type t ON t.oid = a.atttypid \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'users' \
+           AND tbl.relkind = 'r' \
+           AND a.attname = 'username' \
+           AND NOT a.attisdropped \
+           AND t.typname = 'citext' \
+           AND t.typnamespace = 'public'::regnamespace",
+        "the citext type on users.username",
+        "login usernames become case-sensitive and duplicates slip past the unique index",
     )
     .await;
     expect_present(
@@ -57,16 +74,12 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
            AND t.typname = 'citext' \
            AND t.typnamespace = 'public'::regnamespace",
         "the citext type on users.email",
-        "login emails become case-sensitive and duplicates slip past the unique index",
+        "optional staff emails become case-sensitive and duplicates slip past the partial unique index",
     )
     .await;
 
-    // 2. A primary key on `users` and a unique index or unique constraint
-    //    whose key columns are exactly `email`; without a single-column unique
-    //    key two rows can claim the same login identity. The index must be
-    //    valid and unconditional: a partial unique index only deduplicates the
-    //    rows its predicate covers, which would let duplicates through while
-    //    this guard stayed green.
+    // 2. A primary key on `users`, an unconditional unique index on `username`
+    //    (the login identity), and a partial unique index on optional `email`.
     expect_present(
         &pool,
         "SELECT count(*) \
@@ -92,10 +105,29 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
            AND i.indisvalid \
            AND i.indpred IS NULL \
            AND i.indnkeyatts = 1 \
+           AND a.attname = 'username' \
+           AND NOT a.attisdropped",
+        "the unconditional unique index covering users.username",
+        "two accounts can register the same login username",
+    )
+    .await;
+    expect_present(
+        &pool,
+        "SELECT count(*) \
+         FROM pg_index i \
+         JOIN pg_class tbl ON tbl.oid = i.indrelid \
+         JOIN pg_attribute a \
+           ON a.attrelid = i.indrelid AND a.attnum = (i.indkey)[0] \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'users' \
+           AND i.indisunique \
+           AND i.indisvalid \
+           AND i.indpred IS NOT NULL \
+           AND i.indnkeyatts = 1 \
            AND a.attname = 'email' \
            AND NOT a.attisdropped",
-        "the unconditional unique index covering users.email",
-        "two accounts can register the same email address",
+        "the partial unique index covering optional users.email",
+        "two accounts with non-null emails can register the same address",
     )
     .await;
 
@@ -277,4 +309,136 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
         "wallet movements can be erased, hiding money movements",
     )
     .await;
+}
+
+#[sqlx::test]
+async fn migration_0013_up_and_down_handle_collisions_sanitization_lockouts_and_null_emails(
+    pool: sqlx::PgPool,
+) {
+    use organox::auth::validation::{ValidatedDisplayName, ValidatedUsername};
+    use uuid::Uuid;
+
+    const DOWN_SQL: &str = include_str!("../migrations/0013_user_identity_and_status.down.sql");
+    const UP_SQL: &str = include_str!("../migrations/0013_user_identity_and_status.up.sql");
+
+    // 1. Rollback must refuse to fabricate emails when any user has email IS NULL.
+    let null_email_id = Uuid::now_v7();
+    const DUMMY_PHC: &str = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNo";
+    sqlx::query(
+        "INSERT INTO public.users (id, username, display_name, email, password_hash, role, is_active)
+         VALUES ($1, 'noemail', 'No Email', NULL, $2, 'owner', true)",
+    )
+    .bind(null_email_id)
+    .bind(DUMMY_PHC)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut failing_tx = pool.begin().await.unwrap();
+    let rollback_err = sqlx::raw_sql(DOWN_SQL)
+        .execute(&mut *failing_tx)
+        .await
+        .expect_err("down.sql must fail when any user has NULL email");
+    assert!(
+        rollback_err.to_string().contains("NULL email"),
+        "unexpected rollback error: {rollback_err}"
+    );
+    failing_tx.rollback().await.unwrap();
+
+    let synthetic_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.users WHERE email::text LIKE '%@local.invalid'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        synthetic_count, 0,
+        "down.sql must never synthesize fake emails"
+    );
+
+    // 2. Give the user a real email, seed login_attempts (known + unknown username),
+    //    and verify down.sql translates known lockouts to email and drops unknown ones.
+    sqlx::query("UPDATE public.users SET email = 'alice@shop.test' WHERE id = $1")
+        .bind(null_email_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO public.login_attempts (username, failed_count)
+         VALUES ('noemail', 3), ('ghost_user', 2)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::raw_sql(DOWN_SQL)
+        .execute(&pool)
+        .await
+        .expect("down.sql must succeed when all users have real emails");
+
+    let translated_attempts: Vec<String> =
+        sqlx::query_scalar("SELECT email::text FROM public.login_attempts ORDER BY email")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        translated_attempts,
+        vec!["alice@shop.test".to_string()],
+        "down.sql must translate known user attempts to email and drop untranslatable usernames"
+    );
+
+    // 3. On the pre-0013 schema, seed tricky email local parts:
+    //    - two rows sharing base 'abc'
+    //    - a third row whose local part collides with the second row's disambiguated `abc-<id8>`
+    //    - a row with >80 chars, control chars, and trailing punctuation near char 32
+    let id1 = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
+    let id2 = Uuid::parse_str("00000000-0000-0000-0000-000000000002").unwrap();
+    let id3 = Uuid::parse_str("00000000-0000-0000-0000-000000000003").unwrap();
+    let id4 = Uuid::parse_str("00000000-0000-0000-0000-000000000004").unwrap();
+    let colliding_local = format!("abc-{}", &id2.to_string()[..8]);
+    let long_ctrl_local = format!("{}\t\x07{}", "a".repeat(31), ".-".repeat(35));
+
+    for (id, email) in [
+        (id1, "abc@one.test".to_string()),
+        (id2, "abc@two.test".to_string()),
+        (id3, format!("{colliding_local}@three.test")),
+        (id4, format!("{long_ctrl_local}@four.test")),
+    ] {
+        sqlx::query(
+            "INSERT INTO public.users (id, email, password_hash, role)
+             VALUES ($1, $2, $3, 'manager')",
+        )
+        .bind(id)
+        .bind(email)
+        .bind(DUMMY_PHC)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    sqlx::raw_sql(UP_SQL)
+        .execute(&pool)
+        .await
+        .expect("up.sql must backfill colliding and malformed local parts cleanly");
+
+    let rows: Vec<(Uuid, String, String)> =
+        sqlx::query_as("SELECT id, username::text, display_name FROM public.users ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 5);
+    for (id, username, display_name) in &rows {
+        ValidatedUsername::parse(username)
+            .unwrap_or_else(|e| panic!("backfilled username for user {id} invalid: {e}"));
+        ValidatedDisplayName::parse(display_name)
+            .unwrap_or_else(|e| panic!("backfilled display_name for user {id} invalid: {e}"));
+    }
+
+    // Confirm login_attempts translated back to the backfilled username ('alice').
+    let up_attempts: Vec<String> =
+        sqlx::query_scalar("SELECT username::text FROM public.login_attempts")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(up_attempts, vec!["alice".to_string()]);
 }

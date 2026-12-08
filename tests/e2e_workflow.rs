@@ -64,7 +64,8 @@ fn create_user_invocation_matches_the_bin() {
     let bin =
         fs::read_to_string(repo("src/bin/create-user.rs")).expect("create-user.rs is tracked");
     for (flag, field) in [
-        ("--email", "email: String"),
+        ("--username", "username: String"),
+        ("--display-name", "display_name: Option<String>"),
         ("--role", "role: Role"),
         ("--password-stdin", "password_stdin: bool"),
         ("--upsert", "upsert: bool"),

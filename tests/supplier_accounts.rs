@@ -53,12 +53,15 @@ async fn backdate_completed_purchase(pool: &PgPool, purchase_id: Uuid, days_ago:
 
 async fn seed_owner(pool: &PgPool) -> (Uuid, String) {
     let password = test_password();
-    let email = validation::ValidatedEmail::parse("owner@pyme.com").expect("email");
+    let username = validation::ValidatedUsername::parse("owner").expect("username");
+    let display_name = validation::ValidatedDisplayName::parse("Owner").expect("display_name");
     let hash = password::hash(&password).expect("hash");
     let id = auth_repo::create_user(
         pool,
         NewUser {
-            email: &email,
+            username: &username,
+            display_name: &display_name,
+            email: None,
             password_hash: &hash,
             role: Role::Owner,
         },
@@ -68,13 +71,13 @@ async fn seed_owner(pool: &PgPool) -> (Uuid, String) {
     (id, password)
 }
 
-async fn login(router: &axum::Router, email: &str, password: &str) -> String {
+async fn login(router: &axum::Router, username: &str, password: &str) -> String {
     let req = Request::builder()
         .method("POST")
         .uri("/api/v1/auth/login")
         .header("content-type", "application/json")
         .body(Body::from(
-            json!({ "email": email, "password": password }).to_string(),
+            json!({ "username": username, "password": password }).to_string(),
         ))
         .expect("login request");
 
@@ -327,7 +330,7 @@ async fn account_statement_lists_entries_chronologically_with_running_balance_an
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let product_id = seed_good(&pool, "Flour 25kg").await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let supplier_id = create_supplier(&app, &cookie, "Mill Co", Some("30-11111111-1"), None).await;
 
@@ -451,7 +454,7 @@ async fn supplier_statement_windows_entries_and_keeps_the_running_balance(pool: 
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
     let supplier_id = create_supplier(&app, &cookie, "Window Mill", None, None).await;
 
     for (amount, note) in [("10.00", "one"), ("20.00", "two"), ("30.00", "three")] {
@@ -526,7 +529,7 @@ async fn supplier_statement_newest_first_pages_from_the_end(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
     let supplier_id = create_supplier(&app, &cookie, "Newest Mill", None, None).await;
 
     for (amount, note) in [("10.00", "one"), ("20.00", "two"), ("30.00", "three")] {
@@ -615,11 +618,11 @@ async fn supplier_statement_newest_first_pages_from_the_end(pool: PgPool) {
 /// one lookup by id returns wallet, method, allocations and positive amount.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_single_supplier_payment_lookup_returns_wallet_method_allocations_and_note(pool: PgPool) {
-    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (owner_id, pw) = seed_owner(&pool).await;
     let (wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let product_id = seed_good(&pool, "Dialog Goods").await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
     let supplier_id = create_supplier(&app, &cookie, "Dialog Mill", None, None).await;
     let (purchase_id, _) = complete_on_account_purchase(
         &app,
@@ -663,6 +666,9 @@ async fn a_single_supplier_payment_lookup_returns_wallet_method_allocations_and_
     assert_eq!(found["wallet_id"], wallet_id.to_string());
     assert_eq!(found["payment_method_id"], method_id.to_string());
     assert_eq!(found["note"], "partial payment");
+    assert_eq!(found["operator"]["id"], owner_id.to_string());
+    assert_eq!(found["operator"]["display_name"], "Owner");
+    assert!(found.get("created_by").is_none());
     let allocations = found["allocations"].as_array().unwrap();
     assert_eq!(allocations.len(), 1);
     assert_eq!(allocations[0]["purchase_id"], purchase_id.to_string());
@@ -698,7 +704,7 @@ async fn supplier_statement_service_clamps_limit_and_offset(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
     let supplier_id = create_supplier(&app, &cookie, "Clamp Mill", None, None).await;
 
     let empty = organox::supplier_accounts::service::account_statement(
@@ -749,7 +755,7 @@ async fn supplier_statement_defaults_to_100_entries_per_page(pool: PgPool) {
     let (owner_id, pw) = seed_owner(&pool).await;
     let (wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
     let supplier_id = create_supplier(&app, &cookie, "High Volume Mill", None, None).await;
 
     for i in 0..101 {
@@ -820,7 +826,7 @@ async fn supplier_payments_allocated_unallocated_idempotency_and_wallet_outflow(
     let (wallet_id, method_id) = seed_method(&pool, "Bank Transfer").await;
     let product_id = seed_good(&pool, "Sugar 50kg").await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let supplier_id = create_supplier(&app, &cookie, "Sweet Supply", None, None).await;
     let (purchase_id, _) = complete_on_account_purchase(
@@ -1037,7 +1043,7 @@ async fn supplier_payments_reject_invalid_inputs_without_touching_wallet_or_ledg
     let (_active_wallet2, inactive_method_id) = seed_method(&pool, "Disabled Method").await;
     let product_id = seed_good(&pool, "Salt").await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     sqlx::query("UPDATE wallets SET is_active = false WHERE id = $1")
         .bind(inactive_wallet_id)
@@ -1249,7 +1255,7 @@ async fn payment_log_returns_newest_first_with_allocations_and_clamps_limit(pool
     let (wallet_id, method_id) = seed_method(&pool, "Wire").await;
     let product_id = seed_good(&pool, "Yeast").await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let supplier_id = create_supplier(&app, &cookie, "Yeast Labs", None, None).await;
     let (p1, _) = complete_on_account_purchase(
@@ -1468,7 +1474,7 @@ async fn payments_log_walk_with_before_id_reaches_the_oldest_row(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool, "Walk Wire").await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
     let supplier_id = create_supplier(&app, &cookie, "Walk Labs", None, None).await;
 
     // 7 payments and a 3-row page: the walk must take 3 + 3 + 1 and stop.
@@ -1548,7 +1554,7 @@ async fn credit_refunds_enforce_cap_increase_wallet_and_support_idempotency(pool
     let (wallet_id, method_id) = seed_method(&pool, "Treasury").await;
     let product_id = seed_good(&pool, "Boxes").await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let supplier_id = create_supplier(&app, &cookie, "Box Maker", None, None).await;
 
@@ -1710,7 +1716,7 @@ async fn payables_windows_items_and_keeps_the_portfolio_totals(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     for (name, amount) in [("First Mill", "10.00"), ("Second Mill", "20.00")] {
         let supplier_id = create_supplier(&app, &cookie, name, None, None).await;
@@ -1784,7 +1790,7 @@ async fn payables_search_matches_name_or_tax_id_case_insensitively(pool: PgPool)
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     for (name, tax_id, amount) in [
         ("South Mill", Some("30-11111111-1"), "10.00"),
@@ -1898,7 +1904,7 @@ async fn payables_search_escapes_like_metacharacters(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     for (name, amount) in [
         ("Nortx Depot", "20.00"),
@@ -1954,7 +1960,7 @@ async fn payables_handles_empty_window_and_portfolio_totals_above_single_column_
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let (status, _, empty) = send(
         &app,
@@ -2020,7 +2026,7 @@ async fn payables_defaults_to_50_items_per_page(pool: PgPool) {
     let (owner_id, pw) = seed_owner(&pool).await;
     let (wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     for i in 0..51 {
         let supplier_id = Uuid::now_v7();
@@ -2094,7 +2100,7 @@ async fn payables_report_computes_totals_aging_buckets_and_sorts_open_positions(
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let product_id = seed_good(&pool, "Grain").await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     // Supplier 1: settled (balance = 0, available_credit = 0) -> MUST be excluded.
     let settled_id = create_supplier(&app, &cookie, "Settled Co", None, None).await;
@@ -2231,7 +2237,7 @@ async fn supplier_payment_allocation_rejects_decimal_max_without_panicking(pool:
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let product_id = seed_good(&pool, "Grain").await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let supplier_id = create_supplier(&app, &cookie, "Grain Co", None, None).await;
     let (purchase_id, _) = complete_on_account_purchase(
@@ -2301,7 +2307,7 @@ async fn allocating_the_same_purchase_twice_is_a_typed_conflict(pool: PgPool) {
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let _product_id = seed_good(&pool, "Grain").await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let supplier_id = create_supplier(&app, &cookie, "Grain Co", None, None).await;
 
@@ -2382,7 +2388,7 @@ async fn supplier_payments_log_ignores_non_payment_cursor_from_same_supplier(poo
     let (_wallet_id, _method_id) = seed_method(&pool, "Bank").await;
     let product_id = seed_good(&pool, "Flour").await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let supplier_id = create_supplier(&app, &cookie, "Mill Co", None, None).await;
     let (_purchase_id, _) = complete_on_account_purchase(
@@ -2432,7 +2438,7 @@ async fn supplier_payment_with_omitted_or_empty_allocations_auto_allocates_oldes
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let product_id = seed_good(&pool, "Flour").await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let supplier_id = create_supplier(&app, &cookie, "FIFO Supplier", None, None).await;
     let (p1, _) = complete_on_account_purchase(
@@ -2510,7 +2516,7 @@ async fn supplier_payment_partial_explicit_merges_with_fifo_remainder_across_pur
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let product_id = seed_good(&pool, "Flour").await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let supplier_id = create_supplier(&app, &cookie, "Merge Supplier", None, None).await;
     let (p1, _) = complete_on_account_purchase(
@@ -2571,7 +2577,7 @@ async fn supplier_payment_overpayment_settles_open_purchases_and_leaves_surplus_
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let product_id = seed_good(&pool, "Flour").await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let supplier_id = create_supplier(&app, &cookie, "Surplus Supplier", None, None).await;
     let (p1, _) = complete_on_account_purchase(
@@ -2631,7 +2637,7 @@ async fn replayed_fifo_supplier_payment_returns_same_allocations(pool: PgPool) {
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let product_id = seed_good(&pool, "Flour").await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let supplier_id = create_supplier(&app, &cookie, "Replay Supplier", None, None).await;
     let (p1, _) = complete_on_account_purchase(

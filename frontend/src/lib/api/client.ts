@@ -85,6 +85,7 @@ export type PayablesAgingBuckets = components['schemas']['PayablesAgingBucketsRe
 export type Movement = components['schemas']['MovementResponse'];
 export type MovementReason = components['schemas']['MovementReason'];
 export type Role = components['schemas']['Role'];
+export type ActorRef = components['schemas']['ActorRef'];
 export type SessionUser = components['schemas']['UserResponse'];
 export type User = components['schemas']['UserResponse'];
 export type Sale = components['schemas']['SaleResponse'];
@@ -113,6 +114,7 @@ export type SetupRequest = components['schemas']['SetupRequest'];
 export type LoginResponse = components['schemas']['LoginResponse'];
 export type CreateUserRequest = components['schemas']['CreateUserRequest'];
 export type CreateUserResponse = components['schemas']['CreateUserResponse'];
+export type UpdateUserRequest = components['schemas']['UpdateUserRequest'];
 
 /** Normalized API error. */
 export class ApiError extends Error {
@@ -220,10 +222,16 @@ export const api = {
 			body
 		}),
 
-	login: (email: string, password: string) =>
+	updateUser: (id: string, body: UpdateUserRequest) =>
+		request<User>(`/api/v1/users/${encodeURIComponent(id)}`, {
+			method: 'PATCH',
+			body
+		}),
+
+	login: (username: string, password: string) =>
 		request<LoginResponse>('/api/v1/auth/login', {
 			method: 'POST',
-			body: { email, password },
+			body: { username, password },
 			skipAuthRedirect: true
 		}),
 

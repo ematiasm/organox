@@ -82,7 +82,7 @@ async fn stock_of(pool: &PgPool, product: Uuid) -> Decimal {
 
 #[sqlx::test]
 async fn creates_product_and_service(pool: PgPool) {
-    let actor = seed_user(&pool, "a@pyme.com", Role::Owner).await;
+    let actor = seed_user(&pool, "user_a", Role::Owner).await;
 
     let product = seed_product(&pool, ProductKind::Product, "Flour 000", None).await;
     let service = seed_product(&pool, ProductKind::Service, "Delivery", None).await;
@@ -188,7 +188,7 @@ async fn multiple_products_without_sku_are_allowed(pool: PgPool) {
 
 #[sqlx::test]
 async fn stock_is_the_signed_sum_of_movements(pool: PgPool) {
-    let actor = seed_user(&pool, "a@pyme.com", Role::Owner).await;
+    let actor = seed_user(&pool, "user_a", Role::Owner).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
 
     move_stock(&pool, actor, product, MovementReason::Purchase, dec!(10))
@@ -210,7 +210,7 @@ async fn stock_is_the_signed_sum_of_movements(pool: PgPool) {
 
 #[sqlx::test]
 async fn sale_cannot_make_stock_negative(pool: PgPool) {
-    let actor = seed_user(&pool, "a@pyme.com", Role::Owner).await;
+    let actor = seed_user(&pool, "user_a", Role::Owner).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
 
     move_stock(&pool, actor, product, MovementReason::Purchase, dec!(2))
@@ -243,7 +243,7 @@ async fn sale_cannot_make_stock_negative(pool: PgPool) {
 
 #[sqlx::test]
 async fn service_cannot_receive_movements(pool: PgPool) {
-    let actor = seed_user(&pool, "a@pyme.com", Role::Owner).await;
+    let actor = seed_user(&pool, "user_a", Role::Owner).await;
     let service_id = seed_product(&pool, ProductKind::Service, "Delivery", None).await;
 
     let err = move_stock(&pool, actor, service_id, MovementReason::Purchase, dec!(1))
@@ -261,7 +261,7 @@ async fn service_cannot_receive_movements(pool: PgPool) {
 
 #[sqlx::test]
 async fn movement_on_unknown_product_is_not_found(pool: PgPool) {
-    let actor = seed_user(&pool, "a@pyme.com", Role::Owner).await;
+    let actor = seed_user(&pool, "user_a", Role::Owner).await;
 
     let err = move_stock(
         &pool,
@@ -279,7 +279,7 @@ async fn movement_on_unknown_product_is_not_found(pool: PgPool) {
 /// Preserves the invariant: the ledger is immutable at the database level.
 #[sqlx::test]
 async fn movement_history_cannot_be_modified(pool: PgPool) {
-    let actor = seed_user(&pool, "a@pyme.com", Role::Owner).await;
+    let actor = seed_user(&pool, "user_a", Role::Owner).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
     move_stock(&pool, actor, product, MovementReason::Purchase, dec!(5))
         .await
@@ -300,7 +300,7 @@ async fn movement_history_cannot_be_modified(pool: PgPool) {
 
 #[sqlx::test]
 async fn listing_movements_returns_signed_quantities_newest_first(pool: PgPool) {
-    let actor = seed_user(&pool, "a@pyme.com", Role::Owner).await;
+    let actor = seed_user(&pool, "user_a", Role::Owner).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
 
     move_stock(&pool, actor, product, MovementReason::Purchase, dec!(10))
@@ -327,7 +327,7 @@ async fn listing_movements_returns_signed_quantities_newest_first(pool: PgPool) 
 /// the product still has no stock and no movement rows.
 #[sqlx::test]
 async fn failed_movement_leaves_no_partial_state(pool: PgPool) {
-    let actor = seed_user(&pool, "a@pyme.com", Role::Owner).await;
+    let actor = seed_user(&pool, "user_a", Role::Owner).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
 
     // A quantity with more decimals than the column supports is rejected during
@@ -447,8 +447,8 @@ async fn get_json(pool: &PgPool, cookie: &str, id: Uuid) -> Value {
 
 #[sqlx::test]
 async fn a_cost_and_a_markup_price_the_item_on_creation(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     let id = create_json(
         &pool,
@@ -472,8 +472,8 @@ async fn a_cost_and_a_markup_price_the_item_on_creation(pool: PgPool) {
 
 #[sqlx::test]
 async fn editing_the_cost_keeps_the_markup_and_reprices(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
 
     assert_eq!(
@@ -499,8 +499,8 @@ async fn editing_the_cost_keeps_the_markup_and_reprices(pool: PgPool) {
 
 #[sqlx::test]
 async fn editing_the_sale_price_moves_the_markup(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
 
     patch_json(
@@ -523,8 +523,8 @@ async fn editing_the_sale_price_moves_the_markup(pool: PgPool) {
 
 #[sqlx::test]
 async fn editing_the_markup_reprices_from_the_stored_cost(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
 
     patch_json(
@@ -546,8 +546,8 @@ async fn editing_the_markup_reprices_from_the_stored_cost(pool: PgPool) {
 
 #[sqlx::test]
 async fn a_first_cost_on_a_priced_item_does_not_move_the_price(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
 
     // The catalog predates `cost`: recording it is data entry, not a repricing.
@@ -564,8 +564,8 @@ async fn a_first_cost_on_a_priced_item_does_not_move_the_price(pool: PgPool) {
 
 #[sqlx::test]
 async fn a_markup_without_a_cost_is_rejected_and_stores_nothing(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
 
     // A brand-new row cannot store a percentage of nothing either.
@@ -599,8 +599,8 @@ async fn a_markup_without_a_cost_is_rejected_and_stores_nothing(pool: PgPool) {
 
 #[sqlx::test]
 async fn stating_the_sale_price_twice_is_rejected(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
 
     assert_eq!(
@@ -621,8 +621,8 @@ async fn stating_the_sale_price_twice_is_rejected(pool: PgPool) {
 
 #[sqlx::test]
 async fn the_last_purchase_cost_is_exposed_next_to_the_manual_cost(pool: PgPool) {
-    let (actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
     patch_json(
         &pool,
@@ -752,7 +752,7 @@ async fn the_last_purchase_cost_is_exposed_next_to_the_manual_cost(pool: PgPool)
 
 #[sqlx::test]
 async fn deactivate_hides_from_default_list_but_keeps_history(pool: PgPool) {
-    let actor = seed_user(&pool, "a@pyme.com", Role::Owner).await;
+    let actor = seed_user(&pool, "user_a", Role::Owner).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
     move_stock(&pool, actor, product, MovementReason::Purchase, dec!(5))
         .await
@@ -822,7 +822,7 @@ async fn filters_by_kind_and_search(pool: PgPool) {
 
 #[sqlx::test]
 async fn low_stock_flag_reflects_threshold(pool: PgPool) {
-    let actor = seed_user(&pool, "a@pyme.com", Role::Owner).await;
+    let actor = seed_user(&pool, "user_a", Role::Owner).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", Some(dec!(5))).await;
 
     let view = service::get_product(&pool, product).await.unwrap();
@@ -849,7 +849,7 @@ async fn login_cookie(pool: &PgPool, email: &str, password: &str) -> String {
                 .uri("/api/v1/auth/login")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({ "email": email, "password": password }).to_string(),
+                    json!({ "username": email, "password": password }).to_string(),
                 ))
                 .unwrap(),
         )
@@ -888,8 +888,8 @@ async fn catalog_endpoints_require_authentication(pool: PgPool) {
 
 #[sqlx::test]
 async fn http_flow_creates_product_and_moves_stock(pool: PgPool) {
-    let (_, password) = seed_user_with_password(&pool, "a@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "a@pyme.com", &password).await;
+    let (user_id, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
 
     let created = app(pool.clone())
         .oneshot(
@@ -942,12 +942,30 @@ async fn http_flow_creates_product_and_moves_stock(pool: PgPool) {
     assert_eq!(body["stock"], "12.5");
     assert_eq!(body["price"], "1500.50");
     assert_eq!(body["kind"], "product");
+
+    let movements_resp = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/products/{id}/movements"))
+                .header("cookie", format!("session={cookie}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(movements_resp.status(), StatusCode::OK);
+    let movements = body_json(movements_resp).await;
+    let items = movements.as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["operator"]["id"], user_id.to_string());
+    assert_eq!(items[0]["operator"]["display_name"], "user_a");
+    assert!(items[0].get("created_by").is_none());
 }
 
 #[sqlx::test]
 async fn http_service_has_null_stock(pool: PgPool) {
-    let (_, password) = seed_user_with_password(&pool, "a@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "a@pyme.com", &password).await;
+    let (_, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
 
     let created = app(pool.clone())
         .oneshot(
@@ -984,8 +1002,8 @@ async fn http_service_has_null_stock(pool: PgPool) {
 
 #[sqlx::test]
 async fn http_unknown_product_returns_404(pool: PgPool) {
-    let (_, password) = seed_user_with_password(&pool, "a@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "a@pyme.com", &password).await;
+    let (_, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
 
     let response = app(pool)
         .oneshot(
@@ -1003,8 +1021,8 @@ async fn http_unknown_product_returns_404(pool: PgPool) {
 
 #[sqlx::test]
 async fn http_unknown_product_movements_returns_404(pool: PgPool) {
-    let (_, password) = seed_user_with_password(&pool, "a@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "a@pyme.com", &password).await;
+    let (_, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
 
     let response = app(pool)
         .oneshot(
@@ -1026,8 +1044,8 @@ async fn http_unknown_product_movements_returns_404(pool: PgPool) {
 /// movements of a deactivated product, because the ledger outlives the product.
 #[sqlx::test]
 async fn http_movements_of_an_existing_product_stay_200(pool: PgPool) {
-    let (actor, password) = seed_user_with_password(&pool, "a@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "a@pyme.com", &password).await;
+    let (actor, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
     let never_moved = seed_product(&pool, ProductKind::Product, "Flour", None).await;
     let deactivated = seed_product(&pool, ProductKind::Product, "Rice", None).await;
     move_stock(&pool, actor, deactivated, MovementReason::Purchase, dec!(5))
@@ -1074,8 +1092,8 @@ async fn http_movements_of_an_existing_product_stay_200(pool: PgPool) {
 
 #[sqlx::test]
 async fn http_insufficient_stock_returns_409_with_normalized_quantities(pool: PgPool) {
-    let (actor, password) = seed_user_with_password(&pool, "a@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "a@pyme.com", &password).await;
+    let (actor, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
     move_stock(&pool, actor, product, MovementReason::Purchase, dec!(12.5))
         .await
@@ -1108,8 +1126,8 @@ async fn http_insufficient_stock_returns_409_with_normalized_quantities(pool: Pg
 
 #[sqlx::test]
 async fn http_list_returns_items_array(pool: PgPool) {
-    let (_, password) = seed_user_with_password(&pool, "a@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "a@pyme.com", &password).await;
+    let (_, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
     seed_product(&pool, ProductKind::Product, "Flour", None).await;
 
     let response = app(pool)
@@ -1134,8 +1152,8 @@ async fn http_list_returns_items_array(pool: PgPool) {
 /// is what made the frontend truncate at 50 silently (issue #22).
 #[sqlx::test]
 async fn http_list_reports_the_total_independently_of_the_page(pool: PgPool) {
-    let (_, password) = seed_user_with_password(&pool, "a@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "a@pyme.com", &password).await;
+    let (_, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
     for name in ["Flour", "Rice", "Salt"] {
         seed_product(&pool, ProductKind::Product, name, None).await;
     }
@@ -1171,8 +1189,8 @@ async fn http_list_reports_the_total_independently_of_the_page(pool: PgPool) {
 /// client that reads 0 would conclude the catalog is empty instead of stale.
 #[sqlx::test]
 async fn http_list_past_the_last_page_still_reports_the_total(pool: PgPool) {
-    let (_, password) = seed_user_with_password(&pool, "a@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "a@pyme.com", &password).await;
+    let (_, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
     for name in ["Flour", "Rice"] {
         seed_product(&pool, ProductKind::Product, name, None).await;
     }
@@ -1202,8 +1220,8 @@ async fn http_list_past_the_last_page_still_reports_the_total(pool: PgPool) {
 
 #[sqlx::test]
 async fn http_list_echoes_clamped_limit_and_offset(pool: PgPool) {
-    let (_, password) = seed_user_with_password(&pool, "a@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "a@pyme.com", &password).await;
+    let (_, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
     seed_product(&pool, ProductKind::Product, "Flour", None).await;
 
     for (query, expected_limit, expected_offset) in [
@@ -1422,7 +1440,7 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
 /// database CHECK on their own.
 #[sqlx::test]
 async fn record_movement_waits_for_product_lock(pool: PgPool) {
-    let actor = seed_user(&pool, "a@pyme.com", Role::Owner).await;
+    let actor = seed_user(&pool, "user_a", Role::Owner).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
     move_stock(&pool, actor, product, MovementReason::Purchase, dec!(5))
         .await
@@ -1498,8 +1516,8 @@ async fn record_movement_waits_for_product_lock(pool: PgPool) {
 /// `odd/tasks/ui-admin.md`.
 #[sqlx::test]
 async fn decimal_inputs_accept_both_string_and_number(pool: PgPool) {
-    let (_, password) = seed_user_with_password(&pool, "a@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "a@pyme.com", &password).await;
+    let (_, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
 
     // As a string.
     let as_string = app(pool.clone())
@@ -1622,8 +1640,8 @@ async fn a_page_past_the_end_recounts_with_the_escaped_pattern(pool: PgPool) {
 
 #[sqlx::test]
 async fn http_catalog_rejects_values_above_numeric_column_ceilings_with_422(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     // Price above numeric(12,2) -> 422, not 500.
     let res = app(pool.clone())
@@ -1768,9 +1786,8 @@ async fn http_catalog_rejects_values_above_numeric_column_ceilings_with_422(pool
 
 #[sqlx::test]
 async fn manual_stock_movement_rejects_non_manual_reasons(pool: PgPool) {
-    let (actor, password) =
-        seed_user_with_password(&pool, "manual-ret@pyme.com", Role::Manager).await;
-    let cookie = login_cookie(&pool, "manual-ret@pyme.com", &password).await;
+    let (actor, password) = seed_user_with_password(&pool, "manual-ret", Role::Manager).await;
+    let cookie = login_cookie(&pool, "manual-ret", &password).await;
     let product = seed_product(&pool, ProductKind::Product, "Guard Item", None).await;
 
     move_stock(&pool, actor, product, MovementReason::Purchase, dec!(5))
@@ -1995,7 +2012,7 @@ async fn update_unknown_product_is_not_found(pool: PgPool) {
 /// two implementations of one rule.
 #[sqlx::test]
 async fn list_exposes_the_last_completed_purchase_cost(pool: PgPool) {
-    let (actor, _) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let (actor, _) = seed_user_with_password(&pool, "owner", Role::Owner).await;
     let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
     let supplier = Uuid::now_v7();
     sqlx::query("INSERT INTO suppliers (id, name) VALUES ($1, 'Molino')")
@@ -2354,8 +2371,8 @@ async fn product_group_routes_require_authentication(pool: PgPool) {
 
 #[sqlx::test]
 async fn creates_lists_and_searches_product_groups(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     let oil = create_group(&pool, &cookie, "Oil Filter VW/Audi", false).await;
     create_group(&pool, &cookie, "Gomitas Mogul Ositos", true).await;
@@ -2445,8 +2462,8 @@ async fn creates_lists_and_searches_product_groups(pool: PgPool) {
 
 #[sqlx::test]
 async fn group_detail_lists_members_with_stock_and_last_purchase_cost(pool: PgPool) {
-    let (actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     let group = create_group(&pool, &cookie, "Oil Filter VW/Audi", true).await;
     let bosch = create_product_json(&pool, &cookie, "Bosch 0986B00018", Some(group)).await;
@@ -2520,8 +2537,8 @@ async fn group_detail_lists_members_with_stock_and_last_purchase_cost(pool: PgPo
 
 #[sqlx::test]
 async fn group_patch_updates_only_the_fields_sent(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let group = create_group(&pool, &cookie, "Oil Filter", false).await;
     let uri = format!("/api/v1/product-groups/{group}");
 
@@ -2590,8 +2607,8 @@ async fn group_patch_updates_only_the_fields_sent(pool: PgPool) {
 
 #[sqlx::test]
 async fn group_deactivate_is_idempotent_and_hides_from_the_default_list(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let retired = create_group(&pool, &cookie, "Retired", false).await;
     create_group(&pool, &cookie, "Current", false).await;
     let uri = format!("/api/v1/product-groups/{retired}/deactivate");
@@ -2637,8 +2654,8 @@ async fn group_deactivate_is_idempotent_and_hides_from_the_default_list(pool: Pg
 
 #[sqlx::test]
 async fn an_inactive_group_cannot_receive_products(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let group = create_group(&pool, &cookie, "Retired", false).await;
     let (status, _) = request_json(
         &pool,
@@ -2695,8 +2712,8 @@ async fn an_inactive_group_cannot_receive_products(pool: PgPool) {
 
 #[sqlx::test]
 async fn a_service_cannot_join_a_group(pool: PgPool) {
-    let (actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let group = create_group(&pool, &cookie, "Oil Filter", false).await;
 
     let (status, body) = request_json(
@@ -2737,8 +2754,8 @@ async fn a_service_cannot_join_a_group(pool: PgPool) {
 
 #[sqlx::test]
 async fn an_unknown_group_is_rejected_with_422(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let ghost = Uuid::now_v7();
 
     let (status, body) = request_json(
@@ -2776,8 +2793,8 @@ async fn an_unknown_group_is_rejected_with_422(pool: PgPool) {
 
 #[sqlx::test]
 async fn products_carry_their_group_and_can_be_filtered_by_it(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let oil = create_group(&pool, &cookie, "Oil Filter", true).await;
     let candy = create_group(&pool, &cookie, "Gomitas", false).await;
 
@@ -2852,8 +2869,8 @@ async fn products_carry_their_group_and_can_be_filtered_by_it(pool: PgPool) {
 
 #[sqlx::test]
 async fn patching_group_membership_is_tri_state(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let first = create_group(&pool, &cookie, "First", false).await;
     let second = create_group(&pool, &cookie, "Second", false).await;
     let product = create_product_json(&pool, &cookie, "Wega WO-370", Some(first)).await;
@@ -2936,8 +2953,8 @@ async fn patching_group_membership_is_tri_state(pool: PgPool) {
 
 #[sqlx::test]
 async fn a_cost_edit_stays_local_when_the_group_does_not_share_costs(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let group = create_group(&pool, &cookie, "Oil Filter", false).await;
     let edited = create_priced_product(
         &pool,
@@ -2975,8 +2992,8 @@ async fn a_cost_edit_stays_local_when_the_group_does_not_share_costs(pool: PgPoo
 
 #[sqlx::test]
 async fn an_unconfirmed_shared_cost_edit_is_rejected_and_a_confirmed_one_propagates(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let group = create_group(&pool, &cookie, "Oil Filter", true).await;
 
     let edited = create_priced_product(
@@ -3098,8 +3115,8 @@ async fn an_unconfirmed_shared_cost_edit_is_rejected_and_a_confirmed_one_propaga
 
 #[sqlx::test]
 async fn price_and_markup_edits_stay_local_in_a_shared_cost_group(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let group = create_group(&pool, &cookie, "Oil Filter", true).await;
     let edited = create_priced_product(
         &pool,
@@ -3148,8 +3165,8 @@ async fn price_and_markup_edits_stay_local_in_a_shared_cost_group(pool: PgPool) 
 
 #[sqlx::test]
 async fn enabling_share_cost_rejects_divergent_costs_and_unifies_them_with_a_cost(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let group = create_group(&pool, &cookie, "Oil Filter", false).await;
     let uri = format!("/api/v1/product-groups/{group}");
 
@@ -3320,8 +3337,8 @@ async fn enabling_share_cost_rejects_divergent_costs_and_unifies_them_with_a_cos
 
 #[sqlx::test]
 async fn assigning_a_product_inherits_the_shared_cost_or_unifies_the_target_group(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let oil = create_group(&pool, &cookie, "Oil Filter", true).await;
     let promo = create_group(&pool, &cookie, "Promo", false).await;
 
@@ -3437,8 +3454,8 @@ async fn assigning_a_product_inherits_the_shared_cost_or_unifies_the_target_grou
 
 #[sqlx::test]
 async fn creating_a_product_inherits_the_shared_cost_or_is_rejected(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let oil = create_group(&pool, &cookie, "Oil Filter", true).await;
     let bosch = create_priced_product(
         &pool,
@@ -3527,8 +3544,8 @@ async fn creating_a_product_inherits_the_shared_cost_or_is_rejected(pool: PgPool
 /// taken first, and only the group-first order survives it.
 #[sqlx::test]
 async fn a_confirmed_shared_cost_edit_waits_for_the_group_lock(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let group = create_group(&pool, &cookie, "Oil Filter", true).await;
     let edited = create_priced_product(
         &pool,
@@ -3993,8 +4010,8 @@ async fn stored_group(pool: &PgPool, product: Uuid) -> Option<Uuid> {
 /// rather than by luck.
 #[sqlx::test]
 async fn crossing_moves_between_shared_cost_groups_do_not_deadlock(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let first = create_group(&pool, &cookie, "First", true).await;
     let second = create_group(&pool, &cookie, "Second", true).await;
     let alpha = create_priced_product(
@@ -4088,8 +4105,8 @@ async fn crossing_moves_between_shared_cost_groups_do_not_deadlock(pool: PgPool)
 /// have to abort (`a_membership_change_during_the_wait_aborts_with_conflict`).
 #[sqlx::test]
 async fn a_non_cost_edit_proceeds_when_membership_moved(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let first = create_group(&pool, &cookie, "First", false).await;
     let second = create_group(&pool, &cookie, "Second", false).await;
     let product = create_priced_product(
@@ -4177,8 +4194,8 @@ async fn a_non_cost_edit_proceeds_when_membership_moved(pool: PgPool) {
 /// shared-cost writes.
 #[sqlx::test]
 async fn a_name_edit_does_not_queue_behind_the_group_row(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let group = create_group(&pool, &cookie, "Oil Filter", false).await;
     let product = create_priced_product(
         &pool,
@@ -4277,8 +4294,8 @@ async fn a_name_edit_does_not_queue_behind_the_group_row(pool: PgPool) {
 /// relying on two insert round trips not landing in the same one.
 #[sqlx::test]
 async fn a_move_does_not_block_the_group_it_leaves(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     // Both groups share costs so the roles can be decided by id: the source has
     // to sort below the destination, because a regression that reintroduces the
     // source-group lock takes the lower id first and would then hold it while it
@@ -4377,8 +4394,8 @@ async fn a_move_does_not_block_the_group_it_leaves(pool: PgPool) {
 /// one of them.
 #[sqlx::test]
 async fn a_moved_out_variant_is_not_rewritten_by_its_old_group(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
     let source = create_group(&pool, &cookie, "First", true).await;
     let target = create_group(&pool, &cookie, "Second", false).await;
     let moved = create_priced_product(
@@ -4510,8 +4527,8 @@ fn member_stock(item: &Value) -> Vec<(String, String)> {
 /// already documents.
 #[sqlx::test]
 async fn searching_a_group_name_lists_its_variants(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     let oil = create_group(&pool, &cookie, "Oil Filter VW/Audi", false).await;
     create_search_item(&pool, &cookie, "Bosch 0986B00018", None, Some(oil)).await;
@@ -4587,8 +4604,8 @@ async fn searching_a_group_name_lists_its_variants(pool: PgPool) {
 /// each with the live stock and price a point of sale needs.
 #[sqlx::test]
 async fn catalog_search_by_group_name_returns_the_group_with_its_members(pool: PgPool) {
-    let (actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     let oil = create_group(&pool, &cookie, "Oil Filter VW/Audi", false).await;
     let bosch = create_search_item(&pool, &cookie, "Bosch 0986B00018", None, Some(oil)).await;
@@ -4646,8 +4663,8 @@ async fn catalog_search_by_group_name_returns_the_group_with_its_members(pool: P
 /// the variant that matched so the client can point at it.
 #[sqlx::test]
 async fn catalog_search_by_variant_name_or_sku_names_the_matched_variant(pool: PgPool) {
-    let (actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     let oil = create_group(&pool, &cookie, "Oil Filter VW/Audi", false).await;
     let bosch = create_search_item(
@@ -4703,8 +4720,8 @@ async fn catalog_search_by_variant_name_or_sku_names_the_matched_variant(pool: P
 /// members.
 #[sqlx::test]
 async fn catalog_search_finds_a_standalone_product_without_members(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     let oil = create_group(&pool, &cookie, "Oil Filter", false).await;
     create_search_item(&pool, &cookie, "Wega WO-370", None, Some(oil)).await;
@@ -4730,8 +4747,8 @@ async fn catalog_search_finds_a_standalone_product_without_members(pool: PgPool)
 /// number of matches on every page — including one past the end.
 #[sqlx::test]
 async fn catalog_search_paginates_the_matched_set_with_a_constant_total(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     for (group, variant) in [
         ("Alpha group", "Alpha variant"),
@@ -4785,8 +4802,8 @@ async fn catalog_search_paginates_the_matched_set_with_a_constant_total(pool: Pg
 /// typed by an operator are characters, in a product name and in a group name.
 #[sqlx::test]
 async fn catalog_search_treats_the_wildcards_literally(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     create_search_item(&pool, &cookie, "Kiosco 50% Off", None, None).await;
     create_search_item(&pool, &cookie, "50X Off", None, None).await;
@@ -4817,8 +4834,8 @@ async fn catalog_search_treats_the_wildcards_literally(pool: PgPool) {
 /// only: a point of sale must never show an inactive equivalent.
 #[sqlx::test]
 async fn catalog_search_hides_inactive_groups_items_and_members(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     let visible = create_group(&pool, &cookie, "Visible group", false).await;
     let alpha = create_search_item(&pool, &cookie, "Alpha variant", None, Some(visible)).await;
@@ -4911,8 +4928,8 @@ async fn deactivate_catalog_item(pool: &PgPool, cookie: &str, path: &str) {
 /// `kind=product` keeps the groups and drops every standalone service.
 #[sqlx::test]
 async fn catalog_search_filters_by_kind(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     let filters = create_group(&pool, &cookie, "Bosch filters", false).await;
     create_search_item(&pool, &cookie, "Bosch 0986B00018", None, Some(filters)).await;
@@ -4959,8 +4976,8 @@ async fn catalog_search_filters_by_kind(pool: PgPool) {
 /// deactivated items, groups and members too.
 #[sqlx::test]
 async fn catalog_search_can_include_inactive_items(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     let visible = create_group(&pool, &cookie, "Widget group", false).await;
     create_search_item(&pool, &cookie, "Widget variant", None, Some(visible)).await;
@@ -5047,8 +5064,8 @@ async fn catalog_search_can_include_inactive_items(pool: PgPool) {
 /// of sale already calls answers what it answered before.
 #[sqlx::test]
 async fn catalog_search_defaults_keep_the_active_catalog(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     let group = create_group(&pool, &cookie, "Default group", false).await;
     create_search_item(&pool, &cookie, "Default variant", None, Some(group)).await;
@@ -5080,8 +5097,8 @@ async fn catalog_search_defaults_keep_the_active_catalog(pool: PgPool) {
 
 #[sqlx::test]
 async fn product_barcode_create_preserves_leading_zeros_trims_and_rejects_duplicates(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     // Leading zeros and surrounding whitespace are preserved/trimmed.
     let (status, created) = request_json(
@@ -5183,8 +5200,8 @@ async fn product_barcode_create_preserves_leading_zeros_trims_and_rejects_duplic
 
 #[sqlx::test]
 async fn product_barcode_patch_supports_tri_state_update_and_clear(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     let (status, first) = request_json(
         &pool,
@@ -5310,8 +5327,8 @@ async fn product_barcode_patch_supports_tri_state_update_and_clear(pool: PgPool)
 
 #[sqlx::test]
 async fn product_barcode_is_searchable_in_list_and_catalog_search(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     let group = create_group(&pool, &cookie, "Spark Plugs", false).await;
 
@@ -5383,8 +5400,8 @@ async fn product_barcode_is_searchable_in_list_and_catalog_search(pool: PgPool) 
 
 #[sqlx::test]
 async fn categories_require_authentication_and_allow_manager_and_owner(pool: PgPool) {
-    let (_, manager_pw) = seed_user_with_password(&pool, "manager@pyme.com", Role::Manager).await;
-    let manager_cookie = login_cookie(&pool, "manager@pyme.com", &manager_pw).await;
+    let (_, manager_pw) = seed_user_with_password(&pool, "manager", Role::Manager).await;
+    let manager_cookie = login_cookie(&pool, "manager", &manager_pw).await;
 
     // Unauthenticated request is rejected with 401.
     let app = app(pool.clone());
@@ -5418,8 +5435,8 @@ async fn categories_require_authentication_and_allow_manager_and_owner(pool: PgP
 
 #[sqlx::test]
 async fn category_crud_uniqueness_pagination_and_soft_deactivate(pool: PgPool) {
-    let (_, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     // Blank name is rejected with 422.
     let (status, _) = request_json(
@@ -5611,8 +5628,8 @@ async fn category_crud_uniqueness_pagination_and_soft_deactivate(pool: PgPool) {
 
 #[sqlx::test]
 async fn products_and_services_support_categories_tristate_patch_and_filtering(pool: PgPool) {
-    let (_, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login_cookie(&pool, "owner@pyme.com", &password).await;
+    let (_, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
 
     let (status, drinks) = request_json(
         &pool,

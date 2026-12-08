@@ -13,11 +13,11 @@
 const { chromium } = require('playwright');
 
 const BASE = process.env.E2E_BASE ?? 'http://localhost:3000';
-const EMAIL = process.env.E2E_EMAIL;
+const EMAIL = process.env.E2E_USERNAME;
 const PASSWORD = process.env.E2E_PASSWORD;
 
 if (!EMAIL || !PASSWORD) {
-	console.error('missing E2E_EMAIL / E2E_PASSWORD');
+	console.error('missing E2E_USERNAME / E2E_PASSWORD');
 	process.exit(2);
 }
 
@@ -73,7 +73,7 @@ async function main() {
 	const page = await context.newPage();
 
 	await page.goto(`${BASE}/login`);
-	await page.locator('#email').fill(EMAIL);
+	await page.locator('#username').fill(EMAIL);
 	await page.locator('#password').fill(PASSWORD);
 	await page.locator('button[type=submit]').click();
 	await page.waitForURL(/\/(products|operations)/, { timeout: 15000 });

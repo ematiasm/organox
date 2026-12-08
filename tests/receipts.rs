@@ -27,12 +27,15 @@ use uuid::Uuid;
 
 async fn seed_owner(pool: &PgPool) -> (Uuid, String) {
     let password = test_password();
-    let email = validation::ValidatedEmail::parse("owner@pyme.com").expect("email");
+    let username = validation::ValidatedUsername::parse("owner").expect("username");
+    let display_name = validation::ValidatedDisplayName::parse("Owner").expect("display_name");
     let hash = password::hash(&password).expect("hash");
     let id = repository::create_user(
         pool,
         NewUser {
-            email: &email,
+            username: &username,
+            display_name: &display_name,
+            email: None,
             password_hash: &hash,
             role: Role::Owner,
         },
@@ -161,7 +164,7 @@ async fn collecting_money_credits_the_wallet_and_lowers_the_debt(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     let (status, body) = send(
         &router,
@@ -263,7 +266,7 @@ async fn a_collection_can_leave_money_unapplied(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     let (status, body) = send(
         &router,
@@ -302,7 +305,7 @@ async fn a_replayed_collection_answers_200_and_writes_nothing(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     let body = json!({
         "idempotency_key": "till-close-1",
@@ -406,7 +409,7 @@ async fn a_collection_cannot_allocate_more_than_the_sale_owes(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     let (status, body) = send(
         &router,
@@ -453,7 +456,7 @@ async fn a_collection_cannot_be_made_with_an_inactive_method(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     let (status, body) = send(
         &router,
@@ -488,7 +491,7 @@ async fn a_collection_for_an_unknown_customer_answers_404(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     let (status, _body) = send(
         &router,
@@ -523,7 +526,7 @@ async fn a_collection_cannot_pay_another_customers_sale(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     let (status, body) = send(
         &router,
@@ -562,7 +565,7 @@ async fn an_amount_beyond_the_column_is_rejected(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     let (status, body) = send(
         &router,
@@ -600,7 +603,7 @@ async fn login(router: &axum::Router, email: &str, password: &str) -> String {
                 .uri("/api/v1/auth/login")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({"email": email, "password": password}).to_string(),
+                    json!({"username": email, "password": password}).to_string(),
                 ))
                 .unwrap(),
         )
@@ -661,7 +664,7 @@ async fn a_blank_idempotency_key_is_rejected(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     for blank in ["", "   "] {
         let (status, problem) = send(
@@ -739,7 +742,7 @@ async fn an_idempotency_key_beyond_the_contract_is_rejected(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     let (status, problem) = send(
         &router,
@@ -772,7 +775,7 @@ async fn a_non_positive_or_sub_cent_amount_is_rejected(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     // The precedence is part of what the boundary says: sign first, then
     // precision, then magnitude. Each sentence is pinned, not just the status,
@@ -820,7 +823,7 @@ async fn a_padded_key_is_trimmed_and_replays_its_trimmed_form(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     let collect = |key: &'static str| {
         let body = json!({
@@ -878,7 +881,7 @@ async fn a_key_of_exactly_the_cap_is_accepted(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     let (status, _) = send(
         &router,
@@ -908,7 +911,7 @@ async fn a_key_is_measured_after_trimming(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     let fits = format!(" {} ", "k".repeat(99));
     let (status, _) = send(
@@ -960,7 +963,7 @@ async fn a_multibyte_key_is_capped_in_characters_not_bytes(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     let exact = "é".repeat(100);
     assert_eq!(exact.chars().count(), 100);
@@ -1014,7 +1017,7 @@ async fn a_multibyte_key_is_capped_in_characters_not_bytes(pool: PgPool) {
 async fn receipt_allocation_rejects_decimal_max_without_panicking(pool: PgPool) {
     let (_actor, password) = seed_owner(&pool).await;
     let router = app(pool.clone());
-    let cookie = login(&router, "owner@pyme.com", &password).await;
+    let cookie = login(&router, "owner", &password).await;
     let (method, _wallet) = seed_method(&pool, "Cash").await;
     let customer = seed_customer(&pool, "Ana").await;
     let sale = seed_completed_sale(&pool, customer, dec!(100.00)).await;
@@ -1074,7 +1077,7 @@ async fn a_collection_with_omitted_or_empty_allocations_auto_allocates_oldest_fi
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     // 1. Omitted `allocations` key settles oldest sale s1 (100) + 20 of s2.
     let (status, first) = send(
@@ -1136,7 +1139,7 @@ async fn partial_explicit_allocation_merges_with_fifo_remainder_across_sales(poo
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     // Pay 120 with explicit 30 on s1 -> remaining 90 allocates 70 to s1 (merged!) + 20 to s2.
     let (status, body) = send(
@@ -1180,7 +1183,7 @@ async fn overpayment_settles_all_open_sales_fifo_and_leaves_exact_surplus_credit
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     let (status, body) = send(
         &router,
@@ -1219,7 +1222,7 @@ async fn replayed_fifo_collection_returns_same_allocations(pool: PgPool) {
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     let payload = json!({
         "idempotency_key": "fifo-replay-1",

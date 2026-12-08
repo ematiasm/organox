@@ -25,15 +25,17 @@ const { chromium } = require('playwright');
 const { randomBytes } = require('node:crypto');
 
 const BASE = process.env.E2E_BASE ?? 'http://localhost:3000';
-const EMAIL = process.env.E2E_EMAIL;
+const USERNAME = process.env.E2E_USERNAME;
 const PASSWORD = process.env.E2E_PASSWORD;
 
-if (!EMAIL || !PASSWORD) {
-	console.error('missing E2E_EMAIL / E2E_PASSWORD');
+if (!USERNAME || !PASSWORD) {
+	console.error('missing E2E_USERNAME / E2E_PASSWORD');
 	process.exit(2);
 }
 
 const stamp = Date.now().toString().slice(-6) + randomBytes(2).toString('hex');
+const TARGET_USERNAME = `e2e-users-${stamp}`;
+const TARGET_DISPLAY_NAME = `E2E User ${stamp}`;
 const TARGET_EMAIL = `e2e-users-${stamp}@example.test`;
 const generated = (label) => `E2e${label}${stamp}${randomBytes(4).toString('hex')}!`;
 const TARGET_INITIAL = generated('Initial');
@@ -68,9 +70,9 @@ function watch(page, errors) {
 }
 
 /** Submit the login form and report where it landed and what it said. */
-async function loginOutcome(page, email, password) {
+async function loginOutcome(page, username, password) {
 	await page.goto(`${BASE}/login`, { waitUntil: 'networkidle' });
-	await page.locator('#email').fill(email);
+	await page.locator('#username').fill(username);
 	await page.locator('#password').fill(password);
 	await page.locator('button[type=submit]').first().click();
 	await page.waitForFunction(
@@ -94,7 +96,7 @@ async function session(page) {
 	return page.evaluate(async () => {
 		const response = await fetch('/api/v1/auth/me', { credentials: 'same-origin' });
 		const body = await response.json().catch(() => null);
-		return { status: response.status, email: body?.email ?? null };
+		return { status: response.status, username: body?.username ?? null };
 	});
 }
 
@@ -130,30 +132,30 @@ async function openChangePassword(page) {
 	let rotated = false;
 
 	try {
-		await login(page, EMAIL, PASSWORD);
+		await login(page, USERNAME, PASSWORD);
 
 		// The second owner context must exist before any password changes.
 		try {
 			const otherCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 			otherOwnerPage = await otherCtx.newPage();
 			watch(otherOwnerPage, errors);
-			await login(otherOwnerPage, EMAIL, PASSWORD);
+			await login(otherOwnerPage, USERNAME, PASSWORD);
 			const ownerSession = await session(otherOwnerPage);
-			if (ownerSession.status !== 200 || ownerSession.email !== EMAIL) {
-				throw new Error(`me=${ownerSession.status} email=${ownerSession.email}`);
+			if (ownerSession.status !== 200 || ownerSession.username !== USERNAME) {
+				throw new Error(`me=${ownerSession.status} username=${ownerSession.username}`);
 			}
 		} catch (error) {
 			otherOwnerSetupError = String(error).split('\n')[0];
 		}
 
 		// --- P1: the owner's own row and the count ---------------------------
-		await attempt('P1', "owner's email and role are in the list", async () => {
+		await attempt('P1', "owner's username and role are in the list", async () => {
 			await page.goto(`${BASE}/users`, { waitUntil: 'networkidle' });
-			const row = page.locator('tbody tr', { hasText: EMAIL }).first();
+			const row = page.locator('tbody tr', { hasText: `@${USERNAME}` }).first();
 			await row.waitFor({ state: 'visible', timeout: 10000 });
 			const text = (await row.innerText()).replace(/\s+/g, ' ').trim();
 			return {
-				ok: text.includes(EMAIL) && /Owner/i.test(text),
+				ok: text.includes(`@${USERNAME}`) && /Owner/i.test(text),
 				detail: `row=${text}`
 			};
 		});
@@ -177,16 +179,21 @@ async function openChangePassword(page) {
 		const rowsBefore = await page.locator('tbody tr').count();
 		await attempt('P2', 'API creates the second user', async () => {
 			const created = await page.evaluate(
-				async ({ email, password }) => {
+				async ({ username, display_name, email, password }) => {
 					const response = await fetch('/api/v1/users', {
 						method: 'POST',
 						credentials: 'same-origin',
 						headers: { 'content-type': 'application/json' },
-						body: JSON.stringify({ email, password, role: 'manager' })
+						body: JSON.stringify({ username, display_name, email, password, role: 'manager' })
 					});
 					return { status: response.status, body: await response.json().catch(() => null) };
 				},
-				{ email: TARGET_EMAIL, password: TARGET_INITIAL }
+				{
+					username: TARGET_USERNAME,
+					display_name: TARGET_DISPLAY_NAME,
+					email: TARGET_EMAIL,
+					password: TARGET_INITIAL
+				}
 			);
 			return {
 				ok: created.status === 201 && typeof created.body?.id === 'string',
@@ -196,7 +203,7 @@ async function openChangePassword(page) {
 		await attempt('P2', 'the new user appears after a reload', async () => {
 			await page.reload({ waitUntil: 'networkidle' });
 			await page
-				.locator('tbody tr', { hasText: TARGET_EMAIL })
+				.locator('tbody tr', { hasText: `@${TARGET_USERNAME}` })
 				.first()
 				.waitFor({ state: 'visible', timeout: 10000 });
 			const rows = await page.locator('tbody tr').count();
@@ -211,11 +218,11 @@ async function openChangePassword(page) {
 			const targetCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 			targetPage = await targetCtx.newPage();
 			watch(targetPage, errors);
-			await login(targetPage, TARGET_EMAIL, TARGET_INITIAL);
+			await login(targetPage, TARGET_USERNAME, TARGET_INITIAL);
 			const me = await session(targetPage);
 			return {
-				ok: me.status === 200 && me.email === TARGET_EMAIL,
-				detail: `path=${new URL(targetPage.url()).pathname} me=${me.status} email=${me.email}`
+				ok: me.status === 200 && me.username === TARGET_USERNAME,
+				detail: `path=${new URL(targetPage.url()).pathname} me=${me.status} username=${me.username}`
 			};
 		});
 		await attempt('P3', 'the second context reaches a private screen', async () => {
@@ -226,8 +233,8 @@ async function openChangePassword(page) {
 
 		// --- P4: owner reset from the row action ----------------------------
 		await attempt('P4', 'row action resets the password and reports revocation', async () => {
-			const row = page.locator('tbody tr', { hasText: TARGET_EMAIL }).first();
-			const button = row.getByRole('button', { name: `Reset password for ${TARGET_EMAIL}` });
+			const row = page.locator('tbody tr', { hasText: `@${TARGET_USERNAME}` }).first();
+			const button = row.getByRole('button', { name: `Reset password for ${TARGET_DISPLAY_NAME}` });
 			await button.waitFor({ state: 'visible', timeout: 5000 });
 			await button.click();
 			const dialog = page.locator('[data-slot="dialog-content"]');
@@ -250,7 +257,7 @@ async function openChangePassword(page) {
 			return { ok: new URL(targetPage.url()).pathname === '/login', detail: `url=${targetPage.url()}` };
 		});
 		await attempt('P5', 'the old password no longer signs in', async () => {
-			const outcome = await loginOutcome(targetPage, TARGET_EMAIL, TARGET_INITIAL);
+			const outcome = await loginOutcome(targetPage, TARGET_USERNAME, TARGET_INITIAL);
 			return {
 				ok:
 					outcome.path === '/login' &&
@@ -259,10 +266,38 @@ async function openChangePassword(page) {
 			};
 		});
 		await attempt('P5', 'the new password signs in', async () => {
-			const outcome = await loginOutcome(targetPage, TARGET_EMAIL, TARGET_RESET);
+			const outcome = await loginOutcome(targetPage, TARGET_USERNAME, TARGET_RESET);
 			return {
 				ok: outcome.path === '/products' && outcome.error.length === 0,
 				detail: `path=${outcome.path} error=${outcome.error.join(' | ')}`
+			};
+		});
+
+		// --- P5b: edit display name and deactivate/reactivate user ----------
+		await attempt('P5b', 'owner edits user display name and deactivates/reactivates', async () => {
+			await page.goto(`${BASE}/users`, { waitUntil: 'networkidle' });
+			const row = page.locator('tbody tr', { hasText: `@${TARGET_USERNAME}` }).first();
+			await row.getByRole('button', { name: 'Edit' }).click();
+			const dialog = page.locator('[data-slot="dialog-content"]');
+			await dialog.waitFor({ state: 'visible', timeout: 5000 });
+			const renamed = `${TARGET_DISPLAY_NAME} Edited`;
+			await dialog.locator('#edit-user-display-name').fill(renamed);
+			await dialog.locator('#edit-user-email').fill('');
+			await dialog.getByRole('button', { name: 'Save changes' }).click();
+			await dialog.waitFor({ state: 'hidden', timeout: 10000 });
+
+			const updatedRow = page.locator('tbody tr', { hasText: `@${TARGET_USERNAME}` }).first();
+			await updatedRow.getByRole('button', { name: 'Deactivate' }).click();
+			await updatedRow.getByRole('button', { name: 'Activate' }).waitFor({ state: 'visible', timeout: 10000 });
+
+			const blocked = await loginOutcome(targetPage, TARGET_USERNAME, TARGET_RESET);
+			await updatedRow.getByRole('button', { name: 'Activate' }).click();
+			await updatedRow.getByRole('button', { name: 'Deactivate' }).waitFor({ state: 'visible', timeout: 10000 });
+
+			const rowText = (await updatedRow.innerText()).replace(/\s+/g, ' ').trim();
+			return {
+				ok: rowText.includes(renamed) && blocked.path === '/login',
+				detail: `row=${rowText} blocked=${blocked.path}`
 			};
 		});
 
@@ -288,8 +323,8 @@ async function openChangePassword(page) {
 		await attempt('P6', 'the session still works after the rejection', async () => {
 			const me = await session(page);
 			return {
-				ok: me.status === 200 && me.email === EMAIL,
-				detail: `me=${me.status} email=${me.email}`
+				ok: me.status === 200 && me.username === USERNAME,
+				detail: `me=${me.status} username=${me.username}`
 			};
 		});
 
@@ -321,8 +356,8 @@ async function openChangePassword(page) {
 			await page.goto(`${BASE}/users`, { waitUntil: 'networkidle' });
 			const path = new URL(page.url()).pathname;
 			return {
-				ok: me.status === 200 && me.email === EMAIL && path === '/users',
-				detail: `me=${me.status} email=${me.email} path=${path}`
+				ok: me.status === 200 && me.username === USERNAME && path === '/users',
+				detail: `me=${me.status} username=${me.username} path=${path}`
 			};
 		});
 

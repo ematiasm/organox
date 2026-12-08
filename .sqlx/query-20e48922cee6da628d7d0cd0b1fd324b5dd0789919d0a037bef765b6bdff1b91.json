@@ -1,0 +1,182 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT m.id,\n                       m.wallet_id,\n                       m.kind AS \"kind: WalletMovementKind\",\n                       m.amount,\n                       m.sale_id,\n                       m.purchase_id,\n                       m.payment_method_id,\n                       m.note,\n                       m.created_by,\n                       u.id AS \"operator_id?\",\n                       u.display_name AS \"operator_display_name?\",\n                       m.created_at\n                FROM wallet_movements m\n                LEFT JOIN users u ON u.id = m.created_by\n                WHERE m.wallet_id = $1\n                  AND (m.created_at, m.id) < ($2, $3)\n                ORDER BY m.created_at DESC, m.id DESC\n                LIMIT $4\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "wallet_movements",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "wallet_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "wallet_movements",
+            "name": "wallet_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "kind: WalletMovementKind",
+        "type_info": {
+          "Custom": {
+            "name": "wallet_movement_kind",
+            "kind": {
+              "Enum": [
+                "sale_payment",
+                "expense",
+                "adjustment_in",
+                "adjustment_out",
+                "sale_refund",
+                "account_payment",
+                "account_payment_refund",
+                "purchase_payment",
+                "supplier_account_payment",
+                "supplier_account_refund",
+                "purchase_refund"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "wallet_movements",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "amount",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "wallet_movements",
+            "name": "amount"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "sale_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "wallet_movements",
+            "name": "sale_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "purchase_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "wallet_movements",
+            "name": "purchase_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "payment_method_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "wallet_movements",
+            "name": "payment_method_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wallet_movements",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "created_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "wallet_movements",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "operator_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "operator_display_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "wallet_movements",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "20e48922cee6da628d7d0cd0b1fd324b5dd0789919d0a037bef765b6bdff1b91"
+}

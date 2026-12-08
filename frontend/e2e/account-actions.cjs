@@ -20,18 +20,18 @@
  *       its nested purchase return, payments, and refunds after reload.
  *
  * Usage:
- *   E2E_BASE=http://localhost:3000 E2E_EMAIL=owner@pyme.com \
+ *   E2E_BASE=http://localhost:3000 E2E_USERNAME=owner@pyme.com \
  *     E2E_PASSWORD=... node e2e/account-actions.cjs
  */
 const { chromium } = require('playwright');
 const { randomBytes } = require('node:crypto');
 
 const BASE = process.env.E2E_BASE ?? 'http://localhost:3000';
-const EMAIL = process.env.E2E_EMAIL;
+const EMAIL = process.env.E2E_USERNAME;
 const PASSWORD = process.env.E2E_PASSWORD;
 
 if (!EMAIL || !PASSWORD) {
-	console.error('missing E2E_EMAIL / E2E_PASSWORD');
+	console.error('missing E2E_USERNAME / E2E_PASSWORD');
 	process.exit(2);
 }
 

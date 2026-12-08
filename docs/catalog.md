@@ -410,7 +410,7 @@ operational work: `owner` and `manager` can do it.
 | GET | `/api/v1/products/{id}` | Details with stock |
 | PATCH | `/api/v1/products/{id}` | Updates only the fields supplied |
 | POST | `/api/v1/products/{id}/deactivate` | Soft-deactivate, idempotent |
-| GET | `/api/v1/products/{id}/movements` | History, newest first |
+| GET | `/api/v1/products/{id}/movements` | History, newest first; each `MovementResponse` carries `operator: { id, display_name } \| null` (`ActorRef`, preserved if deactivated, `null` if the user row is gone) instead of a raw `created_by` UUID |
 | POST | `/api/v1/products/{id}/movements` | Records a movement |
 | GET | `/api/v1/product-groups` | List product groups with their member counts |
 | POST | `/api/v1/product-groups` | Create a product group |

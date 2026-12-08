@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
 use super::AccountPolicy;
-use crate::auth::validation::ValidatedEmail;
+use crate::auth::validation::ValidatedUsername;
 
 /// Account limit state after evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +72,7 @@ impl AccountLimiter {
     ///   the row.
     pub async fn begin_attempt(
         &self,
-        email: &ValidatedEmail,
+        username: &ValidatedUsername,
     ) -> Result<AttemptReservation, sqlx::Error> {
         let window_secs = self.policy.window.as_secs_f64();
         let block_secs = self.policy.block_duration.as_secs_f64();
@@ -80,7 +80,7 @@ impl AccountLimiter {
         loop {
             let reserved = sqlx::query!(
                 r#"
-                INSERT INTO login_attempts (email, failed_count, window_start, blocked_until, updated_at)
+                INSERT INTO login_attempts (username, failed_count, window_start, blocked_until, updated_at)
                 VALUES (
                     $1,
                     1,
@@ -88,7 +88,7 @@ impl AccountLimiter {
                     CASE WHEN 1 >= $3 THEN now() + make_interval(secs => $4) ELSE NULL END,
                     now()
                 )
-                ON CONFLICT (email) DO UPDATE
+                ON CONFLICT (username) DO UPDATE
                 SET failed_count = CASE
                         WHEN login_attempts.window_start + make_interval(secs => $2) < now()
                           OR (login_attempts.blocked_until IS NOT NULL AND login_attempts.blocked_until <= now())
@@ -116,7 +116,7 @@ impl AccountLimiter {
                    OR login_attempts.blocked_until <= now()
                 RETURNING failed_count, blocked_until
                 "#,
-                email.as_str(),
+                username.as_str(),
                 window_secs,
                 self.policy.max_failures,
                 block_secs,
@@ -139,11 +139,11 @@ impl AccountLimiter {
                 r#"
                 SELECT blocked_until AS "blocked_until!"
                 FROM login_attempts
-                WHERE email = $1
+                WHERE username = $1
                   AND blocked_until IS NOT NULL
                   AND blocked_until > now()
                 "#,
-                email.as_str(),
+                username.as_str(),
             )
             .fetch_optional(&self.pool)
             .await?;
@@ -161,7 +161,7 @@ impl AccountLimiter {
     /// Does not increment: only reads (and opportunistically clears an expired
     /// lock, guarded by `blocked_until <= now()` so a stale read can never wipe
     /// a freshly written active lock).
-    pub async fn check(&self, email: &ValidatedEmail) -> Result<Decision, sqlx::Error> {
+    pub async fn check(&self, username: &ValidatedUsername) -> Result<Decision, sqlx::Error> {
         let window_secs = self.policy.window.as_secs_f64();
 
         loop {
@@ -174,9 +174,9 @@ impl AccountLimiter {
                     (blocked_until IS NOT NULL AND blocked_until <= now()) AS "lock_expired!",
                     (window_start + make_interval(secs => $2) < now()) AS "window_expired!"
                 FROM login_attempts
-                WHERE email = $1
+                WHERE username = $1
                 "#,
-                email.as_str(),
+                username.as_str(),
                 window_secs,
             )
             .fetch_optional(&self.pool)
@@ -209,11 +209,11 @@ impl AccountLimiter {
                         blocked_until = NULL,
                         window_start = now(),
                         updated_at = now()
-                    WHERE email = $1
+                    WHERE username = $1
                       AND blocked_until IS NOT NULL
                       AND blocked_until <= now()
                     "#,
-                    email.as_str(),
+                    username.as_str(),
                 )
                 .execute(&self.pool)
                 .await?;
@@ -244,13 +244,16 @@ impl AccountLimiter {
     ///
     /// The window resets when `now() > window_start + window` or after an
     /// expired lock, so old attempts do not count forever.
-    pub async fn record_failure(&self, email: &ValidatedEmail) -> Result<Decision, sqlx::Error> {
+    pub async fn record_failure(
+        &self,
+        username: &ValidatedUsername,
+    ) -> Result<Decision, sqlx::Error> {
         let window_secs = self.policy.window.as_secs_f64();
         let block_secs = self.policy.block_duration.as_secs_f64();
 
         let row = sqlx::query!(
             r#"
-            INSERT INTO login_attempts (email, failed_count, window_start, blocked_until, updated_at)
+            INSERT INTO login_attempts (username, failed_count, window_start, blocked_until, updated_at)
             VALUES (
                 $1,
                 1,
@@ -258,7 +261,7 @@ impl AccountLimiter {
                 CASE WHEN 1 >= $3 THEN now() + make_interval(secs => $4) ELSE NULL END,
                 now()
             )
-            ON CONFLICT (email) DO UPDATE
+            ON CONFLICT (username) DO UPDATE
             SET failed_count = CASE
                     -- Expired window or expired lock: the count starts again.
                     WHEN login_attempts.window_start + make_interval(secs => $2) < now()
@@ -292,7 +295,7 @@ impl AccountLimiter {
                 blocked_until,
                 (blocked_until IS NOT NULL AND blocked_until > now()) AS "is_blocked!"
             "#,
-            email.as_str(),
+            username.as_str(),
             window_secs,
             self.policy.max_failures,
             block_secs,
@@ -316,10 +319,10 @@ impl AccountLimiter {
     /// Necessary: without this, a user who made 5 mistakes and then remembered
     /// their password remains locked until timeout. A successful login is
     /// sufficient evidence that this is not an attacker.
-    pub async fn record_success(&self, email: &ValidatedEmail) -> Result<(), sqlx::Error> {
+    pub async fn record_success(&self, username: &ValidatedUsername) -> Result<(), sqlx::Error> {
         sqlx::query!(
-            "DELETE FROM login_attempts WHERE email = $1",
-            email.as_str()
+            "DELETE FROM login_attempts WHERE username = $1",
+            username.as_str()
         )
         .execute(&self.pool)
         .await?;

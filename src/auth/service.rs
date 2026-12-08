@@ -23,9 +23,11 @@ pub const MAX_CONCURRENT_HASHES: usize = 4;
 use crate::auth::model::{PasswordHash, Role, User};
 use crate::auth::password::{self, PasswordError};
 pub use crate::auth::repository::ListedUser;
-use crate::auth::repository::{self, NewUser, RepoError};
+use crate::auth::repository::{self, NewUser, RepoError, UserUpdate};
 use crate::auth::token::{SessionToken, TokenHash};
-use crate::auth::validation::{self, ValidatedEmail, ValidationError};
+use crate::auth::validation::{
+    self, ValidatedDisplayName, ValidatedEmail, ValidatedUsername, ValidationError,
+};
 use crate::ratelimit::{AccountLimiter, AttemptReservation};
 
 #[derive(Debug, thiserror::Error)]
@@ -43,8 +45,17 @@ pub enum AuthError {
     #[error("account temporarily locked until {until}")]
     AccountLocked { until: DateTime<Utc> },
 
+    #[error("the username is already registered")]
+    UsernameTaken,
+
     #[error("the email is already registered")]
     EmailTaken,
+
+    #[error("cannot deactivate your own account")]
+    CannotDeactivateSelf,
+
+    #[error("cannot deactivate the last active owner")]
+    LastActiveOwner,
 
     #[error("initial setup has already been completed")]
     AlreadyInitialized,
@@ -117,9 +128,12 @@ pub async fn needs_setup(pool: &PgPool) -> Result<bool, AuthError> {
 ///     `has_any_user`, insert the `owner` (role fixed server-side), and issue
 ///     the session in the same transaction so concurrent setup bursts produce
 ///     at most one user.
+#[allow(clippy::too_many_arguments)]
 pub async fn setup_initial_owner(
     pool: &PgPool,
-    email: &str,
+    username: &str,
+    display_name: &str,
+    email: Option<&str>,
     password_plain: &str,
     user_agent: Option<&str>,
     timezone: Option<&str>,
@@ -129,7 +143,9 @@ pub async fn setup_initial_owner(
         return Err(AuthError::AlreadyInitialized);
     }
 
-    let email = ValidatedEmail::parse(email)?;
+    let username = ValidatedUsername::parse(username)?;
+    let display_name = ValidatedDisplayName::parse(display_name)?;
+    let email = validation::parse_optional_email(email)?;
     validation::validate_password(password_plain)?;
 
     // Validate optional initial store settings before Argon2id so bad input
@@ -165,14 +181,16 @@ pub async fn setup_initial_owner(
     let id = repository::create_user(
         &mut *tx,
         NewUser {
-            email: &email,
+            username: &username,
+            display_name: &display_name,
+            email: email.as_ref(),
             password_hash: &password_hash,
             role: Role::Owner,
         },
     )
     .await
     .map_err(|err| match err {
-        RepoError::EmailTaken => AuthError::AlreadyInitialized,
+        RepoError::UsernameTaken | RepoError::EmailTaken => AuthError::AlreadyInitialized,
         other => AuthError::Internal(other),
     })?;
 
@@ -194,8 +212,11 @@ pub async fn setup_initial_owner(
     Ok((
         User {
             id,
-            email: email.as_str().to_string(),
+            username: username.as_str().to_string(),
+            display_name: display_name.as_str().to_string(),
+            email: email.map(|e| e.as_str().to_string()),
             role: Role::Owner,
+            is_active: true,
             created_at: now,
             updated_at: now,
         },
@@ -203,7 +224,8 @@ pub async fn setup_initial_owner(
     ))
 }
 
-/// List every user in email order. Requires the actor to be able to manage users.
+/// List every user (active first, then by username). Requires the actor to be
+/// able to manage users.
 ///
 /// The actor's role is passed explicitly because the authentication extractor,
 /// not this module, is the sole authority on "who made this request".
@@ -222,7 +244,9 @@ pub async fn list_users(pool: &PgPool, actor_role: Role) -> Result<Vec<ListedUse
 pub async fn create_user(
     pool: &PgPool,
     actor_role: Role,
-    email: &str,
+    username: &str,
+    display_name: &str,
+    email: Option<&str>,
     password_plain: &str,
     role: Role,
 ) -> Result<Uuid, AuthError> {
@@ -230,38 +254,125 @@ pub async fn create_user(
         return Err(AuthError::Forbidden);
     }
 
-    create_user_record(pool, email, password_plain, role).await
+    create_user_record(pool, username, display_name, email, password_plain, role).await
 }
 
 /// The single creation path, shared by the API route and the terminal upsert.
 ///
-/// Owns everything a new account must satisfy — email and password validation,
-/// hashing, the insert, the "already registered" answer — so a change to
-/// creation policy lands here and nowhere else.
+/// Owns everything a new account must satisfy — username, display_name,
+/// optional email and password validation, hashing, the insert, the "already
+/// registered" answer — so a change to creation policy lands here and nowhere
+/// else.
 async fn create_user_record(
     pool: &PgPool,
-    email: &str,
+    username: &str,
+    display_name: &str,
+    email: Option<&str>,
     password_plain: &str,
     role: Role,
 ) -> Result<Uuid, AuthError> {
-    let email = ValidatedEmail::parse(email)?;
+    let username = ValidatedUsername::parse(username)?;
+    let display_name = ValidatedDisplayName::parse(display_name)?;
+    let email = validation::parse_optional_email(email)?;
     validation::validate_password(password_plain)?;
 
     let id = repository::create_user(
         pool,
         NewUser {
-            email: &email,
+            username: &username,
+            display_name: &display_name,
+            email: email.as_ref(),
             password_hash: &hash_off_thread(password_plain.to_string()).await?,
             role,
         },
     )
     .await
     .map_err(|err| match err {
+        RepoError::UsernameTaken => AuthError::UsernameTaken,
         RepoError::EmailTaken => AuthError::EmailTaken,
         other => AuthError::Internal(other),
     })?;
 
     Ok(id)
+}
+
+/// Patch payload for `update_user`.
+pub struct UpdateUserPatch<'a> {
+    pub display_name: Option<&'a str>,
+    /// `None` leaves `email` untouched; `Some(None)` or `Some(Some(""))` clears it;
+    /// `Some(Some(raw))` validates and sets it.
+    pub email: Option<Option<&'a str>>,
+    pub is_active: Option<bool>,
+}
+
+/// Update a user's `display_name`, optional `email`, or `is_active` status.
+///
+/// Requires `actor_role.can_manage_users()`. Deactivating a user forbids
+/// self-deactivation, forbids deactivating the last active `owner` (serialized
+/// via `FOR UPDATE` on active owners), and atomically revokes every session of
+/// the target user in the same transaction.
+pub async fn update_user(
+    pool: &PgPool,
+    actor_id: Uuid,
+    actor_role: Role,
+    target_id: Uuid,
+    patch: UpdateUserPatch<'_>,
+) -> Result<ListedUser, AuthError> {
+    if !actor_role.can_manage_users() {
+        return Err(AuthError::Forbidden);
+    }
+
+    let display_name = match patch.display_name {
+        Some(raw) => Some(ValidatedDisplayName::parse(raw)?),
+        None => None,
+    };
+
+    let email: Option<Option<ValidatedEmail>> = match patch.email {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(raw)) => Some(validation::parse_optional_email(Some(raw))?),
+    };
+
+    let mut tx = pool.begin().await?;
+
+    let target = repository::find_user_by_id(&mut *tx, target_id)
+        .await?
+        .ok_or(AuthError::NotFound)?;
+
+    if patch.is_active == Some(false) {
+        if actor_id == target_id {
+            return Err(AuthError::CannotDeactivateSelf);
+        }
+        if target.role == Role::Owner
+            && repository::count_other_active_owners_for_update(&mut tx, target_id).await? == 0
+        {
+            return Err(AuthError::LastActiveOwner);
+        }
+    }
+
+    let updated = repository::update_user(
+        &mut *tx,
+        target_id,
+        UserUpdate {
+            display_name: display_name.as_ref(),
+            email: email.as_ref().map(|opt| opt.as_ref()),
+            is_active: patch.is_active,
+        },
+    )
+    .await
+    .map_err(|err| match err {
+        RepoError::EmailTaken => AuthError::EmailTaken,
+        RepoError::UsernameTaken => AuthError::UsernameTaken,
+        other => AuthError::Internal(other),
+    })?
+    .ok_or(AuthError::NotFound)?;
+
+    if patch.is_active == Some(false) {
+        repository::delete_sessions_for_user(&mut *tx, target_id, None).await?;
+    }
+
+    tx.commit().await?;
+    Ok(updated)
 }
 
 /// What the terminal tool did: the account is new, or its password replaced.
@@ -279,23 +390,39 @@ pub enum UpsertOutcome {
 /// seed, so nothing resurrects a deleted user or overwrites a password on
 /// restart (`docs/auth.md`).
 ///
-/// A reset replaces the hash and revokes every session of that user in one
-/// transaction, because a password that no longer exists must not keep a live
-/// login alive. The role is left alone: a password reset is not a promotion.
-/// Creation goes through `create_user_record` — the same path as the API — so
-/// creation policy changes land in one place.
+/// A reset replaces the hash, revokes every session of that user, and ensures
+/// `is_active = true` in one transaction. The role is left alone: a password
+/// reset is not a promotion. Creation goes through `create_user_record` — the
+/// same path as the API — so creation policy changes land in one place.
 pub async fn create_or_reset_user(
     pool: &PgPool,
-    email: &str,
+    username: &str,
+    display_name: Option<&str>,
+    email: Option<&str>,
     role: Role,
     password_plain: &str,
 ) -> Result<UpsertOutcome, AuthError> {
-    let email = ValidatedEmail::parse(email)?;
+    let username = ValidatedUsername::parse(username)?;
 
-    let Some(existing) = repository::find_user_by_email(pool, &email).await? else {
-        let id = create_user_record(pool, email.as_str(), password_plain, role).await?;
+    let Some(existing) = repository::find_user_by_username(pool, &username).await? else {
+        let resolved_name = display_name.unwrap_or(username.as_str());
+        let id = create_user_record(
+            pool,
+            username.as_str(),
+            resolved_name,
+            email,
+            password_plain,
+            role,
+        )
+        .await?;
         return Ok(UpsertOutcome::Created(id));
     };
+
+    let validated_name = match display_name {
+        Some(raw) => Some(ValidatedDisplayName::parse(raw)?),
+        None => None,
+    };
+    let validated_email = validation::parse_optional_email(email)?;
 
     // The password policy belongs to the service, not to whoever calls it: a
     // documented minimum that only the CLI enforces is a minimum the next
@@ -304,7 +431,19 @@ pub async fn create_or_reset_user(
     let new_hash = hash_off_thread(password_plain.to_string()).await?;
 
     let mut tx = pool.begin().await?;
-    if !repository::update_password_hash(&mut *tx, existing.id, &new_hash).await? {
+    if !repository::upsert_reset_user(
+        &mut *tx,
+        existing.id,
+        &new_hash,
+        validated_name.as_ref(),
+        validated_email.as_ref(),
+    )
+    .await
+    .map_err(|err| match err {
+        RepoError::EmailTaken => AuthError::EmailTaken,
+        RepoError::UsernameTaken => AuthError::UsernameTaken,
+        other => AuthError::Internal(other),
+    })? {
         return Err(AuthError::NotFound);
     }
     repository::delete_sessions_for_user(&mut *tx, existing.id, None).await?;
@@ -324,7 +463,7 @@ pub async fn change_password(
     pool: &PgPool,
     limiter: &AccountLimiter,
     user_id: Uuid,
-    email: &str,
+    username: &str,
     current_password: &str,
     new_password: &str,
     user_agent: Option<&str>,
@@ -337,15 +476,15 @@ pub async fn change_password(
         return Err(AuthError::InvalidCredentials);
     }
 
-    let email = ValidatedEmail::parse(email).map_err(|_| AuthError::InvalidCredentials)?;
+    let username = ValidatedUsername::parse(username).map_err(|_| AuthError::InvalidCredentials)?;
 
     // Atomically reserve an attempt BEFORE querying the user or running
     // Argon2, matching `login` so a stolen session cannot brute-force
     // `current_password` or amplify Argon2 CPU.
-    let locked_until = match limiter.begin_attempt(&email).await? {
+    let locked_until = match limiter.begin_attempt(&username).await? {
         AttemptReservation::Blocked { until } => {
             tracing::warn!(
-                email = %email,
+                username = %username,
                 blocked_until = %until,
                 "password change locked due to failed attempts"
             );
@@ -358,11 +497,16 @@ pub async fn change_password(
         .await?
         .ok_or(AuthError::NotFound)?;
 
+    if !found.is_active {
+        let _ = verify_off_thread(current_password.to_string(), found.password_hash).await;
+        return Err(AuthError::InvalidCredentials);
+    }
+
     let matches = verify_off_thread(current_password.to_string(), found.password_hash).await?;
     if !matches {
         if let Some(until) = locked_until {
             tracing::warn!(
-                email = %email,
+                username = %username,
                 blocked_until = %until,
                 "account locked by failed password-change attempts; applies from the next attempt"
             );
@@ -370,7 +514,7 @@ pub async fn change_password(
         return Err(AuthError::InvalidCredentials);
     }
 
-    limiter.record_success(&email).await?;
+    limiter.record_success(&username).await?;
 
     let new_hash = hash_off_thread(new_password.to_string()).await?;
     let token = SessionToken::generate();
@@ -443,12 +587,12 @@ pub async fn reset_password(
 pub async fn login(
     pool: &PgPool,
     limiter: &AccountLimiter,
-    email: &str,
+    username: &str,
     password_plain: &str,
     user_agent: Option<&str>,
 ) -> Result<LoginOutcome, AuthError> {
-    let Ok(email) = ValidatedEmail::parse(email) else {
-        // A malformed email is not a valid credential; do not reveal why.
+    let Ok(username) = ValidatedUsername::parse(username) else {
+        // A malformed username is not a valid credential; do not reveal why.
         return Ok(LoginOutcome::InvalidCredentials);
     };
 
@@ -460,20 +604,20 @@ pub async fn login(
 
     // Atomically reserve an attempt BEFORE querying the user or running
     // Argon2: checking first and incrementing after ~390 ms of hashing would
-    // let a concurrent burst for the same email bypass `max_failures`.
+    // let a concurrent burst for the same username bypass `max_failures`.
     // If the account is already locked, no DB user lookup or hash is spent.
-    let locked_until = match limiter.begin_attempt(&email).await? {
+    let locked_until = match limiter.begin_attempt(&username).await? {
         AttemptReservation::Blocked { until } => return Ok(LoginOutcome::Locked { until }),
         AttemptReservation::Allowed { locked_until, .. } => locked_until,
     };
 
-    let Some(found) = repository::find_user_by_email(pool, &email).await? else {
+    let Some(found) = repository::find_user_by_username(pool, &username).await? else {
         // Same cost as a real login, same result. The attempt was already
         // reserved above: otherwise an attacker could distinguish registered
-        // emails by the difference between "locked" and "401".
+        // usernames by the difference between "locked" and "401".
         if let Some(until) = locked_until {
             tracing::warn!(
-                email = %email,
+                username = %username,
                 blocked_until = %until,
                 "account locked by failed attempts; applies from the next attempt"
             );
@@ -482,19 +626,14 @@ pub async fn login(
         return Ok(LoginOutcome::InvalidCredentials);
     };
 
+    // Always pay the Argon2id verification cost — even when `!found.is_active`
+    // — so deactivated accounts cannot be enumerated by timing or lockout reset.
     let matches = verify_off_thread(password_plain.to_string(), found.password_hash).await?;
 
-    if !matches {
-        // The attempt was already counted in `begin_attempt`, yet we still
-        // return 401: the password WAS incorrect, and telling the user "too
-        // many attempts" on the attempt that locked them would be a lie.
-        //
-        // The lock applies from the NEXT attempt, which returns 429. Thus
-        // `max_failures = 3` means 3 incorrect passwords; the fourth is not
-        // even evaluated.
+    if !found.is_active || !matches {
         if let Some(until) = locked_until {
             tracing::warn!(
-                email = %email,
+                username = %username,
                 blocked_until = %until,
                 "account locked by failed attempts; applies from the next attempt"
             );
@@ -502,22 +641,43 @@ pub async fn login(
         return Ok(LoginOutcome::InvalidCredentials);
     }
 
+    // Re-check `is_active` under `FOR SHARE` in the same transaction that
+    // inserts the session so a concurrent deactivation (`UPDATE users` +
+    // `DELETE FROM sessions`) cannot race with Argon2id verification and leave
+    // behind a zombie session that would revive on reactivation.
+    let mut tx = pool.begin().await?;
+    if repository::is_user_active_for_share(&mut *tx, found.id).await? != Some(true) {
+        if let Some(until) = locked_until {
+            tracing::warn!(
+                username = %username,
+                blocked_until = %until,
+                "account locked by failed attempts; applies from the next attempt"
+            );
+        }
+        return Ok(LoginOutcome::InvalidCredentials);
+    }
+
+    let token = SessionToken::generate();
+    let expires_at =
+        repository::create_session(&mut *tx, &token.hash(), found.id, user_agent).await?;
+    tx.commit().await?;
+
     // Successful login proves this is not an attacker, so clear the count
     // (including any lockout armed by this attempt). Without this, someone who
     // made 2 mistakes and then remembered their password on attempt 3 would
     // still be locked out.
-    limiter.record_success(&email).await?;
-
-    let token = SessionToken::generate();
-    let expires_at = repository::create_session(pool, &token.hash(), found.id, user_agent).await?;
+    limiter.record_success(&username).await?;
 
     Ok(LoginOutcome::Authenticated {
         user: User {
             id: found.id,
-            email: email.as_str().to_string(),
+            username: found.username,
+            display_name: found.display_name,
+            email: found.email,
             role: found.role,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            is_active: found.is_active,
+            created_at: found.created_at,
+            updated_at: found.updated_at,
         },
         session: IssuedSession { token, expires_at },
     })
@@ -540,6 +700,8 @@ pub async fn authenticate(
 
     Ok(found.map(|u| AuthenticatedUser {
         id: u.id,
+        username: u.username,
+        display_name: u.display_name,
         email: u.email,
         role: u.role,
         token_hash: token.hash(),
@@ -566,6 +728,8 @@ pub async fn authenticate_session(
     Ok(Some(AuthenticatedSession {
         user: AuthenticatedUser {
             id: found.id,
+            username: found.username,
+            display_name: found.display_name,
             email: found.email,
             role: found.role,
             token_hash,
@@ -596,7 +760,9 @@ pub async fn logout_by_hash(pool: &PgPool, token_hash: &TokenHash) -> Result<(),
 #[derive(Debug, Clone)]
 pub struct AuthenticatedUser {
     pub id: Uuid,
-    pub email: String,
+    pub username: String,
+    pub display_name: String,
+    pub email: Option<String>,
     pub role: Role,
     pub token_hash: TokenHash,
 }

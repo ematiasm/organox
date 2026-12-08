@@ -33,15 +33,15 @@ The first two layers are both necessary and do not replace each other:
 
 ## Layer 1 — Per account (Postgres)
 
-Table `login_attempts`, one row per normalized email.
+Table `login_attempts`, one row per normalized username.
 
 **Why Postgres and not memory**: the lockout must survive a restart. If
 restarting the process clears the counter, the attacker only needs to wait for
 a deployment—or crash the process themselves.
 
-**Why nonexistent emails are counted**: if only real users counted, the
+**Why nonexistent usernames are counted**: if only real users counted, the
 difference between "429 locked" and "401 invalid credentials" would allow
-**enumeration of registered emails**. It is the same oracle closed by the dummy
+**enumeration of registered usernames**. It is the same oracle closed by the dummy
 hash, through another route.
 
 ### Exact semantics
@@ -68,7 +68,7 @@ different. The code was fixed, not the test.
 It lasts `APP_LOGIN_BLOCK_MINUTES` (5 by default) and expires on its own.
 
 A hard lockout (until manual intervention) turns this defense into a **denial
-of service vector**: anyone who knows the owner's email can lock them out of
+of service vector**: anyone who knows the owner's username can lock them out of
 their own system by entering the wrong password. In an SMB administrative
 system, that is worse than the attack it is meant to prevent.
 
@@ -79,7 +79,7 @@ The limit does not stop the attack; it makes it **irrelevant in volume**.
 
 Each login atomically reserves its attempt slot in Postgres **before** running
 Argon2 (`AccountLimiter::begin_attempt`), so concurrent bursts for the same
-email cannot slip past `APP_LOGIN_MAX_FAILURES` during the ~390 ms hash window.
+username cannot slip past `APP_LOGIN_MAX_FAILURES` during the ~390 ms hash window.
 If the password succeeds, `record_success` deletes the row immediately (even if
 that attempt was the final slot in the window). Without this, someone who makes
 mistakes and then remembers their password would still be locked out. A

@@ -428,7 +428,7 @@
 																{movement.note ?? t('common.none')}
 															</p>
 															<p class="text-[10px] text-muted-foreground">
-																{formatDateTime(movement.created_at)}
+																{formatDateTime(movement.created_at)}{#if movement.operator} · {movement.operator.display_name}{/if}
 															</p>
 														</div>
 														<div class="text-right">

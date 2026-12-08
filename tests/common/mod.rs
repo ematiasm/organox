@@ -30,14 +30,18 @@ pub fn app(pool: PgPool) -> axum::Router {
 
 /// Creates a user and returns both its ID and the generated password, so an
 /// HTTP test can log in with the same value.
-pub async fn seed_user_with_password(pool: &PgPool, email: &str, role: Role) -> (Uuid, String) {
+pub async fn seed_user_with_password(pool: &PgPool, username: &str, role: Role) -> (Uuid, String) {
     let password = test_password();
-    let email = validation::ValidatedEmail::parse(email).expect("email");
+    let username = validation::ValidatedUsername::parse(username).expect("username");
+    let display_name =
+        validation::ValidatedDisplayName::parse(username.as_str()).expect("display_name");
     let hash = password::hash(&password).expect("hash");
     let id = repository::create_user(
         pool,
         NewUser {
-            email: &email,
+            username: &username,
+            display_name: &display_name,
+            email: None,
             password_hash: &hash,
             role,
         },

@@ -93,6 +93,8 @@ pub struct CreditNoteResponse {
     pub items: Vec<CreditNoteItemResponse>,
     pub refunds: Vec<CreditNoteRefundResponse>,
     pub created_at: DateTime<Utc>,
+    /// Public operator attribution for the user who issued the credit note.
+    pub operator: Option<crate::auth::ActorRef>,
 }
 
 /// A charged line, with the quantity already credited and what can still come
@@ -295,6 +297,7 @@ fn to_response(detail: CreditNoteDetail) -> CreditNoteResponse {
             })
             .collect(),
         created_at: detail.note.created_at,
+        operator: detail.note.operator,
     }
 }
 

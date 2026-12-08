@@ -52,13 +52,13 @@ async fn send(
     (status, content_type, parsed)
 }
 
-async fn login_cookie(pool: &PgPool, email: &str, password: &str) -> String {
+async fn login_cookie(pool: &PgPool, username: &str, password: &str) -> String {
     let req = Request::builder()
         .method("POST")
         .uri("/api/v1/auth/login")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
-            json!({ "email": email, "password": password }).to_string(),
+            json!({ "username": username, "password": password }).to_string(),
         ))
         .unwrap();
 
@@ -91,10 +91,10 @@ async fn settings_require_authentication(pool: PgPool) {
 
 #[sqlx::test]
 async fn defaults_are_readable_by_owner_and_manager_and_writable_only_by_owner(pool: PgPool) {
-    let (_, owner_pw) = seed_user_with_password(&pool, "owner@test.com", Role::Owner).await;
-    let (_, manager_pw) = seed_user_with_password(&pool, "manager@test.com", Role::Manager).await;
-    let owner_cookie = login_cookie(&pool, "owner@test.com", &owner_pw).await;
-    let manager_cookie = login_cookie(&pool, "manager@test.com", &manager_pw).await;
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let (_, manager_pw) = seed_user_with_password(&pool, "manager", Role::Manager).await;
+    let owner_cookie = login_cookie(&pool, "owner", &owner_pw).await;
+    let manager_cookie = login_cookie(&pool, "manager", &manager_pw).await;
 
     // Both owner and manager can read seeded defaults.
     for cookie in [&owner_cookie, &manager_cookie] {
@@ -199,8 +199,8 @@ async fn defaults_are_readable_by_owner_and_manager_and_writable_only_by_owner(p
 
 #[sqlx::test]
 async fn patch_rejects_invalid_timezone_locale_and_time_format_with_422(pool: PgPool) {
-    let (_, owner_pw) = seed_user_with_password(&pool, "owner@test.com", Role::Owner).await;
-    let owner_cookie = login_cookie(&pool, "owner@test.com", &owner_pw).await;
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let owner_cookie = login_cookie(&pool, "owner", &owner_pw).await;
 
     for bad_tz in ["", "   ", "Mars/Olympus_Mons", "UTC+99"] {
         let (status, content_type, body) = send(
@@ -265,7 +265,8 @@ async fn setup_persists_optional_timezone_and_locale_atomically(pool: PgPool) {
         "/api/v1/setup",
         None,
         Some(json!({
-            "email": "owner@test.com",
+            "username": "owner",
+            "display_name": "Store Owner",
             "password": password,
             "timezone": "Not/A_Zone",
             "locale": "es"
@@ -287,7 +288,8 @@ async fn setup_persists_optional_timezone_and_locale_atomically(pool: PgPool) {
         "/api/v1/setup",
         None,
         Some(json!({
-            "email": "owner@test.com",
+            "username": "owner",
+            "display_name": "Store Owner",
             "password": password,
             "timezone": "America/Argentina/Buenos_Aires",
             "locale": "fr"
@@ -307,7 +309,8 @@ async fn setup_persists_optional_timezone_and_locale_atomically(pool: PgPool) {
         "/api/v1/setup",
         None,
         Some(json!({
-            "email": "owner@test.com",
+            "username": "owner",
+            "display_name": "Store Owner",
             "password": password,
             "timezone": "America/Argentina/Buenos_Aires",
             "locale": "es"
@@ -333,7 +336,8 @@ async fn setup_without_timezone_or_locale_keeps_defaults(pool: PgPool) {
         "/api/v1/setup",
         None,
         Some(json!({
-            "email": "owner@test.com",
+            "username": "owner",
+            "display_name": "Store Owner",
             "password": password
         })),
     )

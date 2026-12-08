@@ -94,7 +94,8 @@ pub struct WalletMovementResponse {
     /// which payment method was used.
     pub payment_method_id: Option<Uuid>,
     pub note: Option<String>,
-    pub created_by: Option<Uuid>,
+    /// Public operator attribution for the user who recorded the movement.
+    pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -494,7 +495,7 @@ fn to_movement_response(row: WalletMovement) -> WalletMovementResponse {
         purchase_id: row.purchase_id,
         payment_method_id: row.payment_method_id,
         note: row.note,
-        created_by: row.created_by,
+        operator: row.operator,
         created_at: row.created_at,
     }
 }

@@ -53,13 +53,13 @@
 		<Dialog.Header>
 			<Dialog.Title>{t('users.resetPassword')}</Dialog.Title>
 			<Dialog.Description>
-				{t('users.resetDescription', { email: user?.email ?? t('users.thisUser') })}
+				{t('users.resetDescription', { name: user?.display_name ?? t('users.thisUser') })}
 			</Dialog.Description>
 		</Dialog.Header>
 
 		{#if reset}
 			<div role="status" class="rounded-md border border-border p-3 text-sm">
-				{t('users.resetDone', { email: user?.email ?? t('users.thisUser') })}
+				{t('users.resetDone', { name: user?.display_name ?? t('users.thisUser') })}
 			</div>
 			<Dialog.Footer>
 				<Button onclick={onClose}>{t('users.done')}</Button>

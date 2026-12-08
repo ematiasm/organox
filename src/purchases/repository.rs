@@ -645,7 +645,8 @@ pub async fn find_purchase(
             p.created_by AS "created_by!",
             p.created_at AS "created_at!",
             p.completed_at,
-            u.email::text AS "operator_email?"
+            u.id AS "operator_id?",
+            u.display_name AS "operator_display_name?"
         FROM purchases p
         LEFT JOIN suppliers s ON s.id = p.supplier_id
         LEFT JOIN users u ON u.id = COALESCE(p.completed_by, p.created_by)
@@ -706,7 +707,10 @@ pub async fn find_purchase(
         created_by: row.created_by,
         created_at: row.created_at,
         completed_at: row.completed_at,
-        operator_email: row.operator_email,
+        operator: row
+            .operator_id
+            .zip(row.operator_display_name)
+            .map(|(id, display_name)| crate::auth::ActorRef { id, display_name }),
     }))
 }
 
@@ -734,7 +738,8 @@ pub async fn list_purchases(
             p.created_by AS "created_by!",
             p.created_at AS "created_at!",
             p.completed_at,
-            u.email::text AS "operator_email?",
+            u.id AS "operator_id?",
+            u.display_name AS "operator_display_name?",
             COUNT(*) OVER () AS "row_total!"
         FROM purchases p
         LEFT JOIN suppliers s ON s.id = p.supplier_id
@@ -834,7 +839,10 @@ pub async fn list_purchases(
             created_by: row.created_by,
             created_at: row.created_at,
             completed_at: row.completed_at,
-            operator_email: row.operator_email,
+            operator: row
+                .operator_id
+                .zip(row.operator_display_name)
+                .map(|(id, display_name)| crate::auth::ActorRef { id, display_name }),
         })
         .collect();
 

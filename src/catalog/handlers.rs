@@ -161,7 +161,8 @@ pub struct MovementResponse {
     pub signed_quantity: String,
     pub unit_cost: Option<String>,
     pub note: Option<String>,
-    pub created_by: Option<Uuid>,
+    /// Public operator attribution for the user who recorded the movement.
+    pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -1163,7 +1164,7 @@ fn to_movement_response(row: MovementRow) -> MovementResponse {
         signed_quantity: format_quantity(row.signed_quantity),
         unit_cost: row.unit_cost.map(format_money),
         note: row.note,
-        created_by: row.created_by,
+        operator: row.operator,
         created_at: row.created_at,
     }
 }

@@ -271,24 +271,27 @@ pub async fn list_entries_in(
     let rows: Vec<EntryPageRow> = match order {
         StatementOrder::OldestFirst => sqlx::query!(
             r#"
-        SELECT id,
-               customer_id,
-               kind AS "kind: CustomerAccountEntryKind",
-               amount,
-               sale_id,
-               credit_note_id,
-               wallet_movement_id,
-               note,
-               created_by,
-               created_at,
-               (SUM(amount) OVER (
-                   ORDER BY created_at ASC, id ASC
+        SELECT e.id,
+               e.customer_id,
+               e.kind AS "kind: CustomerAccountEntryKind",
+               e.amount,
+               e.sale_id,
+               e.credit_note_id,
+               e.wallet_movement_id,
+               e.note,
+               e.created_by,
+               u.id AS "operator_id?",
+               u.display_name AS "operator_display_name?",
+               e.created_at,
+               (SUM(e.amount) OVER (
+                   ORDER BY e.created_at ASC, e.id ASC
                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
                ))::numeric AS "running_balance!: Decimal",
                COUNT(*) OVER () AS "entries_total!"
-        FROM customer_account_entries
-        WHERE customer_id = $1
-        ORDER BY created_at ASC, id ASC
+        FROM customer_account_entries e
+        LEFT JOIN users u ON u.id = e.created_by
+        WHERE e.customer_id = $1
+        ORDER BY e.created_at ASC, e.id ASC
         LIMIT $2 OFFSET $3
         "#,
             customer_id,
@@ -309,6 +312,10 @@ pub async fn list_entries_in(
                 wallet_movement_id: row.wallet_movement_id,
                 note: row.note,
                 created_by: row.created_by,
+                operator: crate::auth::ActorRef::from_optional(
+                    row.operator_id,
+                    row.operator_display_name,
+                ),
                 created_at: row.created_at,
             },
             running_balance: row.running_balance,
@@ -318,24 +325,27 @@ pub async fn list_entries_in(
 
         StatementOrder::NewestFirst => sqlx::query!(
             r#"
-        SELECT id,
-               customer_id,
-               kind AS "kind: CustomerAccountEntryKind",
-               amount,
-               sale_id,
-               credit_note_id,
-               wallet_movement_id,
-               note,
-               created_by,
-               created_at,
-               (SUM(amount) OVER (
-                   ORDER BY created_at ASC, id ASC
+        SELECT e.id,
+               e.customer_id,
+               e.kind AS "kind: CustomerAccountEntryKind",
+               e.amount,
+               e.sale_id,
+               e.credit_note_id,
+               e.wallet_movement_id,
+               e.note,
+               e.created_by,
+               u.id AS "operator_id?",
+               u.display_name AS "operator_display_name?",
+               e.created_at,
+               (SUM(e.amount) OVER (
+                   ORDER BY e.created_at ASC, e.id ASC
                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
                ))::numeric AS "running_balance!: Decimal",
                COUNT(*) OVER () AS "entries_total!"
-        FROM customer_account_entries
-        WHERE customer_id = $1
-        ORDER BY created_at DESC, id DESC
+        FROM customer_account_entries e
+        LEFT JOIN users u ON u.id = e.created_by
+        WHERE e.customer_id = $1
+        ORDER BY e.created_at DESC, e.id DESC
         LIMIT $2 OFFSET $3
         "#,
             customer_id,
@@ -356,6 +366,10 @@ pub async fn list_entries_in(
                 wallet_movement_id: row.wallet_movement_id,
                 note: row.note,
                 created_by: row.created_by,
+                operator: crate::auth::ActorRef::from_optional(
+                    row.operator_id,
+                    row.operator_display_name,
+                ),
                 created_at: row.created_at,
             },
             running_balance: row.running_balance,
@@ -411,6 +425,7 @@ struct ReceiptPageRow {
     amount: Decimal,
     note: Option<String>,
     created_by: Uuid,
+    operator: Option<crate::auth::ActorRef>,
     created_at: DateTime<Utc>,
 }
 
@@ -449,9 +464,12 @@ pub async fn list_receipts_in(
                    (-e.amount)::numeric(14, 2) AS "amount!: Decimal",
                    wm.note,
                    e.created_by,
+                   u.id AS "operator_id?",
+                   u.display_name AS "operator_display_name?",
                    e.created_at
             FROM customer_account_entries e
             JOIN wallet_movements wm ON wm.id = e.wallet_movement_id
+            LEFT JOIN users u ON u.id = e.created_by
             WHERE e.customer_id = $1
               AND e.kind = 'receipt'
             ORDER BY e.created_at DESC, e.id DESC
@@ -471,6 +489,10 @@ pub async fn list_receipts_in(
             amount: row.amount,
             note: row.note,
             created_by: row.created_by,
+            operator: crate::auth::ActorRef::from_optional(
+                row.operator_id,
+                row.operator_display_name,
+            ),
             created_at: row.created_at,
         })
         .collect(),
@@ -505,9 +527,12 @@ pub async fn list_receipts_in(
                        (-e.amount)::numeric(14, 2) AS "amount!: Decimal",
                        wm.note,
                        e.created_by,
+                       u.id AS "operator_id?",
+                       u.display_name AS "operator_display_name?",
                        e.created_at
                 FROM customer_account_entries e
                 JOIN wallet_movements wm ON wm.id = e.wallet_movement_id
+                LEFT JOIN users u ON u.id = e.created_by
                 WHERE e.customer_id = $1
                   AND e.kind = 'receipt'
                   AND (e.created_at, e.id) < ($2, $3)
@@ -530,6 +555,10 @@ pub async fn list_receipts_in(
                 amount: row.amount,
                 note: row.note,
                 created_by: row.created_by,
+                operator: crate::auth::ActorRef::from_optional(
+                    row.operator_id,
+                    row.operator_display_name,
+                ),
                 created_at: row.created_at,
             })
             .collect()
@@ -580,6 +609,7 @@ pub async fn list_receipts_in(
                 allocations,
                 note: row.note,
                 created_by: row.created_by,
+                operator: row.operator,
                 created_at: row.created_at,
             }
         })
@@ -605,9 +635,12 @@ pub async fn find_receipt_in(
                (-e.amount)::numeric(14, 2) AS "amount!: Decimal",
                wm.note,
                e.created_by,
+               u.id AS "operator_id?",
+               u.display_name AS "operator_display_name?",
                e.created_at
         FROM customer_account_entries e
         JOIN wallet_movements wm ON wm.id = e.wallet_movement_id
+        LEFT JOIN users u ON u.id = e.created_by
         WHERE e.customer_id = $1
           AND e.id = $2
           AND e.kind = 'receipt'
@@ -652,6 +685,7 @@ pub async fn find_receipt_in(
         allocations,
         note: row.note,
         created_by: row.created_by,
+        operator: crate::auth::ActorRef::from_optional(row.operator_id, row.operator_display_name),
         created_at: row.created_at,
     }))
 }

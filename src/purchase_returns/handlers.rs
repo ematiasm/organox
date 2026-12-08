@@ -89,6 +89,8 @@ pub struct PurchaseReturnResponse {
     pub items: Vec<PurchaseReturnItemResponse>,
     pub refunds: Vec<PurchaseReturnRefundResponse>,
     pub created_at: DateTime<Utc>,
+    /// Public operator attribution for the user who registered the return.
+    pub operator: Option<crate::auth::ActorRef>,
 }
 
 /// One purchased line with cumulative returned and remaining returnable quantities.
@@ -277,6 +279,7 @@ fn to_response(detail: PurchaseReturnDetail) -> PurchaseReturnResponse {
             })
             .collect(),
         created_at: detail.ret.created_at,
+        operator: detail.ret.operator,
     }
 }
 

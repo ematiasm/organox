@@ -8,7 +8,7 @@
  *      price untouched; confirming rewrites both. Joining the group without a
  *      cost inherits the group's cost instead of overwriting it.
  *
- * Usage: E2E_BASE=http://localhost:3000 E2E_EMAIL=owner@example.com \
+ * Usage: E2E_BASE=http://localhost:3000 E2E_USERNAME=owner@example.com \
  *   E2E_PASSWORD=... node e2e/product-groups.cjs
  * Requires a running app. Every name is stamped so repeated runs against the
  * development database create independent groups and products.
@@ -17,11 +17,11 @@ const { chromium } = require('playwright');
 const { randomBytes } = require('node:crypto');
 
 const BASE = process.env.E2E_BASE ?? 'http://localhost:3000';
-const EMAIL = process.env.E2E_EMAIL;
+const EMAIL = process.env.E2E_USERNAME;
 const PASSWORD = process.env.E2E_PASSWORD;
 
 if (!EMAIL || !PASSWORD) {
-	console.error('missing E2E_EMAIL / E2E_PASSWORD');
+	console.error('missing E2E_USERNAME / E2E_PASSWORD');
 	process.exit(2);
 }
 

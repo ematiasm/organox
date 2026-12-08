@@ -29,7 +29,7 @@ use uuid::Uuid;
 /// Creates the cashier and returns both its ID and the generated password, so
 /// an HTTP test can log in with the same value.
 async fn seed_user(pool: &PgPool) -> Uuid {
-    seed_user_with_password(pool, "cashier@pyme.com", Role::Owner)
+    seed_user_with_password(pool, "cashier", Role::Owner)
         .await
         .0
 }
@@ -467,12 +467,15 @@ async fn two_drafts_competing_for_the_last_units(pool: PgPool) {
     let actor_a = seed_user(&pool).await;
     let actor_b = {
         let password_b = test_password();
-        let email = validation::ValidatedEmail::parse("register2@pyme.com").unwrap();
+        let username = validation::ValidatedUsername::parse("register2").unwrap();
+        let display_name = validation::ValidatedDisplayName::parse("Register 2").unwrap();
         let hash = password::hash(&password_b).unwrap();
         repository::create_user(
             &pool,
             NewUser {
-                email: &email,
+                username: &username,
+                display_name: &display_name,
+                email: None,
                 password_hash: &hash,
                 role: Role::Manager,
             },
@@ -599,9 +602,9 @@ async fn completed_sales_are_listed_newest_first_and_paginated(pool: PgPool) {
 async fn http_sales_list_paginates(pool: PgPool) {
     use tower::ServiceExt;
 
-    let (_, password) = seed_user_with_password(&pool, "cashier@pyme.com", Role::Owner).await;
+    let (_, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
     let product = seed_product(&pool, "Flour", dec!(100)).await;
-    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = 'cashier@pyme.com'")
+    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'cashier'")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -1340,8 +1343,7 @@ async fn login_cookie(pool: &PgPool, password: &str) -> String {
                 .uri("/api/v1/auth/login")
                 .header("content-type", "application/json")
                 .body(axum::body::Body::from(
-                    serde_json::json!({ "email": "cashier@pyme.com", "password": password })
-                        .to_string(),
+                    serde_json::json!({ "username": "cashier", "password": password }).to_string(),
                 ))
                 .unwrap(),
         )
@@ -1367,15 +1369,14 @@ async fn login_cookie(pool: &PgPool, password: &str) -> String {
 async fn http_sale_flow_returns_server_computed_total(pool: PgPool) {
     use tower::ServiceExt;
 
-    let (_, password) = seed_user_with_password(&pool, "cashier@pyme.com", Role::Owner).await;
+    let (_, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
     let product = seed_product(&pool, "Flour", dec!(1500.50)).await;
     // `query` without a macro needs no `.sqlx/` cache; this test only needs
     // an ID, not query type checking.
-    let actor: uuid::Uuid =
-        sqlx::query_scalar("SELECT id FROM users WHERE email = 'cashier@pyme.com'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let actor: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'cashier'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     stock(&pool, actor, product, dec!(10)).await;
 
     let cookie = login_cookie(&pool, &password).await;
@@ -1422,6 +1423,11 @@ async fn http_sale_flow_returns_server_computed_total(pool: PgPool) {
 
     // Decimals as strings, with the total calculated by the server.
     assert_eq!(sale["total"], "3001.00");
+    assert_eq!(
+        sale["operator"],
+        serde_json::json!({ "id": actor.to_string(), "display_name": "cashier" })
+    );
+    assert_eq!(sale["operator"].as_object().unwrap().len(), 2);
     assert_eq!(sale["item_count"], 1);
     assert_eq!(sale["items"][0]["subtotal"], "3001.00");
 }
@@ -1430,7 +1436,7 @@ async fn http_sale_flow_returns_server_computed_total(pool: PgPool) {
 async fn http_open_draft_reports_created_then_reused(pool: PgPool) {
     use tower::ServiceExt;
 
-    let (_, password) = seed_user_with_password(&pool, "cashier@pyme.com", Role::Owner).await;
+    let (_, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
     let cookie = login_cookie(&pool, &password).await;
 
     let first = app(pool.clone())
@@ -1477,7 +1483,7 @@ async fn http_open_draft_reports_created_then_reused(pool: PgPool) {
 async fn http_customer_route_attaches_clears_and_reports_the_fields(pool: PgPool) {
     use tower::ServiceExt;
 
-    let (_, password) = seed_user_with_password(&pool, "cashier@pyme.com", Role::Owner).await;
+    let (_, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
     let customer = seed_customer(&pool, "Ana Pérez").await;
     let cookie = login_cookie(&pool, &password).await;
 
@@ -1592,7 +1598,7 @@ async fn http_customer_route_attaches_clears_and_reports_the_fields(pool: PgPool
 async fn http_customer_route_errors_are_problem_json(pool: PgPool) {
     use tower::ServiceExt;
 
-    let (actor, password) = seed_user_with_password(&pool, "cashier@pyme.com", Role::Owner).await;
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
     let product = seed_product(&pool, "Flour", dec!(100)).await;
     stock(&pool, actor, product, dec!(10)).await;
     let inactive = seed_customer(&pool, "Viejo").await;
@@ -1679,7 +1685,7 @@ async fn http_customer_route_errors_are_problem_json(pool: PgPool) {
 async fn an_omitted_customer_id_is_rejected_and_keeps_the_customer(pool: PgPool) {
     use tower::ServiceExt;
 
-    let (actor, password) = seed_user_with_password(&pool, "cashier@pyme.com", Role::Owner).await;
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
     let customer = seed_customer(&pool, "Ana Pérez").await;
     let (draft, _) = sales::open_draft(&pool, actor).await.unwrap();
     sales::set_customer(&pool, draft, Some(customer))
@@ -1791,7 +1797,7 @@ async fn problem_detail(response: axum::http::Response<axum::body::Body>) -> Str
 /// The common setup of the on-account tests: a cashier with a session, a
 /// product at `price`, stock for ten units, and a draft holding one unit.
 async fn draft_at_price(pool: &PgPool, price: Decimal) -> (Uuid, Uuid, Uuid, String) {
-    let (actor, password) = seed_user_with_password(pool, "cashier@pyme.com", Role::Owner).await;
+    let (actor, password) = seed_user_with_password(pool, "cashier", Role::Owner).await;
     let product = seed_product(pool, "Flour", price).await;
     stock(pool, actor, product, dec!(10)).await;
     let (draft, _) = sales::open_draft(pool, actor).await.unwrap();
@@ -3023,7 +3029,7 @@ async fn item_mutations_serialize_with_completion_lock(pool: PgPool) {
 async fn concurrent_http_item_mutations_and_complete_preserve_invariants(pool: PgPool) {
     use tower::ServiceExt;
 
-    let (actor, password) = seed_user_with_password(&pool, "cashier@pyme.com", Role::Owner).await;
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
     let flour = seed_product(&pool, "Flour", dec!(100.00)).await;
     let sugar = seed_product(&pool, "Sugar", dec!(50.00)).await;
     stock(&pool, actor, flour, dec!(50)).await;
@@ -3169,7 +3175,7 @@ async fn http_sale_complete_rejects_decimal_max_payments_without_panicking(pool:
     use serde_json::json;
     use tower::ServiceExt;
 
-    let (actor, password) = seed_user_with_password(&pool, "cashier@pyme.com", Role::Owner).await;
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
     let product = seed_product(&pool, "Flour", dec!(100.00)).await;
     stock(&pool, actor, product, dec!(10)).await;
     let method = cash(&pool).await;
@@ -3291,7 +3297,7 @@ async fn http_sale_items_enforce_quantity_and_total_ceilings(pool: PgPool) {
     use serde_json::json;
     use tower::ServiceExt;
 
-    let (actor, password) = seed_user_with_password(&pool, "cashier@pyme.com", Role::Owner).await;
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
     let cheap = seed_product(&pool, "Bolt", dec!(1.00)).await;
     let pricey = seed_product(&pool, "Machinery", dec!(10000000.00)).await;
     let (draft, _) = sales::open_draft(&pool, actor).await.unwrap();
@@ -3379,7 +3385,7 @@ async fn http_set_item_quantity_rejects_negative_and_excess_precision(pool: PgPo
     use serde_json::json;
     use tower::ServiceExt;
 
-    let (actor, password) = seed_user_with_password(&pool, "cashier@pyme.com", Role::Owner).await;
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
     let product = seed_product(&pool, "Flour", dec!(100.00)).await;
     let (draft, _) = sales::open_draft(&pool, actor).await.unwrap();
     sales::add_item(&pool, draft, product, dec!(2))
@@ -3460,7 +3466,7 @@ async fn midpoint_rounding_line_subtotals_and_frozen_total_stay_consistent(pool:
     use serde_json::json;
     use tower::ServiceExt;
 
-    let (actor, password) = seed_user_with_password(&pool, "cashier@pyme.com", Role::Owner).await;
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
     let cookie = login_cookie(&pool, &password).await;
     let method = cash(&pool).await;
 

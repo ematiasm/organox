@@ -52,12 +52,15 @@ async fn backdate_completed_sale(pool: &PgPool, sale_id: Uuid, days_ago: i32) {
 
 async fn seed_owner(pool: &PgPool) -> (Uuid, String) {
     let password = test_password();
-    let email = validation::ValidatedEmail::parse("owner@pyme.com").expect("email");
+    let username = validation::ValidatedUsername::parse("owner").expect("username");
+    let display_name = validation::ValidatedDisplayName::parse("Owner").expect("display_name");
     let hash = password::hash(&password).expect("hash");
     let id = repository::create_user(
         pool,
         NewUser {
-            email: &email,
+            username: &username,
+            display_name: &display_name,
+            email: None,
             password_hash: &hash,
             role: Role::Owner,
         },
@@ -67,13 +70,13 @@ async fn seed_owner(pool: &PgPool) -> (Uuid, String) {
     (id, password)
 }
 
-async fn login(router: &axum::Router, email: &str, password: &str) -> String {
+async fn login(router: &axum::Router, username: &str, password: &str) -> String {
     let req = Request::builder()
         .method("POST")
         .uri("/api/v1/auth/login")
         .header("content-type", "application/json")
         .body(Body::from(
-            json!({ "email": email, "password": password }).to_string(),
+            json!({ "username": username, "password": password }).to_string(),
         ))
         .expect("login request");
 
@@ -273,7 +276,7 @@ async fn account_statement_lists_entries_oldest_first_with_running_balance_and_o
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let customer_id = create_customer(&app, &cookie, "Acme Co", Some("20-11111111-1"), None).await;
     let product_id = create_product_with_stock(&app, &cookie, "SKU-1", "100.00", "20.00").await;
@@ -399,7 +402,7 @@ async fn account_statement_lists_entries_oldest_first_with_running_balance_and_o
 async fn account_read_routes_reject_unknown_customer_and_missing_session(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
     let missing = Uuid::now_v7();
 
     for path in [
@@ -423,7 +426,7 @@ async fn account_statement_windows_entries_and_keeps_the_running_balance(pool: P
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
     let customer_id = create_customer(&app, &cookie, "Window Co", None, None).await;
 
     for (amount, note) in [("10.00", "one"), ("20.00", "two"), ("30.00", "three")] {
@@ -498,7 +501,7 @@ async fn account_statement_newest_first_pages_from_the_end(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
     let customer_id = create_customer(&app, &cookie, "Newest Co", None, None).await;
 
     for (amount, note) in [("10.00", "one"), ("20.00", "two"), ("30.00", "three")] {
@@ -593,7 +596,7 @@ async fn a_single_receipt_lookup_returns_wallet_method_allocations_and_note(pool
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
     let customer_id = create_customer(&app, &cookie, "Dialog Co", None, None).await;
     let product_id = create_product_with_stock(&app, &cookie, "D-1", "100.00", "5").await;
     let (sale_id, _) =
@@ -666,7 +669,7 @@ async fn account_statement_service_clamps_limit_and_offset(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
     let customer_id = create_customer(&app, &cookie, "Clamp Co", None, None).await;
 
     // Empty account at offset 0 returns 0 entries without failing.
@@ -720,7 +723,7 @@ async fn account_statement_defaults_to_100_entries_per_page(pool: PgPool) {
     let (owner_id, pw) = seed_owner(&pool).await;
     let (wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
     let customer_id = create_customer(&app, &cookie, "High Volume Co", None, None).await;
 
     for i in 0..101 {
@@ -793,7 +796,7 @@ async fn receipts_log_returns_newest_first_with_allocations_wallet_and_note(pool
     let (owner_id, pw) = seed_owner(&pool).await;
     let (wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let customer_id = create_customer(&app, &cookie, "Beta LLC", None, None).await;
     let product_id = create_product_with_stock(&app, &cookie, "SKU-R", "100.00", "10.00").await;
@@ -861,7 +864,11 @@ async fn receipts_log_returns_newest_first_with_allocations_wallet_and_note(pool
     assert_eq!(allocs0[0]["sale_id"], sale_id.to_string());
     assert_eq!(allocs0[0]["amount"], "40.00");
     assert!(items[0]["note"].is_null());
-    assert_eq!(items[0]["created_by"], owner_id.to_string());
+    assert_eq!(
+        items[0]["operator"],
+        json!({ "id": owner_id.to_string(), "display_name": "Owner" })
+    );
+    assert!(items[0].get("created_by").is_none());
 
     assert_eq!(items[1]["receipt_id"], r1["receipt_id"]);
     assert_eq!(items[1]["amount"], "80.00");
@@ -1005,7 +1012,7 @@ async fn receipts_log_walk_with_before_id_reaches_the_oldest_row(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
     let customer_id = create_customer(&app, &cookie, "Walk Co", None, None).await;
 
     // 7 receipts and a 3-row page: the walk must take 3 + 3 + 1 and stop.
@@ -1084,7 +1091,7 @@ async fn receivables_filters_open_positions_and_buckets_aging_from_sale_date(poo
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let product_id = create_product_with_stock(&app, &cookie, "SKU-A", "10.00", "200.00").await;
 
@@ -1251,7 +1258,7 @@ async fn receivables_windows_items_and_keeps_the_portfolio_totals(pool: PgPool) 
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     for (name, amount) in [("First Debtor", "10.00"), ("Second Debtor", "20.00")] {
         let customer_id = create_customer(&app, &cookie, name, None, None).await;
@@ -1326,7 +1333,7 @@ async fn receivables_search_matches_name_or_tax_id_case_insensitively(pool: PgPo
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     for (name, tax_id, amount) in [
         ("South Depot", Some("30-11111111-1"), "10.00"),
@@ -1440,7 +1447,7 @@ async fn receivables_search_escapes_like_metacharacters(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     for (name, amount) in [
         ("Nortx Depot", "20.00"),
@@ -1498,7 +1505,7 @@ async fn receivables_orders_equal_balances_case_insensitively_by_name(pool: PgPo
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     for name in ["Banana", "apple"] {
         let customer_id = create_customer(&app, &cookie, name, None, None).await;
@@ -1543,7 +1550,7 @@ async fn receivables_handles_empty_window_and_portfolio_totals_above_single_colu
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     // Empty report with a window at offset 0 returns zeroes cleanly.
     let (status, empty) = send(
@@ -1612,7 +1619,7 @@ async fn receivables_defaults_to_50_items_per_page(pool: PgPool) {
     let (owner_id, pw) = seed_owner(&pool).await;
     let (wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     for i in 0..51 {
         let customer_id = Uuid::now_v7();
@@ -1685,7 +1692,7 @@ async fn customers_read_endpoints_expose_balance_available_credit_and_credit_lim
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     let product_id = create_product_with_stock(&app, &cookie, "SKU-C", "100.00", "10.00").await;
 
@@ -1803,7 +1810,7 @@ async fn statement_and_receivables_cover_credit_refunds_partial_aging_empty_and_
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool.clone());
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     // Empty portfolio returns 200 with zeroed totals and buckets.
     let (status, empty_rec) = send(
@@ -1953,7 +1960,7 @@ async fn receivables_search_normalizes_long_and_control_character_terms(pool: Pg
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool).await;
     let app = app(pool);
-    let cookie = login(&app, "owner@pyme.com", &pw).await;
+    let cookie = login(&app, "owner", &pw).await;
 
     for (name, amount) in [("Long Term Co", "10.00"), ("NulCo", "20.00")] {
         let customer_id = create_customer(&app, &cookie, name, None, None).await;

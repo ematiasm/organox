@@ -11,7 +11,7 @@ function requiredEnv(name: string): string {
 test('redirects unauthenticated root to /login and signs in as the seeded owner', async ({
 	page
 }) => {
-	const email = requiredEnv('E2E_EMAIL');
+	const username = requiredEnv('E2E_USERNAME');
 	const password = requiredEnv('E2E_PASSWORD');
 
 	const pageErrors: string[] = [];
@@ -28,7 +28,7 @@ test('redirects unauthenticated root to /login and signs in as the seeded owner'
 		}
 	});
 
-	await page.locator('#email').fill(email);
+	await page.locator('#username').fill(username);
 	await page.locator('#password').fill(password);
 	await page.locator('button[type="submit"]').click();
 
@@ -36,8 +36,8 @@ test('redirects unauthenticated root to /login and signs in as the seeded owner'
 
 	const meResponse = await page.request.get('/api/v1/auth/me');
 	expect(meResponse.status()).toBe(200);
-	const me = (await meResponse.json()) as { email?: string };
-	expect(me.email).toBe(email);
+	const me = (await meResponse.json()) as { username?: string };
+	expect(me.username).toBe(username);
 
 	expect(pageErrors).toEqual([]);
 	expect(consoleErrors).toEqual([]);

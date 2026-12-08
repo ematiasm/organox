@@ -22,14 +22,18 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-async fn seed_user(pool: &PgPool, email: &str, role: Role) -> (Uuid, String) {
+async fn seed_user(pool: &PgPool, username: &str, role: Role) -> (Uuid, String) {
     let password = test_password();
-    let email = validation::ValidatedEmail::parse(email).expect("email");
+    let username = validation::ValidatedUsername::parse(username).expect("username");
+    let display_name =
+        validation::ValidatedDisplayName::parse(username.as_str()).expect("display_name");
     let hash = password::hash(&password).expect("hash");
     let id = auth_repo::create_user(
         pool,
         NewUser {
-            email: &email,
+            username: &username,
+            display_name: &display_name,
+            email: None,
             password_hash: &hash,
             role,
         },
@@ -39,7 +43,7 @@ async fn seed_user(pool: &PgPool, email: &str, role: Role) -> (Uuid, String) {
     (id, password)
 }
 
-async fn login_cookie(app: &axum::Router, email: &str, password: &str) -> String {
+async fn login_cookie(app: &axum::Router, username: &str, password: &str) -> String {
     let response = app
         .clone()
         .oneshot(
@@ -48,7 +52,7 @@ async fn login_cookie(app: &axum::Router, email: &str, password: &str) -> String
                 .uri("/api/v1/auth/login")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({ "email": email, "password": password }).to_string(),
+                    json!({ "username": username, "password": password }).to_string(),
                 ))
                 .unwrap(),
         )
@@ -217,9 +221,9 @@ async fn unauthenticated_requests_return_401(pool: PgPool) {
 
 #[sqlx::test]
 async fn cash_purchase_multi_tender_returns_split_proportionally_and_restore_wallets(pool: PgPool) {
-    let (actor, pw) = seed_user(&pool, "ret-cash@example.com", Role::Manager).await;
+    let (actor, pw) = seed_user(&pool, "ret-cash", Role::Manager).await;
     let app = app(pool.clone());
-    let cookie = login_cookie(&app, "ret-cash@example.com", &pw).await;
+    let cookie = login_cookie(&app, "ret-cash", &pw).await;
 
     let supplier = seed_supplier(&pool, "MultiTender Supplier").await;
     let product = seed_product(&pool, "Olive Oil").await;
@@ -274,6 +278,11 @@ async fn cash_purchase_multi_tender_returns_split_proportionally_and_restore_wal
     assert_eq!(ret1["debt_cancelled"], "0.00");
     assert_eq!(ret1["credit_granted"], "0.00");
     assert_eq!(ret1["surplus_mode"], "wallet_refund");
+    assert_eq!(
+        ret1["operator"],
+        json!({ "id": actor.to_string(), "display_name": "ret-cash" })
+    );
+    assert_eq!(ret1["operator"].as_object().unwrap().len(), 2);
     assert_eq!(ret1["items"][0]["unit_cost"], "15.00");
     assert_eq!(ret1["items"][0]["subtotal"], "45.00");
     assert_eq!(ret1["refunds"].as_array().unwrap().len(), 3);
@@ -361,9 +370,9 @@ async fn cash_purchase_multi_tender_returns_split_proportionally_and_restore_wal
 async fn supplier_credit_surplus_applies_to_next_purchase_and_blocks_wallet_refund_on_credit_paid_purchase(
     pool: PgPool,
 ) {
-    let (actor, pw) = seed_user(&pool, "ret-credit@example.com", Role::Manager).await;
+    let (actor, pw) = seed_user(&pool, "ret-credit", Role::Manager).await;
     let app = app(pool.clone());
-    let cookie = login_cookie(&app, "ret-credit@example.com", &pw).await;
+    let cookie = login_cookie(&app, "ret-credit", &pw).await;
 
     let supplier = seed_supplier(&pool, "Credit Supplier").await;
     let product = seed_product(&pool, "Coffee Beans").await;
@@ -497,9 +506,9 @@ async fn supplier_credit_surplus_applies_to_next_purchase_and_blocks_wallet_refu
 
 #[sqlx::test]
 async fn mixed_on_account_purchase_cancels_debt_first_then_settles_surplus_by_mode(pool: PgPool) {
-    let (actor, pw) = seed_user(&pool, "ret-mixed@example.com", Role::Manager).await;
+    let (actor, pw) = seed_user(&pool, "ret-mixed", Role::Manager).await;
     let app = app(pool.clone());
-    let cookie = login_cookie(&app, "ret-mixed@example.com", &pw).await;
+    let cookie = login_cookie(&app, "ret-mixed", &pw).await;
 
     let supplier = seed_supplier(&pool, "Mixed Supplier").await;
     let product = seed_product(&pool, "Sugar").await;
@@ -594,9 +603,9 @@ async fn mixed_on_account_purchase_cancels_debt_first_then_settles_surplus_by_mo
 
 #[sqlx::test]
 async fn stock_check_zero_cost_lines_inactive_supplier_and_validation_guards_hold(pool: PgPool) {
-    let (actor, pw) = seed_user(&pool, "ret-guards@example.com", Role::Manager).await;
+    let (actor, pw) = seed_user(&pool, "ret-guards", Role::Manager).await;
     let app = app(pool.clone());
-    let cookie = login_cookie(&app, "ret-guards@example.com", &pw).await;
+    let cookie = login_cookie(&app, "ret-guards", &pw).await;
 
     let supplier = seed_supplier(&pool, "Guard Supplier").await;
     let p_regular = seed_product(&pool, "Flour").await;
@@ -771,9 +780,9 @@ async fn stock_check_zero_cost_lines_inactive_supplier_and_validation_guards_hol
 
 #[sqlx::test]
 async fn concurrent_returns_serialize_on_purchase_and_idempotency_key(pool: PgPool) {
-    let (actor, pw) = seed_user(&pool, "ret-race@example.com", Role::Manager).await;
+    let (actor, pw) = seed_user(&pool, "ret-race", Role::Manager).await;
     let app = app(pool.clone());
-    let cookie = login_cookie(&app, "ret-race@example.com", &pw).await;
+    let cookie = login_cookie(&app, "ret-race", &pw).await;
 
     let supplier = seed_supplier(&pool, "Race Supplier").await;
     let product = seed_product(&pool, "Race Item").await;
@@ -832,9 +841,9 @@ async fn concurrent_returns_serialize_on_purchase_and_idempotency_key(pool: PgPo
 
 #[sqlx::test]
 async fn manual_stock_movement_rejects_purchase_return_reason(pool: PgPool) {
-    let (actor, pw) = seed_user(&pool, "ret-manual@example.com", Role::Manager).await;
+    let (actor, pw) = seed_user(&pool, "ret-manual", Role::Manager).await;
     let app = app(pool.clone());
-    let cookie = login_cookie(&app, "ret-manual@example.com", &pw).await;
+    let cookie = login_cookie(&app, "ret-manual", &pw).await;
 
     let product = seed_product(&pool, "Manual Guard Item").await;
     catalog::record_movement(
@@ -872,9 +881,9 @@ async fn manual_stock_movement_rejects_purchase_return_reason(pool: PgPool) {
 
 #[sqlx::test]
 async fn rounding_drift_ceiling_rejects_return_exceeding_purchase_total(pool: PgPool) {
-    let (actor, pw) = seed_user(&pool, "ret-round@example.com", Role::Manager).await;
+    let (actor, pw) = seed_user(&pool, "ret-round", Role::Manager).await;
     let app = app(pool.clone());
-    let cookie = login_cookie(&app, "ret-round@example.com", &pw).await;
+    let cookie = login_cookie(&app, "ret-round", &pw).await;
 
     let supplier = seed_supplier(&pool, "Rounding Supplier").await;
     let product = seed_product(&pool, "Fractional Grain").await;
@@ -929,9 +938,9 @@ async fn rounding_drift_ceiling_rejects_return_exceeding_purchase_total(pool: Pg
 
 #[sqlx::test]
 async fn concurrent_purchase_return_and_supplier_payment_allocation_do_not_deadlock(pool: PgPool) {
-    let (actor, pw) = seed_user(&pool, "ret-nodeadlock@example.com", Role::Manager).await;
+    let (actor, pw) = seed_user(&pool, "ret-nodeadlock", Role::Manager).await;
     let app = app(pool.clone());
-    let cookie = login_cookie(&app, "ret-nodeadlock@example.com", &pw).await;
+    let cookie = login_cookie(&app, "ret-nodeadlock", &pw).await;
 
     let supplier = seed_supplier(&pool, "Deadlock Proof Supplier").await;
     let product = seed_product(&pool, "Bolt").await;
@@ -1004,12 +1013,12 @@ async fn concurrent_purchase_return_and_supplier_payment_allocation_do_not_deadl
 
 #[sqlx::test(migrations = "./migrations")]
 async fn purchase_return_rejects_quantity_above_numeric_ceiling_with_422(pool: PgPool) {
-    let (actor, password) = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let (actor, password) = seed_user(&pool, "owner", Role::Owner).await;
     let (_wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
     let product = seed_product(&pool, "Flour").await;
     let supplier = seed_supplier(&pool, "Mill").await;
     let app = app(pool.clone());
-    let cookie = login_cookie(&app, "owner@pyme.com", &password).await;
+    let cookie = login_cookie(&app, "owner", &password).await;
 
     let (draft, _) = purchases::open_draft(&pool, actor).await.unwrap();
     purchases::set_supplier(&pool, draft, Some(supplier))
@@ -1051,13 +1060,13 @@ async fn purchase_return_rejects_quantity_above_numeric_ceiling_with_422(pool: P
 async fn refunded_supplier_payment_does_not_back_future_purchase_or_misroute_return_refund(
     pool: PgPool,
 ) {
-    let (actor, password) = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let (actor, password) = seed_user(&pool, "owner", Role::Owner).await;
     let (cash_wallet, cash_method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
     let (bank_wallet, bank_method) = seed_wallet_and_method(&pool, "Bank", "Transfer").await;
     let product = seed_product(&pool, "Flour").await;
     let supplier = seed_supplier(&pool, "Mill").await;
     let app = app(pool.clone());
-    let cookie = login_cookie(&app, "owner@pyme.com", &password).await;
+    let cookie = login_cookie(&app, "owner", &password).await;
 
     // 1. Payment 1: $100 Cash (Wallet A), unallocated advance.
     let (status, body) = call_json(
@@ -1161,13 +1170,13 @@ async fn refunded_supplier_payment_does_not_back_future_purchase_or_misroute_ret
 
 #[sqlx::test(migrations = "./migrations")]
 async fn refunded_supplier_purchase_return_credit_does_not_block_later_wallet_refund(pool: PgPool) {
-    let (actor, password) = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let (actor, password) = seed_user(&pool, "owner", Role::Owner).await;
     let (_cash_wallet, cash_method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
     let (bank_wallet, bank_method) = seed_wallet_and_method(&pool, "Bank", "Transfer").await;
     let product = seed_product(&pool, "Flour").await;
     let supplier = seed_supplier(&pool, "Mill Return Credit").await;
     let app = app(pool.clone());
-    let cookie = login_cookie(&app, "owner@pyme.com", &password).await;
+    let cookie = login_cookie(&app, "owner", &password).await;
 
     // 1. Seed a $100 purchase_return_credit (no wallet backing) by completing a
     //    cash purchase and returning it with surplus_mode = "supplier_credit".
@@ -1283,13 +1292,13 @@ async fn refunded_supplier_purchase_return_credit_does_not_block_later_wallet_re
 async fn purchase_returns_match_per_line_half_away_from_zero_rounding_across_two_midpoint_items(
     pool: PgPool,
 ) {
-    let (actor, password) = seed_user(&pool, "owner@pyme.com", Role::Owner).await;
+    let (actor, password) = seed_user(&pool, "owner", Role::Owner).await;
     let (_cash_wallet, cash_method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
     let p_a = seed_product(&pool, "Spice A").await;
     let p_b = seed_product(&pool, "Spice B").await;
     let supplier = seed_supplier(&pool, "Midpoint Spice Co").await;
     let app = app(pool.clone());
-    let cookie = login_cookie(&app, "owner@pyme.com", &password).await;
+    let cookie = login_cookie(&app, "owner", &password).await;
 
     // Two 0.500 * 1.01 = 0.505 lines -> 0.51 + 0.51 = 1.02 total.
     let (purchase_id, _) = purchases::open_draft(&pool, actor).await.unwrap();
@@ -1353,9 +1362,9 @@ async fn purchase_returns_match_per_line_half_away_from_zero_rounding_across_two
 
 #[sqlx::test]
 async fn supplier_credit_return_auto_allocates_fifo_against_other_open_purchases(pool: PgPool) {
-    let (actor, pw) = seed_user(&pool, "ret-fifo@example.com", Role::Manager).await;
+    let (actor, pw) = seed_user(&pool, "ret-fifo", Role::Manager).await;
     let app = app(pool.clone());
-    let cookie = login_cookie(&app, "ret-fifo@example.com", &pw).await;
+    let cookie = login_cookie(&app, "ret-fifo", &pw).await;
 
     let supplier = seed_supplier(&pool, "FIFO Credit Supplier").await;
     let product = seed_product(&pool, "Tea Box").await;
@@ -1451,9 +1460,9 @@ async fn supplier_credit_return_auto_allocates_fifo_against_other_open_purchases
 async fn credit_paid_purchase_can_be_returned_after_supplier_deactivation_and_refunded(
     pool: PgPool,
 ) {
-    let (actor, pw) = seed_user(&pool, "ret-deadend@example.com", Role::Manager).await;
+    let (actor, pw) = seed_user(&pool, "ret-deadend", Role::Manager).await;
     let app = app(pool.clone());
-    let cookie = login_cookie(&app, "ret-deadend@example.com", &pw).await;
+    let cookie = login_cookie(&app, "ret-deadend", &pw).await;
 
     let supplier = seed_supplier(&pool, "Deactivated Credit Supplier").await;
     let product = seed_product(&pool, "Cocoa").await;

@@ -353,6 +353,12 @@
 							</dd>
 						</div>
 					{/if}
+					{#if loaded.sale.operator ?? target.entry.operator}
+						<div>
+							<dt class="text-[11px] text-muted-foreground">{t('common.operator')}</dt>
+							<dd>{(loaded.sale.operator ?? target.entry.operator)?.display_name}</dd>
+						</div>
+					{/if}
 				</dl>
 
 				{#if loaded.sale.items.length > 0}
@@ -411,6 +417,12 @@
 							<dt class="text-[11px] text-muted-foreground">{t('account.document.runningBalance')}</dt>
 							<dd class="font-medium tabular-nums">{formatMoney(target.entry.running_balance)}</dd>
 						</div>
+						{#if loaded.note.operator ?? target.entry.operator}
+							<div>
+								<dt class="text-[11px] text-muted-foreground">{t('common.operator')}</dt>
+								<dd>{(loaded.note.operator ?? target.entry.operator)?.display_name}</dd>
+							</div>
+						{/if}
 						<div class="col-span-2 sm:col-span-3">
 							<dt class="text-[11px] text-muted-foreground">{t('common.reason')}</dt>
 							<dd>{loaded.note.reason}</dd>
@@ -518,6 +530,12 @@
 							</dd>
 						</div>
 					{/if}
+					{#if loaded.receipt?.operator ?? target.entry.operator}
+						<div>
+							<dt class="text-[11px] text-muted-foreground">{t('common.operator')}</dt>
+							<dd>{(loaded.receipt?.operator ?? target.entry.operator)?.display_name}</dd>
+						</div>
+					{/if}
 					{#if loaded.receipt?.note ?? target.entry.note}
 						<div class="col-span-2">
 							<dt class="text-[11px] text-muted-foreground">{t('common.note')}</dt>
@@ -595,6 +613,12 @@
 							</dd>
 						</div>
 					{/if}
+					{#if loaded.purchase.operator ?? target.entry.operator}
+						<div>
+							<dt class="text-[11px] text-muted-foreground">{t('common.operator')}</dt>
+							<dd>{(loaded.purchase.operator ?? target.entry.operator)?.display_name}</dd>
+						</div>
+					{/if}
 					{#if loaded.purchase.note}
 						<div class="col-span-2 sm:col-span-3">
 							<dt class="text-[11px] text-muted-foreground">{t('common.note')}</dt>
@@ -661,6 +685,12 @@
 							<dt class="text-[11px] text-muted-foreground">{t('account.document.creditGranted')}</dt>
 							<dd class="tabular-nums">{formatMoney(loaded.ret.credit_granted)}</dd>
 						</div>
+						{#if loaded.ret.operator ?? target.entry.operator}
+							<div>
+								<dt class="text-[11px] text-muted-foreground">{t('common.operator')}</dt>
+								<dd>{(loaded.ret.operator ?? target.entry.operator)?.display_name}</dd>
+							</div>
+						{/if}
 						<div class="col-span-2 sm:col-span-3">
 							<dt class="text-[11px] text-muted-foreground">{t('common.reason')}</dt>
 							<dd>{loaded.ret.reason}</dd>
@@ -770,6 +800,12 @@
 							</dd>
 						</div>
 					{/if}
+					{#if loaded.payment?.operator ?? target.entry.operator}
+						<div>
+							<dt class="text-[11px] text-muted-foreground">{t('common.operator')}</dt>
+							<dd>{(loaded.payment?.operator ?? target.entry.operator)?.display_name}</dd>
+						</div>
+					{/if}
 					{#if loaded.payment?.note ?? target.entry.note}
 						<div class="col-span-2">
 							<dt class="text-[11px] text-muted-foreground">{t('common.note')}</dt>
@@ -825,6 +861,12 @@
 							<dd class="font-mono text-muted-foreground" title={target.entry.wallet_movement_id}>
 								#{target.entry.wallet_movement_id.slice(0, 8)}
 							</dd>
+						</div>
+					{/if}
+					{#if target.entry.operator}
+						<div>
+							<dt class="text-[11px] text-muted-foreground">{t('common.operator')}</dt>
+							<dd>{target.entry.operator.display_name}</dd>
 						</div>
 					{/if}
 					{#if target.entry.note}

@@ -1085,6 +1085,7 @@ pub struct MovementRow {
     pub unit_cost: Option<Decimal>,
     pub note: Option<String>,
     pub created_by: Option<Uuid>,
+    pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -1097,24 +1098,27 @@ pub async fn list_movements(
     let rows = sqlx::query!(
         r#"
         SELECT
-            id,
-            reason AS "reason: MovementReason",
-            quantity,
-            CASE reason
-                WHEN 'purchase'        THEN quantity
-                WHEN 'return'          THEN quantity
-                WHEN 'adjustment'      THEN quantity
-                WHEN 'sale'            THEN -quantity
-                WHEN 'purchase_return' THEN -quantity
-                WHEN 'loss'            THEN -quantity
+            m.id,
+            m.reason AS "reason: MovementReason",
+            m.quantity,
+            CASE m.reason
+                WHEN 'purchase'        THEN m.quantity
+                WHEN 'return'          THEN m.quantity
+                WHEN 'adjustment'      THEN m.quantity
+                WHEN 'sale'            THEN -m.quantity
+                WHEN 'purchase_return' THEN -m.quantity
+                WHEN 'loss'            THEN -m.quantity
             END AS "signed_quantity!",
-            unit_cost,
-            note,
-            created_by,
-            created_at
-        FROM stock_movements
-        WHERE product_id = $1
-        ORDER BY created_at DESC, id DESC
+            m.unit_cost,
+            m.note,
+            m.created_by,
+            u.id AS "operator_id?",
+            u.display_name AS "operator_display_name?",
+            m.created_at
+        FROM stock_movements m
+        LEFT JOIN users u ON u.id = m.created_by
+        WHERE m.product_id = $1
+        ORDER BY m.created_at DESC, m.id DESC
         LIMIT $2
         "#,
         product_id,
@@ -1133,6 +1137,7 @@ pub async fn list_movements(
             unit_cost: r.unit_cost,
             note: r.note,
             created_by: r.created_by,
+            operator: crate::auth::ActorRef::from_optional(r.operator_id, r.operator_display_name),
             created_at: r.created_at,
         })
         .collect())

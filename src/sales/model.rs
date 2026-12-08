@@ -108,6 +108,9 @@ pub struct Sale {
     pub customer_name: Option<String>,
     /// Optional payment due date (`YYYY-MM-DD`).
     pub due_date: Option<NaiveDate>,
+    /// Public operator attribution: the user who completed the sale, or its
+    /// creator while still a draft. `None` only when that user row is gone.
+    pub operator: Option<crate::auth::ActorRef>,
 }
 
 impl Sale {
@@ -155,6 +158,7 @@ mod tests {
             customer_id: None,
             customer_name: None,
             due_date: None,
+            operator: None,
         };
 
         // 5600.00 + ROUND(1800.495, 2) [= 1800.50] + 0.30 = 7400.80
@@ -174,6 +178,7 @@ mod tests {
             customer_id: None,
             customer_name: None,
             due_date: None,
+            operator: None,
         };
         assert_eq!(sale.total(), dec!(1.01));
     }
@@ -191,6 +196,7 @@ mod tests {
             customer_id: None,
             customer_name: None,
             due_date: None,
+            operator: None,
         };
         assert_eq!(sale.total(), Decimal::ZERO);
         assert_eq!(sale.item_count(), 0);
