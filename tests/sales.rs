@@ -1423,6 +1423,11 @@ async fn http_sale_flow_returns_server_computed_total(pool: PgPool) {
 
     // Decimals as strings, with the total calculated by the server.
     assert_eq!(sale["total"], "3001.00");
+    assert_eq!(
+        sale["operator"],
+        serde_json::json!({ "id": actor.to_string(), "display_name": "cashier" })
+    );
+    assert_eq!(sale["operator"].as_object().unwrap().len(), 2);
     assert_eq!(sale["item_count"], 1);
     assert_eq!(sale["items"][0]["subtotal"], "3001.00");
 }

@@ -40,6 +40,8 @@ pub struct PurchaseReturn {
     pub reason: String,
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,
+    /// Public operator attribution for the user who registered the return.
+    pub operator: Option<crate::auth::ActorRef>,
 }
 
 /// One returned line with the frozen `unit_cost` copied from `purchase_items`.

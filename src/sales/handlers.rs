@@ -69,6 +69,9 @@ pub struct SaleResponse {
     pub due_date: Option<NaiveDate>,
     pub created_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
+    /// Public operator attribution: the user who completed the sale, or its
+    /// creator while still a draft. `null` only when that user row is gone.
+    pub operator: Option<crate::auth::ActorRef>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -544,6 +547,7 @@ fn to_response(sale: Sale) -> SaleResponse {
         due_date: sale.due_date,
         created_at: sale.created_at,
         completed_at: sale.completed_at,
+        operator: sale.operator,
     }
 }
 

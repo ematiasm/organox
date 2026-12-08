@@ -387,6 +387,7 @@ struct StoredNote {
     total: Decimal,
     created_by: Uuid,
     created_at: DateTime<Utc>,
+    operator: Option<crate::auth::ActorRef>,
 }
 
 /// The note rows of a sale, optionally narrowed to one idempotency key.
@@ -411,8 +412,11 @@ where
                    cn.reason,
                    cn.total,
                    cn.created_by,
-                   cn.created_at AS "created_at!"
+                   cn.created_at AS "created_at!",
+                   u.id AS "operator_id?",
+                   u.display_name AS "operator_display_name?"
             FROM credit_notes cn
+            LEFT JOIN users u ON u.id = cn.created_by
             WHERE cn.sale_id = $1 AND cn.idempotency_key = $2
             ORDER BY cn.created_at, cn.id
             "#,
@@ -430,6 +434,10 @@ where
             total: row.total,
             created_by: row.created_by,
             created_at: row.created_at,
+            operator: crate::auth::ActorRef::from_optional(
+                row.operator_id,
+                row.operator_display_name,
+            ),
         })
         .collect()
     } else {
@@ -441,8 +449,11 @@ where
                    cn.reason,
                    cn.total,
                    cn.created_by,
-                   cn.created_at AS "created_at!"
+                   cn.created_at AS "created_at!",
+                   u.id AS "operator_id?",
+                   u.display_name AS "operator_display_name?"
             FROM credit_notes cn
+            LEFT JOIN users u ON u.id = cn.created_by
             WHERE cn.sale_id = $1
             ORDER BY cn.created_at, cn.id
             "#,
@@ -459,6 +470,10 @@ where
             total: row.total,
             created_by: row.created_by,
             created_at: row.created_at,
+            operator: crate::auth::ActorRef::from_optional(
+                row.operator_id,
+                row.operator_display_name,
+            ),
         })
         .collect()
     };
@@ -618,6 +633,7 @@ fn attach_children(
             total: note.total,
             created_by: note.created_by,
             created_at: note.created_at,
+            operator: note.operator,
         },
         debt_cancelled,
         credit_granted,
@@ -1158,6 +1174,13 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
     let (debt_cancelled, credit_granted, refunds) =
         apply_settlement(&mut tx, lock.as_ref(), note_id, &label, &new, plan).await?;
 
+    let operator = crate::auth::repository::find_actor_ref(&mut *tx, new.created_by)
+        .await
+        .map_err(|err| match err {
+            crate::auth::repository::RepoError::Database(db) => RepoError::Database(db),
+            other => RepoError::Database(sqlx::Error::Protocol(other.to_string())),
+        })?;
+
     tx.commit().await?;
 
     Ok(CreatedCreditNote {
@@ -1170,6 +1193,7 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
                 total,
                 created_by: new.created_by,
                 created_at,
+                operator,
             },
             debt_cancelled,
             credit_granted,

@@ -11,7 +11,7 @@ use sqlx::{Executor, PgPool};
 use uuid::Uuid;
 
 use super::model::{
-    PasswordHash, Role, SESSION_MAX_LIFETIME, SESSION_REFRESH_INTERVAL, SESSION_TTL,
+    ActorRef, PasswordHash, Role, SESSION_MAX_LIFETIME, SESSION_REFRESH_INTERVAL, SESSION_TTL,
 };
 use super::token::TokenHash;
 use super::validation::{ValidatedDisplayName, ValidatedEmail, ValidatedUsername};
@@ -228,6 +228,33 @@ where
         is_active: r.is_active,
         created_at: r.created_at,
         updated_at: r.updated_at,
+    }))
+}
+
+/// Resolve a user's public `ActorRef` (`id`, `display_name`) for historical
+/// document attribution. Deliberately omits `is_active` so deactivated staff
+/// remain resolvable on documents they created or completed.
+pub async fn find_actor_ref<'e, E>(
+    executor: E,
+    user_id: Uuid,
+) -> Result<Option<ActorRef>, RepoError>
+where
+    E: Executor<'e, Database = sqlx::Postgres>,
+{
+    let row = sqlx::query!(
+        r#"
+        SELECT id, display_name
+        FROM users
+        WHERE id = $1
+        "#,
+        user_id
+    )
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(row.map(|r| ActorRef {
+        id: r.id,
+        display_name: r.display_name,
     }))
 }
 

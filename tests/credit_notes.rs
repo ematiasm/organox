@@ -926,6 +926,11 @@ async fn http_credit_note_returns_the_document(pool: PgPool) {
     assert_eq!(json["items"][0]["unit_price"], "1500.50");
     assert_eq!(json["refunds"][0]["wallet_name"], "Caja");
     assert_eq!(json["refunds"][0]["amount"], "1500.50");
+    assert_eq!(
+        json["operator"],
+        serde_json::json!({ "id": actor.to_string(), "display_name": "cashier" })
+    );
+    assert_eq!(json["operator"].as_object().unwrap().len(), 2);
 
     // And the rejected case, over HTTP: more than was sold is a 409.
     let response = app(pool.clone())

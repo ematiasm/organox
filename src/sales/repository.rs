@@ -507,10 +507,13 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
                -- (non-NULL), which wins; a draft has none yet, so the joined
                -- live name shows and still tracks a rename.
                COALESCE(s.customer_name, c.name) AS "customer_name?",
-               s.customer_id,
-               s.due_date
+                s.customer_id,
+                s.due_date,
+                u.id AS "operator_id?",
+                u.display_name AS "operator_display_name?"
         FROM sales s
         LEFT JOIN customers c ON c.id = s.customer_id
+        LEFT JOIN users u ON u.id = COALESCE(s.completed_by, s.created_by)
         WHERE s.id = $1
         "#,
         sale_id
@@ -549,6 +552,7 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
         customer_id: row.customer_id,
         customer_name: row.customer_name,
         due_date: row.due_date,
+        operator: crate::auth::ActorRef::from_optional(row.operator_id, row.operator_display_name),
         items: items
             .into_iter()
             .map(|i| SaleItem {
@@ -1183,11 +1187,14 @@ pub async fn list_completed(
         SELECT s.id, s.status AS "status: SaleStatus", s.total, s.created_by,
                s.created_at, s.completed_at,
                COALESCE(s.customer_name, c.name) AS "customer_name?",
-               s.customer_id,
-               s.due_date,
-               COUNT(*) OVER () AS "row_total!"
+                s.customer_id,
+                s.due_date,
+                u.id AS "operator_id?",
+                u.display_name AS "operator_display_name?",
+                COUNT(*) OVER () AS "row_total!"
         FROM sales s
         LEFT JOIN customers c ON c.id = s.customer_id
+        LEFT JOIN users u ON u.id = COALESCE(s.completed_by, s.created_by)
         WHERE s.status = 'completed'
         ORDER BY s.completed_at DESC, s.id DESC
         LIMIT $1 OFFSET $2
@@ -1249,6 +1256,10 @@ pub async fn list_completed(
             customer_id: row.customer_id,
             customer_name: row.customer_name,
             due_date: row.due_date,
+            operator: crate::auth::ActorRef::from_optional(
+                row.operator_id,
+                row.operator_display_name,
+            ),
         })
         .collect();
 

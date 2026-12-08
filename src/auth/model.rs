@@ -102,6 +102,14 @@ pub struct ActorRef {
     pub display_name: String,
 }
 
+impl ActorRef {
+    /// Construct an `ActorRef` from nullable `LEFT JOIN users` columns.
+    pub fn from_optional(id: Option<Uuid>, display_name: Option<String>) -> Option<Self> {
+        id.zip(display_name)
+            .map(|(id, display_name)| Self { id, display_name })
+    }
+}
+
 /// User as stored in the database. Never serialized directly to HTTP.
 #[derive(Debug, Clone)]
 pub struct User {

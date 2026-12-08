@@ -54,6 +54,8 @@ pub struct CreditNote {
     pub total: Decimal,
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,
+    /// Public operator attribution for the user who issued the credit note.
+    pub operator: Option<crate::auth::ActorRef>,
 }
 
 /// One returned line. `unit_price` is the price on the sale line, copied when

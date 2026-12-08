@@ -278,6 +278,11 @@ async fn cash_purchase_multi_tender_returns_split_proportionally_and_restore_wal
     assert_eq!(ret1["debt_cancelled"], "0.00");
     assert_eq!(ret1["credit_granted"], "0.00");
     assert_eq!(ret1["surplus_mode"], "wallet_refund");
+    assert_eq!(
+        ret1["operator"],
+        json!({ "id": actor.to_string(), "display_name": "ret-cash" })
+    );
+    assert_eq!(ret1["operator"].as_object().unwrap().len(), 2);
     assert_eq!(ret1["items"][0]["unit_cost"], "15.00");
     assert_eq!(ret1["items"][0]["subtotal"], "45.00");
     assert_eq!(ret1["refunds"].as_array().unwrap().len(), 3);
