@@ -51,6 +51,7 @@ export const en = {
 		description: 'Description',
 		product: 'Product',
 		customer: 'Customer',
+		operator: 'Operator',
 		items: 'Items',
 		quantity: 'Quantity',
 		unitCost: 'Unit cost',

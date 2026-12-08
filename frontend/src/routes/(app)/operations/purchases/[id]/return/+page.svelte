@@ -456,6 +456,7 @@
 					<TableHeader>
 						<TableRow>
 							<TableHead>{t('common.when')}</TableHead>
+							<TableHead>{t('common.operator')}</TableHead>
 							<TableHead>{t('common.reason')}</TableHead>
 							<TableHead class="text-right">{t('common.total')}</TableHead>
 							<TableHead>{t('purchaseReturn.lines')}</TableHead>
@@ -467,6 +468,9 @@
 							<TableRow>
 								<TableCell class="text-muted-foreground">
 									{formatDateTime(ret.created_at)}
+								</TableCell>
+								<TableCell class="text-muted-foreground">
+									{ret.operator?.display_name ?? t('common.none')}
 								</TableCell>
 								<TableCell class="whitespace-normal">{ret.reason}</TableCell>
 								<TableCell class="text-right font-medium tabular-nums"

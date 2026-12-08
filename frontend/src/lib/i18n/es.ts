@@ -47,6 +47,7 @@ export const es = {
 		description: 'Descripción',
 		product: 'Producto',
 		customer: 'Cliente',
+		operator: 'Operador',
 		items: 'Artículos',
 		quantity: 'Cantidad',
 		unitCost: 'Costo unitario',

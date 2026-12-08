@@ -62,6 +62,7 @@
 					<TableHead>{t('movements.sku')}</TableHead>
 					<TableHead>{t('common.reason')}</TableHead>
 					<TableHead class="text-right">{t('movements.quantity')}</TableHead>
+					<TableHead>{t('common.operator')}</TableHead>
 					<TableHead>{t('common.note')}</TableHead>
 				</TableRow>
 			</TableHeader>
@@ -81,6 +82,9 @@
 						>
 							{quantityLabel(movement.signed_quantity)}
 						</TableCell>
+						<TableCell class="text-muted-foreground"
+							>{movement.operator?.display_name ?? t('common.none')}</TableCell
+						>
 						<TableCell class="text-muted-foreground">{movement.note ?? t('common.none')}</TableCell>
 					</TableRow>
 				{/each}

@@ -454,6 +454,7 @@
 					<TableHeader>
 						<TableRow>
 							<TableHead>{t('common.when')}</TableHead>
+							<TableHead>{t('common.operator')}</TableHead>
 							<TableHead>{t('common.reason')}</TableHead>
 							<TableHead class="text-right">{t('common.total')}</TableHead>
 							<TableHead>{t('creditNote.lines')}</TableHead>
@@ -464,6 +465,9 @@
 						{#each credits.credit_notes as note (note.id)}
 							<TableRow>
 								<TableCell class="text-muted-foreground">{formatDateTime(note.created_at)}</TableCell>
+								<TableCell class="text-muted-foreground"
+									>{note.operator?.display_name ?? t('common.none')}</TableCell
+								>
 								<TableCell class="whitespace-normal">{note.reason}</TableCell>
 								<TableCell class="text-right font-medium tabular-nums"
 									>{formatMoney(note.total)}</TableCell

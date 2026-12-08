@@ -3,6 +3,7 @@
 		api,
 		ApiError,
 		type AccountStatementEntry,
+		type ActorRef,
 		type CustomerAccount,
 		type OutstandingPurchase,
 		type OutstandingSale,
@@ -85,6 +86,7 @@
 		running_balance: string;
 		created_at: string;
 		note?: string | null;
+		operator?: ActorRef | null;
 	};
 
 	/** One ledger row in party-neutral shape, with its dialog target pre-built. */
@@ -94,6 +96,7 @@
 		running_balance: string;
 		created_at: string;
 		note: string | null;
+		operator: ActorRef | null;
 		/** Badge or heading label (`Sale`, `Receipt`, `Credit note`, …). */
 		label: string;
 		/** Document reference rendered as `#…` (charge doc or reversing doc id). */
@@ -267,6 +270,7 @@
 				running_balance: entry.running_balance,
 				created_at: entry.created_at,
 				note: entry.note ?? null,
+				operator: entry.operator ?? null,
 				label: entryAdapter.label(entry),
 				refId: entryAdapter.isCharge(entry)
 					? entryAdapter.chargeDocId(entry)
@@ -1282,6 +1286,9 @@
 								</div>
 								<div class="text-xs text-muted-foreground tabular-nums">
 									{formatDateTime(item.entry.created_at)}
+									{#if item.entry.operator}
+										· {item.entry.operator.display_name}
+									{/if}
 									{#if item.openDoc}
 										· {t('account.due')}
 										<span class="font-medium text-foreground">
@@ -1306,7 +1313,7 @@
 										{item.entry.label}
 									</Badge>
 									<span class="text-xs text-muted-foreground">
-										{formatDateTime(item.entry.created_at)}
+										{formatDateTime(item.entry.created_at)}{#if item.entry.operator} · {item.entry.operator.display_name}{/if}
 									</span>
 								</div>
 								{#if item.entry.note}
@@ -1354,6 +1361,9 @@
 											</span>
 										{/if}
 										<span class="text-muted-foreground">{formatDateTime(nested.created_at)}</span>
+										{#if nested.operator}
+											<span class="text-muted-foreground">· {nested.operator.display_name}</span>
+										{/if}
 										{#if nested.note}
 											<span class="truncate text-muted-foreground">· {nested.note}</span>
 										{/if}
