@@ -74,7 +74,7 @@ app's environment block (`compose.prod.yaml:65-76`, `src/bin/migrate.rs:1-15`).
 | `app` | The `organox` Rust binary (Axum + tower-http), unprivileged uid 10001 | Compose project `organox-prod`, publishes `${APP_PORT:-3003}:3000` (`compose.prod.yaml:78-98`) | Serves `/api/v1/*`, `/healthz`, `/readyz` and the SPA fallback; owns sessions, rate limits and journals (`src/routes.rs:56-100`) |
 | SPA build | Static assets from the `frontend` build stage | Inside the `app` image at `frontend/build` (`Dockerfile:75`) | The SvelteKit SPA, served by the `app` process; any unmatched non-`/api` path returns `index.html` (`src/routes.rs:175-193`) |
 | Cleanup task | A `tokio` task, not a container | Inside the `app` process (`src/main.rs:91-99`) | Purges expired `sessions` and stale `login_attempts` once an hour, and once at startup (`src/auth/cleanup.rs:17`, `src/auth/cleanup.rs:78-107`) |
-| Backup job | `scripts/backup.sh` driven by a systemd **user** timer (`scripts/install-timer.sh:19-27`) | On the host, outside compose (`docs/backup.md:7-8`) | Dumps, verifies and rotates the database to `$HOME/organox-backups` (`scripts/backup.sh:1-12`) |
+| Backup job | `scripts/backup.sh` driven by a systemd **user** timer (`scripts/install-timer.sh:19-27`) | On the host, outside compose (`docs/backup.md:20-21`) | Dumps, verifies and rotates the database to `$HOME/organox-backups` (`scripts/backup.sh:1-12`) |
 
 ## Edges, with protocol and port
 

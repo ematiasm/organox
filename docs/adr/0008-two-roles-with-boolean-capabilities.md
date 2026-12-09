@@ -17,7 +17,7 @@ status: current
 
 ## Context
 
-The system has two roles — `owner` (everything) and `manager` (everything except managing users) — and no authorization tables: "**There are no `roles`/`permissions` tables.** With two roles and no permission that crosses roles, a permissions table is unused scaffolding. The rule lives in one place" (`docs/auth.md:99-105`).
+The system has two roles — `owner` (everything) and `manager` (everything except managing users) — and no authorization tables: "**There are no `roles`/`permissions` tables.** With two roles and no permission that crosses roles, a permissions table is unused scaffolding. The rule lives in one place" (`docs/auth.md:113-119`).
 
 That one place is `impl Role` (`src/auth/model.rs:51-73`), documented as "The ONLY point of role-based authorization". Handlers never inspect a role; they call a capability method such as `require_user_management()` (`src/auth/extract.rs:88`) or `require_settings_management()` (`src/auth/extract.rs:97`).
 
@@ -29,12 +29,12 @@ Authorization is a `match` inside a boolean method per capability: `can_manage_u
 
 | Alternative | Why not | Where |
 |---|---|---|
-| `permissions` + `role_permissions` tables | "With two roles and no permission that crosses roles, a permissions table is unused scaffolding" | `docs/auth.md:103-104` |
-| Checking the role at each handler | the rule would be duplicated per route instead of having one source of truth | `docs/auth.md:119-122`, `src/auth/model.rs:59-64` |
+| `permissions` + `role_permissions` tables | "With two roles and no permission that crosses roles, a permissions table is unused scaffolding" | `docs/auth.md:117-118` |
+| Checking the role at each handler | the rule would be duplicated per route instead of having one source of truth | `docs/auth.md:133-136`, `src/auth/model.rs:59-64` |
 
 ## Consequences
 
-- Good: adding a capability that is still owner-only is a method plus its callers; the rule stays readable in one file (`docs/auth.md:119-122`).
-- Good: because handlers ask for a capability rather than a role, introducing a permissions table later changes only the `can_*` bodies (`docs/auth.md:115-122`).
-- Bad: the day a permission crosses roles, the change is a migration plus every `can_*` body, not a data row (`docs/auth.md:115-119`).
+- Good: adding a capability that is still owner-only is a method plus its callers; the rule stays readable in one file (`docs/auth.md:133-136`).
+- Good: because handlers ask for a capability rather than a role, introducing a permissions table later changes only the `can_*` bodies (`docs/auth.md:129-136`).
+- Bad: the day a permission crosses roles, the change is a migration plus every `can_*` body, not a data row (`docs/auth.md:129-133`).
 - Bad: both capabilities are currently the same expression — `matches!(self, Role::Owner)` (`src/auth/model.rs:65-72`) — so the two-method split carries no behavioral difference yet, only a placeholder for divergence.

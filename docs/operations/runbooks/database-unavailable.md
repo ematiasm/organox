@@ -88,7 +88,7 @@ docker compose -f compose.prod.yaml --env-file .env.prod logs --tail=200 db
 
 Look for the cluster refusing to start, a crash recovery, or a full disk. A
 major-version image change that finds the previous major's data is a different
-problem with its own procedure (`docs/backup.md:92-173`).
+problem with its own procedure (`docs/backup.md:105-186`).
 
 ### 4. The application's logs
 
@@ -124,7 +124,7 @@ you do.
 
 1. **`db` is not running.** Start it and wait for health:
    `docker compose -f compose.prod.yaml --env-file .env.prod up -d --wait db`.
-   Do **not** pass `-v`; that deletes the data volume (`docs/backup.md:14`).
+   Do **not** pass `-v`; that deletes the data volume (`docs/backup.md:27`).
 2. **`db` is running but `pg_isready` fails.** Read its log (step 3). A cluster
    that is still recovering will come back on its own; a cluster that refuses to
    start will not, and touching the volume makes it worse.
@@ -154,7 +154,7 @@ you do.
 
 The single most damaging operator action during this incident is
 `docker compose down -v`: it deletes the volume, including data a restart would
-have kept (`docs/backup.md:12-17`).
+have kept (`docs/backup.md:25-30`).
 
 ## After recovery
 

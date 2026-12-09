@@ -53,13 +53,13 @@ with docs enabled and open Swagger UI.
 
 | Surface | Condition | Source |
 |---|---|---|
-| `/api/v1/openapi.json` | Only when `APP_ENABLE_DOCS=true` | `src/routes.rs:199-205`, `src/config.rs:35-37` |
+| `/api/v1/openapi.json` | Only when `APP_ENABLE_DOCS=true` | `src/routes.rs:199-205`, `src/config.rs:92` |
 | `/api/v1/docs` (Swagger UI) | Same flag | `src/routes.rs:199-205` |
 | `openapi.json` at the repository root | Always, committed | `Makefile:68-69` |
 
 `APP_ENABLE_DOCS` defaults to `false` in code and in the production compose
 environment, so a deployment does not publish its API surface unless someone
-turns it on (`src/config.rs:35-37`, `compose.prod.yaml:28-30`).
+turns it on (`src/config.rs:92`, `compose.prod.yaml:28-30`).
 
 ## Shape of the API
 
@@ -89,7 +89,7 @@ credentials to `/api/v1/auth/login` and keeping the cookie:
 | `HttpOnly` | yes | `src/auth/extract.rs:30` |
 | `SameSite` | `Strict` | `src/auth/extract.rs:35` |
 | `Path` | `/` | `src/auth/extract.rs:36` |
-| `Secure` | from `APP_COOKIE_SECURE`, default `true` | `src/auth/extract.rs:31`, `src/config.rs:32-34` |
+| `Secure` | from `APP_COOKIE_SECURE`, default `true` | `src/auth/extract.rs:31`, `src/config.rs:91` |
 | `Expires` | the exact database expiry | `src/auth/extract.rs:37-40` |
 
 `SameSite=Strict` is what removes the need for a CSRF token, and it is why the

@@ -76,10 +76,10 @@ The order is enforced by the compose file, not by the operator's memory:
    (`README.md:112`, `src/routes.rs:233-238`).
 5. **Finish first-run setup** — on an empty database, open
    `http://<host-ip>:3003` and complete `/setup` (`README.md:112`,
-   `docs/auth.md:143-160`).
+   `docs/auth.md:138-159`).
 
    Do this before opening the port to anything wider: `/setup` is
-   unauthenticated by design (`docs/auth.md:166-171`).
+   unauthenticated by design (`docs/auth.md:155-159`).
 
 ```mermaid
 flowchart LR
@@ -196,7 +196,7 @@ rollback unsafe. Nothing checks for this.
 Restore from a backup, not from the previous image:
 
 1. Stop `app` so nothing writes (`docker compose ... stop app`,
-   `docs/backup.md:116`).
+   `docs/backup.md:129`).
 2. Follow [runbooks/restore-from-backup](runbooks/restore-from-backup.md).
 3. Re-pin the image to the release that produced the backup, then bring the
    stack up and look at the data (`docs/backup.md:102-103`).
@@ -209,7 +209,7 @@ the daily timer's interval unless a manual backup runs first
 ### Postgres major-version upgrades are not rollbacks
 
 Bumping the image tag in `compose.prod.yaml` is a different operation with its
-own procedure and its own volume copy: `docs/backup.md:92-173`. Do not treat it
+own procedure and its own volume copy: `docs/backup.md:105-186`. Do not treat it
 as a deploy.
 
 ## Open questions

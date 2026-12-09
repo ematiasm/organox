@@ -117,7 +117,7 @@ The repository states none of the following. Every number here is
   (`src/config.rs:32-34`, `compose.prod.yaml:23-27`). That is a risk decision
   nobody has written down. TBD (owner: security owner).
 - **What is the backup story beyond the single host?** Offsite copy is
-  unimplemented and stated as such (`docs/backup.md:25-27`).
+  unimplemented and stated as such (`docs/backup.md:38-40`).
   TBD (owner: operations).
 - **Is there any alerting?** The probes exist; nothing watches them besides the
   container healthcheck. TBD (owner: operations).

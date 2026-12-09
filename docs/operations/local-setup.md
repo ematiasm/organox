@@ -89,14 +89,14 @@ the `SameSite=Strict` cookie works without CORS in development
 
 On an empty database the app redirects to `/setup`, which calls
 `GET /api/v1/setup/status` and `POST /api/v1/setup` to create the initial
-`owner` and start its session in one step (`README.md:19`, `docs/auth.md:143-160`).
+`owner` and start its session in one step (`README.md:19`, `docs/auth.md:138-159`).
 
 `/setup` closes permanently once any user exists: a second attempt returns
 `409 Conflict` "initial setup has already been completed"
 (`src/auth/handlers.rs:637`).
 
 There is deliberately no account seeded at startup, and no password in the
-environment: the table in `docs/auth.md:145-160` explains why.
+environment: the table in `docs/auth.md:188-193` explains why.
 
 ## A repeatable account
 
@@ -107,14 +107,14 @@ make dev-user
 ```
 
 It creates the account on the first run and resets its password and revokes its
-sessions on later runs (`docs/auth.md:180-182`, `Makefile:55-61`). Defaults:
+sessions on later runs (`docs/auth.md:180-186`, `Makefile:55-61`). Defaults:
 `DEV_USERNAME=owner`, `DEV_DISPLAY_NAME="Store Owner"`, `DEV_ROLE=owner`
 (`Makefile:58-60`); `DEV_ROLE` is applied on creation only. Avoid `#` and `$` in
-the password: `.env` is parsed as make syntax first (`docs/auth.md:190`).
+the password: `.env` is parsed as make syntax first (`docs/auth.md:204`).
 
 A reset does **not** clear a failed-login lockout, so a rejected login right
 after `make dev-user` is the lock at work, not a failed reset
-(`Makefile:52-54`, `docs/auth.md:195-198`).
+(`Makefile:52-54`, `docs/auth.md:195`).
 
 ## Resetting the database
 
@@ -124,7 +124,7 @@ make db-reset
 
 It asks for the literal word `yes`, runs `docker compose down -v`, brings the
 stack back up, and re-applies migrations (`Makefile:38-42`). The development
-data is disposable (`docs/backup.md:169-170`; the same `down -v` is a disaster
+data is disposable (`docs/backup.md:182-183`; the same `down -v` is a disaster
 in production, which is what backups exist for).
 
 ## Daily commands
@@ -179,7 +179,7 @@ Browse `:5173` in development. If you browse `:3000` you get the last
 `Secure` cookie, so the login succeeds and the next request has no session.
 Set `APP_COOKIE_SECURE=false` for a plain-HTTP development instance
 (`src/config.rs:91`, cookie construction in `src/auth/extract.rs:24-42`,
-`docs/auth.md:82-85`).
+`docs/auth.md:96-99`).
 
 ### The login does not stick at all / cross-origin errors
 
@@ -187,7 +187,7 @@ Set `APP_COOKIE_SECURE=false` for a plain-HTTP development instance
 Vite origin (`:5173`) so the proxy keeps everything same-origin, or serve the
 built SPA from `:3000`. Running the frontend on a different host from the API
 requires changing the cookie policy, which is a deployment decision and not a
-local workaround (`docs/auth.md:79-89`).
+local workaround (`docs/auth.md:93-103`).
 
 ### `error: missing .env` or `missing frontend/node_modules`
 

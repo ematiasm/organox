@@ -61,7 +61,7 @@ that fails to parse aborts startup with a message naming the key.
 | `APP_LOG_FORMAT` | `pretty`; `compose.prod.yaml` sets `json` (`compose.prod.yaml:21`) | `src/config.rs:77-85`; consumed in `src/telemetry.rs:14-17` | `json` or `pretty`; any other value aborts startup (`src/config.rs:82`) | Deployer |
 | `APP_RUST_LOG` | `organox=debug,tower_http=debug,sqlx=warn`; `compose.prod.yaml` sets `organox=info,tower_http=info,sqlx=warn` (`compose.prod.yaml:22`) | `src/config.rs:86-87`; consumed in `src/telemetry.rs:8` | `tracing` `EnvFilter` directive. An unparsable filter falls back to `info` instead of aborting (`src/telemetry.rs:8`) | Deployer / developer |
 | `APP_FRONTEND_DIR` | `frontend/build` (`src/config.rs:13`) | `src/config.rs:88-90` | Directory of the built SPA served by the fallback (`src/routes.rs:160-162`) | Deployer |
-| `APP_COOKIE_SECURE` | `true` in the loader (`src/config.rs:91`); `compose.prod.yaml` sets `false` (`compose.prod.yaml:27`) | `src/config.rs:91`; used in `src/auth/extract.rs:31`, `:48` and `src/routes.rs:126-131` | Feature flag: adds `Secure` to the `session` cookie and emits `Strict-Transport-Security`. `true` over plain `http://` makes the browser drop the cookie, so every request after login returns `401` (`compose.prod.yaml:23-27`, `docs/auth.md:82-85`) | Deployer — **safe production value depends on transport**: `true` behind TLS, `false` only over a LAN/tailnet that is already encrypted |
+| `APP_COOKIE_SECURE` | `true` in the loader (`src/config.rs:91`); `compose.prod.yaml` sets `false` (`compose.prod.yaml:27`) | `src/config.rs:91`; used in `src/auth/extract.rs:31`, `:48` and `src/routes.rs:126-131` | Feature flag: adds `Secure` to the `session` cookie and emits `Strict-Transport-Security`. `true` over plain `http://` makes the browser drop the cookie, so every request after login returns `401` (`compose.prod.yaml:23-27`, `docs/auth.md:96-99`) | Deployer — **safe production value depends on transport**: `true` behind TLS, `false` only over a LAN/tailnet that is already encrypted |
 | `APP_ENABLE_DOCS` | `false` (`src/config.rs:92`); `compose.prod.yaml` keeps `false` (`compose.prod.yaml:30`). `README.md:69` records that the development template turns it on | `src/config.rs:92`; used in `src/routes.rs:199-205` | Feature flag: mounts Swagger UI at `/api/v1/docs` and the spec at `/api/v1/openapi.json`. Absent by default, asserted in `tests/security.rs:44-69` | Deployer — **safe production value: `false`** (`compose.prod.yaml:28-30`) |
 | `APP_LOGIN_MAX_FAILURES` | `5` | `src/config.rs:93`; becomes `AccountPolicy::max_failures` (`src/config.rs:52-56`) | Failed attempts per account inside the 15-minute window before the account locks; must be ≥ 1 (`src/config.rs:103-106`) | Deployer |
 | `APP_LOGIN_BLOCK_MINUTES` | `5` | `src/config.rs:94`; converted to seconds (`src/config.rs:49-55`) | Lock duration after the threshold; must be ≥ 1 (`src/config.rs:107-111`) and small enough that `× 60` does not overflow (`src/config.rs:112-116`) | Deployer |
@@ -75,14 +75,14 @@ like the default.
 ## Development variables
 
 Read by `make dev-user` only; documented with the same defaults in
-`docs/auth.md:188-193`.
+`docs/auth.md:202-207`.
 
 | Variable | Default | Where read | Effect | Who changes it |
 |---|---|---|---|---|
 | `DEV_PASSWORD` | **none — required**; the target exits with an error naming `.env` | `Makefile:56` | The dev account's password, 12+ chars. The value is expanded by the shell, not by make, so it never appears in `ps` (`Makefile:44-54`) | Developer |
 | `DEV_USERNAME` | `owner` | `Makefile:58` | Dev login handle | Developer |
 | `DEV_DISPLAY_NAME` | `Store Owner` | `Makefile:59` | Public label | Developer |
-| `DEV_ROLE` | `owner` | `Makefile:60` | Applied on creation only; a reset keeps the existing role (`docs/auth.md:193`) | Developer |
+| `DEV_ROLE` | `owner` | `Makefile:60` | Applied on creation only; a reset keeps the existing role (`docs/auth.md:207`) | Developer |
 
 ## Build, CI, and test variables
 
@@ -133,7 +133,7 @@ and no `source`/`eval` is used (`scripts/_backup-env.sh:6-9`).
 | `XDG_CONFIG_HOME` | `$HOME/.config` | `scripts/install-timer.sh:18` | Where the user unit and timer are written | Deployer |
 
 The authoritative prose for the backup knobs — what they mean operationally and
-how to change the destination safely — is `docs/backup.md:237-252`. This table
+how to change the destination safely — is `docs/backup.md:250-265`. This table
 only records where each one is read.
 
 ## Fixed by code, not configurable

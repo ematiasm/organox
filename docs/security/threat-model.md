@@ -112,8 +112,8 @@ way to learn who is calling (`src/auth/extract.rs:1-5`, `:106-133`).
 
 | STRIDE | Scenario grounded in the code | Existing control (`path:line`) | Residual risk |
 |---|---|---|---|
-| **S**poofing | A stolen cookie is replayed from another machine. | Only the SHA-256 is stored, so a database read does not yield a usable token (`src/auth/token.rs:39-46`, `docs/auth.md:26-31`); logout, password change, reset, and deactivation delete the row (`src/auth/repository.rs:436`, `:603`); sliding 7-day expiry with a 30-day absolute cap (`src/auth/model.rs:137-147`) | Accepted, no control in code. There is no binding to IP or user agent, so a stolen cookie works from anywhere until it expires. |
-| **T**ampering | Cross-site request forgery: another origin makes the browser POST as the user. | `SameSite=Strict` means the cookie is not sent on cross-site requests, which removes the need for a CSRF token (`src/auth/extract.rs:32-35`, `docs/auth.md:79-85`) | None **while the SPA is served from the same origin**, which is how the router is built (`src/routes.rs:71`, `:162`) and how production compose is wired (`compose.prod.yaml:1-3`). Moving the frontend to another origin would need `Lax` or `None` plus an explicit CSRF token (`docs/auth.md:87-89`); that change is not in the code. |
+| **S**poofing | A stolen cookie is replayed from another machine. | Only the SHA-256 is stored, so a database read does not yield a usable token (`src/auth/token.rs:39-46`, `docs/auth.md:40-45`); logout, password change, reset, and deactivation delete the row (`src/auth/repository.rs:436`, `:603`); sliding 7-day expiry with a 30-day absolute cap (`src/auth/model.rs:137-147`) | Accepted, no control in code. There is no binding to IP or user agent, so a stolen cookie works from anywhere until it expires. |
+| **T**ampering | Cross-site request forgery: another origin makes the browser POST as the user. | `SameSite=Strict` means the cookie is not sent on cross-site requests, which removes the need for a CSRF token (`src/auth/extract.rs:32-35`, `docs/auth.md:93-99`) | None **while the SPA is served from the same origin**, which is how the router is built (`src/routes.rs:71`, `:162`) and how production compose is wired (`compose.prod.yaml:1-3`). Moving the frontend to another origin would need `Lax` or `None` plus an explicit CSRF token (`docs/auth.md:101-103`); that change is not in the code. |
 | **I**nformation disclosure | Injected script reads the cookie or calls the API as the user. | `HttpOnly` blocks reading the cookie (`src/auth/extract.rs:30`); server-rendered HTML is escaped by the SvelteKit build. | Accepted, no control in code. There is no `script-src` in the CSP (`src/routes.rs:115-118`), so an injection point in stored data would execute. No such point is known; none is prevented by a header. |
 | **R**epudiation | The same cookie is shared by two people on one browser profile. | None: one session row per login, many logins per user (`src/auth/repository.rs:481-503`), and `sessions.user_agent` is the only distinguishing metadata. | Accepted, no control in code. |
 | **D**enial of service | Repeated login attempts lock a known account out. | The lock is the control against brute force (`src/ratelimit/account.rs`), and it is also the attack: `429` with `Retry-After` for the victim (`src/auth/handlers.rs:282-295`) | Accepted, no control in code. Anyone who knows a username can lock that account for `APP_LOGIN_BLOCK_MINUTES` (default 5, `src/config.rs:94`). |
@@ -137,7 +137,7 @@ network (`compose.prod.yaml:62-63`).
 ## B4 — Host to backup directory
 
 Backups run on the host, not in the application, and the application cannot read
-them (`docs/backup.md:7-8`). The dump is written by `pg_dump` running *inside*
+them (`docs/backup.md:20-21`). The dump is written by `pg_dump` running *inside*
 the database container over its unix socket, so no password appears on a command
 line or in an environment variable (`scripts/backup.sh:67-75`).
 
@@ -145,11 +145,11 @@ line or in an environment variable (`scripts/backup.sh:67-75`).
 |---|---|---|---|
 | **S**poofing | The script dumps from the wrong database or as the wrong role. | The service name, database, and role are fixed by compose and `BACKUP_*` variables (`scripts/backup.sh:18-32`); the run refuses to start unless the `db` service is running (`scripts/backup.sh:58-63`) | Low. |
 | **T**ampering | A truncated or corrupt dump silently replaces the last good backup. | Written to `.organox-YYYY-MM-DD.dump.partial` and renamed only after `pg_restore --list` reads it (`scripts/backup.sh:41-45`, `:77-85`); rotation runs last, so a failed dump cannot delete a previous good file (`scripts/backup.sh:91-96`, `:143`) | Low. |
-| **I**nformation disclosure | Anyone on the host reads a dump: every password hash, session hash, and customer record. | `umask 077` (`scripts/backup.sh:15`), file mode `0600` (`:86`), directory created with `umask 077` (`scripts/install-timer.sh:30`) | Accepted, no control in code. Dumps are unencrypted and stay on the same machine (`docs/backup.md:19-27`); an offsite copy does not exist yet. Anyone who can `sudo` or read the operator's home has the business. |
-| **R**epudiation | Which restore happened, from which archive, and when? | Every run logs to the journal (`scripts/install-timer.sh:48-51`); `scripts/restore-check.sh:86` prints the archive it restored | Accepted, no record of an actual production restore in code. |
-| **D**enial of service | The destination is full or read-only. | The run fails loudly before dumping (`scripts/backup.sh:52-53`); a failure exits non-zero and is visible in `journalctl --user -u organox-backup` (`docs/backup.md:192-215`) | Partial: nothing alerts on a missed run except the operator reading the journal. |
+| **I**nformation disclosure | Anyone on the host reads a dump: every password hash, session hash, and customer record. | `umask 077` (`scripts/backup.sh:15`), file mode `0600` (`:86`), directory created with `umask 077` (`scripts/install-timer.sh:30`) | Accepted, no control in code. Dumps are unencrypted and stay on the same machine (`docs/backup.md:32-40`); an offsite copy does not exist yet. Anyone who can `sudo` or read the operator's home has the business. |
+| **R**epudiation | Which restore happened, from which archive, and when? | Every run logs to the journal (`scripts/install-timer.sh:48-51`); `scripts/restore-check.sh:66` and `:115` print the archive they restored | Accepted, no record of an actual production restore in code. |
+| **D**enial of service | The destination is full or read-only. | The run fails loudly before dumping (`scripts/backup.sh:52-53`); a failure exits non-zero and is visible in `journalctl --user -u organox-backup` (`docs/backup.md:205-228`) | Partial: nothing alerts on a missed run except the operator reading the journal. |
 | **E**levation | The backup unit runs as root. | Deliberately a **user** unit running as the operator (`scripts/install-timer.sh:5-7`), so no root-owned dumps and no root privileges | Low. |
-| **I**nformation disclosure | A backup that was never proven is trusted during an incident. | `scripts/restore-check.sh` restores the newest dump into a throwaway database, compares row counts table by table against live data, and checks the negative-stock invariant (`scripts/restore-check.sh:60-108`) | Partial: nothing schedules this check; it runs only when an operator runs it (`docs/backup.md:175-190`). |
+| **I**nformation disclosure | A backup that was never proven is trusted during an incident. | `scripts/restore-check.sh` restores the newest dump into a throwaway database, compares row counts table by table against live data, and checks the negative-stock invariant (`scripts/restore-check.sh:60-108`) | Partial: nothing schedules this check; it runs only when an operator runs it (`docs/backup.md:188-203`). |
 
 ## B5 — Unauthenticated surface vs `AuthUser`-gated surface
 
@@ -170,8 +170,8 @@ fails with `401` without a valid session (`src/auth/extract.rs:106-133`).
 
 | STRIDE | Scenario grounded in the code | Existing control (`path:line`) | Residual risk |
 |---|---|---|---|
-| **S**poofing | Whoever reaches a fresh instance first runs `/setup` and becomes the owner. There is no setup token. | `/setup` closes permanently once any user exists: `409 Conflict` "initial setup has already been completed" (`src/auth/handlers.rs:637`), guarded by an advisory lock (`docs/auth.md:145-160`) | Accepted, no control in code. `docs/auth.md:166-171` states the deployment assumption explicitly: complete `/setup` before exposing the instance. |
-| **T**ampering | A second `/setup` in a race creates two owners. | Atomic transaction with `pg_advisory_xact_lock` (`docs/auth.md:145-160`) | None known. |
+| **S**poofing | Whoever reaches a fresh instance first runs `/setup` and becomes the owner. There is no setup token. | `/setup` closes permanently once any user exists: `409 Conflict` "initial setup has already been completed" (`src/auth/handlers.rs:637`), guarded by an advisory lock (`src/auth/service.rs:132`), and the deployment assumption is stated at `docs/auth.md:155-159` | Accepted, no control in code. `docs/auth.md:180-185` states the deployment assumption explicitly: complete `/setup` before exposing the instance. |
+| **T**ampering | A second `/setup` in a race creates two owners. | Atomic transaction with `pg_advisory_xact_lock` (`src/auth/service.rs:132`) | None known. |
 | **R**epudiation | The first owner is created by someone unknown to the operator. | None: `/setup` takes no token and the created account is a normal user row (`src/auth/handlers.rs:202-263`) | Accepted, no control in code. |
 | **I**nformation disclosure | `/setup/status` and `/readyz` let an unauthenticated caller map the deployment. | Both return a single bit; `/setup/status` returns `{ needs_setup }` only (`src/auth/handlers.rs:174-178`) | Accepted, low impact, no control in code. |
 | **D**enial of service | `/setup` is unauthenticated and runs Argon2id plus a transaction. | Per-IP limit on `/setup`, `/auth/login`, `/auth/password` (`src/auth/handlers.rs:32-42`); Argon2 concurrency capped at 4 (`src/auth/service.rs:21`); 16 KiB body cap (`src/auth/handlers.rs:55`) | Partial, as in B1: the IP limit is in-memory and per process. |
@@ -201,7 +201,7 @@ never from client input.
 ## What this model does not cover
 
 - **Physical access to the host.** The database volume and the dumps are both on
-  it, unencrypted (`docs/backup.md:19-27`).
+  it, unencrypted (`docs/backup.md:32-40`).
 - **Supply chain.** Dependency and base-image pinning is described in
   `Dockerfile:20-29`, `rust-toolchain.toml`, and `Cargo.lock`; reviewing it is out
   of scope here.
@@ -222,7 +222,7 @@ never from client input.
 - Should the CSP gain a `script-src`? Today it only sets `frame-ancestors`
   (`src/routes.rs:115-118`). `TBD (owner: …)`
 - Should `/setup` accept a one-time token so an accidentally exposed fresh
-  instance cannot be claimed by a stranger? `docs/auth.md:166-171` describes the
+  instance cannot be claimed by a stranger? `docs/auth.md:155-159` describes the
   current LAN assumption. `TBD (owner: …)`
 - Should `manager` be able to read customer PII and business financials?
   `TBD (owner: …)`

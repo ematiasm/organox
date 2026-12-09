@@ -36,7 +36,7 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Shared cost / shared category | Group flags: every member carries one cost, and one category. The shared value is **never stored on the group** — it is derived from the members | A group-level column | `share_cost`, `share_category`, `0014…up.sql:14` |
 | Stock movement | One signed append-only row that changed stock, with a reason | Stock (the sum) | `stock_movements`, `movement_reason` |
 | Movement reason | Why stock moved: `purchase`, `sale`, `adjustment`, `loss`, `return`, `purchase_return` | Any status field | `movement_reason`, `0001_init_tables.sql:54` |
-| Stock | The signed sum of a product's movements. `products` has no stock column | Stock movement | `docs/catalog.md:3-6` |
+| Stock | The signed sum of a product's movements. `products` has no stock column | Stock movement | `docs/catalog.md:20-23` |
 | Min stock | An operator-set threshold to notice low stock; it does not block anything | A stock level | `products.min_stock` |
 | Markup percent | Derived from `cost` and `price` on read; never stored | Price | `Product::markup_percent`, `src/catalog/model.rs:293` |
 
@@ -94,7 +94,7 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Term | Meaning | Not to be confused with | In code |
 |---|---|---|---|
 | Ledger | A table that only ever gains rows; history is corrected with compensating entries, never by updates | An ordinary mutable table | Triggers at `0002_init_functions_triggers.sql:18,269,322,428,678,690` |
-| Derive, don't store | The house rule for anything computable (stock, markup, group category, account position): compute it from the rows that own the fact | Caching | ADRs `0005`, and `docs/catalog.md:3-6` |
+| Derive, don't store | The house rule for anything computable (stock, markup, group category, account position): compute it from the rows that own the fact | Caching | ADRs `0005`, and `docs/catalog.md:20-23` |
 | Problem document | The RFC 7807 JSON body every error returns, with `type: about:blank` | An error code (there are none) | `src/error.rs:129-161` |
 | Offline SQLx | Building without a live database by trusting the committed `.sqlx/` query cache | Migrations | `SQLX_OFFLINE`, `Makefile:63-66` |
 | Probe | A browser end-to-end target selected by `PROBE` in the E2E suite | A unit test | `scripts/e2e.sh:19`, `Makefile:30` |

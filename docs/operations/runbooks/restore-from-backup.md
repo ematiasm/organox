@@ -21,7 +21,7 @@ major-version procedure — is [`docs/backup.md`](../../backup.md). This runbook
 the sequence to follow under pressure and the verification that says the restore
 is sound; it does not repeat that document.
 
-Read first, if there is time: `docs/backup.md:19-27` states plainly that a backup
+Read first, if there is time: `docs/backup.md:32-40` states plainly that a backup
 on the same machine protects against mistakes, not against a dead disk, a stolen
 machine, or a fire.
 
@@ -33,8 +33,8 @@ machine, or a fire.
 | Daily archive name | `organox-YYYY-MM-DD.dump` | `scripts/backup.sh:41-42` |
 | Monthly archive name | `organox-YYYY-MM.dump`, a copy of the first dump of that month | `scripts/backup.sh:98-111` |
 | Format | `pg_dump -Fc` (custom, compressed, restorable in parts, listable) | `scripts/backup.sh:73-75` |
-| What is inside | the `organox` database only — **not** roles or cluster globals | `docs/backup.md:37-39` |
-| What is not | an offsite copy; there is none yet | `docs/backup.md:19-27` |
+| What is inside | the `organox` database only — **not** roles or cluster globals | `docs/backup.md:50-52` |
+| What is not | an offsite copy; there is none yet | `docs/backup.md:32-40` |
 
 Pick the archive deliberately:
 
@@ -83,7 +83,7 @@ Two limits of this proof, both important during an incident:
   comparison has nothing to compare against. This check is worth running
   **before** you need it; afterwards, only the stock invariant still means
   something.
-- It is not scheduled. Nothing runs it for you (`docs/backup.md:175-190`).
+- It is not scheduled. Nothing runs it for you (`docs/backup.md:188-203`).
 
 ## Step 2 — Stop writes
 
@@ -92,14 +92,14 @@ docker compose -f compose.prod.yaml --env-file .env.prod stop app
 ```
 
 The database keeps running so `pg_restore` can reach it, and nothing can write
-after this point (`docs/backup.md:111-116`). Leaving `app` up during a restore
+after this point (`docs/backup.md:124-129`). Leaving `app` up during a restore
 means requests fail against a partially restored schema and any committed write
 is lost without a trace.
 
 ## Step 3 — Restore
 
 The full sequence, including the Postgres major-version variant, is
-`docs/backup.md:67-90` and `docs/backup.md:92-173`. The core of it, into a
+`docs/backup.md:80-103` and `docs/backup.md:105-186`. The core of it, into a
 deployment:
 
 ```bash
@@ -118,12 +118,12 @@ docker compose -f compose.prod.yaml --env-file .env.prod up -d
 
 `--no-owner` matches how the backup was taken (`scripts/backup.sh:73-75`), so the
 restore does not depend on roles that are not in the archive
-(`docs/backup.md:37-39`). Step 3c matters: `app` waits for
+(`docs/backup.md:50-52`). Step 3c matters: `app` waits for
 `migrate` to complete (`compose.prod.yaml:87-91`), so a backup taken before a
 release is brought up to the current schema before anything serves traffic.
 
 Restoring *before* starting `app` also avoids briefly exposing `/setup` against
-an empty database (`docs/backup.md:85-87`).
+an empty database (`docs/backup.md:98-100`).
 
 ## Step 4 — Verify the restore is sound
 
@@ -189,7 +189,7 @@ repository.
 - Should the restore check run on a schedule, so "the backup is proven" is a
   fact rather than an operator's good intention? `TBD (owner: …)`
 - How is an offsite copy produced and restored? Not implemented
-  (`docs/backup.md:19-27`). `TBD (owner: …)`
+  (`docs/backup.md:32-40`). `TBD (owner: …)`
 - Who is allowed to read a dump, and must it be encrypted outside the host?
   `TBD (owner: …)`, also raised in
   [../../security/data-classification.md](../../security/data-classification.md#open-questions).

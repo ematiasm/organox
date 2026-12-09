@@ -19,23 +19,23 @@ status: current
 
 ## Context
 
-Money and fractional quantities cross the HTTP boundary as text: "Every decimal travels as a **string**" (`docs/catalog.md:433-435`), because "An `f64` in JSON loses precision for money and fractional quantities" (`docs/catalog.md:441`). `README.md:68` states the same rule to API consumers: "Decimals serialize as strings (`"1500.50"`), never floats."
+Money and fractional quantities cross the HTTP boundary as text: "Every decimal travels as a **string**" (`docs/catalog.md:450-452`), because "An `f64` in JSON loses precision for money and fractional quantities" (`docs/catalog.md:458`). `README.md:68` states the same rule to API consumers: "Decimals serialize as strings (`"1500.50"`), never floats."
 
-The rule is also written into the spec module: outputs are `String` in DTOs, "An `f64` in JSON loses monetary precision" (`src/openapi.rs:12-16`). Inputs additionally tolerate JSON numbers because `rust_decimal` parses them, but the spec documents strings only, "because that is the contract the frontend must use. Accepting numbers is parsing tolerance, not part of the contract" (`src/openapi.rs:17-21`). Formatting is fixed per type: money and percents with two decimals, quantities with no trailing zeros (`docs/catalog.md:444-448`).
+The rule is also written into the spec module: outputs are `String` in DTOs, "An `f64` in JSON loses monetary precision" (`src/openapi.rs:12-16`). Inputs additionally tolerate JSON numbers because `rust_decimal` parses them, but the spec documents strings only, "because that is the contract the frontend must use. Accepting numbers is parsing tolerance, not part of the contract" (`src/openapi.rs:17-21`). Formatting is fixed per type: money and percents with two decimals, quantities with no trailing zeros (`docs/catalog.md:461-465`).
 
 ## Decision
 
-All decimal fields are strings in both directions. The API normalizes at the boundary so the storage scale does not leak: `numeric(12,3)` makes `SUM` return `"12.500"` (`docs/catalog.md:450-452`).
+All decimal fields are strings in both directions. The API normalizes at the boundary so the storage scale does not leak: `numeric(12,3)` makes `SUM` return `"12.500"` (`docs/catalog.md:467-469`).
 
 ## Alternatives considered
 
 | Alternative | Why not | Where |
 |---|---|---|
-| JSON numbers (`f64`) for money and quantities | "An `f64` in JSON loses precision for money and fractional quantities" | `docs/catalog.md:441`, `src/openapi.rs:16` |
+| JSON numbers (`f64`) for money and quantities | "An `f64` in JSON loses precision for money and fractional quantities" | `docs/catalog.md:458`, `src/openapi.rs:16` |
 
 ## Consequences
 
-- Good: exactness end to end — the string the API emits is the value the column holds, not a nearby binary float (`docs/catalog.md:441-442`).
+- Good: exactness end to end — the string the API emits is the value the column holds, not a nearby binary float (`docs/catalog.md:458-459`).
 - Good: the generated TypeScript types are `string`, so the frontend cannot silently do float arithmetic on money (`src/openapi.rs:3-8`, `AGENTS.md:57`).
-- Bad: every client must parse decimals explicitly — `decimal.js`, `Decimal`, `BigDecimal` (`docs/catalog.md:441-442`).
-- Bad: the boundary must normalize the storage scale, otherwise the `numeric(12,3)` sum ships as `"12.500"` (`docs/catalog.md:450-452`); and the input tolerance for numbers is extra parsing code with its own contract test (`src/openapi.rs:17-21`, `tests/catalog.rs:1518`).
+- Bad: every client must parse decimals explicitly — `decimal.js`, `Decimal`, `BigDecimal` (`docs/catalog.md:458-459`).
+- Bad: the boundary must normalize the storage scale, otherwise the `numeric(12,3)` sum ships as `"12.500"` (`docs/catalog.md:467-469`); and the input tolerance for numbers is extra parsing code with its own contract test (`src/openapi.rs:17-21`, `tests/catalog.rs:1518`).

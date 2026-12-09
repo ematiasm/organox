@@ -4,7 +4,7 @@ organox is single-tenant business management for one SMB: catalog and stock, poi
 
 ## Start here
 
-- [Run it locally](operations/local-setup.md) — under 15 minutes, Postgres included
+- [Run it locally](operations/local-setup.md) — Postgres included, no timing promise invented
 - [Glossary](glossary.md) — the words this codebase gives a precise meaning
 - [System context](architecture/c4-context.md) → [Containers](architecture/c4-containers.md) → [Deployment](architecture/deployment.md)
 - [Data model](data-model.md) — every table, who writes it, and how money is represented
@@ -17,7 +17,7 @@ Two conventions, and the reason for the second:
 1. **System-wide documents live by type**: `architecture/`, `adr/`, `security/`, `operations/`, `api/`.
 2. **Feature documents live flat, at `docs/<feature>.md`**, not under `docs/features/<feature>/`.
 
-The 13 feature documents predate this tree, run from 106 to 544 lines each, and are linked from the repository `README.md`; the code is organised by domain module under `src/` (`src/lib.rs:6-29`) with the routes merged under `/api/v1` (`src/routes.rs:196-223`). Moving them into per-feature folders would have split the same facts across a second home for no gain, so each feature keeps one document, and the material that would have been `data.md` / `states.md` / `flows.md` lives in exactly one place:
+The 13 feature documents predate this tree, run from 118 to 561 lines each, and are linked from the repository `README.md`; the code is organised by domain module under `src/` (`src/lib.rs:6-29`) with the routes merged under `/api/v1` (`src/routes.rs:196-223`). Moving them into per-feature folders would have split the same facts across a second home for no gain, so each feature keeps one document, and the material that would have been `data.md` / `states.md` / `flows.md` lives in exactly one place:
 
 - **tables, columns, writers and money rules** → [data-model.md](data-model.md);
 - **lifecycles** → a `## Lifecycle` section inside the feature document that owns the status enum (auth, sales, purchases);

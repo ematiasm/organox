@@ -33,11 +33,11 @@ One process and one origin serve everything: the API routes, the two health endp
 
 | Alternative | Why not | Where |
 |---|---|---|
-| Frontend on another origin (`app.<domain>` + `api.<domain>`) | `SameSite=Strict` stops working there; it requires `Lax` with a common parent domain, or `None` plus an explicit CSRF token | `docs/auth.md:87-89` |
+| Frontend on another origin (`app.<domain>` + `api.<domain>`) | `SameSite=Strict` stops working there; it requires `Lax` with a common parent domain, or `None` plus an explicit CSRF token | `docs/auth.md:101-103` |
 
 ## Consequences
 
-- Good: the session cookie is safe by default — "`SameSite=Strict`: it is not sent on requests originating from another site. This stops CSRF without a CSRF token, provided the frontend is served from the same origin" (`docs/auth.md:79-81`).
+- Good: the session cookie is safe by default — "`SameSite=Strict`: it is not sent on requests originating from another site. This stops CSRF without a CSRF token, provided the frontend is served from the same origin" (`docs/auth.md:93-95`).
 - Good: one image, one port, one release unit (`Dockerfile:66-75`).
 - Bad: route order is load-bearing. The fallback must stay declared after `/api/v1` (`src/routes.rs:68-71`), so any new top-level mount added after it silently converts API 404s into `index.html`.
 - Bad: a frontend-only change still rebuilds and redeploys the whole image (`Dockerfile:53-75`), because the assets are baked into the backend image.
