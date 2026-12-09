@@ -9,7 +9,7 @@ function requiredEnv(name: string): string {
 }
 
 test('manages general settings and users tabs under /system', async ({ page }) => {
-	const email = requiredEnv('E2E_EMAIL');
+	const username = requiredEnv('E2E_USERNAME');
 	const password = requiredEnv('E2E_PASSWORD');
 
 	const pageErrors: string[] = [];
@@ -22,7 +22,7 @@ test('manages general settings and users tabs under /system', async ({ page }) =
 	});
 
 	await page.goto('/login');
-	await page.locator('#email').fill(email);
+	await page.locator('#username').fill(username);
 	await page.locator('#password').fill(password);
 	await page.locator('button[type="submit"]').click();
 	await expect(page).toHaveURL(/\/(products|operations)(\/|$)/);
@@ -46,6 +46,7 @@ test('manages general settings and users tabs under /system', async ({ page }) =
 	await expect(tzTrigger).toContainText('America/Argentina/Buenos_Aires');
 
 	await page.locator('#system-locale').selectOption('es');
+	await page.locator('#system-time-format').selectOption('h23');
 	const savePatch = page.waitForResponse(
 		(res) => res.url().endsWith('/api/v1/settings') && res.request().method() === 'PATCH'
 	);
@@ -55,16 +56,17 @@ test('manages general settings and users tabs under /system', async ({ page }) =
 	await page.reload();
 	await expect(page.locator('#system-timezone')).toContainText('America/Argentina/Buenos_Aires');
 	await expect(page.locator('#system-locale')).toHaveValue('es');
+	await expect(page.locator('#system-time-format')).toHaveValue('h23');
 
 	// Switch to Users tab and verify URL and seeded owner row.
 	await page.getByRole('tab', { name: /Users|Usuarios/i }).click();
 	await expect(page).toHaveURL(/\/system\?tab=users$/);
-	await expect(page.getByRole('cell', { name: email, exact: true })).toBeVisible();
+	await expect(page.getByRole('cell', { name: `@${username}`, exact: true })).toBeVisible();
 	await expect(page.getByRole('button', { name: /New user|Usuario nuevo/i })).toBeVisible();
 
 	// Restore defaults so sibling probes stay isolated.
 	const resetRes = await page.request.patch('/api/v1/settings', {
-		data: { timezone: 'UTC', locale: 'en' }
+		data: { timezone: 'UTC', locale: 'en', time_format: 'auto' }
 	});
 	expect(resetRes.status()).toBe(200);
 	await page.evaluate(() => localStorage.removeItem('organox-locale'));

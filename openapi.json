@@ -1724,7 +1724,7 @@
           "catalog"
         ],
         "summary": "Update only the fields sent.",
-        "description": "Enabling `share_cost` on members whose costs disagree is rejected with `422`\nunless the request also sends the `cost` that unifies them. Members with no\ncost recorded are unified by that cost and never block it.",
+        "description": "Enabling `share_cost` on members whose costs disagree is rejected with `422`\nunless the request also sends the `cost` that unifies them. Members with no\ncost recorded are unified by that cost and never block it.\n\n`share_category` works the same way with the unifying `category_id`, which\nmust name an active category, with one difference: a member that carries no\ncategory does not agree with one that does, so `[A, none]` needs the target\ntoo. A group whose members all carry none shares that \"none\", so enabling it\nneeds no target and writes no row.",
         "operationId": "catalog_update_product_group",
         "parameters": [
           {
@@ -2124,7 +2124,7 @@
           "catalog"
         ],
         "summary": "Update only the fields sent.",
-        "description": "A cost edit inside a group with `share_cost = true` is a group write: every\nother variant shares that cost, so it needs `confirm_group_sync`. Without\nit the request is rejected with `409` and a detail naming how many variants\nwould be updated. Editing only `price` or `markup_percent` always stays on\nthis variant.\n\nMoving the product into a group that already shares a cost inherits that\ncost when `cost` is omitted, and rejects a conflicting one with `422` unless\n`confirm_group_sync` unifies the whole target group.",
+        "description": "A cost edit inside a group with `share_cost = true` is a group write: every\nother variant shares that cost, so it needs `confirm_group_sync`. Without\nit the request is rejected with `409` and a detail naming how many variants\nwould be updated. The same guard applies to a category edit inside a group\nwith `share_category = true`. Editing only `price` or `markup_percent` always\nstays on this variant.\n\nMoving the product into a group that already shares a cost (or a category)\ninherits it when the field is omitted, and rejects a conflicting one with\n`422` unless `confirm_group_sync` unifies the whole target group. A group that\nshares no category is one of those values: joining it with a category\ndiverges, and an explicit `category_id: null` states a clear rather than the\nomission that would inherit.",
         "operationId": "catalog_update_product",
         "parameters": [
           {
@@ -2173,7 +2173,7 @@
             }
           },
           "409": {
-            "description": "SKU or barcode is already in use, shared cost change needs confirm_group_sync, or the group changed concurrently",
+            "description": "SKU or barcode is already in use, a shared cost or category change needs confirm_group_sync, or the group changed concurrently",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4223,7 +4223,7 @@
         "tags": [
           "settings"
         ],
-        "summary": "Read general store settings (business timezone and default locale).",
+        "summary": "Read general store settings (business timezone, default locale and hour format).",
         "description": "Available to any authenticated user so the client can format timestamps and\ncompute the store's local calendar day.",
         "operationId": "get_settings",
         "responses": {
@@ -4297,7 +4297,7 @@
             }
           },
           "422": {
-            "description": "Invalid timezone or locale",
+            "description": "Invalid timezone, locale or hour format",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5135,11 +5135,11 @@
         "tags": [
           "auth"
         ],
-        "summary": "List every user, ordered by email. Only `owner`.",
+        "summary": "List every user (active first, then ordered by username). Only `owner`.",
         "operationId": "auth_list_users",
         "responses": {
           "200": {
-            "description": "Users ordered by email",
+            "description": "Users ordered by status and username",
             "content": {
               "application/json": {
                 "schema": {
@@ -5221,7 +5221,7 @@
             }
           },
           "409": {
-            "description": "Email is already registered",
+            "description": "Username or email is already registered",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5231,7 +5231,101 @@
             }
           },
           "422": {
-            "description": "Invalid input (email or password)",
+            "description": "Invalid input (username, display name, email, or password)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/{id}": {
+      "patch": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Update a user's display name, optional email, or active status. Only `owner`.",
+        "description": "Deactivating a user revokes all of their sessions atomically and rejects\nself-deactivation or deactivating the last active `owner`.",
+        "operationId": "auth_update_user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Target user id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "User updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role does not permit managing users",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "User not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Email taken, self-deactivation, or last active owner",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid display name or email",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5711,7 +5805,6 @@
           "kind",
           "amount",
           "running_balance",
-          "created_by",
           "created_at"
         ],
         "properties": {
@@ -5723,10 +5816,6 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
-          },
-          "created_by": {
-            "type": "string",
-            "format": "uuid"
           },
           "credit_note_id": {
             "type": [
@@ -5748,6 +5837,17 @@
               "null"
             ]
           },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who recorded the entry."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "running_balance": {
             "type": "string",
             "description": "Customer's running balance immediately after this entry.",
@@ -5765,6 +5865,23 @@
               "string",
               "null"
             ],
+            "format": "uuid"
+          }
+        }
+      },
+      "ActorRef": {
+        "type": "object",
+        "description": "Public, non-sensitive attribution for an operator on business documents.\n\nIntentionally omits login credentials (`username`, `email`) and `role` so\noperational endpoints can never leak PII or auth metadata by type.",
+        "required": [
+          "id",
+          "display_name"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
             "format": "uuid"
           }
         }
@@ -5842,6 +5959,15 @@
         "enum": [
           "en",
           "es"
+        ]
+      },
+      "AppTimeFormat": {
+        "type": "string",
+        "description": "Store-wide hour format for displayed timestamps.",
+        "enum": [
+          "auto",
+          "h12",
+          "h23"
         ]
       },
       "CatalogItemKind": {
@@ -6355,6 +6481,9 @@
           "name": {
             "type": "string"
           },
+          "share_category": {
+            "type": "boolean"
+          },
           "share_cost": {
             "type": "boolean"
           }
@@ -6523,19 +6652,32 @@
       "CreateUserRequest": {
         "type": "object",
         "required": [
-          "email",
+          "username",
+          "display_name",
           "password",
           "role"
         ],
         "properties": {
+          "display_name": {
+            "type": "string",
+            "example": "Juan Perez"
+          },
           "email": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "juan@example.com"
           },
           "password": {
             "type": "string"
           },
           "role": {
             "$ref": "#/components/schemas/Role"
+          },
+          "username": {
+            "type": "string",
+            "example": "jperez"
           }
         }
       },
@@ -6674,6 +6816,17 @@
             "items": {
               "$ref": "#/components/schemas/CreditNoteItemResponse"
             }
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who issued the credit note."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "reason": {
             "type": "string"
@@ -6988,15 +7141,16 @@
       "LoginRequest": {
         "type": "object",
         "required": [
-          "email",
+          "username",
           "password"
         ],
         "properties": {
-          "email": {
-            "type": "string"
-          },
           "password": {
             "type": "string"
+          },
+          "username": {
+            "type": "string",
+            "example": "owner"
           }
         }
       },
@@ -7065,13 +7219,6 @@
             "type": "string",
             "format": "date-time"
           },
-          "created_by": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid"
-          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -7080,6 +7227,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who recorded the movement."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "quantity": {
@@ -7444,6 +7602,7 @@
           "id",
           "name",
           "share_cost",
+          "share_category",
           "is_active",
           "member_count",
           "created_at",
@@ -7475,6 +7634,10 @@
           "name": {
             "type": "string"
           },
+          "share_category": {
+            "type": "boolean",
+            "description": "When true the group's variants share one category, enforced by\npropagation to every member."
+          },
           "share_cost": {
             "type": "boolean",
             "description": "When true the group's variants share one cost. The sale price stays\nindependent per variant."
@@ -7487,11 +7650,12 @@
       },
       "ProductGroupSummary": {
         "type": "object",
-        "description": "The group a product belongs to, in the shape a product response carries it.\n\nDeliberately small: enough to render membership (and the shared-cost badge)\nwithout a second request.",
+        "description": "The group a product belongs to, in the shape a product response carries it.\n\nDeliberately small: enough to render membership (and the shared-cost and\nshared-category badges) without a second request.",
         "required": [
           "id",
           "name",
-          "share_cost"
+          "share_cost",
+          "share_category"
         ],
         "properties": {
           "id": {
@@ -7500,6 +7664,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "share_category": {
+            "type": "boolean"
           },
           "share_cost": {
             "type": "boolean"
@@ -7843,6 +8010,17 @@
               "null"
             ]
           },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the purchase: the user who completed it,\nor its creator while it is still a draft. `null` when that user row is gone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "purchase_date": {
             "type": "string",
             "format": "date",
@@ -7983,6 +8161,17 @@
             "items": {
               "$ref": "#/components/schemas/PurchaseReturnItemResponse"
             }
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who registered the return."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "purchase_id": {
             "type": "string",
@@ -8150,7 +8339,6 @@
           "amount",
           "allocated_total",
           "allocations",
-          "created_by",
           "created_at"
         ],
         "properties": {
@@ -8174,14 +8362,21 @@
             "type": "string",
             "format": "date-time"
           },
-          "created_by": {
-            "type": "string",
-            "format": "uuid"
-          },
           "note": {
             "type": [
               "string",
               "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who recorded the entry."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "payment_method_id": {
@@ -8714,6 +8909,17 @@
               "$ref": "#/components/schemas/SaleItemResponse"
             }
           },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution: the user who completed the sale, or its\ncreator while still a draft. `null` only when that user row is gone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "$ref": "#/components/schemas/SaleStatus"
           },
@@ -8848,12 +9054,17 @@
         "required": [
           "timezone",
           "locale",
+          "time_format",
           "updated_at"
         ],
         "properties": {
           "locale": {
             "$ref": "#/components/schemas/AppLocale",
             "description": "Default store UI locale (`en` or `es`)."
+          },
+          "time_format": {
+            "$ref": "#/components/schemas/AppTimeFormat",
+            "description": "Store-wide hour format for displayed timestamps: `auto` (the locale's own\nconvention), `h12` (AM/PM) or `h23` (24-hour). Presentation only; wire\ntimestamps stay ISO 8601."
           },
           "timezone": {
             "type": "string",
@@ -8869,12 +9080,21 @@
       "SetupRequest": {
         "type": "object",
         "required": [
-          "email",
+          "username",
+          "display_name",
           "password"
         ],
         "properties": {
+          "display_name": {
+            "type": "string",
+            "example": "Store Owner"
+          },
           "email": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "owner@example.com"
           },
           "locale": {
             "oneOf": [
@@ -8897,6 +9117,10 @@
             ],
             "description": "Optional initial IANA business timezone (defaults to `UTC` when omitted).",
             "example": "America/Argentina/Buenos_Aires"
+          },
+          "username": {
+            "type": "string",
+            "example": "owner"
           }
         }
       },
@@ -8991,7 +9215,6 @@
           "kind",
           "amount",
           "running_balance",
-          "created_by",
           "created_at"
         ],
         "properties": {
@@ -9004,10 +9227,6 @@
             "type": "string",
             "format": "date-time"
           },
-          "created_by": {
-            "type": "string",
-            "format": "uuid"
-          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -9019,6 +9238,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who recorded the entry."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "purchase_id": {
@@ -9194,7 +9424,6 @@
           "amount",
           "allocated_total",
           "allocations",
-          "created_by",
           "created_at"
         ],
         "properties": {
@@ -9218,14 +9447,21 @@
             "type": "string",
             "format": "date-time"
           },
-          "created_by": {
-            "type": "string",
-            "format": "uuid"
-          },
           "note": {
             "type": [
               "string",
               "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who recorded the entry."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "payment_id": {
@@ -9477,6 +9713,14 @@
       "UpdateProductGroupRequest": {
         "type": "object",
         "properties": {
+          "category_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional unifying category. Every member, inactive ones included,\nreceives it. Rejected with `422` when the resulting `share_category` is\n`false` (a category nothing keeps in step is not a policy) and when the\ncategory is inactive (a category has an active state, a cost does not)."
+          },
           "cost": {
             "type": [
               "string",
@@ -9501,6 +9745,12 @@
           "name": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "share_category": {
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -9614,6 +9864,17 @@
               }
             ]
           },
+          "time_format": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AppTimeFormat",
+                "description": "Store-wide hour format (`auto`, `h12` or `h23`). Omitted keeps the current value."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "timezone": {
             "type": [
               "string",
@@ -9677,6 +9938,32 @@
           }
         }
       },
+      "UpdateUserRequest": {
+        "type": "object",
+        "properties": {
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Juan Perez"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional staff email: absent leaves it untouched, `null` or empty string\nclears it, a non-empty string sets it.",
+            "example": "juan@example.com"
+          },
+          "is_active": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
       "UpdateWalletRequest": {
         "type": "object",
         "properties": {
@@ -9698,19 +9985,33 @@
         "type": "object",
         "required": [
           "id",
-          "email",
-          "role"
+          "username",
+          "display_name",
+          "role",
+          "is_active"
         ],
         "properties": {
-          "email": {
+          "display_name": {
             "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "id": {
             "type": "string",
             "format": "uuid"
           },
+          "is_active": {
+            "type": "boolean"
+          },
           "role": {
             "$ref": "#/components/schemas/Role"
+          },
+          "username": {
+            "type": "string"
           }
         }
       },
@@ -9749,13 +10050,6 @@
             "type": "string",
             "format": "date-time"
           },
-          "created_by": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid"
-          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -9767,6 +10061,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who recorded the movement."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "payment_method_id": {
@@ -9843,7 +10148,7 @@
     },
     {
       "name": "settings",
-      "description": "General store configuration (timezone and default locale)"
+      "description": "General store configuration (timezone, default locale and hour format)"
     },
     {
       "name": "catalog",

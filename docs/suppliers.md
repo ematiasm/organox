@@ -1,3 +1,16 @@
+---
+title: Suppliers
+owner: TBD
+sources:
+  - src/suppliers/**
+  - src/search.rs
+  - migrations/0001_init_tables.sql
+  - migrations/0004_init_indexes_comments.sql
+  - migrations/0011_add_due_dates_and_payment_terms.up.sql
+verified: e5e253c
+status: current
+---
+
 # Suppliers
 
 The registry of the businesses and people the shop buys inventory from, and the
@@ -18,7 +31,7 @@ answers `204`, and repeated deactivation calls are idempotent (`204`).
 Reactivation exists only as a field: `PATCH {"is_active": true}`; there is no
 dedicated activate route.
 
-Why: `purchases.supplier_id` points at this row (`0024_purchases.sql`). History
+Why: `purchases.supplier_id` points at this row. History
 points at a supplier, and a row that disappears breaks it — the same reasoning
 that keeps products and customers alive. The foreign key is `ON DELETE RESTRICT`:
 the last line of defense if a `DELETE` ever appears.
@@ -51,8 +64,7 @@ it breaks the error, not just the schema.
 
 ## The fields, and why there is no stored payable balance
 
-`name`, `tax_id`, `email`, `phone`, plus `credit_limit`
-(`0026_supplier_credit_limit.sql`) — the same core fields as `customers`.
+`name`, `tax_id`, `email`, `phone`, plus `credit_limit` — the same core fields as `customers`.
 
 A supplier carries no stored payable balance: `balance` and `available_credit`
 returned by `GET /suppliers` and `GET /suppliers/{id}` are derived from
@@ -68,7 +80,7 @@ The optional text fields keep the same pragmatic validation rules as
 
 ## The credit limit: informational reference cap
 
-`credit_limit` (`0026_supplier_credit_limit.sql`) is an informational reference
+`credit_limit` is an informational reference
 cap on what the business expects to owe one supplier: `numeric(14, 2)`,
 optional, never negative (`suppliers_credit_limit_not_negative`), at most two
 decimals, and at most `999999999999.99`.

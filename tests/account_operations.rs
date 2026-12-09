@@ -28,12 +28,15 @@ use uuid::Uuid;
 
 async fn seed_owner(pool: &PgPool) -> (Uuid, String) {
     let password = test_password();
-    let email = validation::ValidatedEmail::parse("owner@pyme.com").expect("email");
+    let username = validation::ValidatedUsername::parse("owner").expect("username");
+    let display_name = validation::ValidatedDisplayName::parse("Owner").expect("display_name");
     let hash = password::hash(&password).expect("hash");
     let id = repository::create_user(
         pool,
         NewUser {
-            email: &email,
+            username: &username,
+            display_name: &display_name,
+            email: None,
             password_hash: &hash,
             role: Role::Owner,
         },
@@ -43,13 +46,13 @@ async fn seed_owner(pool: &PgPool) -> (Uuid, String) {
     (id, password)
 }
 
-async fn login(router: &axum::Router, email: &str, password: &str) -> String {
+async fn login(router: &axum::Router, username: &str, password: &str) -> String {
     let req = Request::builder()
         .method("POST")
         .uri("/api/v1/auth/login")
         .header("content-type", "application/json")
         .body(Body::from(
-            json!({ "email": email, "password": password }).to_string(),
+            json!({ "username": username, "password": password }).to_string(),
         ))
         .expect("login request");
 
@@ -234,7 +237,7 @@ async fn refunding_credit_writes_the_outflow_and_moves_balance_toward_zero(pool:
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     collect_unallocated(&router, &cookie, customer, method, "120.00", None).await;
 
@@ -325,7 +328,7 @@ async fn credit_refund_refused_when_balance_would_turn_positive_leaves_no_trace(
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     // Unallocated receipt of 100 beside a 100 debt: U = 100, balance = 0.
     // Refunding even 10 would push balance to +10 (debt) -> must be refused.
@@ -368,7 +371,7 @@ async fn replayed_credit_refund_returns_200_and_writes_no_second_movement(pool: 
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     collect_unallocated(&router, &cookie, customer, method, "100.00", None).await;
 
@@ -462,7 +465,7 @@ async fn credit_refund_reusing_a_receipt_idempotency_key_answers_409_and_writes_
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     collect_unallocated(
         &router,
@@ -547,7 +550,7 @@ async fn credit_refund_validates_note_key_method_and_amount_precedence(pool: PgP
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     collect_unallocated(&router, &cookie, customer, method, "100.00", None).await;
 
@@ -704,7 +707,7 @@ async fn cannot_deactivate_customer_with_debt_or_credit_until_settled(pool: PgPo
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     // 1. Positive balance (debt = 100.00) -> 409 naming the balance, stays active.
     let (status, problem) = send(
@@ -789,7 +792,7 @@ async fn cannot_deactivate_customer_holding_credit_until_refunded(pool: PgPool) 
 
     let router = app(pool.clone());
     let (_owner, owner_password) = seed_owner(&pool).await;
-    let cookie = login(&router, "owner@pyme.com", &owner_password).await;
+    let cookie = login(&router, "owner", &owner_password).await;
 
     collect_unallocated(&router, &cookie, customer, method, "40.00", None).await;
 

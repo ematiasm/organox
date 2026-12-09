@@ -1,0 +1,146 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            m.id,\n            m.reason AS \"reason: MovementReason\",\n            m.quantity,\n            CASE m.reason\n                WHEN 'purchase'        THEN m.quantity\n                WHEN 'return'          THEN m.quantity\n                WHEN 'adjustment'      THEN m.quantity\n                WHEN 'sale'            THEN -m.quantity\n                WHEN 'purchase_return' THEN -m.quantity\n                WHEN 'loss'            THEN -m.quantity\n            END AS \"signed_quantity!\",\n            m.unit_cost,\n            m.note,\n            m.created_by,\n            u.id AS \"operator_id?\",\n            u.display_name AS \"operator_display_name?\",\n            m.created_at\n        FROM stock_movements m\n        LEFT JOIN users u ON u.id = m.created_by\n        WHERE m.product_id = $1\n        ORDER BY m.created_at DESC, m.id DESC\n        LIMIT $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "stock_movements",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "reason: MovementReason",
+        "type_info": {
+          "Custom": {
+            "name": "movement_reason",
+            "kind": {
+              "Enum": [
+                "purchase",
+                "sale",
+                "adjustment",
+                "loss",
+                "return",
+                "purchase_return"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "stock_movements",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "quantity",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "stock_movements",
+            "name": "quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "signed_quantity!",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "unit_cost",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "stock_movements",
+            "name": "unit_cost"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_movements",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "created_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "stock_movements",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "operator_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "operator_display_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "stock_movements",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3053f360216bb7c0e5085442d753cab34660db583388658bf0fa089c2a23c37e"
+}

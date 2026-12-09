@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE users\n        SET password_hash = $1,\n            display_name  = COALESCE($2, display_name),\n            email         = COALESCE($3, email),\n            is_active     = true\n        WHERE id = $4\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        {
+          "Custom": {
+            "name": "citext",
+            "kind": "Simple"
+          }
+        },
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "237d1eed0c15e93a46b605d0c72872ab21d60ff7b4881883925f50b749dcdddd"
+}

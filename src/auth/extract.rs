@@ -64,8 +64,16 @@ impl AuthUser {
         self.0.id
     }
 
-    pub fn email(&self) -> &str {
-        &self.0.email
+    pub fn username(&self) -> &str {
+        &self.0.username
+    }
+
+    pub fn display_name(&self) -> &str {
+        &self.0.display_name
+    }
+
+    pub fn email(&self) -> Option<&str> {
+        self.0.email.as_deref()
     }
 
     pub fn role(&self) -> Role {

@@ -1,7 +1,7 @@
 //! OpenAPI contract tests for supplier accounts, suppliers, purchases, and
 //! wallet movement kinds.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn spec_json() -> Value {
     serde_json::to_value(organox::openapi::spec()).expect("OpenAPI spec must serialize")
@@ -213,9 +213,30 @@ fn settings_paths_tag_and_setup_fields_are_documented() {
     );
 
     let schemas = &doc["components"]["schemas"];
-    for name in ["AppLocale", "SettingsResponse", "UpdateSettingsRequest"] {
+    for name in [
+        "AppLocale",
+        "AppTimeFormat",
+        "SettingsResponse",
+        "UpdateSettingsRequest",
+    ] {
         assert!(!schemas[name].is_null(), "missing OpenAPI schema {name}");
     }
+
+    // The hour format reaches both the read contract and the partial update.
+    assert!(
+        !schemas["SettingsResponse"]["properties"]["time_format"].is_null(),
+        "SettingsResponse.time_format missing from OpenAPI schemas"
+    );
+    assert!(
+        !schemas["UpdateSettingsRequest"]["properties"]["time_format"].is_null(),
+        "UpdateSettingsRequest.time_format missing from OpenAPI schemas"
+    );
+    // Its values are an enum, not free text, so the client cannot send anything else.
+    assert_eq!(
+        schemas["AppTimeFormat"]["enum"],
+        json!(["auto", "h12", "h23"]),
+        "AppTimeFormat enum must list every accepted value"
+    );
 
     let setup_props = &schemas["SetupRequest"]["properties"];
     assert!(
@@ -284,6 +305,83 @@ fn due_date_endpoints_and_schemas_are_documented() {
         assert!(
             !prop.is_null(),
             "{schema_name}.due_date missing from OpenAPI schemas"
+        );
+    }
+}
+
+#[test]
+fn user_identity_and_actor_ref_schemas_are_documented() {
+    let doc = spec_json();
+    let paths = doc["paths"].as_object().expect("paths object");
+
+    let user_id_path = paths
+        .get("/api/v1/users/{id}")
+        .expect("missing /api/v1/users/{id}");
+    assert!(
+        user_id_path.get("patch").is_some(),
+        "missing PATCH /api/v1/users/{{id}}"
+    );
+
+    let schemas = &doc["components"]["schemas"];
+
+    // ActorRef exposes ONLY `id` and `display_name` (never email/username/role).
+    let actor_props = schemas["ActorRef"]["properties"]
+        .as_object()
+        .expect("ActorRef.properties");
+    assert_eq!(
+        actor_props.len(),
+        2,
+        "ActorRef must carry only id and display_name"
+    );
+    assert!(actor_props.contains_key("id"));
+    assert!(actor_props.contains_key("display_name"));
+
+    // Every operational document and ledger DTO exposes `operator` (`ActorRef`)
+    // and never exposes raw `created_by` or `operator_email`.
+    for schema_name in [
+        "PurchaseResponse",
+        "SaleResponse",
+        "CreditNoteResponse",
+        "PurchaseReturnResponse",
+        "MovementResponse",
+        "WalletMovementResponse",
+        "AccountStatementEntryResponse",
+        "ReceiptLogResponse",
+        "SupplierAccountStatementEntryResponse",
+        "SupplierPaymentLogResponse",
+    ] {
+        let props = schemas[schema_name]["properties"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{schema_name}.properties missing"));
+        assert!(
+            props.contains_key("operator"),
+            "{schema_name} must expose operator"
+        );
+        assert!(
+            !props.contains_key("operator_email"),
+            "{schema_name} must not expose operator_email"
+        );
+        assert!(
+            !props.contains_key("created_by"),
+            "{schema_name} must not expose raw created_by"
+        );
+    }
+
+    // UserResponse exposes username, display_name, email, role, is_active.
+    let user_props = schemas["UserResponse"]["properties"]
+        .as_object()
+        .expect("UserResponse.properties");
+    for field in [
+        "id",
+        "username",
+        "display_name",
+        "email",
+        "role",
+        "is_active",
+    ] {
+        assert!(
+            user_props.contains_key(field),
+            "UserResponse missing {field}"
         );
     }
 }

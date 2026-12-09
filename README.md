@@ -4,7 +4,7 @@ Single-tenant business management for an SMB: catalog, stock, POS sales, purchas
 
 Built as a **Rust** backend (Axum + SQLx + PostgreSQL) serving a static **SvelteKit 3 / Svelte 5 / TypeScript 6 / Tailwind v4** SPA from a single origin — no separate frontend server, no CORS.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for issue/PR workflow and [AGENTS.md](AGENTS.md) for repository conventions.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for issue/PR workflow and [AGENTS.md](AGENTS.md) for repository conventions. The architecture, the behaviour of every feature, the decisions behind them and the operational runbooks are documented from [docs/README.md](docs/README.md).
 
 ## Quick start
 
@@ -57,7 +57,7 @@ make e2e PROBE=drawer     # single legacy probe
 ## What it includes
 
 - **Auth & security:** revocable DB sessions, `HttpOnly` + `SameSite=Strict` cookies, Argon2id, `owner`/`manager` RBAC, and per-account + per-IP login rate limiting (`429` + `Retry-After`).
-- **Catalog & stock:** products and services, categories, product groups/variants with optional shared cost, SKU and barcode lookup, and an append-only stock ledger (stock is always derived, never stored).
+- **Catalog & stock:** products and services, categories, product groups/variants with optional shared cost and shared category, SKU and barcode lookup, and an append-only stock ledger (stock is always derived, never stored).
 - **Sales & POS:** server-persisted cart with barcode scanning, split till payments, on-account checkout with credit limits and FIFO credit application, and partial/full credit notes.
 - **Purchases & returns:** draft-to-complete purchase workspace, upfront wallet and on-account payments, and partial/full purchase returns settling debt first and refunding wallets or supplier credit.
 - **Accounts & wallets:** append-only customer receivables and supplier payables ledgers, `0–30` / `31–60` / `61–90` / `90+` aging reports, wallets, and payment methods.
@@ -72,7 +72,7 @@ make e2e PROBE=drawer     # single legacy probe
 ```bash
 curl -c jar.txt -X POST http://localhost:3000/api/v1/auth/login \
   -H 'content-type: application/json' \
-  -d '{"email":"owner@pyme.com","password":"..."}'
+  -d '{"username":"owner","password":"..."}'
 curl -b jar.txt http://localhost:3000/api/v1/auth/me
 ```
 
@@ -115,7 +115,7 @@ If the sole `owner` loses their password, reset it out of band:
 
 ```bash
 docker compose -f compose.prod.yaml --env-file .env.prod exec app \
-  create-user --email owner@pyme.com --role owner --upsert
+  create-user --username owner --display-name "Store Owner" --role owner --upsert
 ```
 
 ### Backups

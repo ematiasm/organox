@@ -109,6 +109,7 @@ pub struct CustomerAccountEntry {
     pub wallet_movement_id: Option<Uuid>,
     pub note: Option<String>,
     pub created_by: Uuid,
+    pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -190,6 +191,7 @@ pub struct ReceiptLogItem {
     /// `wallet_movements` row; the log displays the movement's copy.
     pub note: Option<String>,
     pub created_by: Uuid,
+    pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
 }
 

@@ -43,14 +43,23 @@ async fn assert_problem_json(
 }
 
 async fn login_as_owner(pool: &sqlx::PgPool) -> String {
-    let email = "http-errors-owner@pyme.com";
+    let username = "http-errors-owner";
     let password = format!("pw-{}", Uuid::new_v4());
-    auth_service::create_user(pool, Role::Owner, email, &password, Role::Owner)
-        .await
-        .expect("seed owner");
+    auth_service::create_user(
+        pool,
+        Role::Owner,
+        username,
+        "HTTP Errors Owner",
+        None,
+        &password,
+        Role::Owner,
+    )
+    .await
+    .expect("seed owner");
 
     let app = router(AppState::new(pool.clone(), false));
-    let payload = serde_json::to_vec(&json!({ "email": email, "password": password })).unwrap();
+    let payload =
+        serde_json::to_vec(&json!({ "username": username, "password": password })).unwrap();
     let response = app
         .oneshot(
             Request::builder()

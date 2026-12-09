@@ -11,17 +11,17 @@
  * C5: a duplicate document shows the server's `problem.detail`.
  *
  * Usage: E2E_BASE=http://localhost:3000 node e2e/customers.cjs
- * Requires a running app serving the API, and E2E_EMAIL/E2E_PASSWORD for an
+ * Requires a running app serving the API, and E2E_USERNAME/E2E_PASSWORD for an
  * owner or manager account.
  */
 const { chromium } = require('playwright');
 
 const BASE = process.env.E2E_BASE ?? 'http://localhost:3000';
-const EMAIL = process.env.E2E_EMAIL;
+const EMAIL = process.env.E2E_USERNAME;
 const PASSWORD = process.env.E2E_PASSWORD;
 
 if (!EMAIL || !PASSWORD) {
-	console.error('missing E2E_EMAIL / E2E_PASSWORD');
+	console.error('missing E2E_USERNAME / E2E_PASSWORD');
 	process.exit(2);
 }
 

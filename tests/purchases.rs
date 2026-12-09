@@ -35,14 +35,18 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-async fn seed_user(pool: &PgPool, email: &str, role: Role) -> (Uuid, String) {
+async fn seed_user(pool: &PgPool, username: &str, role: Role) -> (Uuid, String) {
     let password = test_password();
-    let email = validation::ValidatedEmail::parse(email).expect("email");
+    let username = validation::ValidatedUsername::parse(username).expect("username");
+    let display_name =
+        validation::ValidatedDisplayName::parse(username.as_str()).expect("display_name");
     let hash = password::hash(&password).expect("hash");
     let id = auth_repo::create_user(
         pool,
         NewUser {
-            email: &email,
+            username: &username,
+            display_name: &display_name,
+            email: None,
             password_hash: &hash,
             role,
         },
@@ -52,7 +56,7 @@ async fn seed_user(pool: &PgPool, email: &str, role: Role) -> (Uuid, String) {
     (id, password)
 }
 
-async fn login_cookie(app: &axum::Router, email: &str, password: &str) -> String {
+async fn login_cookie(app: &axum::Router, username: &str, password: &str) -> String {
     let response = app
         .clone()
         .oneshot(
@@ -61,7 +65,7 @@ async fn login_cookie(app: &axum::Router, email: &str, password: &str) -> String
                 .uri("/api/v1/auth/login")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({ "email": email, "password": password }).to_string(),
+                    json!({ "username": username, "password": password }).to_string(),
                 ))
                 .unwrap(),
         )
@@ -178,8 +182,8 @@ async fn seed_wallet_and_method(
 
 #[sqlx::test]
 async fn open_draft_reuses_the_operators_open_draft(pool: PgPool) {
-    let (user_a, _) = seed_user(&pool, "a@organox.test", Role::Manager).await;
-    let (user_b, _) = seed_user(&pool, "b@organox.test", Role::Manager).await;
+    let (user_a, _) = seed_user(&pool, "user_a", Role::Manager).await;
+    let (user_b, _) = seed_user(&pool, "user_b", Role::Manager).await;
 
     let (id1, reused1) = purchases::open_draft(&pool, user_a).await.unwrap();
     assert!(!reused1);
@@ -196,7 +200,7 @@ async fn open_draft_reuses_the_operators_open_draft(pool: PgPool) {
 
 #[sqlx::test]
 async fn concurrent_open_draft_creates_only_one_draft_per_operator(pool: PgPool) {
-    let (actor, _) = seed_user(&pool, "race@organox.test", Role::Manager).await;
+    let (actor, _) = seed_user(&pool, "race", Role::Manager).await;
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(8));
 
     let mut set = tokio::task::JoinSet::new();
@@ -259,7 +263,7 @@ async fn concurrent_open_draft_creates_only_one_draft_per_operator(pool: PgPool)
 
 #[sqlx::test]
 async fn set_supplier_serializes_with_concurrent_deactivation(pool: PgPool) {
-    let (actor, _) = seed_user(&pool, "race-sup@organox.test", Role::Manager).await;
+    let (actor, _) = seed_user(&pool, "race-sup", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Vendor Race").await;
     let (draft_id, _) = purchases::open_draft(&pool, actor).await.unwrap();
 
@@ -297,7 +301,7 @@ async fn set_supplier_serializes_with_concurrent_deactivation(pool: PgPool) {
 
 #[sqlx::test]
 async fn rejects_services_inactive_products_and_invalid_quantities_or_costs(pool: PgPool) {
-    let (actor, _) = seed_user(&pool, "actor@organox.test", Role::Manager).await;
+    let (actor, _) = seed_user(&pool, "actor", Role::Manager).await;
     let (draft_id, _) = purchases::open_draft(&pool, actor).await.unwrap();
     let svc = seed_service_product(&pool, "Delivery").await;
     let good = seed_good(&pool, "Flour").await;
@@ -337,7 +341,7 @@ async fn rejects_services_inactive_products_and_invalid_quantities_or_costs(pool
 
 #[sqlx::test]
 async fn add_update_and_remove_items_recalculate_total(pool: PgPool) {
-    let (actor, _) = seed_user(&pool, "actor@organox.test", Role::Manager).await;
+    let (actor, _) = seed_user(&pool, "actor", Role::Manager).await;
     let (draft_id, _) = purchases::open_draft(&pool, actor).await.unwrap();
     let flour = seed_good(&pool, "Flour").await;
     let sugar = seed_good(&pool, "Sugar").await;
@@ -381,7 +385,7 @@ async fn add_update_and_remove_items_recalculate_total(pool: PgPool) {
 /// already happened.
 #[sqlx::test]
 async fn a_long_note_is_truncated_to_the_documented_bound(pool: PgPool) {
-    let (actor, _) = seed_user(&pool, "actor@organox.test", Role::Manager).await;
+    let (actor, _) = seed_user(&pool, "actor", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Molino Norte").await;
     let flour = seed_good(&pool, "Flour").await;
     let (_, cash_method) = seed_wallet_and_method(&pool, "Cash Box", "Cash").await;
@@ -419,7 +423,7 @@ async fn a_long_note_is_truncated_to_the_documented_bound(pool: PgPool) {
 
 #[sqlx::test]
 async fn completes_a_purchase_atomically_adding_stock_and_deducting_wallets(pool: PgPool) {
-    let (actor, _) = seed_user(&pool, "actor@organox.test", Role::Manager).await;
+    let (actor, _) = seed_user(&pool, "actor", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Molino Norte").await;
     let flour = seed_good(&pool, "Flour").await;
     let (cash_wallet, cash_method) = seed_wallet_and_method(&pool, "Cash Box", "Cash").await;
@@ -527,7 +531,7 @@ async fn completes_a_purchase_atomically_adding_stock_and_deducting_wallets(pool
 
 #[sqlx::test]
 async fn completion_guards_supplier_items_and_payment_sum_without_partial_writes(pool: PgPool) {
-    let (actor, _) = seed_user(&pool, "actor@organox.test", Role::Manager).await;
+    let (actor, _) = seed_user(&pool, "actor", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Vendor A").await;
     let flour = seed_good(&pool, "Flour").await;
     let (wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
@@ -612,7 +616,7 @@ async fn completion_guards_supplier_items_and_payment_sum_without_partial_writes
 
 #[sqlx::test]
 async fn zero_total_purchase_completes_with_empty_payments_and_cancel_closes_draft(pool: PgPool) {
-    let (actor, _) = seed_user(&pool, "actor@organox.test", Role::Manager).await;
+    let (actor, _) = seed_user(&pool, "actor", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Sample Vendor").await;
     let flour = seed_good(&pool, "Sample Flour").await;
 
@@ -646,7 +650,7 @@ async fn zero_total_purchase_completes_with_empty_payments_and_cancel_closes_dra
 
 #[sqlx::test]
 async fn http_purchase_flow_and_paginated_list(pool: PgPool) {
-    let (_, password) = seed_user(&pool, "mgr@organox.test", Role::Manager).await;
+    let (_, password) = seed_user(&pool, "mgr", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Distro Central").await;
     let flour = seed_good(&pool, "Flour").await;
     let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
@@ -665,7 +669,7 @@ async fn http_purchase_flow_and_paginated_list(pool: PgPool) {
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
-    let cookie = login_cookie(&router, "mgr@organox.test", &password).await;
+    let cookie = login_cookie(&router, "mgr", &password).await;
 
     // POST /purchases/draft -> 201 { id, reused: false }
     let res = router
@@ -793,19 +797,26 @@ async fn http_purchase_flow_and_paginated_list(pool: PgPool) {
     assert_eq!(list["items"][0]["id"], purchase_id);
     assert_eq!(list["items"][0]["total"], "1000.00");
     assert_eq!(list["items"][0]["supplier_name"], "Distro Central");
+    // The ledger names the operator who completed the purchase via ActorRef
+    // (no email or username PII).
+    assert_eq!(list["items"][0]["operator"]["display_name"], "mgr");
+    assert!(list["items"][0]["operator"]["id"].as_str().is_some());
+    assert!(list["items"][0].get("operator_email").is_none());
+    assert!(list["items"][0]["operator"].get("email").is_none());
+    assert!(list["items"][0]["operator"].get("username").is_none());
 }
 
 #[sqlx::test]
 async fn inactive_product_returns_409_on_add_and_complete_and_omitted_supplier_returns_422(
     pool: PgPool,
 ) {
-    let (_, password) = seed_user(&pool, "probe-http@organox.test", Role::Manager).await;
+    let (_, password) = seed_user(&pool, "probe-http", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Vendor Probe").await;
     let good1 = seed_good(&pool, "Oats").await;
     let good2 = seed_good(&pool, "Barley").await;
     let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "probe-http@organox.test", &password).await;
+    let cookie = login_cookie(&router, "probe-http", &password).await;
 
     let res = router
         .clone()
@@ -1005,7 +1016,7 @@ async fn prepay_supplier(
 
 #[sqlx::test]
 async fn pure_on_account_purchase_records_stock_and_payable_without_wallet_movement(pool: PgPool) {
-    let (actor, password) = seed_user(&pool, "acct-pure@organox.test", Role::Manager).await;
+    let (actor, password) = seed_user(&pool, "acct-pure", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Credit Mill").await;
     let flour = seed_good(&pool, "Flour").await;
     let (wallet_id, _method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
@@ -1014,7 +1025,7 @@ async fn pure_on_account_purchase_records_stock_and_payable_without_wallet_movem
         prepare_http_draft(&pool, actor, supplier_id, flour, dec!(4), dec!(100.00)).await;
 
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "acct-pure@organox.test", &password).await;
+    let cookie = login_cookie(&router, "acct-pure", &password).await;
 
     let res = router
         .oneshot(
@@ -1089,7 +1100,7 @@ async fn pure_on_account_purchase_records_stock_and_payable_without_wallet_movem
 
 #[sqlx::test]
 async fn mixed_cash_and_on_account_purchase_writes_wallet_outflow_and_payable(pool: PgPool) {
-    let (actor, password) = seed_user(&pool, "acct-mixed@organox.test", Role::Manager).await;
+    let (actor, password) = seed_user(&pool, "acct-mixed", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Split Vendor").await;
     let sugar = seed_good(&pool, "Sugar").await;
     let (wallet_id, method_id) = seed_wallet_and_method(&pool, "Bank", "Transfer").await;
@@ -1098,7 +1109,7 @@ async fn mixed_cash_and_on_account_purchase_writes_wallet_outflow_and_payable(po
         prepare_http_draft(&pool, actor, supplier_id, sugar, dec!(10), dec!(100.00)).await;
 
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "acct-mixed@organox.test", &password).await;
+    let cookie = login_cookie(&router, "acct-mixed", &password).await;
 
     let res = router
         .oneshot(
@@ -1166,7 +1177,7 @@ async fn mixed_cash_and_on_account_purchase_writes_wallet_outflow_and_payable(po
 
 #[sqlx::test]
 async fn on_account_purchase_allows_exceeding_informational_credit_limit(pool: PgPool) {
-    let (actor, password) = seed_user(&pool, "acct-cap@organox.test", Role::Manager).await;
+    let (actor, password) = seed_user(&pool, "acct-cap", Role::Manager).await;
     let zero_cap_supplier =
         seed_supplier_with_limit(&pool, "Zero Cap Mill", Some(dec!(0.00))).await;
     let capped_supplier = seed_supplier_with_limit(&pool, "Capped Mill", Some(dec!(500.00))).await;
@@ -1175,7 +1186,7 @@ async fn on_account_purchase_allows_exceeding_informational_credit_limit(pool: P
     let (wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
 
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "acct-cap@organox.test", &password).await;
+    let cookie = login_cookie(&router, "acct-cap", &password).await;
 
     // 1. Supplier with credit_limit == 0.00: on_account > 0 succeeds (informational cap).
     let draft_zero =
@@ -1282,7 +1293,7 @@ async fn on_account_purchase_allows_exceeding_informational_credit_limit(pool: P
 
 #[sqlx::test]
 async fn on_account_validation_rejects_negative_precision_and_sum_mismatch(pool: PgPool) {
-    let (actor, password) = seed_user(&pool, "acct-val@organox.test", Role::Manager).await;
+    let (actor, password) = seed_user(&pool, "acct-val", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Validation Mill").await;
     let corn = seed_good(&pool, "Corn").await;
     let (wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
@@ -1290,7 +1301,7 @@ async fn on_account_validation_rejects_negative_precision_and_sum_mismatch(pool:
     let draft_id = prepare_http_draft(&pool, actor, supplier_id, corn, dec!(2), dec!(100.00)).await;
 
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "acct-val@organox.test", &password).await;
+    let cookie = login_cookie(&router, "acct-val", &password).await;
 
     let invalid_payloads = [
         // Negative on_account.
@@ -1377,7 +1388,7 @@ async fn on_account_validation_rejects_negative_precision_and_sum_mismatch(pool:
 
 #[sqlx::test]
 async fn on_account_purchase_auto_applies_prepaid_supplier_credit_oldest_first(pool: PgPool) {
-    let (actor, password) = seed_user(&pool, "acct-credit@organox.test", Role::Manager).await;
+    let (actor, password) = seed_user(&pool, "acct-credit", Role::Manager).await;
     // Cap of 200.00 also verifies advance credit lowers exposure before authorization.
     let supplier_id = seed_supplier_with_limit(&pool, "Advance Mill", Some(dec!(200.00))).await;
     let flour = seed_good(&pool, "Flour").await;
@@ -1410,7 +1421,7 @@ async fn on_account_purchase_auto_applies_prepaid_supplier_credit_oldest_first(p
     assert_eq!(pos_before.available_credit, dec!(350.00));
 
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "acct-credit@organox.test", &password).await;
+    let cookie = login_cookie(&router, "acct-credit", &password).await;
 
     // Purchase 1: 250.00 on account -> fully covered by oldest-first credit (150.00 from pay1 + 100.00 from pay2).
     let p1 = prepare_http_draft(&pool, actor, supplier_id, flour, dec!(5), dec!(50.00)).await;
@@ -1499,13 +1510,13 @@ async fn on_account_purchase_auto_applies_prepaid_supplier_credit_oldest_first(p
 
 #[sqlx::test]
 async fn a_busy_supplier_account_answers_409_without_partial_writes(pool: PgPool) {
-    let (actor, password) = seed_user(&pool, "busy-supp@organox.test", Role::Manager).await;
+    let (actor, password) = seed_user(&pool, "busy-supp", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Busy Mill").await;
     let flour = seed_good(&pool, "Flour").await;
     let draft_id = prepare_http_draft(&pool, actor, supplier_id, flour, dec!(2), dec!(50.00)).await;
 
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "busy-supp@organox.test", &password).await;
+    let cookie = login_cookie(&router, "busy-supp", &password).await;
 
     // Another connection holds the supplier advisory lock (seed 1).
     let mut holder = pool.begin().await.unwrap();
@@ -1564,7 +1575,7 @@ async fn a_busy_supplier_account_answers_409_without_partial_writes(pool: PgPool
 
 #[sqlx::test]
 async fn on_account_purchase_rejects_deactivated_supplier_without_partial_writes(pool: PgPool) {
-    let (actor, password) = seed_user(&pool, "inactive-onacct@organox.test", Role::Manager).await;
+    let (actor, password) = seed_user(&pool, "inactive-onacct", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Closed Mill").await;
     let flour = seed_good(&pool, "Flour").await;
     let draft_id = prepare_http_draft(&pool, actor, supplier_id, flour, dec!(2), dec!(50.00)).await;
@@ -1574,7 +1585,7 @@ async fn on_account_purchase_rejects_deactivated_supplier_without_partial_writes
         .unwrap();
 
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "inactive-onacct@organox.test", &password).await;
+    let cookie = login_cookie(&router, "inactive-onacct", &password).await;
 
     let response = router
         .oneshot(
@@ -1622,8 +1633,7 @@ async fn on_account_purchase_rejects_deactivated_supplier_without_partial_writes
 
 #[sqlx::test]
 async fn cash_purchase_for_inactive_supplier_returns_409_even_with_invalid_payments(pool: PgPool) {
-    let (actor, password) =
-        seed_user(&pool, "inactive-cash-prec@organox.test", Role::Manager).await;
+    let (actor, password) = seed_user(&pool, "inactive-cash-prec", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Closed Cash Mill").await;
     let flour = seed_good(&pool, "Flour").await;
     let (wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
@@ -1634,7 +1644,7 @@ async fn cash_purchase_for_inactive_supplier_returns_409_even_with_invalid_payme
         .unwrap();
 
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "inactive-cash-prec@organox.test", &password).await;
+    let cookie = login_cookie(&router, "inactive-cash-prec", &password).await;
 
     // 1. Deactivated supplier + payment sum mismatch -> 409 SupplierInactive (baseline precedence).
     let res = router
@@ -1714,12 +1724,12 @@ async fn cash_purchase_for_inactive_supplier_returns_409_even_with_invalid_payme
 
 #[sqlx::test]
 async fn http_purchases_enforce_summed_quantity_total_and_payment_ceilings(pool: PgPool) {
-    let (actor, password) = seed_user(&pool, "buyer@pyme.com", Role::Owner).await;
+    let (actor, password) = seed_user(&pool, "buyer", Role::Owner).await;
     let flour = seed_good(&pool, "Flour").await;
     let supplier = seed_supplier(&pool, "Mill").await;
     let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "buyer@pyme.com", &password).await;
+    let cookie = login_cookie(&router, "buyer", &password).await;
 
     let (draft_id, _) = purchases::open_draft(&pool, actor).await.unwrap();
     purchases::set_supplier(&pool, draft_id, Some(supplier))
@@ -1842,7 +1852,7 @@ async fn http_purchases_enforce_summed_quantity_total_and_payment_ceilings(pool:
 
 #[sqlx::test]
 async fn midpoint_rounding_and_line_subtotal_sum_stay_consistent_between_db_and_rust(pool: PgPool) {
-    let (actor, password) = seed_user(&pool, "round@organox.test", Role::Manager).await;
+    let (actor, password) = seed_user(&pool, "round", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Rounding Mill").await;
     let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
     let p_mid = seed_good(&pool, "Midpoint Grain").await;
@@ -1850,7 +1860,7 @@ async fn midpoint_rounding_and_line_subtotal_sum_stay_consistent_between_db_and_
     let p_b = seed_good(&pool, "Herb B").await;
 
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "round@organox.test", &password).await;
+    let cookie = login_cookie(&router, "round", &password).await;
 
     // 1. 1.500 * 1.07 = 1.605 -> 1.61 in DB refresh_total, GET response, and complete().
     let draft1 =
@@ -2039,12 +2049,12 @@ async fn midpoint_rounding_and_line_subtotal_sum_stay_consistent_between_db_and_
 
 #[sqlx::test]
 async fn http_purchase_date_update_and_completion_contract(pool: PgPool) {
-    let (_, password) = seed_user(&pool, "dates@organox.test", Role::Manager).await;
+    let (_, password) = seed_user(&pool, "dates", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Norte SRL").await;
     let flour = seed_good(&pool, "Flour 25kg").await;
     let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
     let router = app(pool);
-    let cookie = login_cookie(&router, "dates@organox.test", &password).await;
+    let cookie = login_cookie(&router, "dates", &password).await;
 
     // 1. Open draft has a default YYYY-MM-DD purchase_date.
     let res = router
@@ -2324,7 +2334,7 @@ async fn http_purchase_date_update_and_completion_contract(pool: PgPool) {
 
 #[sqlx::test]
 async fn http_purchase_list_supplier_and_product_sku_search(pool: PgPool) {
-    let (actor, password) = seed_user(&pool, "search@organox.test", Role::Manager).await;
+    let (actor, password) = seed_user(&pool, "search", Role::Manager).await;
     let norte = suppliers::create_supplier(
         &pool,
         CreateSupplierInput {
@@ -2420,7 +2430,7 @@ async fn http_purchase_list_supplier_and_product_sku_search(pool: PgPool) {
     .unwrap();
 
     let router = app(pool);
-    let cookie = login_cookie(&router, "search@organox.test", &password).await;
+    let cookie = login_cookie(&router, "search", &password).await;
 
     // product_sku is exposed on items
     let res = router
@@ -2552,7 +2562,7 @@ async fn http_purchase_list_supplier_and_product_sku_search(pool: PgPool) {
 async fn supplier_search_treats_like_metacharacters_literally(pool: PgPool) {
     // Regression probe (S3): '%' and '_' in supplier_search must match literally,
     // not as SQL LIKE wildcards.
-    let (actor, _password) = seed_user(&pool, "esc@organox.test", Role::Manager).await;
+    let (actor, _password) = seed_user(&pool, "esc", Role::Manager).await;
     let promo = suppliers::create_supplier(
         &pool,
         CreateSupplierInput {
@@ -2704,12 +2714,12 @@ async fn open_http_draft(router: &axum::Router, cookie: &str) -> String {
 /// omits the field, and a closed purchase keeps it frozen.
 #[sqlx::test]
 async fn http_external_reference_draft_update_is_bounded_and_frozen_on_completion(pool: PgPool) {
-    let (_actor, password) = seed_user(&pool, "extref@organox.test", Role::Manager).await;
+    let (_actor, password) = seed_user(&pool, "extref", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Norte SRL").await;
     let flour = seed_good(&pool, "Flour 25kg").await;
     let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "extref@organox.test", &password).await;
+    let cookie = login_cookie(&router, "extref", &password).await;
 
     // 1. A fresh draft reports no reference at all.
     let draft_id = open_http_draft(&router, &cookie).await;
@@ -2844,12 +2854,12 @@ async fn http_external_reference_draft_update_is_bounded_and_frozen_on_completio
 /// `total` that matches the items on every page.
 #[sqlx::test]
 async fn http_external_reference_completion_override_and_supplier_search(pool: PgPool) {
-    let (actor, password) = seed_user(&pool, "extref2@organox.test", Role::Manager).await;
+    let (actor, password) = seed_user(&pool, "extref2", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Norte SRL").await;
     let flour = seed_good(&pool, "Flour 25kg").await;
     let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "extref2@organox.test", &password).await;
+    let cookie = login_cookie(&router, "extref2", &password).await;
 
     async fn complete_draft(
         router: &axum::Router,
@@ -2971,12 +2981,12 @@ async fn http_external_reference_completion_override_and_supplier_search(pool: P
 async fn http_external_reference_auth_null_clear_complete_truncation_and_search_edges(
     pool: PgPool,
 ) {
-    let (_actor, password) = seed_user(&pool, "extref3@organox.test", Role::Manager).await;
+    let (_actor, password) = seed_user(&pool, "extref3", Role::Manager).await;
     let supplier_id = seed_supplier(&pool, "Norte SRL").await;
     let flour = seed_good(&pool, "Flour 25kg").await;
     let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "extref3@organox.test", &password).await;
+    let cookie = login_cookie(&router, "extref3", &password).await;
 
     async fn anonymous_put(router: &axum::Router, uri: &str, body: Value) -> StatusCode {
         let request = Request::builder()
@@ -3159,12 +3169,12 @@ async fn http_external_reference_auth_null_clear_complete_truncation_and_search_
 
 #[sqlx::test]
 async fn purchase_due_date_defaults_smart_shift_override_and_open_account_exposure(pool: PgPool) {
-    let (_actor, pw) = seed_user(&pool, "duedate@organox.test", Role::Owner).await;
+    let (_actor, pw) = seed_user(&pool, "duedate", Role::Owner).await;
     let router = app(pool.clone());
-    let cookie = login_cookie(&router, "duedate@organox.test", &pw).await;
+    let cookie = login_cookie(&router, "duedate", &pw).await;
 
     // 1. open_draft uses configured app_settings.timezone for purchase_date.
-    organox::settings::repository::update(&pool, Some("Pacific/Kiritimati"), None)
+    organox::settings::repository::update(&pool, Some("Pacific/Kiritimati"), None, None)
         .await
         .unwrap();
     let (east_draft, _) = purchases::open_draft(&pool, Uuid::now_v7()).await.unwrap();
@@ -3173,7 +3183,7 @@ async fn purchase_due_date_defaults_smart_shift_override_and_open_account_exposu
         .unwrap()
         .purchase_date;
 
-    organox::settings::repository::update(&pool, Some("Pacific/Niue"), None)
+    organox::settings::repository::update(&pool, Some("Pacific/Niue"), None, None)
         .await
         .unwrap();
     let (west_draft, _) = purchases::open_draft(&pool, Uuid::now_v7()).await.unwrap();
@@ -3184,7 +3194,7 @@ async fn purchase_due_date_defaults_smart_shift_override_and_open_account_exposu
     assert!((1..=2).contains(&(east_date - west_date).num_days()));
 
     // Reset timezone to UTC for deterministic assertions below.
-    organox::settings::repository::update(&pool, Some("UTC"), None)
+    organox::settings::repository::update(&pool, Some("UTC"), None, None)
         .await
         .unwrap();
 
@@ -3422,4 +3432,151 @@ async fn purchase_due_date_defaults_smart_shift_override_and_open_account_exposu
     );
     let (_, detail) = get_json(&router, &cookie, &format!("/api/v1/purchases/{d3_id}")).await;
     assert_eq!(detail["due_date"], "2027-01-20");
+}
+
+#[sqlx::test]
+async fn purchase_operator_actor_ref_covers_draft_deactivated_and_missing_user(pool: PgPool) {
+    let (_owner_id, owner_pw) = seed_user(&pool, "owner_ops", Role::Owner).await;
+    let mgr_pw = test_password();
+    let mgr_id = organox::auth::service::create_user(
+        &pool,
+        Role::Owner,
+        "jperez",
+        "Juan Perez",
+        Some("juan.private@example.com"),
+        &mgr_pw,
+        Role::Manager,
+    )
+    .await
+    .expect("create manager");
+
+    let supplier_id = seed_supplier(&pool, "Molinos Sur").await;
+    let product_id = seed_good(&pool, "Sugar").await;
+    let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+
+    let router = app(pool.clone());
+    let owner_cookie = login_cookie(&router, "owner_ops", &owner_pw).await;
+    let mgr_cookie = login_cookie(&router, "jperez", &mgr_pw).await;
+
+    // 1. Draft purchase exposes creator's ActorRef (id + display_name only).
+    let draft_id = open_http_draft(&router, &mgr_cookie).await;
+    let (status, draft) = get_json(
+        &router,
+        &mgr_cookie,
+        &format!("/api/v1/purchases/{draft_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        draft["operator"],
+        json!({ "id": mgr_id.to_string(), "display_name": "Juan Perez" })
+    );
+    assert!(draft.get("operator_email").is_none());
+
+    // Attach supplier + item and complete as manager.
+    assert_eq!(
+        put_json_status(
+            &router,
+            &mgr_cookie,
+            &format!("/api/v1/purchases/{draft_id}/supplier"),
+            json!({ "supplier_id": supplier_id }),
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    let add_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/purchases/{draft_id}/items"))
+                .header("content-type", "application/json")
+                .header("cookie", &mgr_cookie)
+                .body(Body::from(
+                    json!({ "product_id": product_id, "quantity": "2", "unit_cost": "100.00" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(add_res.status(), StatusCode::OK);
+
+    let comp_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/purchases/{draft_id}/complete"))
+                .header("content-type", "application/json")
+                .header("cookie", &mgr_cookie)
+                .body(Body::from(
+                    json!({
+                        "payments": [{ "payment_method_id": method_id, "amount": "200.00" }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(comp_res.status(), StatusCode::OK);
+
+    // 2. Deactivate the operator via PATCH /users/{id}: historical purchase
+    //    MUST still resolve their ActorRef on both single fetch and list.
+    let deact = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/users/{mgr_id}"))
+                .header("content-type", "application/json")
+                .header("cookie", &owner_cookie)
+                .body(Body::from(json!({ "is_active": false }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(deact.status(), StatusCode::OK);
+
+    let (status, single) = get_json(
+        &router,
+        &owner_cookie,
+        &format!("/api/v1/purchases/{draft_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        single["operator"],
+        json!({ "id": mgr_id.to_string(), "display_name": "Juan Perez" })
+    );
+    assert_eq!(single["operator"].as_object().unwrap().len(), 2);
+
+    let (status, list) = get_json(
+        &router,
+        &owner_cookie,
+        &format!("/api/v1/purchases?status=completed&supplier_id={supplier_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        list["items"][0]["operator"],
+        json!({ "id": mgr_id.to_string(), "display_name": "Juan Perez" })
+    );
+
+    // 3. Out-of-band deleted user row degrades gracefully to `operator: null`.
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(mgr_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, after_del) = get_json(
+        &router,
+        &owner_cookie,
+        &format!("/api/v1/purchases/{draft_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(after_del["operator"].is_null());
 }

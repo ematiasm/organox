@@ -89,11 +89,13 @@ fn group_summary(
     id: Option<Uuid>,
     name: Option<String>,
     share_cost: Option<bool>,
+    share_category: Option<bool>,
 ) -> Option<ProductGroupSummary> {
     Some(ProductGroupSummary {
         id: id?,
         name: name?,
         share_cost: share_cost?,
+        share_category: share_category?,
     })
 }
 
@@ -215,6 +217,7 @@ pub async fn list_products(
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
+            g.share_category AS "group_share_category?",
             p.category_id,
             c.name AS "category_name?",
             p.is_active,
@@ -294,7 +297,12 @@ pub async fn list_products(
         .into_iter()
         .map(|r| {
             let kind = r.kind;
-            let group = group_summary(r.group_id, r.group_name, r.group_share_cost);
+            let group = group_summary(
+                r.group_id,
+                r.group_name,
+                r.group_share_cost,
+                r.group_share_category,
+            );
             let category = category_summary(r.category_id, r.category_name);
             let product = Product::from(ProductRow {
                 id: r.id,
@@ -418,6 +426,7 @@ pub async fn search_catalog(
                 pg.id AS item_id,
                 pg.name AS item_name,
                 pg.share_cost,
+                pg.share_category,
                 -- The member the operator's text hit, so the client can point
                 -- at the variant it searched for. `NULL` when only the group
                 -- name matched. A membership-index probe, not the stock work,
@@ -464,6 +473,7 @@ pub async fn search_catalog(
                 p.id AS item_id,
                 p.name AS item_name,
                 false AS share_cost,
+                false AS share_category,
                 NULL::uuid AS matched_product_id
             FROM products p
             WHERE ($2::bool OR p.is_active)
@@ -481,6 +491,7 @@ pub async fn search_catalog(
             item_id AS "item_id!",
             item_name AS "item_name!",
             share_cost AS "share_cost!",
+            share_category AS "share_category!",
             matched_product_id,
             COUNT(*) OVER () AS "total!"
         FROM matched
@@ -535,6 +546,7 @@ pub async fn search_catalog(
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
+            g.share_category AS "group_share_category?",
             p.category_id,
             c.name AS "category_name?",
             p.is_active,
@@ -585,7 +597,12 @@ pub async fn search_catalog(
     for row in loaded {
         let kind = row.kind;
         let group_id = row.group_id;
-        let group = group_summary(row.group_id, row.group_name, row.group_share_cost);
+        let group = group_summary(
+            row.group_id,
+            row.group_name,
+            row.group_share_cost,
+            row.group_share_category,
+        );
         let category = category_summary(row.category_id, row.category_name);
         let product = Product::from(ProductRow {
             id: row.id,
@@ -631,6 +648,7 @@ pub async fn search_catalog(
                         id: row.item_id,
                         name: row.item_name,
                         share_cost: row.share_cost,
+                        share_category: row.share_category,
                     }),
                     product: None,
                     matched_product_id: row.matched_product_id,
@@ -729,6 +747,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
+            g.share_category AS "group_share_category?",
             p.category_id,
             c.name AS "category_name?",
             p.is_active,
@@ -770,7 +789,12 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
 
     Ok(row.map(|r| {
         let kind = r.kind;
-        let group = group_summary(r.group_id, r.group_name, r.group_share_cost);
+        let group = group_summary(
+            r.group_id,
+            r.group_name,
+            r.group_share_cost,
+            r.group_share_category,
+        );
         let category = category_summary(r.category_id, r.category_name);
         let product = Product::from(ProductRow {
             id: r.id,
@@ -1085,6 +1109,7 @@ pub struct MovementRow {
     pub unit_cost: Option<Decimal>,
     pub note: Option<String>,
     pub created_by: Option<Uuid>,
+    pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -1097,24 +1122,27 @@ pub async fn list_movements(
     let rows = sqlx::query!(
         r#"
         SELECT
-            id,
-            reason AS "reason: MovementReason",
-            quantity,
-            CASE reason
-                WHEN 'purchase'        THEN quantity
-                WHEN 'return'          THEN quantity
-                WHEN 'adjustment'      THEN quantity
-                WHEN 'sale'            THEN -quantity
-                WHEN 'purchase_return' THEN -quantity
-                WHEN 'loss'            THEN -quantity
+            m.id,
+            m.reason AS "reason: MovementReason",
+            m.quantity,
+            CASE m.reason
+                WHEN 'purchase'        THEN m.quantity
+                WHEN 'return'          THEN m.quantity
+                WHEN 'adjustment'      THEN m.quantity
+                WHEN 'sale'            THEN -m.quantity
+                WHEN 'purchase_return' THEN -m.quantity
+                WHEN 'loss'            THEN -m.quantity
             END AS "signed_quantity!",
-            unit_cost,
-            note,
-            created_by,
-            created_at
-        FROM stock_movements
-        WHERE product_id = $1
-        ORDER BY created_at DESC, id DESC
+            m.unit_cost,
+            m.note,
+            m.created_by,
+            u.id AS "operator_id?",
+            u.display_name AS "operator_display_name?",
+            m.created_at
+        FROM stock_movements m
+        LEFT JOIN users u ON u.id = m.created_by
+        WHERE m.product_id = $1
+        ORDER BY m.created_at DESC, m.id DESC
         LIMIT $2
         "#,
         product_id,
@@ -1133,6 +1161,7 @@ pub async fn list_movements(
             unit_cost: r.unit_cost,
             note: r.note,
             created_by: r.created_by,
+            operator: crate::auth::ActorRef::from_optional(r.operator_id, r.operator_display_name),
             created_at: r.created_at,
         })
         .collect())
@@ -1184,6 +1213,7 @@ pub struct NewGroup<'a> {
     pub name: &'a str,
     pub description: Option<&'a str>,
     pub share_cost: bool,
+    pub share_category: bool,
 }
 
 pub async fn create_group(pool: &PgPool, new: NewGroup<'_>) -> Result<Uuid, RepoError> {
@@ -1191,13 +1221,14 @@ pub async fn create_group(pool: &PgPool, new: NewGroup<'_>) -> Result<Uuid, Repo
 
     sqlx::query!(
         r#"
-        INSERT INTO product_groups (id, name, description, share_cost)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO product_groups (id, name, description, share_cost, share_category)
+        VALUES ($1, $2, $3, $4, $5)
         "#,
         id,
         new.name,
         new.description,
         new.share_cost,
+        new.share_category,
     )
     .execute(pool)
     .await?;
@@ -1226,6 +1257,7 @@ pub async fn list_groups(
             g.name,
             g.description,
             g.share_cost,
+            g.share_category,
             g.is_active,
             g.created_at,
             g.updated_at,
@@ -1257,6 +1289,7 @@ pub async fn list_groups(
                 name: r.name,
                 description: r.description,
                 share_cost: r.share_cost,
+                share_category: r.share_category,
                 is_active: r.is_active,
                 created_at: r.created_at,
                 updated_at: r.updated_at,
@@ -1303,6 +1336,7 @@ pub async fn find_group(
             g.name,
             g.description,
             g.share_cost,
+            g.share_category,
             g.is_active,
             g.created_at,
             g.updated_at,
@@ -1323,6 +1357,7 @@ pub async fn find_group(
             name: r.name,
             description: r.description,
             share_cost: r.share_cost,
+            share_category: r.share_category,
             is_active: r.is_active,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -1333,11 +1368,13 @@ pub async fn find_group(
 
 /// The policy and state of a group, read under its row lock.
 ///
-/// `share_cost` is the whole group policy: the cost itself is never stored on
-/// the group, it is derived from its members (D4).
+/// `share_cost` and `share_category` are the whole group policy: neither the
+/// cost nor the category is ever stored on the group, both are derived from its
+/// members (D4, S3).
 pub struct LockedGroup {
     pub is_active: bool,
     pub share_cost: bool,
+    pub share_category: bool,
 }
 
 /// Lock a group row until commit, returning `None` when no group has that id.
@@ -1360,7 +1397,7 @@ where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let row = sqlx::query!(
-        r#"SELECT is_active, share_cost FROM product_groups WHERE id = $1 FOR UPDATE"#,
+        r#"SELECT is_active, share_cost, share_category FROM product_groups WHERE id = $1 FOR UPDATE"#,
         id
     )
     .fetch_optional(executor)
@@ -1369,6 +1406,7 @@ where
     Ok(row.map(|r| LockedGroup {
         is_active: r.is_active,
         share_cost: r.share_cost,
+        share_category: r.share_category,
     }))
 }
 
@@ -1467,10 +1505,124 @@ where
     Ok(costs.into_iter().map(|r| r.cost).collect())
 }
 
+/// One of the categories a group's members carry, as the divergence message
+/// names it.
+pub struct GroupCategory {
+    pub id: Uuid,
+    pub name: String,
+}
+
+/// The categories a group's members carry, derived from them (S3).
+pub struct GroupCategories {
+    /// One entry per distinct category, ordered by name.
+    pub named: Vec<GroupCategory>,
+    /// Whether at least one member carries no category at all. Members that
+    /// carry none are a value of their own: a member with no category diverges
+    /// from one that has one (S9).
+    pub uncategorized: bool,
+}
+
+impl GroupCategories {
+    /// Whether the members disagree, counting "no category" as one value (S9):
+    /// `[A, none]` diverges, `[none, none]` and `[A, A]` do not.
+    ///
+    /// `[none, none]` is still an agreement, so enabling the policy on it needs
+    /// no target, and `[A, A]` is the ordinary case where there is nothing to
+    /// unify.
+    pub fn diverge(&self) -> bool {
+        self.named.len() > 1 || (self.named.len() == 1 && self.uncategorized)
+    }
+}
+
+/// The distinct categories of a group's members, ordered by name, and whether a
+/// member carries none (S9).
+///
+/// One value means the members agree and the group has a shared category (S3);
+/// zero values with no uncategorized member means the group has no members; and
+/// anything else is where the members disagree — two or more categories, or one
+/// category next to a member that has none — which S4 rejects when
+/// `share_category` is being enabled.
+pub async fn distinct_group_categories<'e, E>(
+    executor: E,
+    group_id: Uuid,
+) -> Result<GroupCategories, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    // Names are unique, so a distinct pair is a distinct category, and ordering
+    // by name is what makes the divergence message stable. `LEFT JOIN` keeps a
+    // member with no category in the set: it is a value the group either shares
+    // or diverges on (S9), never an absence the rule can ignore. Both columns are
+    // annotated nullable because the outer join's row is: sqlx infers `name` as
+    // NOT NULL from the table it comes from, and a member with no category has
+    // no name to decode.
+    let rows = sqlx::query!(
+        r#"
+        SELECT DISTINCT p.category_id AS "category_id?", c.name AS "name?"
+        FROM products p
+        LEFT JOIN categories c ON c.id = p.category_id
+        WHERE p.group_id = $1
+        ORDER BY c.name
+        "#,
+        group_id,
+    )
+    .fetch_all(executor)
+    .await?;
+
+    let mut named = Vec::new();
+    let mut uncategorized = false;
+    for row in rows {
+        // `products.category_id` is the nullable side of the join: a member with
+        // no category is the row the message has to mention.
+        match (row.category_id, row.name) {
+            (Some(id), Some(name)) => named.push(GroupCategory { id, name }),
+            _ => uncategorized = true,
+        }
+    }
+
+    Ok(GroupCategories {
+        named,
+        uncategorized,
+    })
+}
+
+/// Lock a group's member rows in ascending id order, inactive ones included,
+/// for a shared-category rewrite.
+///
+/// Same order and same absence of an `is_active` filter as
+/// [`lock_group_member_costs`]: a deactivated variant is rewritten too, so
+/// reactivating it cannot resurrect a stale category.
+pub async fn lock_group_member_categories<'e, E>(
+    executor: E,
+    group_id: Uuid,
+    exclude: Option<Uuid>,
+) -> Result<Vec<Uuid>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let rows = sqlx::query!(
+        r#"
+        SELECT id
+        FROM products
+        WHERE group_id = $1
+          AND ($2::uuid IS NULL OR id <> $2::uuid)
+        ORDER BY id
+        FOR UPDATE
+        "#,
+        group_id,
+        exclude,
+    )
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows.into_iter().map(|r| r.id).collect())
+}
+
 pub struct GroupUpdate<'a> {
     pub name: Option<&'a str>,
     pub description: Option<&'a str>,
     pub share_cost: Option<bool>,
+    pub share_category: Option<bool>,
     pub is_active: Option<bool>,
 }
 
@@ -1487,10 +1639,11 @@ where
     let result = sqlx::query!(
         r#"
         UPDATE product_groups
-        SET name        = COALESCE($2, name),
-            description = COALESCE($3, description),
-            share_cost  = COALESCE($4, share_cost),
-            is_active   = COALESCE($5, is_active)
+        SET name            = COALESCE($2, name),
+            description     = COALESCE($3, description),
+            share_cost      = COALESCE($4, share_cost),
+            is_active       = COALESCE($5, is_active),
+            share_category  = COALESCE($6, share_category)
         WHERE id = $1
         "#,
         id,
@@ -1498,6 +1651,7 @@ where
         update.description,
         update.share_cost,
         update.is_active,
+        update.share_category,
     )
     .execute(executor)
     .await?;
@@ -1775,6 +1929,7 @@ pub async fn list_group_members(
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
+            g.share_category AS "group_share_category?",
             p.category_id,
             c.name AS "category_name?",
             p.is_active,
@@ -1819,7 +1974,12 @@ pub async fn list_group_members(
         .into_iter()
         .map(|r| {
             let kind = r.kind;
-            let group = group_summary(r.group_id, r.group_name, r.group_share_cost);
+            let group = group_summary(
+                r.group_id,
+                r.group_name,
+                r.group_share_cost,
+                r.group_share_category,
+            );
             let category = category_summary(r.category_id, r.category_name);
             let product = Product::from(ProductRow {
                 id: r.id,

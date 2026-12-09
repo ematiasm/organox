@@ -160,6 +160,7 @@ struct StoredReturn {
     reason: String,
     created_by: Uuid,
     created_at: DateTime<Utc>,
+    operator: Option<crate::auth::ActorRef>,
 }
 
 fn map_account_error(err: supplier_accounts::RepoError) -> RepoError {
@@ -311,8 +312,11 @@ where
                    pr.surplus_mode AS "surplus_mode: SurplusMode",
                    pr.reason,
                    pr.created_by,
-                   pr.created_at AS "created_at!"
+                   pr.created_at AS "created_at!",
+                   u.id AS "operator_id?",
+                   u.display_name AS "operator_display_name?"
             FROM purchase_returns pr
+            LEFT JOIN users u ON u.id = pr.created_by
             WHERE pr.purchase_id = $1 AND pr.idempotency_key = $2
             ORDER BY pr.created_at, pr.id
             "#,
@@ -330,6 +334,10 @@ where
             reason: row.reason,
             created_by: row.created_by,
             created_at: row.created_at,
+            operator: crate::auth::ActorRef::from_optional(
+                row.operator_id,
+                row.operator_display_name,
+            ),
         })
         .collect()
     } else {
@@ -341,8 +349,11 @@ where
                    pr.surplus_mode AS "surplus_mode: SurplusMode",
                    pr.reason,
                    pr.created_by,
-                   pr.created_at AS "created_at!"
+                   pr.created_at AS "created_at!",
+                   u.id AS "operator_id?",
+                   u.display_name AS "operator_display_name?"
             FROM purchase_returns pr
+            LEFT JOIN users u ON u.id = pr.created_by
             WHERE pr.purchase_id = $1
             ORDER BY pr.created_at, pr.id
             "#,
@@ -359,6 +370,10 @@ where
             reason: row.reason,
             created_by: row.created_by,
             created_at: row.created_at,
+            operator: crate::auth::ActorRef::from_optional(
+                row.operator_id,
+                row.operator_display_name,
+            ),
         })
         .collect()
     };
@@ -517,6 +532,7 @@ fn attach_children(
             reason: ret.reason,
             created_by: ret.created_by,
             created_at: ret.created_at,
+            operator: ret.operator,
         },
         debt_cancelled,
         credit_granted,
@@ -1171,6 +1187,13 @@ pub async fn create(
     let refunds =
         insert_wallet_refunds(&mut tx, return_id, plan.planned_refunds, &label, &new).await?;
 
+    let operator = crate::auth::repository::find_actor_ref(&mut *tx, new.created_by)
+        .await
+        .map_err(|err| match err {
+            crate::auth::repository::RepoError::Database(db) => RepoError::Database(db),
+            other => RepoError::Database(sqlx::Error::Protocol(other.to_string())),
+        })?;
+
     tx.commit().await?;
 
     Ok(CreatedPurchaseReturn {
@@ -1183,6 +1206,7 @@ pub async fn create(
                 reason: new.reason.to_string(),
                 created_by: new.created_by,
                 created_at,
+                operator,
             },
             debt_cancelled: plan.debt_cancelled,
             credit_granted: plan.credit_granted,

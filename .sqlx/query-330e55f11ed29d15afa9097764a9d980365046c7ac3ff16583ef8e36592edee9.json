@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT is_active, share_cost, share_category FROM product_groups WHERE id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "is_active",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "product_groups",
+            "name": "is_active"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "share_cost",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "product_groups",
+            "name": "share_cost"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "share_category",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "product_groups",
+            "name": "share_category"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "330e55f11ed29d15afa9097764a9d980365046c7ac3ff16583ef8e36592edee9"
+}

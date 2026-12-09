@@ -481,19 +481,22 @@ pub async fn list_movements(
         // First page: no cursor in the WHERE at all.
         None => sqlx::query!(
             r#"
-            SELECT id,
-                   wallet_id,
-                   kind AS "kind: WalletMovementKind",
-                   amount,
-                   sale_id,
-                   purchase_id,
-                   payment_method_id,
-                   note,
-                   created_by,
-                   created_at
-            FROM wallet_movements
-            WHERE wallet_id = $1
-            ORDER BY created_at DESC, id DESC
+            SELECT m.id,
+                   m.wallet_id,
+                   m.kind AS "kind: WalletMovementKind",
+                   m.amount,
+                   m.sale_id,
+                   m.purchase_id,
+                   m.payment_method_id,
+                   m.note,
+                   m.created_by,
+                   u.id AS "operator_id?",
+                   u.display_name AS "operator_display_name?",
+                   m.created_at
+            FROM wallet_movements m
+            LEFT JOIN users u ON u.id = m.created_by
+            WHERE m.wallet_id = $1
+            ORDER BY m.created_at DESC, m.id DESC
             LIMIT $2
             "#,
             wallet_id,
@@ -512,6 +515,10 @@ pub async fn list_movements(
             payment_method_id: row.payment_method_id,
             note: row.note,
             created_by: row.created_by,
+            operator: crate::auth::ActorRef::from_optional(
+                row.operator_id,
+                row.operator_display_name,
+            ),
             created_at: row.created_at,
         })
         .collect(),
@@ -538,20 +545,23 @@ pub async fn list_movements(
 
             sqlx::query!(
                 r#"
-                SELECT id,
-                       wallet_id,
-                       kind AS "kind: WalletMovementKind",
-                       amount,
-                       sale_id,
-                       purchase_id,
-                       payment_method_id,
-                       note,
-                       created_by,
-                       created_at
-                FROM wallet_movements
-                WHERE wallet_id = $1
-                  AND (created_at, id) < ($2, $3)
-                ORDER BY created_at DESC, id DESC
+                SELECT m.id,
+                       m.wallet_id,
+                       m.kind AS "kind: WalletMovementKind",
+                       m.amount,
+                       m.sale_id,
+                       m.purchase_id,
+                       m.payment_method_id,
+                       m.note,
+                       m.created_by,
+                       u.id AS "operator_id?",
+                       u.display_name AS "operator_display_name?",
+                       m.created_at
+                FROM wallet_movements m
+                LEFT JOIN users u ON u.id = m.created_by
+                WHERE m.wallet_id = $1
+                  AND (m.created_at, m.id) < ($2, $3)
+                ORDER BY m.created_at DESC, m.id DESC
                 LIMIT $4
                 "#,
                 wallet_id,
@@ -572,6 +582,10 @@ pub async fn list_movements(
                 payment_method_id: row.payment_method_id,
                 note: row.note,
                 created_by: row.created_by,
+                operator: crate::auth::ActorRef::from_optional(
+                    row.operator_id,
+                    row.operator_display_name,
+                ),
                 created_at: row.created_at,
             })
             .collect()

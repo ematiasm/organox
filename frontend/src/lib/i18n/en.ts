@@ -51,6 +51,7 @@ export const en = {
 		description: 'Description',
 		product: 'Product',
 		customer: 'Customer',
+		operator: 'Operator',
 		items: 'Items',
 		quantity: 'Quantity',
 		unitCost: 'Unit cost',
@@ -141,7 +142,7 @@ export const en = {
 	login: {
 		title: 'Administration',
 		subtitle: 'Sign in with your account.',
-		email: 'Email',
+		username: 'Username',
 		password: 'Password',
 		submit: 'Sign in',
 		submitting: 'Signing in…',
@@ -150,7 +151,9 @@ export const en = {
 	setup: {
 		title: 'Initial setup',
 		subtitle: 'Create the first owner account to start using the app.',
-		email: 'Email',
+		username: 'Username',
+		displayName: 'Display name',
+		emailOptional: 'Email (optional)',
 		password: 'Password',
 		confirm: 'Confirm password',
 		minLength: 'Minimum 12 characters.',
@@ -174,7 +177,7 @@ export const en = {
 		general: {
 			title: 'General settings',
 			description:
-				'Business timezone is used for calendar dates and timestamps. Default language applies to new sessions.',
+				'Business timezone is used for calendar dates and timestamps. Default language applies to new sessions. Hour format applies to every timestamp in the interface.',
 			timezone: 'Business timezone',
 			timezoneFilter: 'Search timezone…',
 			timezoneNoMatch: 'No timezone matches "{term}".',
@@ -182,6 +185,14 @@ export const en = {
 			localeOptions: {
 				en: 'English (en-US)',
 				es: 'Spanish (es-AR)'
+			},
+			timeFormat: 'Hour format',
+			timeFormatHint:
+				'Automatic follows the selected language. Pick a fixed format when every timestamp should use the same clock.',
+			timeFormatOptions: {
+				auto: 'Automatic (from the language)',
+				h12: 'AM/PM (1:30 PM)',
+				h23: '24-hour (13:30)'
 			},
 			save: 'Save changes',
 			saving: 'Saving…',
@@ -243,6 +254,11 @@ export const en = {
 	},
 	products: {
 		title: 'Products',
+		tabs: {
+			products: 'Products',
+			groups: 'Groups',
+			categories: 'Categories'
+		},
 		new: 'New product',
 		create: 'Create product',
 		edit: 'Edit product',
@@ -285,7 +301,7 @@ export const en = {
 	productGroups: {
 		title: 'Product groups',
 		description:
-			'Variants of one item share a name. A group can share one cost; sale prices stay independent.',
+			'Variants of one item share a name. A group can share one cost and one category; sale prices stay independent.',
 		new: 'New group',
 		create: 'Create group',
 		edit: 'Edit group',
@@ -301,11 +317,21 @@ export const en = {
 		shareCost: 'Shared cost',
 		shareCostHint:
 			'Each variant keeps its own sale price. A shared cost means the group owns the number.',
-		costShared: 'Shared',
-		costIndependent: 'Independent',
+		costShared: 'Cost shared',
+		costIndependent: 'Cost independent',
 		unifyingCost: 'Unifying cost',
 		unifyingCostHint:
 			'Every variant, inactive ones included, receives this cost and keeps its own margin in its sale price. Leave it empty when the members already share one cost; a group whose member costs differ needs it.',
+		shareCategory: 'Shared category',
+		shareCategoryHint:
+			'A shared category means the group owns which category its variants are filed under.',
+		categoryShared: 'Category shared',
+		categoryIndependent: 'Category independent',
+		unifyingCategory: 'Unifying category',
+		unifyingCategoryHint:
+			'Every variant, inactive ones included, is filed under this category. Leave it as it is when the members already share one category; a group whose member categories differ needs it.',
+		unifyingCategoryKeep: 'Keep the members’ category',
+		categoriesLoadFailed: 'Could not load the categories.',
 		createDescription:
 			'The group name joins the variants of one item. Membership is set per product, in the product drawer.',
 		editDescription:
@@ -324,7 +350,18 @@ export const en = {
 			'The group shares one cost: saving also sets the cost of {count} other variant and recalculates its sale price from its own margin.',
 		costSyncWarning_other:
 			'The group shares one cost: saving also sets the cost of {count} other variants and recalculates their sale prices from their own margins.',
-		costSyncConfirm: 'Update every variant'
+		costSyncConfirm: 'Update every variant',
+		categorySyncTitle: 'This category belongs to the whole group',
+		categorySyncWarning_one:
+			'The group shares one category: saving also files {count} other variant under {category}.',
+		categorySyncWarning_other:
+			'The group shares one category: saving also files {count} other variants under {category}.',
+		categorySyncConfirm: 'Update every variant',
+		bothSyncTitle: 'This cost and this category belong to the whole group',
+		bothSyncWarning_one:
+			'The group shares one cost and one category: saving also sets the cost of {count} other variant, recalculates its sale price from its own margin and files it under {category}.',
+		bothSyncWarning_other:
+			'The group shares one cost and one category: saving also sets the cost of {count} other variants, recalculates their sale prices from their own margins and files them under {category}.'
 	},
 	categories: {
 		title: 'Categories',
@@ -449,7 +486,20 @@ export const en = {
 		creating: 'Creating…',
 		empty: 'No users have been added yet.',
 		ownerOnly: 'Only the owner role can manage users.',
+		username: 'Username',
+		displayName: 'Display name',
+		emailOptional: 'Email (optional)',
 		role: 'Role',
+		active: 'Active',
+		inactive: 'Inactive',
+		edit: 'Edit',
+		editTitle: 'Edit user',
+		editDescription: 'Update the display name or optional email for @{username}.',
+		editFailed: 'Could not update the user. Check your connection and try again.',
+		saving: 'Saving…',
+		deactivate: 'Deactivate',
+		activate: 'Activate',
+		statusFailed: 'Could not change the user status.',
 		password: 'Password',
 		confirmPassword: 'Confirm password',
 		newPassword: 'New password',
@@ -458,12 +508,12 @@ export const en = {
 			'Create an account for an owner or manager. Passwords require at least 12 characters.',
 		createFailed: 'Could not create the user. Check your connection and try again.',
 		resetPassword: 'Reset password',
-		resetPasswordFor: 'Reset password for {email}',
+		resetPasswordFor: 'Reset password for {name}',
 		resetDescription:
-			'Set a new password for {email}. The owner does not need the current password.',
+			'Set a new password for {name}. The owner does not need the current password.',
 		thisUser: 'this user',
 		resetDone:
-			'Password reset for {email}. All sessions of that user were ended; if it was your own account, this session stays signed in.',
+			'Password reset for {name}. All sessions of that user were ended; if it was your own account, this session stays signed in.',
 		resetting: 'Resetting…',
 		resetFailed: 'Could not reset the password. Check your connection and try again.',
 		done: 'Done',
@@ -732,6 +782,7 @@ export const en = {
 		externalReferenceUpdateFailed: 'Could not update the external reference.',
 		supplierAccountSummary: 'Payable: {payable} · Credit: {credit} · Limit: {limit}',
 		purchaseDate: 'Purchase date',
+		registeredBy: 'Registered by',
 		itemsTotal: 'Total {total}',
 		settlement: 'Settlement',
 		settlementHelper: 'Credit applies automatically before adding payable.',

@@ -463,6 +463,12 @@ export interface paths {
          * @description Enabling `share_cost` on members whose costs disagree is rejected with `422`
          *     unless the request also sends the `cost` that unifies them. Members with no
          *     cost recorded are unified by that cost and never block it.
+         *
+         *     `share_category` works the same way with the unifying `category_id`, which
+         *     must name an active category, with one difference: a member that carries no
+         *     category does not agree with one that does, so `[A, none]` needs the target
+         *     too. A group whose members all carry none shares that "none", so enabling it
+         *     needs no target and writes no row.
          */
         patch: operations["catalog_update_product_group"];
         trace?: never;
@@ -562,12 +568,16 @@ export interface paths {
          * @description A cost edit inside a group with `share_cost = true` is a group write: every
          *     other variant shares that cost, so it needs `confirm_group_sync`. Without
          *     it the request is rejected with `409` and a detail naming how many variants
-         *     would be updated. Editing only `price` or `markup_percent` always stays on
-         *     this variant.
+         *     would be updated. The same guard applies to a category edit inside a group
+         *     with `share_category = true`. Editing only `price` or `markup_percent` always
+         *     stays on this variant.
          *
-         *     Moving the product into a group that already shares a cost inherits that
-         *     cost when `cost` is omitted, and rejects a conflicting one with `422` unless
-         *     `confirm_group_sync` unifies the whole target group.
+         *     Moving the product into a group that already shares a cost (or a category)
+         *     inherits it when the field is omitted, and rejects a conflicting one with
+         *     `422` unless `confirm_group_sync` unifies the whole target group. A group that
+         *     shares no category is one of those values: joining it with a category
+         *     diverges, and an explicit `category_id: null` states a clear rather than the
+         *     omission that would inherit.
          */
         patch: operations["catalog_update_product"];
         trace?: never;
@@ -1055,7 +1065,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read general store settings (business timezone and default locale).
+         * Read general store settings (business timezone, default locale and hour format).
          * @description Available to any authenticated user so the client can format timestamps and
          *     compute the store's local calendar day.
          */
@@ -1279,7 +1289,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List every user, ordered by email. Only `owner`. */
+        /** List every user (active first, then ordered by username). Only `owner`. */
         get: operations["auth_list_users"];
         put?: never;
         /** Create a user. Only `owner`. */
@@ -1288,6 +1298,27 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update a user's display name, optional email, or active status. Only `owner`.
+         * @description Deactivating a user revokes all of their sessions atomically and rejects
+         *     self-deactivation or deactivating the last active `owner`.
+         */
+        patch: operations["auth_update_user"];
         trace?: never;
     };
     "/api/v1/users/{id}/password": {
@@ -1396,13 +1427,12 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
-            created_by: string;
-            /** Format: uuid */
             credit_note_id?: string | null;
             /** Format: uuid */
             id: string;
             kind: components["schemas"]["CustomerAccountEntryKind"];
             note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
             /**
              * @description Customer's running balance immediately after this entry.
              * @example 150.00
@@ -1412,6 +1442,17 @@ export interface components {
             sale_id?: string | null;
             /** Format: uuid */
             wallet_movement_id?: string | null;
+        };
+        /**
+         * @description Public, non-sensitive attribution for an operator on business documents.
+         *
+         *     Intentionally omits login credentials (`username`, `email`) and `role` so
+         *     operational endpoints can never leak PII or auth metadata by type.
+         */
+        ActorRef: {
+            display_name: string;
+            /** Format: uuid */
+            id: string;
         };
         AddItemRequest: {
             /** Format: uuid */
@@ -1446,6 +1487,11 @@ export interface components {
          * @enum {string}
          */
         AppLocale: "en" | "es";
+        /**
+         * @description Store-wide hour format for displayed timestamps.
+         * @enum {string}
+         */
+        AppTimeFormat: "auto" | "h12" | "h23";
         /**
          * @description What a catalog search hit is.
          *
@@ -1697,6 +1743,7 @@ export interface components {
         CreateProductGroupRequest: {
             description?: string | null;
             name: string;
+            share_category?: boolean;
             share_cost?: boolean;
         };
         CreateProductRequest: {
@@ -1777,9 +1824,14 @@ export interface components {
             tax_id?: string | null;
         };
         CreateUserRequest: {
-            email: string;
+            /** @example Juan Perez */
+            display_name: string;
+            /** @example juan@example.com */
+            email?: string | null;
             password: string;
             role: components["schemas"]["Role"];
+            /** @example jperez */
+            username: string;
         };
         CreateUserResponse: {
             /** Format: uuid */
@@ -1823,6 +1875,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             items: components["schemas"]["CreditNoteItemResponse"][];
+            operator?: components["schemas"]["ActorRef"] | null;
             reason: string;
             refunds: components["schemas"]["CreditNoteRefundResponse"][];
             /**
@@ -1996,8 +2049,9 @@ export interface components {
             id: string;
         };
         LoginRequest: {
-            email: string;
             password: string;
+            /** @example owner */
+            username: string;
         };
         LoginResponse: {
             /** Format: date-time */
@@ -2029,10 +2083,9 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
-            created_by?: string | null;
-            /** Format: uuid */
             id: string;
             note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
             quantity: string;
             reason: components["schemas"]["MovementReason"];
             /**
@@ -2228,6 +2281,11 @@ export interface components {
             member_count: number;
             name: string;
             /**
+             * @description When true the group's variants share one category, enforced by
+             *     propagation to every member.
+             */
+            share_category: boolean;
+            /**
              * @description When true the group's variants share one cost. The sale price stays
              *     independent per variant.
              */
@@ -2238,13 +2296,14 @@ export interface components {
         /**
          * @description The group a product belongs to, in the shape a product response carries it.
          *
-         *     Deliberately small: enough to render membership (and the shared-cost badge)
-         *     without a second request.
+         *     Deliberately small: enough to render membership (and the shared-cost and
+         *     shared-category badges) without a second request.
          */
         ProductGroupSummary: {
             /** Format: uuid */
             id: string;
             name: string;
+            share_category: boolean;
             share_cost: boolean;
         };
         /**
@@ -2375,6 +2434,7 @@ export interface components {
             item_count: number;
             items: components["schemas"]["PurchaseItemResponse"][];
             note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
             /**
              * Format: date
              * @description Business/invoice date (`YYYY-MM-DD`).
@@ -2426,6 +2486,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             items: components["schemas"]["PurchaseReturnItemResponse"][];
+            operator?: components["schemas"]["ActorRef"] | null;
             /** Format: uuid */
             purchase_id: string;
             reason: string;
@@ -2495,9 +2556,8 @@ export interface components {
             amount: string;
             /** Format: date-time */
             created_at: string;
-            /** Format: uuid */
-            created_by: string;
             note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
             /** Format: uuid */
             payment_method_id?: string | null;
             /** Format: uuid */
@@ -2732,6 +2792,7 @@ export interface components {
             id: string;
             item_count: number;
             items: components["schemas"]["SaleItemResponse"][];
+            operator?: components["schemas"]["ActorRef"] | null;
             status: components["schemas"]["SaleStatus"];
             /** @description Calculated on the server. The client displays it, not decides it. */
             total: string;
@@ -2812,6 +2873,12 @@ export interface components {
             /** @description Default store UI locale (`en` or `es`). */
             locale: components["schemas"]["AppLocale"];
             /**
+             * @description Store-wide hour format for displayed timestamps: `auto` (the locale's own
+             *     convention), `h12` (AM/PM) or `h23` (24-hour). Presentation only; wire
+             *     timestamps stay ISO 8601.
+             */
+            time_format: components["schemas"]["AppTimeFormat"];
+            /**
              * @description IANA timezone name used for business calendar dates (for example
              *     `America/Argentina/Buenos_Aires` or `UTC`).
              * @example America/Argentina/Buenos_Aires
@@ -2821,7 +2888,10 @@ export interface components {
             updated_at: string;
         };
         SetupRequest: {
-            email: string;
+            /** @example Store Owner */
+            display_name: string;
+            /** @example owner@example.com */
+            email?: string | null;
             locale?: components["schemas"]["AppLocale"] | null;
             password: string;
             /**
@@ -2829,6 +2899,8 @@ export interface components {
              * @example America/Argentina/Buenos_Aires
              */
             timezone?: string | null;
+            /** @example owner */
+            username: string;
         };
         SetupStatusResponse: {
             needs_setup: boolean;
@@ -2900,11 +2972,10 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
-            created_by: string;
-            /** Format: uuid */
             id: string;
             kind: components["schemas"]["SupplierAccountEntryKind"];
             note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
             /** Format: uuid */
             purchase_id?: string | null;
             /** Format: uuid */
@@ -3003,9 +3074,8 @@ export interface components {
             amount: string;
             /** Format: date-time */
             created_at: string;
-            /** Format: uuid */
-            created_by: string;
             note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
             /** Format: uuid */
             payment_id: string;
             /** Format: uuid */
@@ -3120,6 +3190,14 @@ export interface components {
         };
         UpdateProductGroupRequest: {
             /**
+             * Format: uuid
+             * @description Optional unifying category. Every member, inactive ones included,
+             *     receives it. Rejected with `422` when the resulting `share_category` is
+             *     `false` (a category nothing keeps in step is not a policy) and when the
+             *     category is inactive (a category has an active state, a cost does not).
+             */
+            category_id?: string | null;
+            /**
              * @description Optional unifying cost. Every member, inactive ones included, receives
              *     it and keeps its own margin ratio in its sale price. Rejected with `422`
              *     when the resulting `share_cost` is `false`: a cost nothing keeps in step
@@ -3131,6 +3209,7 @@ export interface components {
             description?: string | null;
             is_active?: boolean | null;
             name?: string | null;
+            share_category?: boolean | null;
             share_cost?: boolean | null;
         };
         UpdateProductRequest: {
@@ -3182,6 +3261,7 @@ export interface components {
         /** @description Partial update for general store settings (`owner`-only). */
         UpdateSettingsRequest: {
             locale?: components["schemas"]["AppLocale"] | null;
+            time_format?: components["schemas"]["AppTimeFormat"] | null;
             /**
              * @description IANA timezone name recognized by PostgreSQL (`pg_timezone_names`).
              * @example America/Argentina/Buenos_Aires
@@ -3209,15 +3289,29 @@ export interface components {
             /** @description `null` means "leave the document as it is", never "clear it". */
             tax_id?: string | null;
         };
+        UpdateUserRequest: {
+            /** @example Juan Perez */
+            display_name?: string | null;
+            /**
+             * @description Optional staff email: absent leaves it untouched, `null` or empty string
+             *     clears it, a non-empty string sets it.
+             * @example juan@example.com
+             */
+            email?: string | null;
+            is_active?: boolean | null;
+        };
         UpdateWalletRequest: {
             is_active?: boolean | null;
             name?: string | null;
         };
         UserResponse: {
-            email: string;
+            display_name: string;
+            email?: string | null;
             /** Format: uuid */
             id: string;
+            is_active: boolean;
             role: components["schemas"]["Role"];
+            username: string;
         };
         /**
          * @description Why money moved.
@@ -3234,11 +3328,10 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
-            created_by?: string | null;
-            /** Format: uuid */
             id: string;
             kind: components["schemas"]["WalletMovementKind"];
             note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
             /**
              * Format: uuid
              * @description Set for `sale_payment`, `sale_refund`, `account_payment`,
@@ -4851,7 +4944,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description SKU or barcode is already in use, shared cost change needs confirm_group_sync, or the group changed concurrently */
+            /** @description SKU or barcode is already in use, a shared cost or category change needs confirm_group_sync, or the group changed concurrently */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6474,7 +6567,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Invalid timezone or locale */
+            /** @description Invalid timezone, locale or hour format */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7087,7 +7180,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Users ordered by email */
+            /** @description Users ordered by status and username */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -7156,7 +7249,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Email is already registered */
+            /** @description Username or email is already registered */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7165,7 +7258,79 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Invalid input (email or password) */
+            /** @description Invalid input (username, display name, email, or password) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    auth_update_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target user id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserRequest"];
+            };
+        };
+        responses: {
+            /** @description User updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Role does not permit managing users */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description User not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Email taken, self-deactivation, or last active owner */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid display name or email */
             422: {
                 headers: {
                     [name: string]: unknown;

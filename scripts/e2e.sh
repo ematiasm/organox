@@ -145,7 +145,8 @@ export APP_COOKIE_SECURE="false"
 export APP_BIND_ADDR="127.0.0.1:${E2E_PORT}"
 export APP_FRONTEND_DIR="frontend/build"
 export E2E_BASE="http://localhost:${E2E_PORT}"
-export E2E_EMAIL="${E2E_EMAIL:-owner@pyme.com}"
+export E2E_USERNAME="${E2E_USERNAME:-owner}"
+export E2E_DISPLAY_NAME="${E2E_DISPLAY_NAME:-Store Owner}"
 export E2E_PASSWORD="${E2E_PASSWORD:-probe-owner-password}"
 
 if [ "${E2E_SKIP_FRONTEND_BUILD:-0}" != "1" ]; then
@@ -158,10 +159,10 @@ cargo build --quiet --manifest-path "$REPO_ROOT/Cargo.toml" \
 "$REPO_ROOT/target/debug/migrate" >/dev/null
 
 # When setup.spec.ts is scheduled, leave the database unseeded so the spec
-# exercises first-run /setup to create $E2E_EMAIL. Otherwise seed immediately.
+# exercises first-run /setup to create $E2E_USERNAME. Otherwise seed immediately.
 if [ "$RUN_SETUP_SPEC" -eq 0 ]; then
     printf '%s' "$E2E_PASSWORD" | "$REPO_ROOT/target/debug/create-user" \
-        --email "$E2E_EMAIL" --role owner --password-stdin --upsert >/dev/null
+        --username "$E2E_USERNAME" --display-name "$E2E_DISPLAY_NAME" --role owner --password-stdin --upsert >/dev/null
 fi
 
 mkdir -p "$LOG_DIR"
@@ -199,7 +200,7 @@ if [ "$RUN_SETUP_SPEC" -eq 1 ]; then
         failed+=("setup")
         # Ensure subsequent specs/probes still have the expected owner account.
         printf '%s' "$E2E_PASSWORD" | "$REPO_ROOT/target/debug/create-user" \
-            --email "$E2E_EMAIL" --role owner --password-stdin --upsert >/dev/null || true
+            --username "$E2E_USERNAME" --display-name "$E2E_DISPLAY_NAME" --role owner --password-stdin --upsert >/dev/null || true
     fi
     group_end
 fi

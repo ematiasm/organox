@@ -157,7 +157,16 @@
 
 	const isCurrent = (item: Item) => (item.current ? item.current(path) : path === item.href);
 
-	const initials = $derived((user.email.split('@')[0] ?? user.email).slice(0, 2).toUpperCase());
+	const initials = $derived.by(() => {
+		const source = (user.display_name || user.username).trim();
+		const words = source.split(/\s+/).filter(Boolean);
+		const first = words[0];
+		const second = words[1];
+		if (first && second) {
+			return (first.charAt(0) + second.charAt(0)).toUpperCase();
+		}
+		return source.slice(0, 2).toUpperCase();
+	});
 
 	// `user.role` is a wire value. It is shown only until the catalog has a label
 	// for it, so a role added on the backend never renders as an empty span.
@@ -241,7 +250,7 @@
 						<button {...props} class="user" title={t('nav.account')}>
 							<span class="avatar" aria-hidden="true">{initials}</span>
 							<span class="user-text">
-								<span class="u-email">{user.email}</span>
+								<span class="u-email">{user.display_name}</span>
 								<span class="u-role">{roleKey ? t(roleKey) : user.role}</span>
 							</span>
 							<ChevronUpIcon class="caret" />
@@ -250,7 +259,12 @@
 				</DropdownMenuTrigger>
 				<DropdownMenuContent side="top" align="start" class="w-60">
 					<DropdownMenuLabel class="flex flex-col gap-0.5 py-2">
-						<span class="truncate text-xs font-normal" title={user.email}>{user.email}</span>
+						<span class="truncate text-xs font-medium" title={user.display_name}
+							>{user.display_name}</span
+						>
+						<span class="truncate text-[11px] font-normal text-muted-foreground"
+							>@{user.username}</span
+						>
 						<span class="text-[11px] font-normal uppercase tracking-wider text-muted-foreground">
 							{roleKey ? t(roleKey) : user.role}
 						</span>

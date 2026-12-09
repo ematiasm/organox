@@ -1,3 +1,16 @@
+---
+title: Sales
+owner: TBD
+sources:
+  - src/sales/**
+  - migrations/0001_init_tables.sql
+  - migrations/0002_init_functions_triggers.sql
+  - migrations/0004_init_indexes_comments.sql
+  - tests/sales.rs
+verified: b86ecb7
+status: current
+---
+
 # Sales
 
 ## The central decision: the cart lives on the server
@@ -100,14 +113,14 @@ is documented in `docs/customers.md`.
 | Method | Route | What it does |
 |---|---|---|
 | POST | `/api/v1/sales/draft` | Opens a draft or returns the open one (`reused: true`) |
-| GET | `/api/v1/sales/{id}` | Sale with items and total |
+| GET | `/api/v1/sales/{id}` | Sale with items, total, and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the sale, or its creator while draft; preserved if deactivated, `null` only if the user row is gone) |
 | POST | `/api/v1/sales/{id}/items` | Adds; if it was already there, adds the quantity |
 | PUT | `/api/v1/sales/{id}/items/{product_id}` | Sets the quantity; `0` removes it |
 | DELETE | `/api/v1/sales/{id}/items/{product_id}` | Removes the item |
 | POST | `/api/v1/sales/{id}/complete` | Charges; takes the list of payments and the optional `on_account` part |
 | POST | `/api/v1/sales/{id}/cancel` | Cancels the draft |
 | PUT | `/api/v1/sales/{id}/customer` | Attaches or clears the draft's customer; body `{"customer_id": "<uuid>"}` or `{"customer_id": null}` |
-| GET | `/api/v1/sales` | Charged sales, newest first, paginated with `limit` (1–200, default 50) and `offset`; returns `{items, limit, offset, total}` |
+| GET | `/api/v1/sales` | Charged sales, newest first, paginated with `limit` (1–200, default 50) and `offset`; returns `{items, limit, offset, total}`, where each sale carries `operator: { id, display_name } \| null` (`ActorRef`) |
 
 `GET /api/v1/sales` answers one page of charged sales plus the total number of
 charged sales, so a client can walk the history without asking for an unbounded
@@ -167,3 +180,29 @@ routes and the refund ledger.
   `docs/customer-accounts.md`, though there is still no per-customer view of
   cash-only sales.
 - **Orphan drafts**: there is no cleanup of old drafts.
+
+## Lifecycle
+
+`sales.status` is `public.sale_status`, whose values are `draft`, `completed` and
+`cancelled` (`migrations/0001_init_tables.sql:95`), defaulted to `draft`
+(`migrations/0001_init_tables.sql:387`). `SaleStatus::is_editable` is `true` for
+`draft` alone (`src/sales/model.rs:37`), and every mutation of the row and its
+lines consults that predicate.
+
+```mermaid
+stateDiagram-v2
+    [*] --> draft: POST /api/v1/sales/draft
+    draft --> completed: POST /api/v1/sales/{id}/complete
+    draft --> cancelled: POST /api/v1/sales/{id}/cancel
+    completed --> [*]
+    cancelled --> [*]
+```
+
+| Transition | Trigger | Guard | Code |
+|---|---|---|---|
+| (none) -> `draft` | `POST /api/v1/sales/draft` | one open draft per user: the partial unique index `sales_one_open_draft_per_user_idx`, with `INSERT ... ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING` | `src/sales/repository.rs:113` `open_or_find_draft`; `migrations/0004_init_indexes_comments.sql:267` |
+| `draft` -> `completed` | `POST /api/v1/sales/{id}/complete` | the row is locked and `SaleStatus::is_editable()` must hold; the closing `UPDATE` repeats `status = 'draft'`, so a close past the locked read answers `NotEditable` instead of tripping the trigger; stock available for every line under `products FOR UPDATE`; `Σ payments + on_account == total`; `on_account > 0` also needs an active customer whose `balance + on_account` fits `credit_limit` | guard `src/sales/repository.rs:772` `lock_draft`, stock `src/sales/repository.rs:838` `lock_products_and_check_stock`, transition `src/sales/repository.rs:1021` `close_sale`, reached from `src/sales/repository.rs:1147` `complete` |
+| `draft` -> `cancelled` | `POST /api/v1/sales/{id}/cancel` | `WHERE status = 'draft'` in the `UPDATE` itself; a closed sale matches no row and answers `NotEditable` | `src/sales/repository.rs:479` `cancel` |
+| `completed` or `cancelled` -> anything | — | refused: the trigger raises `closed sales are immutable` on every `UPDATE` and `DELETE` of a row whose old status is not `draft` | `migrations/0002_init_functions_triggers.sql:391` `sales_closed_are_immutable`, installed at `migrations/0002_init_functions_triggers.sql:830` |
+
+**Findings.** None found.

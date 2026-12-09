@@ -47,6 +47,7 @@ export const es = {
 		description: 'Descripción',
 		product: 'Producto',
 		customer: 'Cliente',
+		operator: 'Operador',
 		items: 'Artículos',
 		quantity: 'Cantidad',
 		unitCost: 'Costo unitario',
@@ -137,7 +138,7 @@ export const es = {
 	login: {
 		title: 'Administración',
 		subtitle: 'Inicia sesión con tu cuenta.',
-		email: 'Correo electrónico',
+		username: 'Usuario',
 		password: 'Contraseña',
 		submit: 'Iniciar sesión',
 		submitting: 'Iniciando sesión…',
@@ -146,7 +147,9 @@ export const es = {
 	setup: {
 		title: 'Configuración inicial',
 		subtitle: 'Crea la primera cuenta de propietario para empezar a usar la aplicación.',
-		email: 'Correo electrónico',
+		username: 'Usuario',
+		displayName: 'Nombre visible',
+		emailOptional: 'Correo electrónico (opcional)',
 		password: 'Contraseña',
 		confirm: 'Confirmar contraseña',
 		minLength: 'Mínimo 12 caracteres.',
@@ -170,7 +173,7 @@ export const es = {
 		general: {
 			title: 'Configuración general',
 			description:
-				'La zona horaria del negocio se usa para fechas calendario y horarios. El idioma predeterminado se aplica a sesiones nuevas.',
+				'La zona horaria del negocio se usa para fechas calendario y horarios. El idioma predeterminado se aplica a sesiones nuevas. El formato de hora se aplica a todos los horarios de la interfaz.',
 			timezone: 'Zona horaria del negocio',
 			timezoneFilter: 'Buscar zona horaria…',
 			timezoneNoMatch: 'Ninguna zona horaria coincide con "{term}".',
@@ -178,6 +181,14 @@ export const es = {
 			localeOptions: {
 				en: 'Inglés (en-US)',
 				es: 'Español (es-AR)'
+			},
+			timeFormat: 'Formato de hora',
+			timeFormatHint:
+				'Automático sigue al idioma elegido. Elige un formato fijo si quieres que todos los horarios usen el mismo reloj.',
+			timeFormatOptions: {
+				auto: 'Automático (según el idioma)',
+				h12: 'AM/PM (1:30 p. m.)',
+				h23: '24 horas (13:30)'
 			},
 			save: 'Guardar cambios',
 			saving: 'Guardando…',
@@ -240,6 +251,11 @@ export const es = {
 	},
 	products: {
 		title: 'Productos',
+		tabs: {
+			products: 'Productos',
+			groups: 'Grupos',
+			categories: 'Categorías'
+		},
 		new: 'Nuevo producto',
 		create: 'Crear producto',
 		edit: 'Editar producto',
@@ -282,7 +298,7 @@ export const es = {
 	productGroups: {
 		title: 'Grupos de productos',
 		description:
-			'Las variantes de un mismo artículo comparten nombre. Un grupo puede compartir un costo; los precios de venta siguen siendo independientes.',
+			'Las variantes de un mismo artículo comparten nombre. Un grupo puede compartir un costo y una categoría; los precios de venta siguen siendo independientes.',
 		new: 'Grupo nuevo',
 		create: 'Crear grupo',
 		edit: 'Editar grupo',
@@ -299,11 +315,21 @@ export const es = {
 		shareCost: 'Costo compartido',
 		shareCostHint:
 			'Cada variante mantiene su precio de venta. El costo compartido significa que el grupo manda ese número.',
-		costShared: 'Compartido',
-		costIndependent: 'Independiente',
+		costShared: 'Costo compartido',
+		costIndependent: 'Costo independiente',
 		unifyingCost: 'Costo unificador',
 		unifyingCostHint:
 			'Cada variante, incluidas las inactivas, recibe este costo y mantiene su propio margen en el precio de venta. Déjalo vacío cuando los miembros ya comparten un costo; un grupo con costos distintos lo necesita.',
+		shareCategory: 'Categoría compartida',
+		shareCategoryHint:
+			'La categoría compartida significa que el grupo manda en qué categoría se archivan sus variantes.',
+		categoryShared: 'Categoría compartida',
+		categoryIndependent: 'Categoría independiente',
+		unifyingCategory: 'Categoría unificadora',
+		unifyingCategoryHint:
+			'Cada variante, incluidas las inactivas, queda archivada en esta categoría. Déjala como está cuando los miembros ya comparten una categoría; un grupo con categorías distintas la necesita.',
+		unifyingCategoryKeep: 'Mantener la categoría de los miembros',
+		categoriesLoadFailed: 'No se pudieron cargar las categorías.',
 		createDescription:
 			'El nombre del grupo reúne las variantes de un mismo artículo. La pertenencia se define por producto, en el panel del producto.',
 		editDescription:
@@ -322,7 +348,18 @@ export const es = {
 			'El grupo comparte un costo: al guardar también se fija el costo de {count} variante más y su precio de venta se recalcula con su propio margen.',
 		costSyncWarning_other:
 			'El grupo comparte un costo: al guardar también se fija el costo de {count} variantes más y sus precios de venta se recalculan con su propio margen.',
-		costSyncConfirm: 'Actualizar todas las variantes'
+		costSyncConfirm: 'Actualizar todas las variantes',
+		categorySyncTitle: 'Esta categoría es de todo el grupo',
+		categorySyncWarning_one:
+			'El grupo comparte una categoría: al guardar también se archiva {count} variante más en {category}.',
+		categorySyncWarning_other:
+			'El grupo comparte una categoría: al guardar también se archivan {count} variantes más en {category}.',
+		categorySyncConfirm: 'Actualizar todas las variantes',
+		bothSyncTitle: 'Este costo y esta categoría son de todo el grupo',
+		bothSyncWarning_one:
+			'El grupo comparte un costo y una categoría: al guardar también se fija el costo de {count} variante más, se recalcula su precio de venta con su propio margen y queda archivada en {category}.',
+		bothSyncWarning_other:
+			'El grupo comparte un costo y una categoría: al guardar también se fija el costo de {count} variantes más, se recalculan sus precios de venta con sus propios márgenes y quedan archivadas en {category}.'
 	},
 	categories: {
 		title: 'Categorías',
@@ -450,7 +487,20 @@ export const es = {
 		creating: 'Creando…',
 		empty: 'Aún no hay usuarios.',
 		ownerOnly: 'Solo el rol de propietario puede administrar usuarios.',
+		username: 'Usuario',
+		displayName: 'Nombre visible',
+		emailOptional: 'Correo electrónico (opcional)',
 		role: 'Rol',
+		active: 'Activo',
+		inactive: 'Inactivo',
+		edit: 'Editar',
+		editTitle: 'Editar usuario',
+		editDescription: 'Actualiza el nombre visible o el correo electrónico opcional de @{username}.',
+		editFailed: 'No se pudo actualizar el usuario. Revisa la conexión e intenta de nuevo.',
+		saving: 'Guardando…',
+		deactivate: 'Desactivar',
+		activate: 'Activar',
+		statusFailed: 'No se pudo cambiar el estado del usuario.',
 		password: 'Contraseña',
 		confirmPassword: 'Confirmar contraseña',
 		newPassword: 'Contraseña nueva',
@@ -459,12 +509,12 @@ export const es = {
 			'Crea una cuenta de propietario o de encargado. Las contraseñas necesitan al menos 12 caracteres.',
 		createFailed: 'No se pudo crear el usuario. Revisa la conexión e intenta de nuevo.',
 		resetPassword: 'Restablecer contraseña',
-		resetPasswordFor: 'Restablecer la contraseña de {email}',
+		resetPasswordFor: 'Restablecer la contraseña de {name}',
 		resetDescription:
-			'Define una contraseña nueva para {email}. El propietario no necesita la contraseña actual.',
+			'Define una contraseña nueva para {name}. El propietario no necesita la contraseña actual.',
 		thisUser: 'este usuario',
 		resetDone:
-			'Contraseña restablecida para {email}. Se cerraron todas las sesiones de ese usuario; si era tu propia cuenta, esta sesión sigue abierta.',
+			'Contraseña restablecida para {name}. Se cerraron todas las sesiones de ese usuario; si era tu propia cuenta, esta sesión sigue abierta.',
 		resetting: 'Restableciendo…',
 		resetFailed: 'No se pudo restablecer la contraseña. Revisa la conexión e intenta de nuevo.',
 		done: 'Listo',
@@ -737,6 +787,7 @@ export const es = {
 		externalReferenceUpdateFailed: 'No se pudo actualizar el comprobante externo.',
 		supplierAccountSummary: 'Por pagar: {payable} · Crédito: {credit} · Límite: {limit}',
 		purchaseDate: 'Fecha de compra',
+		registeredBy: 'Registrado por',
 		itemsTotal: 'Total {total}',
 		settlement: 'Liquidación',
 		settlementHelper: 'El crédito se aplica automáticamente antes de sumar saldo por pagar.',

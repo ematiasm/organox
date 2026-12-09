@@ -15,6 +15,7 @@ import type { components } from './schema';
 
 export type Product = components['schemas']['ProductResponse'];
 export type AppLocale = components['schemas']['AppLocale'];
+export type AppTimeFormat = components['schemas']['AppTimeFormat'];
 export type AppSettings = components['schemas']['SettingsResponse'];
 export type UpdateSettingsRequest = components['schemas']['UpdateSettingsRequest'];
 export type ProductList = components['schemas']['ProductListResponse'];
@@ -84,6 +85,7 @@ export type PayablesAgingBuckets = components['schemas']['PayablesAgingBucketsRe
 export type Movement = components['schemas']['MovementResponse'];
 export type MovementReason = components['schemas']['MovementReason'];
 export type Role = components['schemas']['Role'];
+export type ActorRef = components['schemas']['ActorRef'];
 export type SessionUser = components['schemas']['UserResponse'];
 export type User = components['schemas']['UserResponse'];
 export type Sale = components['schemas']['SaleResponse'];
@@ -112,6 +114,7 @@ export type SetupRequest = components['schemas']['SetupRequest'];
 export type LoginResponse = components['schemas']['LoginResponse'];
 export type CreateUserRequest = components['schemas']['CreateUserRequest'];
 export type CreateUserResponse = components['schemas']['CreateUserResponse'];
+export type UpdateUserRequest = components['schemas']['UpdateUserRequest'];
 
 /** Normalized API error. */
 export class ApiError extends Error {
@@ -219,10 +222,16 @@ export const api = {
 			body
 		}),
 
-	login: (email: string, password: string) =>
+	updateUser: (id: string, body: UpdateUserRequest) =>
+		request<User>(`/api/v1/users/${encodeURIComponent(id)}`, {
+			method: 'PATCH',
+			body
+		}),
+
+	login: (username: string, password: string) =>
 		request<LoginResponse>('/api/v1/auth/login', {
 			method: 'POST',
-			body: { email, password },
+			body: { username, password },
 			skipAuthRedirect: true
 		}),
 
@@ -348,23 +357,30 @@ export const api = {
 			}
 		}),
 
-	createProductGroup: (body: { name: string; description?: string; share_cost?: boolean }) =>
-		request<ProductGroup>('/api/v1/product-groups', { method: 'POST', body }),
+	createProductGroup: (body: {
+		name: string;
+		description?: string;
+		share_cost?: boolean;
+		share_category?: boolean;
+	}) => request<ProductGroup>('/api/v1/product-groups', { method: 'POST', body }),
 
 	getProductGroup: (id: string) =>
 		request<ProductGroupDetail>(`/api/v1/product-groups/${encodeURIComponent(id)}`),
 
-	// `cost` only travels while the resulting `share_cost` is true: a cost with
-	// no policy has no rule to keep the members in step, and the server answers
-	// 422 for that pair.
+	// `cost` and `category_id` only travel while the resulting `share_cost` and
+	// `share_category` are true: a value with no policy has no rule to keep the
+	// members in step, and the server answers 422 for that pair. The unifying
+	// category must also be active, which a cost has no way to be.
 	updateProductGroup: (
 		id: string,
 		body: {
 			name?: string;
 			description?: string;
 			share_cost?: boolean;
+			share_category?: boolean;
 			is_active?: boolean;
 			cost?: string;
+			category_id?: string;
 		}
 	) =>
 		request<void>(`/api/v1/product-groups/${encodeURIComponent(id)}`, {

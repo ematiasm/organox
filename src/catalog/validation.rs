@@ -109,13 +109,52 @@ pub enum ValidationError {
     #[error("a unifying cost requires share_cost: enable it to give every member the same cost")]
     CostRequiresShareCost,
 
+    #[error(
+        "a unifying category requires share_category: enable it to give every member the same category"
+    )]
+    CategoryRequiresShareCategory,
+
     #[error("the group members have different costs: {costs}. Send a cost to unify them")]
     GroupCostsDiverge { costs: String },
+
+    /// `[A, none]` is a divergence too: a member with no category does not agree
+    /// with one that has a category (S9).
+    #[error(
+        "the group members have different categories: {}. Send a category to unify them",
+        category_list_with_none(categories, *uncategorized)
+    )]
+    GroupCategoriesDiverge {
+        categories: String,
+        uncategorized: bool,
+    },
 
     #[error(
         "the group shares the cost {cost}: send that cost, or update the product with confirm_group_sync to unify the group"
     )]
     GroupSharedCost { cost: Decimal },
+
+    #[error(
+        "the group shares the category {category}: send that category, or update the product with confirm_group_sync to unify the group"
+    )]
+    GroupSharedCategory { category: String },
+
+    /// The group's members all carry no category, so the group shares none: a
+    /// product that carries one diverges from it, and only a confirmed write can
+    /// unify the group (S9). Same shape as [`ValidationError::GroupSharedCategory`].
+    #[error(
+        "the group shares no category: send no category, or update the product with confirm_group_sync to unify the group"
+    )]
+    GroupSharesNoCategory,
+}
+
+/// The category list as the divergence message names it: `Drinks, Snacks`, or
+/// `Drinks and none` when a member carries no category at all (S9).
+fn category_list_with_none(categories: &str, uncategorized: bool) -> String {
+    if uncategorized {
+        format!("{categories} and none")
+    } else {
+        categories.to_string()
+    }
 }
 
 pub const MAX_NAME_LEN: usize = 200;

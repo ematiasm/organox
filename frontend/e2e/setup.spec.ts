@@ -9,7 +9,8 @@ function requiredEnv(name: string): string {
 }
 
 test('completes initial /setup with timezone combobox and default locale', async ({ page }) => {
-	const email = requiredEnv('E2E_EMAIL');
+	const username = requiredEnv('E2E_USERNAME');
+	const displayName = process.env.E2E_DISPLAY_NAME ?? 'Store Owner';
 	const password = requiredEnv('E2E_PASSWORD');
 
 	const pageErrors: string[] = [];
@@ -26,7 +27,8 @@ test('completes initial /setup with timezone combobox and default locale', async
 		}
 	});
 
-	await page.locator('#setup-email').fill(email);
+	await page.locator('#setup-username').fill(username);
+	await page.locator('#setup-display-name').fill(displayName);
 	await page.locator('#setup-password').fill(password);
 	await page.locator('#setup-confirm-password').fill(password);
 

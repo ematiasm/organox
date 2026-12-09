@@ -49,7 +49,10 @@ Spanish prose in the repository is the `es` catalog; keys, comments, tests and
 every other artifact stay English.
 
 The document language follows the active locale (`<html lang="en-US">` or
-`<html lang="es-AR">`), and so do dates, numbers and money. Money is displayed
+`<html lang="es-AR">`), and so do dates, numbers and money. The one
+presentation choice the store can override is the hour format: System → General
+offers `auto` (the locale convention, the default), `h12` and `h23`, and
+`formatDateTime` applies it through `Intl`'s `hourCycle`. Money is displayed
 with the locale's grouping and two decimals; the strings sent to and returned by
 the API stay canonical (`"1500.50"`), because they are data, not presentation.
 Plural copy is selected by `Intl.PluralRules` through `tp()`, never by a

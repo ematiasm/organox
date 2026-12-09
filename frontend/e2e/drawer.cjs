@@ -13,18 +13,18 @@
  *     its `rounded-lg` radius and the overlay's 2px backdrop blur.
  *
  * Usage: E2E_BASE=http://localhost:5173 node e2e/drawer.cjs
- * Requires a running dev server (or built app) and E2E_EMAIL/E2E_PASSWORD.
+ * Requires a running dev server (or built app) and E2E_USERNAME/E2E_PASSWORD.
  * The probe seeds the product row it opens through the API, so an empty database
  * (or a solo run) is enough.
  */
 const { chromium } = require('playwright');
 
 const BASE = process.env.E2E_BASE ?? 'http://localhost:3000';
-const EMAIL = process.env.E2E_EMAIL;
+const EMAIL = process.env.E2E_USERNAME;
 const PASSWORD = process.env.E2E_PASSWORD;
 
 if (!EMAIL || !PASSWORD) {
-	console.error('missing E2E_EMAIL / E2E_PASSWORD');
+	console.error('missing E2E_USERNAME / E2E_PASSWORD');
 	process.exit(2);
 }
 

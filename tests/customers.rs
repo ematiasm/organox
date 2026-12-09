@@ -407,8 +407,8 @@ async fn http_flow_needs_a_session_and_maps_errors_to_problem_json(pool: PgPool)
         .unwrap();
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
 
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
-    let cookie = login(&router, "owner@pyme.com", &password).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login(&router, "owner", &password).await;
 
     // Create: 201 with the new id.
     let created = send(
@@ -477,7 +477,7 @@ async fn login(router: &axum::Router, email: &str, password: &str) -> String {
                 .uri("/api/v1/auth/login")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({"email": email, "password": password}).to_string(),
+                    json!({"username": email, "password": password}).to_string(),
                 ))
                 .unwrap(),
         )
@@ -568,9 +568,9 @@ async fn the_partial_index_rejects_a_case_variant_document_without_the_service(p
 /// client is told. Without that, two rows would carry the same taxpayer.
 #[sqlx::test]
 async fn two_concurrent_creates_with_the_same_document_leave_one_customer(pool: PgPool) {
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
     let router = app(pool.clone());
-    let cookie = login(&router, "owner@pyme.com", &password).await;
+    let cookie = login(&router, "owner", &password).await;
 
     let body = json!({"name": "Same taxpayer", "tax_id": "20-12345678-9"});
     let first = send(
@@ -705,9 +705,9 @@ async fn a_credit_limit_is_optional_and_can_be_cleared(pool: PgPool) {
     let customer = service::get_customer(&pool, id).await.expect("customer");
     assert_eq!(customer.credit_limit, None);
 
-    let (_actor, password) = seed_user_with_password(&pool, "owner@pyme.com", Role::Owner).await;
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
     let router = app(pool.clone());
-    let cookie = login(&router, "owner@pyme.com", &password).await;
+    let cookie = login(&router, "owner", &password).await;
 
     // Set through PATCH, read back through the service and through the
     // route: money is a string with its cents, like every other amount.
@@ -859,9 +859,9 @@ async fn a_negative_credit_limit_is_rejected(pool: PgPool) {
 
 #[sqlx::test]
 async fn payment_term_days_create_patch_tri_state_and_validation_via_http(pool: PgPool) {
-    let (_, pw) = seed_user_with_password(&pool, "owner@test.com", Role::Owner).await;
+    let (_, pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
     let router = app(pool.clone());
-    let cookie = login(&router, "owner@test.com", &pw).await;
+    let cookie = login(&router, "owner", &pw).await;
 
     // Create with omitted payment_term_days -> null.
     let (status, created) = send(

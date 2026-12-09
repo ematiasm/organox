@@ -1,0 +1,189 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT e.id,\n               e.supplier_id,\n               e.kind AS \"kind: SupplierAccountEntryKind\",\n               e.amount,\n               e.purchase_id,\n               e.purchase_return_id,\n               e.wallet_movement_id,\n               e.note,\n               e.created_by,\n               u.id AS \"operator_id?\",\n               u.display_name AS \"operator_display_name?\",\n               e.created_at,\n               (SUM(e.amount) OVER (\n                   ORDER BY e.created_at ASC, e.id ASC\n                   ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\n               ))::numeric AS \"running_balance!: Decimal\",\n               COUNT(*) OVER () AS \"entries_total!\"\n        FROM supplier_account_entries e\n        LEFT JOIN users u ON u.id = e.created_by\n        WHERE e.supplier_id = $1\n        ORDER BY e.created_at DESC, e.id DESC\n        LIMIT $2 OFFSET $3\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "supplier_account_entries",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "supplier_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "supplier_account_entries",
+            "name": "supplier_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "kind: SupplierAccountEntryKind",
+        "type_info": {
+          "Custom": {
+            "name": "supplier_account_entry_kind",
+            "kind": {
+              "Enum": [
+                "purchase_charge",
+                "payment",
+                "purchase_return",
+                "purchase_return_credit",
+                "credit_refund"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "supplier_account_entries",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "amount",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "supplier_account_entries",
+            "name": "amount"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "purchase_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "supplier_account_entries",
+            "name": "purchase_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "purchase_return_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "supplier_account_entries",
+            "name": "purchase_return_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "wallet_movement_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "supplier_account_entries",
+            "name": "wallet_movement_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "supplier_account_entries",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "created_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "supplier_account_entries",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "operator_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "operator_display_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "supplier_account_entries",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "running_balance!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "entries_total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "8add109841e70d49d26750a66e421606b76e982d04003bae80d96701fa7c3496"
+}

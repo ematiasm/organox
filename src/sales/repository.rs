@@ -507,10 +507,13 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
                -- (non-NULL), which wins; a draft has none yet, so the joined
                -- live name shows and still tracks a rename.
                COALESCE(s.customer_name, c.name) AS "customer_name?",
-               s.customer_id,
-               s.due_date
+                s.customer_id,
+                s.due_date,
+                u.id AS "operator_id?",
+                u.display_name AS "operator_display_name?"
         FROM sales s
         LEFT JOIN customers c ON c.id = s.customer_id
+        LEFT JOIN users u ON u.id = COALESCE(s.completed_by, s.created_by)
         WHERE s.id = $1
         "#,
         sale_id
@@ -549,6 +552,7 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
         customer_id: row.customer_id,
         customer_name: row.customer_name,
         due_date: row.due_date,
+        operator: crate::auth::ActorRef::from_optional(row.operator_id, row.operator_display_name),
         items: items
             .into_iter()
             .map(|i| SaleItem {
@@ -1010,7 +1014,10 @@ async fn insert_payment_movements(
 }
 
 /// Close the sale: the status flip, the frozen total and the customer-name
-/// snapshot are one statement, so they commit together.
+/// snapshot are one statement, so they commit together. The statement
+/// repeats the draft guard (`AND status = 'draft'`): a sale closed after
+/// `lock_draft` read it answers `NotEditable` here instead of tripping
+/// the closed-sales trigger, which stays the last line of defence.
 async fn close_sale(
     conn: &mut sqlx::PgConnection,
     sale_id: Uuid,
@@ -1035,7 +1042,7 @@ async fn close_sale(
             -- the goods already left, and the snapshot is still taken.
             customer_name = (SELECT name FROM customers WHERE id = sales.customer_id),
             due_date = CASE WHEN $4::boolean THEN $5::date ELSE due_date END
-        WHERE id = $1
+        WHERE id = $1 AND status = 'draft'
         RETURNING completed_at AS "completed_at!"
         "#,
         sale_id,
@@ -1044,10 +1051,26 @@ async fn close_sale(
         replace_due_date,
         due_date_value,
     )
-    .fetch_one(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
 
-    Ok(completed_at)
+    match completed_at {
+        Some(completed_at) => Ok(completed_at),
+        None => {
+            // Either it does not exist, or it was no longer a draft: the
+            // locked read in `complete` refuses that first, and this repeat
+            // keeps a bypass inside the typed 409 instead of the trigger's
+            // exception (500). Same probe as `cancel`.
+            let exists = sqlx::query_scalar!("SELECT 1::bool FROM sales WHERE id = $1", sale_id)
+                .fetch_optional(&mut *conn)
+                .await?;
+            Err(if exists.is_some() {
+                RepoError::NotEditable
+            } else {
+                RepoError::NotFound
+            })
+        }
+    }
 }
 
 /// The account's charge belongs to the same commit as the stock, the
@@ -1183,11 +1206,14 @@ pub async fn list_completed(
         SELECT s.id, s.status AS "status: SaleStatus", s.total, s.created_by,
                s.created_at, s.completed_at,
                COALESCE(s.customer_name, c.name) AS "customer_name?",
-               s.customer_id,
-               s.due_date,
-               COUNT(*) OVER () AS "row_total!"
+                s.customer_id,
+                s.due_date,
+                u.id AS "operator_id?",
+                u.display_name AS "operator_display_name?",
+                COUNT(*) OVER () AS "row_total!"
         FROM sales s
         LEFT JOIN customers c ON c.id = s.customer_id
+        LEFT JOIN users u ON u.id = COALESCE(s.completed_by, s.created_by)
         WHERE s.status = 'completed'
         ORDER BY s.completed_at DESC, s.id DESC
         LIMIT $1 OFFSET $2
@@ -1249,6 +1275,10 @@ pub async fn list_completed(
             customer_id: row.customer_id,
             customer_name: row.customer_name,
             due_date: row.due_date,
+            operator: crate::auth::ActorRef::from_optional(
+                row.operator_id,
+                row.operator_display_name,
+            ),
         })
         .collect();
 
@@ -1286,5 +1316,62 @@ mod settlement_lock_tests {
                 .unwrap_err();
         assert!(matches!(err, RepoError::SettlementWithoutLock));
         tx.rollback().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod close_guard_tests {
+    use super::*;
+
+    async fn seed_actor(pool: &sqlx::PgPool) -> Uuid {
+        let actor = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO users (id, username, display_name, email, password_hash, role)
+             VALUES ($1, $2, 'Close Guard', $3, '$argon2id$v=19$m=1,t=1,p=1$c2FsdA$aGFzaA', 'owner')",
+        )
+        .bind(actor)
+        .bind(format!("close-guard-{actor}"))
+        .bind(format!("close-guard-{actor}@example.com"))
+        .execute(pool)
+        .await
+        .unwrap();
+        actor
+    }
+
+    /// `close_sale` repeats the draft guard in its own statement (issue
+    /// #255): closing a draft still completes, and closing an
+    /// already-closed sale answers `NotEditable` instead of tripping the
+    /// closed-sales trigger. The public flow cannot express the second
+    /// case — `lock_draft` holds `FOR UPDATE` until commit — so the
+    /// private close is driven directly, on the same connection.
+    #[sqlx::test]
+    async fn close_sale_repeats_the_draft_guard(pool: sqlx::PgPool) {
+        let actor = seed_actor(&pool).await;
+        let sale_id = Uuid::now_v7();
+        sqlx::query("INSERT INTO sales (id, status, created_by) VALUES ($1, 'draft', $2)")
+            .bind(sale_id)
+            .bind(actor)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let mut conn = pool.acquire().await.unwrap();
+        close_sale(&mut conn, sale_id, Decimal::ONE, actor, None)
+            .await
+            .unwrap();
+        let status: String = sqlx::query_scalar("SELECT status::text FROM sales WHERE id = $1")
+            .bind(sale_id)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(status, "completed");
+
+        let err = close_sale(&mut conn, sale_id, Decimal::ONE, actor, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, RepoError::NotEditable),
+            "expected NotEditable, got {err:?}"
+        );
     }
 }

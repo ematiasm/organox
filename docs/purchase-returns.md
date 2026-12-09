@@ -1,3 +1,15 @@
+---
+title: Purchase returns (supplier returns)
+owner: TBD
+sources:
+  - src/purchase_returns/**
+  - src/supplier_accounts/**
+  - src/payments/**
+  - migrations/0001_init_tables.sql
+verified: b60b781
+status: current
+---
+
 # Purchase returns (supplier returns)
 
 ## The central decision: the return is a document, the purchase is a fact
@@ -84,8 +96,8 @@ directions.
 
 | Method | Route | What it does |
 |---|---|---|
-| GET | `/api/v1/purchases/{id}/returns` | `200` `PurchaseReturnsSummaryResponse`: purchase totals, `purchase_outstanding`, `wallet_refundable_capacity`, returnable lines, and issued returns in a `REPEATABLE READ, READ ONLY` snapshot (`404` unknown purchase) |
-| POST | `/api/v1/purchases/{id}/returns` | Creates a return from `{reason, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}`; `201` fresh / `200` replay `PurchaseReturnResponse` |
+| GET | `/api/v1/purchases/{id}/returns` | `200` `PurchaseReturnsSummaryResponse`: purchase totals, `purchase_outstanding`, `wallet_refundable_capacity`, returnable lines, and issued returns (each carrying `operator: { id, display_name } \| null` `ActorRef`, preserved even if the issuing user is later deactivated) in a `REPEATABLE READ, READ ONLY` snapshot (`404` unknown purchase) |
+| POST | `/api/v1/purchases/{id}/returns` | Creates a return from `{reason, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}`; `201` fresh / `200` replay `PurchaseReturnResponse` (including `operator: { id, display_name } \| null`) |
 
 ## UI
 

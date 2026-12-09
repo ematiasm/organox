@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE product_groups\n        SET name            = COALESCE($2, name),\n            description     = COALESCE($3, description),\n            share_cost      = COALESCE($4, share_cost),\n            is_active       = COALESCE($5, is_active),\n            share_category  = COALESCE($6, share_category)\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Bool",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "649f0ae7a3b51ec3b24f8907b24dd29713097f44f6c9d5cd6e9efe7abd6001f0"
+}

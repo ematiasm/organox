@@ -14,6 +14,8 @@
 		onSaved
 	}: { open: boolean; onClose: () => void; onSaved: () => void | Promise<void> } = $props();
 
+	let username = $state('');
+	let displayName = $state('');
 	let email = $state('');
 	let role = $state<Role>('manager');
 	let password = $state('');
@@ -23,6 +25,8 @@
 
 	$effect(() => {
 		if (!open) return;
+		username = '';
+		displayName = '';
 		email = '';
 		role = 'manager';
 		password = '';
@@ -44,7 +48,13 @@
 
 		saving = true;
 		try {
-			await api.createUser({ email, password, role });
+			await api.createUser({
+				username,
+				display_name: displayName,
+				email: email.trim() ? email.trim() : null,
+				password,
+				role
+			});
 			await onSaved();
 			onClose();
 		} catch (error) {
@@ -72,14 +82,30 @@
 			}}
 		>
 			<div class="grid gap-2">
-				<Label for="create-user-email">{t('common.email')}</Label>
+				<Label for="create-user-username">{t('users.username')}</Label>
 				<Input
-					id="create-user-email"
-					type="email"
+					id="create-user-username"
+					type="text"
 					autocomplete="off"
-					bind:value={email}
+					bind:value={username}
 					required
 				/>
+			</div>
+
+			<div class="grid gap-2">
+				<Label for="create-user-display-name">{t('users.displayName')}</Label>
+				<Input
+					id="create-user-display-name"
+					type="text"
+					autocomplete="off"
+					bind:value={displayName}
+					required
+				/>
+			</div>
+
+			<div class="grid gap-2">
+				<Label for="create-user-email">{t('users.emailOptional')}</Label>
+				<Input id="create-user-email" type="email" autocomplete="off" bind:value={email} />
 			</div>
 
 			<div class="grid gap-2">

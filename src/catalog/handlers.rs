@@ -161,7 +161,8 @@ pub struct MovementResponse {
     pub signed_quantity: String,
     pub unit_cost: Option<String>,
     pub note: Option<String>,
-    pub created_by: Option<Uuid>,
+    /// Public operator attribution for the user who recorded the movement.
+    pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -293,6 +294,9 @@ pub struct ProductGroupResponse {
     /// When true the group's variants share one cost. The sale price stays
     /// independent per variant.
     pub share_cost: bool,
+    /// When true the group's variants share one category, enforced by
+    /// propagation to every member.
+    pub share_category: bool,
     pub is_active: bool,
     /// How many products belong to the group, active or not.
     pub member_count: i64,
@@ -329,6 +333,8 @@ pub struct CreateProductGroupRequest {
     pub description: Option<String>,
     #[serde(default)]
     pub share_cost: bool,
+    #[serde(default)]
+    pub share_category: bool,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -337,6 +343,7 @@ pub struct UpdateProductGroupRequest {
     /// `null` leaves the description as it is, never clears it.
     pub description: Option<String>,
     pub share_cost: Option<bool>,
+    pub share_category: Option<bool>,
     pub is_active: Option<bool>,
     /// Optional unifying cost. Every member, inactive ones included, receives
     /// it and keeps its own margin ratio in its sale price. Rejected with `422`
@@ -344,6 +351,11 @@ pub struct UpdateProductGroupRequest {
     /// is not a policy.
     #[schema(value_type = Option<String>, example = "1000.00")]
     pub cost: Option<Decimal>,
+    /// Optional unifying category. Every member, inactive ones included,
+    /// receives it. Rejected with `422` when the resulting `share_category` is
+    /// `false` (a category nothing keeps in step is not a policy) and when the
+    /// category is inactive (a category has an active state, a cost does not).
+    pub category_id: Option<Uuid>,
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -577,12 +589,16 @@ async fn get_product(
 /// A cost edit inside a group with `share_cost = true` is a group write: every
 /// other variant shares that cost, so it needs `confirm_group_sync`. Without
 /// it the request is rejected with `409` and a detail naming how many variants
-/// would be updated. Editing only `price` or `markup_percent` always stays on
-/// this variant.
+/// would be updated. The same guard applies to a category edit inside a group
+/// with `share_category = true`. Editing only `price` or `markup_percent` always
+/// stays on this variant.
 ///
-/// Moving the product into a group that already shares a cost inherits that
-/// cost when `cost` is omitted, and rejects a conflicting one with `422` unless
-/// `confirm_group_sync` unifies the whole target group.
+/// Moving the product into a group that already shares a cost (or a category)
+/// inherits it when the field is omitted, and rejects a conflicting one with
+/// `422` unless `confirm_group_sync` unifies the whole target group. A group that
+/// shares no category is one of those values: joining it with a category
+/// diverges, and an explicit `category_id: null` states a clear rather than the
+/// omission that would inherit.
 #[utoipa::path(
     patch,
     operation_id = "catalog_update_product",
@@ -596,7 +612,7 @@ async fn get_product(
          content_type = "application/problem+json"),
         (status = 404, description = "Not found", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "SKU or barcode is already in use, shared cost change needs confirm_group_sync, or the group changed concurrently", body = crate::openapi::Problem,
+        (status = 409, description = "SKU or barcode is already in use, a shared cost or category change needs confirm_group_sync, or the group changed concurrently", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 422, description = "Invalid input", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -804,6 +820,7 @@ async fn create_product_group(
             name: body.name,
             description: body.description,
             share_cost: body.share_cost,
+            share_category: body.share_category,
         },
     )
     .await?;
@@ -847,6 +864,12 @@ async fn get_product_group(
 /// Enabling `share_cost` on members whose costs disagree is rejected with `422`
 /// unless the request also sends the `cost` that unifies them. Members with no
 /// cost recorded are unified by that cost and never block it.
+///
+/// `share_category` works the same way with the unifying `category_id`, which
+/// must name an active category, with one difference: a member that carries no
+/// category does not agree with one that does, so `[A, none]` needs the target
+/// too. A group whose members all carry none shares that "none", so enabling it
+/// needs no target and writes no row.
 #[utoipa::path(
     patch,
     operation_id = "catalog_update_product_group",
@@ -877,8 +900,10 @@ async fn update_product_group(
             name: body.name,
             description: body.description,
             share_cost: body.share_cost,
+            share_category: body.share_category,
             is_active: body.is_active,
             cost: body.cost,
+            category_id: body.category_id,
         },
     )
     .await?;
@@ -1122,6 +1147,7 @@ fn to_group_response(item: &model::ProductGroupWithMemberCount) -> ProductGroupR
         name: item.group.name.clone(),
         description: item.group.description.clone(),
         share_cost: item.group.share_cost,
+        share_category: item.group.share_category,
         is_active: item.group.is_active,
         member_count: item.member_count,
         created_at: item.group.created_at,
@@ -1163,7 +1189,7 @@ fn to_movement_response(row: MovementRow) -> MovementResponse {
         signed_quantity: format_quantity(row.signed_quantity),
         unit_cost: row.unit_cost.map(format_money),
         note: row.note,
-        created_by: row.created_by,
+        operator: row.operator,
         created_at: row.created_at,
     }
 }
@@ -1197,6 +1223,12 @@ impl From<CatalogError> for AppError {
                 "this edit changes the shared cost of {siblings} other group variant(s): \
                  resend with confirm_group_sync to update them all"
             )),
+            CatalogError::GroupCategorySyncNotConfirmed { siblings } => {
+                AppError::Conflict(format!(
+                    "this edit changes the shared category of {siblings} other group variant(s): \
+                     resend with confirm_group_sync to update them all"
+                ))
+            }
             CatalogError::GroupChangedConcurrently => AppError::Conflict(
                 "the product group changed concurrently; retry the request".into(),
             ),

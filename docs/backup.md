@@ -1,3 +1,17 @@
+---
+title: Backup and restore
+owner: TBD
+sources:
+  - scripts/backup.sh
+  - scripts/_backup-env.sh
+  - scripts/restore-check.sh
+  - scripts/install-timer.sh
+  - compose.prod.yaml
+  - .github/workflows/ci.yml
+verified: fca520e
+status: current
+---
+
 # Backup and restore
 
 The deployment's data is the business: stock, sales and cash records that cannot

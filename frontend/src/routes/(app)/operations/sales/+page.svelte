@@ -62,6 +62,7 @@
 					<TableHead>{t('common.when')}</TableHead>
 					<TableHead>{t('sales.sale')}</TableHead>
 					<TableHead>{t('common.customer')}</TableHead>
+					<TableHead>{t('common.operator')}</TableHead>
 					<TableHead>{t('common.dueDate')}</TableHead>
 					<TableHead>{t('common.items')}</TableHead>
 					<TableHead class="text-right">{t('common.total')}</TableHead>
@@ -79,6 +80,9 @@
 						<!-- The name the server carries: for a charged sale it is the one
 						     frozen at checkout, never the registry's live name. -->
 						<TableCell>{sale.customer_name ?? t('common.none')}</TableCell>
+						<TableCell class="text-muted-foreground"
+							>{sale.operator?.display_name ?? t('common.none')}</TableCell
+						>
 						<TableCell class="whitespace-nowrap text-muted-foreground tabular-nums">
 							{sale.due_date ? formatIsoDate(sale.due_date, currentLocale()) : t('common.none')}
 						</TableCell>

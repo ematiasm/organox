@@ -17,7 +17,7 @@ use common::test_password;
 use organox::AppState;
 use organox::auth::model::Role;
 use organox::auth::repository::{self, NewUser};
-use organox::auth::validation::ValidatedEmail;
+use organox::auth::validation::ValidatedUsername;
 use organox::auth::{password, validation};
 use organox::ratelimit::{AccountPolicy, Decision, IpLimiter, IpPolicy};
 use organox::routes::router;
@@ -68,14 +68,18 @@ fn app(pool: PgPool) -> axum::Router {
 }
 
 /// Returns the generated password so a caller that logs in reuses it.
-async fn seed_user(pool: &PgPool, email: &str) -> String {
+async fn seed_user(pool: &PgPool, username: &str) -> String {
     let password = test_password();
-    let email = validation::ValidatedEmail::parse(email).expect("email");
+    let username = validation::ValidatedUsername::parse(username).expect("username");
+    let display_name =
+        validation::ValidatedDisplayName::parse(username.as_str()).expect("display_name");
     let hash = password::hash(&password).expect("hash");
     repository::create_user(
         pool,
         NewUser {
-            email: &email,
+            username: &username,
+            display_name: &display_name,
+            email: None,
             password_hash: &hash,
             role: Role::Owner,
         },
@@ -85,20 +89,20 @@ async fn seed_user(pool: &PgPool, email: &str) -> String {
     password
 }
 
-fn login_request(email: &str, password: &str) -> Request<Body> {
+fn login_request(username: &str, password: &str) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri("/api/v1/auth/login")
         .header("content-type", "application/json")
         .body(Body::from(
-            json!({ "email": email, "password": password }).to_string(),
+            json!({ "username": username, "password": password }).to_string(),
         ))
         .unwrap()
 }
 
-async fn attempt(pool: &PgPool, email: &str, password: &str) -> (StatusCode, Option<u64>) {
+async fn attempt(pool: &PgPool, username: &str, password: &str) -> (StatusCode, Option<u64>) {
     let response = app(pool.clone())
-        .oneshot(login_request(email, password))
+        .oneshot(login_request(username, password))
         .await
         .unwrap();
 
@@ -116,17 +120,17 @@ async fn attempt(pool: &PgPool, email: &str, password: &str) -> (StatusCode, Opt
 
 #[sqlx::test]
 async fn account_is_locked_after_max_failures(pool: PgPool) {
-    seed_user(&pool, "owner@pyme.com").await;
+    seed_user(&pool, "owner").await;
     let wrong = test_password();
 
     // max_failures = 3: the first 3 fail with 401.
     for i in 1..=3 {
-        let (status, _) = attempt(&pool, "owner@pyme.com", &wrong).await;
+        let (status, _) = attempt(&pool, "owner", &wrong).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "attempt {i}");
     }
 
     // The next attempt is blocked: 429, not 401.
-    let (status, retry_after) = attempt(&pool, "owner@pyme.com", &wrong).await;
+    let (status, retry_after) = attempt(&pool, "owner", &wrong).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     let retry_after = retry_after.expect("a 429 must include Retry-After");
     assert!(
@@ -139,14 +143,14 @@ async fn account_is_locked_after_max_failures(pool: PgPool) {
 /// block would be pointless: an attacker who guesses correctly could still enter.
 #[sqlx::test]
 async fn correct_password_does_not_bypass_block(pool: PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com").await;
+    let password = seed_user(&pool, "owner").await;
     let wrong = test_password();
 
     for _ in 0..3 {
-        attempt(&pool, "owner@pyme.com", &wrong).await;
+        attempt(&pool, "owner", &wrong).await;
     }
 
-    let (status, _) = attempt(&pool, "owner@pyme.com", &password).await;
+    let (status, _) = attempt(&pool, "owner", &password).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 
     // No session was issued either.
@@ -161,11 +165,11 @@ async fn correct_password_does_not_bypass_block(pool: PgPool) {
 /// still sees it. An in-memory block would be cleared by a server restart.
 #[sqlx::test]
 async fn block_survives_a_simulated_restart(pool: PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com").await;
+    let password = seed_user(&pool, "owner").await;
     let wrong = test_password();
 
     for _ in 0..3 {
-        attempt(&pool, "owner@pyme.com", &wrong).await;
+        attempt(&pool, "owner", &wrong).await;
     }
 
     // Fresh state, as if the process just started: a different pool, new
@@ -176,7 +180,7 @@ async fn block_survives_a_simulated_restart(pool: PgPool) {
 
     let fresh_state = strict_state(fresh_pool.clone());
     let response = router(fresh_state)
-        .oneshot(login_request("owner@pyme.com", &password))
+        .oneshot(login_request("owner", &password))
         .await
         .unwrap();
 
@@ -187,25 +191,25 @@ async fn block_survives_a_simulated_restart(pool: PgPool) {
 
 #[sqlx::test]
 async fn successful_login_resets_the_counter(pool: PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com").await;
+    let password = seed_user(&pool, "owner").await;
     let wrong = test_password();
 
     // 2 failures (one less than the maximum of 3).
-    attempt(&pool, "owner@pyme.com", &wrong).await;
-    attempt(&pool, "owner@pyme.com", &wrong).await;
+    attempt(&pool, "owner", &wrong).await;
+    attempt(&pool, "owner", &wrong).await;
 
     // Successful login: the counter is reset.
-    let (status, _) = attempt(&pool, "owner@pyme.com", &password).await;
+    let (status, _) = attempt(&pool, "owner", &password).await;
     assert_eq!(status, StatusCode::OK);
 
     // Now 3 attempts are available again: none blocks the account.
     for i in 1..=3 {
-        let (status, _) = attempt(&pool, "owner@pyme.com", &wrong).await;
+        let (status, _) = attempt(&pool, "owner", &wrong).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "post-reset attempt {i}");
     }
 
     // Only the fourth attempt blocks the account.
-    let (status, _) = attempt(&pool, "owner@pyme.com", &wrong).await;
+    let (status, _) = attempt(&pool, "owner", &wrong).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 }
 
@@ -216,11 +220,11 @@ async fn successful_login_resets_the_counter(pool: PgPool) {
 async fn unknown_email_also_gets_blocked(pool: PgPool) {
     let wrong = test_password();
     for _ in 0..3 {
-        let (status, _) = attempt(&pool, "nobody@pyme.com", &wrong).await;
+        let (status, _) = attempt(&pool, "nobody", &wrong).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
-    let (status, _) = attempt(&pool, "nobody@pyme.com", &wrong).await;
+    let (status, _) = attempt(&pool, "nobody", &wrong).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM login_attempts")
@@ -232,13 +236,13 @@ async fn unknown_email_also_gets_blocked(pool: PgPool) {
 
 #[sqlx::test]
 async fn block_expires_and_allows_login_again(pool: PgPool) {
-    let password = seed_user(&pool, "owner@pyme.com").await;
+    let password = seed_user(&pool, "owner").await;
     let wrong = test_password();
 
     for _ in 0..3 {
-        attempt(&pool, "owner@pyme.com", &wrong).await;
+        attempt(&pool, "owner", &wrong).await;
     }
-    let (status, _) = attempt(&pool, "owner@pyme.com", &password).await;
+    let (status, _) = attempt(&pool, "owner", &password).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 
     // Simulate the passage of time, which a test cannot actually do.
@@ -247,7 +251,7 @@ async fn block_expires_and_allows_login_again(pool: PgPool) {
         .await
         .unwrap();
 
-    let (status, _) = attempt(&pool, "owner@pyme.com", &password).await;
+    let (status, _) = attempt(&pool, "owner", &password).await;
     assert_eq!(
         status,
         StatusCode::OK,
@@ -257,11 +261,11 @@ async fn block_expires_and_allows_login_again(pool: PgPool) {
 
 #[sqlx::test]
 async fn failures_outside_the_window_do_not_accumulate(pool: PgPool) {
-    seed_user(&pool, "owner@pyme.com").await;
+    seed_user(&pool, "owner").await;
     let wrong = test_password();
 
-    attempt(&pool, "owner@pyme.com", &wrong).await;
-    attempt(&pool, "owner@pyme.com", &wrong).await;
+    attempt(&pool, "owner", &wrong).await;
+    attempt(&pool, "owner", &wrong).await;
 
     // The window expires: old attempts no longer count.
     sqlx::query("UPDATE login_attempts SET window_start = now() - interval '20 minutes'")
@@ -270,7 +274,7 @@ async fn failures_outside_the_window_do_not_accumulate(pool: PgPool) {
         .unwrap();
 
     // If old attempts counted, this would be the third and block the account.
-    let (status, _) = attempt(&pool, "owner@pyme.com", &wrong).await;
+    let (status, _) = attempt(&pool, "owner", &wrong).await;
     assert_eq!(
         status,
         StatusCode::UNAUTHORIZED,
@@ -282,14 +286,18 @@ async fn failures_outside_the_window_do_not_accumulate(pool: PgPool) {
 
 #[sqlx::test]
 async fn limiter_blocks_and_reports_decision(pool: PgPool) {
-    let email = ValidatedEmail::parse("x@pyme.com").unwrap();
+    let username = ValidatedUsername::parse("user_x").unwrap();
     let state = strict_state(pool.clone());
 
     for _ in 0..3 {
-        state.account_limiter.record_failure(&email).await.unwrap();
+        state
+            .account_limiter
+            .record_failure(&username)
+            .await
+            .unwrap();
     }
 
-    let decision = state.account_limiter.check(&email).await.unwrap();
+    let decision = state.account_limiter.check(&username).await.unwrap();
     assert!(
         matches!(decision, Decision::Blocked { .. }),
         "after 3 failures with a maximum of 3 the account must be blocked: {decision:?}"
@@ -300,15 +308,19 @@ async fn limiter_blocks_and_reports_decision(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let decision = state.account_limiter.check(&email).await.unwrap();
+    let decision = state.account_limiter.check(&username).await.unwrap();
     assert!(!decision.is_blocked(), "the expired block must be released");
 }
 
 #[sqlx::test]
 async fn limiter_purges_stale_rows(pool: PgPool) {
-    let email = ValidatedEmail::parse("x@pyme.com").unwrap();
+    let username = ValidatedUsername::parse("user_x").unwrap();
     let state = strict_state(pool.clone());
-    state.account_limiter.record_failure(&email).await.unwrap();
+    state
+        .account_limiter
+        .record_failure(&username)
+        .await
+        .unwrap();
 
     sqlx::query("UPDATE login_attempts SET updated_at = now() - interval '2 days'")
         .execute(&pool)
@@ -334,11 +346,11 @@ async fn limiter_purge_stale_preserves_active_lock(pool: PgPool) {
     let state = strict_state(pool.clone());
 
     sqlx::query(
-        "INSERT INTO login_attempts (email, failed_count, window_start, blocked_until, updated_at)
+        "INSERT INTO login_attempts (username, failed_count, window_start, blocked_until, updated_at)
          VALUES
-           ('active-lock@pyme.com', 5, now() - interval '2 days', now() + interval '1 hour', now() - interval '2 days'),
-           ('expired-lock@pyme.com', 5, now() - interval '2 days', now() - interval '1 minute', now() - interval '2 days'),
-           ('stale-unlocked@pyme.com', 2, now() - interval '2 days', NULL, now() - interval '2 days')",
+           ('active-lock', 5, now() - interval '2 days', now() + interval '1 hour', now() - interval '2 days'),
+           ('expired-lock', 5, now() - interval '2 days', now() - interval '1 minute', now() - interval '2 days'),
+           ('stale-unlocked', 2, now() - interval '2 days', NULL, now() - interval '2 days')",
     )
     .execute(&pool)
     .await
@@ -355,29 +367,29 @@ async fn limiter_purge_stale_preserves_active_lock(pool: PgPool) {
     );
 
     let remaining: Vec<String> =
-        sqlx::query_scalar("SELECT email::text FROM login_attempts ORDER BY email")
+        sqlx::query_scalar("SELECT username::text FROM login_attempts ORDER BY username")
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(remaining, vec!["active-lock@pyme.com"]);
+    assert_eq!(remaining, vec!["active-lock"]);
 }
 
 // --- Account isolation -------------------------------------------------
 
 #[sqlx::test]
 async fn blocking_one_account_does_not_block_another(pool: PgPool) {
-    seed_user(&pool, "a@pyme.com").await;
-    let password_b = seed_user(&pool, "b@pyme.com").await;
+    seed_user(&pool, "user_a").await;
+    let password_b = seed_user(&pool, "user_b").await;
     let wrong = test_password();
 
     for _ in 0..3 {
-        attempt(&pool, "a@pyme.com", &wrong).await;
+        attempt(&pool, "user_a", &wrong).await;
     }
-    let (status, _) = attempt(&pool, "a@pyme.com", &wrong).await;
+    let (status, _) = attempt(&pool, "user_a", &wrong).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 
     // b is not penalized for a's failures.
-    let (status, _) = attempt(&pool, "b@pyme.com", &password_b).await;
+    let (status, _) = attempt(&pool, "user_b", &password_b).await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -404,14 +416,14 @@ fn state_with_max_failures(pool: PgPool, max_failures: i32) -> AppState {
 /// while still allowing a valid first login without leaving a lock behind.
 #[sqlx::test]
 async fn max_failures_one_locks_on_first_failure(pool: PgPool) {
-    let password = seed_user(&pool, "one@pyme.com").await;
+    let password = seed_user(&pool, "one").await;
     let wrong = test_password();
     let app = router(state_with_max_failures(pool.clone(), 1));
 
     // A valid first login succeeds and clears any attempt state.
     let ok = app
         .clone()
-        .oneshot(login_request("one@pyme.com", &password))
+        .oneshot(login_request("one", &password))
         .await
         .unwrap();
     assert_eq!(ok.status(), StatusCode::OK);
@@ -419,16 +431,13 @@ async fn max_failures_one_locks_on_first_failure(pool: PgPool) {
     // First failed login returns 401 and immediately arms the lockout.
     let first_fail = app
         .clone()
-        .oneshot(login_request("one@pyme.com", &wrong))
+        .oneshot(login_request("one", &wrong))
         .await
         .unwrap();
     assert_eq!(first_fail.status(), StatusCode::UNAUTHORIZED);
 
     // Second attempt is blocked with 429 + Retry-After (even with valid password).
-    let second = app
-        .oneshot(login_request("one@pyme.com", &password))
-        .await
-        .unwrap();
+    let second = app.oneshot(login_request("one", &password)).await.unwrap();
     assert_eq!(
         second.status(),
         StatusCode::TOO_MANY_REQUESTS,
@@ -440,15 +449,15 @@ async fn max_failures_one_locks_on_first_failure(pool: PgPool) {
     );
 
     // Direct AccountLimiter::record_failure also arms the lock on the first insert.
-    let email = ValidatedEmail::parse("direct-one@pyme.com").unwrap();
+    let username = ValidatedUsername::parse("direct-one").unwrap();
     let limiter = state_with_max_failures(pool, 1).account_limiter;
-    let after_one = limiter.record_failure(&email).await.unwrap();
+    let after_one = limiter.record_failure(&username).await.unwrap();
     assert!(
         after_one.is_blocked(),
         "record_failure with max_failures=1 must return Blocked on first insert, got: {after_one:?}"
     );
     assert!(
-        limiter.check(&email).await.unwrap().is_blocked(),
+        limiter.check(&username).await.unwrap().is_blocked(),
         "check must observe the active lock immediately after 1 failure"
     );
 }
@@ -465,15 +474,15 @@ async fn max_failures_one_locks_on_first_failure(pool: PgPool) {
 ///    must report `Decision::Blocked`.
 #[sqlx::test]
 async fn expired_lock_reset_cannot_wipe_fresh_active_lock(pool: PgPool) {
-    let email = ValidatedEmail::parse("race-wipe@pyme.com").unwrap();
+    let username = ValidatedUsername::parse("race-wipe").unwrap();
     let limiter = strict_state(pool.clone()).account_limiter;
 
     // Seed an expired lock row.
     sqlx::query(
-        "INSERT INTO login_attempts (email, failed_count, window_start, blocked_until, updated_at)
+        "INSERT INTO login_attempts (username, failed_count, window_start, blocked_until, updated_at)
          VALUES ($1, 3, now() - interval '6 minutes', now() - interval '1 second', now() - interval '6 minutes')",
     )
-    .bind(email.as_str())
+    .bind(username.as_str())
     .execute(&pool)
     .await
     .unwrap();
@@ -486,9 +495,9 @@ async fn expired_lock_reset_cannot_wipe_fresh_active_lock(pool: PgPool) {
              window_start = now(),
              blocked_until = now() + interval '5 minutes',
              updated_at = now()
-         WHERE email = $1",
+         WHERE username = $1",
     )
-    .bind(email.as_str())
+    .bind(username.as_str())
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -496,8 +505,8 @@ async fn expired_lock_reset_cannot_wipe_fresh_active_lock(pool: PgPool) {
     // Start `check()` concurrently: its SELECT sees the old expired lock, then
     // its UPDATE blocks waiting for `tx` to commit.
     let check_limiter = limiter.clone();
-    let check_email = email.clone();
-    let check_task = tokio::spawn(async move { check_limiter.check(&check_email).await });
+    let check_username = username.clone();
+    let check_task = tokio::spawn(async move { check_limiter.check(&check_username).await });
 
     // Give `check_task` time to complete its SELECT and block on the row lock.
     tokio::time::sleep(Duration::from_millis(80)).await;
@@ -514,9 +523,9 @@ async fn expired_lock_reset_cannot_wipe_fresh_active_lock(pool: PgPool) {
     // And the row in Postgres must STILL be actively locked.
     let still_blocked: bool = sqlx::query_scalar(
         "SELECT blocked_until IS NOT NULL AND blocked_until > now()
-         FROM login_attempts WHERE email = $1",
+         FROM login_attempts WHERE username = $1",
     )
-    .bind(email.as_str())
+    .bind(username.as_str())
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -531,7 +540,7 @@ async fn expired_lock_reset_cannot_wipe_fresh_active_lock(pool: PgPool) {
 /// 3 are evaluated (401) and 5 are blocked immediately (429).
 #[sqlx::test]
 async fn concurrent_login_burst_cannot_bypass_max_failures(pool: PgPool) {
-    seed_user(&pool, "burst@pyme.com").await;
+    seed_user(&pool, "burst").await;
     let state = state_with_max_failures(pool.clone(), 3);
     let app = router(state);
 
@@ -540,7 +549,7 @@ async fn concurrent_login_burst_cannot_bypass_max_failures(pool: PgPool) {
         let app = app.clone();
         let wrong = test_password();
         set.spawn(async move {
-            app.oneshot(login_request("burst@pyme.com", &wrong))
+            app.oneshot(login_request("burst", &wrong))
                 .await
                 .unwrap()
                 .status()
@@ -578,7 +587,7 @@ async fn concurrent_burst_on_unknown_email_respects_max_failures(pool: PgPool) {
         let app = app.clone();
         let wrong = test_password();
         set.spawn(async move {
-            app.oneshot(login_request("ghost-burst@pyme.com", &wrong))
+            app.oneshot(login_request("ghost-burst", &wrong))
                 .await
                 .unwrap()
                 .status()
@@ -604,19 +613,19 @@ async fn concurrent_burst_on_unknown_email_respects_max_failures(pool: PgPool) {
 /// than immediately re-locking the account.
 #[sqlx::test]
 async fn record_failure_after_expired_lock_starts_fresh_window(pool: PgPool) {
-    let email = ValidatedEmail::parse("expired-direct@pyme.com").unwrap();
+    let username = ValidatedUsername::parse("expired-direct").unwrap();
     let limiter = strict_state(pool.clone()).account_limiter;
 
     sqlx::query(
-        "INSERT INTO login_attempts (email, failed_count, window_start, blocked_until, updated_at)
+        "INSERT INTO login_attempts (username, failed_count, window_start, blocked_until, updated_at)
          VALUES ($1, 3, now() - interval '6 minutes', now() - interval '1 second', now() - interval '6 minutes')",
     )
-    .bind(email.as_str())
+    .bind(username.as_str())
     .execute(&pool)
     .await
     .unwrap();
 
-    let decision = limiter.record_failure(&email).await.unwrap();
+    let decision = limiter.record_failure(&username).await.unwrap();
     assert_eq!(
         decision,
         Decision::Allowed { remaining: 2 },
@@ -654,7 +663,7 @@ async fn ip_limiter_groups_ipv6_hosts_by_64_prefix_via_http(pool: PgPool) {
         .clone()
         .oneshot(login_request_from(
             "2001:db8:1:2::1".parse().unwrap(),
-            "ipv6@pyme.com",
+            "ipv6",
             &wrong,
         ))
         .await
@@ -665,7 +674,7 @@ async fn ip_limiter_groups_ipv6_hosts_by_64_prefix_via_http(pool: PgPool) {
         .clone()
         .oneshot(login_request_from(
             "2001:db8:1:2::2".parse().unwrap(),
-            "ipv6@pyme.com",
+            "ipv6",
             &wrong,
         ))
         .await
@@ -677,7 +686,7 @@ async fn ip_limiter_groups_ipv6_hosts_by_64_prefix_via_http(pool: PgPool) {
         .clone()
         .oneshot(login_request_from(
             "2001:db8:1:2:dead:beef::3".parse().unwrap(),
-            "ipv6@pyme.com",
+            "ipv6",
             &wrong,
         ))
         .await
@@ -692,7 +701,7 @@ async fn ip_limiter_groups_ipv6_hosts_by_64_prefix_via_http(pool: PgPool) {
     let r4 = app
         .oneshot(login_request_from(
             "2001:db8:1:3::1".parse().unwrap(),
-            "ipv6@pyme.com",
+            "ipv6",
             &wrong,
         ))
         .await
@@ -720,7 +729,7 @@ async fn ip_limiter_fails_closed_at_max_entries_via_http(pool: PgPool) {
     // Fill the 2-bucket cap with ip1 and ip2.
     assert_eq!(
         app.clone()
-            .oneshot(login_request_from(ip1, "cap@pyme.com", &wrong))
+            .oneshot(login_request_from(ip1, "cap", &wrong))
             .await
             .unwrap()
             .status(),
@@ -728,7 +737,7 @@ async fn ip_limiter_fails_closed_at_max_entries_via_http(pool: PgPool) {
     );
     assert_eq!(
         app.clone()
-            .oneshot(login_request_from(ip2, "cap@pyme.com", &wrong))
+            .oneshot(login_request_from(ip2, "cap", &wrong))
             .await
             .unwrap()
             .status(),
@@ -738,7 +747,7 @@ async fn ip_limiter_fails_closed_at_max_entries_via_http(pool: PgPool) {
     // A 3rd distinct IP fails closed with 429 + Retry-After.
     let blocked = app
         .clone()
-        .oneshot(login_request_from(ip3, "cap@pyme.com", &wrong))
+        .oneshot(login_request_from(ip3, "cap", &wrong))
         .await
         .unwrap();
     assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -747,14 +756,14 @@ async fn ip_limiter_fails_closed_at_max_entries_via_http(pool: PgPool) {
     // Already-tracked ip1 still gets its 2nd allowed attempt before hitting 429.
     assert_eq!(
         app.clone()
-            .oneshot(login_request_from(ip1, "cap@pyme.com", &wrong))
+            .oneshot(login_request_from(ip1, "cap", &wrong))
             .await
             .unwrap()
             .status(),
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        app.oneshot(login_request_from(ip1, "cap@pyme.com", &wrong))
+        app.oneshot(login_request_from(ip1, "cap", &wrong))
             .await
             .unwrap()
             .status(),
@@ -777,7 +786,7 @@ async fn ip_limiter_unwraps_ipv4_mapped_ipv6_via_http(pool: PgPool) {
         app.clone()
             .oneshot(login_request_from(
                 "203.0.113.10".parse().unwrap(),
-                "mapped@pyme.com",
+                "mapped",
                 &wrong,
             ))
             .await
@@ -791,7 +800,7 @@ async fn ip_limiter_unwraps_ipv4_mapped_ipv6_via_http(pool: PgPool) {
         app.clone()
             .oneshot(login_request_from(
                 "::ffff:203.0.113.10".parse().unwrap(),
-                "mapped@pyme.com",
+                "mapped",
                 &wrong,
             ))
             .await
@@ -804,7 +813,7 @@ async fn ip_limiter_unwraps_ipv4_mapped_ipv6_via_http(pool: PgPool) {
     assert_eq!(
         app.oneshot(login_request_from(
             "::ffff:203.0.113.11".parse().unwrap(),
-            "mapped@pyme.com",
+            "mapped",
             &wrong,
         ))
         .await
@@ -827,13 +836,13 @@ async fn ip_rate_limit_returns_rfc7807_problem_json_with_retry_after(pool: PgPoo
 
     let first = app
         .clone()
-        .oneshot(login_request_from(ip, "problem@pyme.com", &wrong))
+        .oneshot(login_request_from(ip, "problem", &wrong))
         .await
         .unwrap();
     assert_eq!(first.status(), StatusCode::UNAUTHORIZED);
 
     let blocked = app
-        .oneshot(login_request_from(ip, "problem@pyme.com", &wrong))
+        .oneshot(login_request_from(ip, "problem", &wrong))
         .await
         .unwrap();
     assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -909,9 +918,9 @@ fn change_password_request(
 
 #[sqlx::test]
 async fn password_change_locks_account_after_max_failures(pool: PgPool) {
-    let password = seed_user(&pool, "pwlock@pyme.com").await;
+    let password = seed_user(&pool, "pwlock").await;
     let login = app(pool.clone())
-        .oneshot(login_request("pwlock@pyme.com", &password))
+        .oneshot(login_request("pwlock", &password))
         .await
         .unwrap();
     assert_eq!(login.status(), StatusCode::OK);
@@ -971,9 +980,9 @@ async fn password_change_locks_account_after_max_failures(pool: PgPool) {
 
 #[sqlx::test]
 async fn password_change_success_clears_failed_attempts(pool: PgPool) {
-    let password = seed_user(&pool, "pwclear@pyme.com").await;
+    let password = seed_user(&pool, "pwclear").await;
     let login = app(pool.clone())
-        .oneshot(login_request("pwclear@pyme.com", &password))
+        .oneshot(login_request("pwclear", &password))
         .await
         .unwrap();
     let cookie = extract_session_cookie(&login);
@@ -993,12 +1002,11 @@ async fn password_change_success_clears_failed_attempts(pool: PgPool) {
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
-    let failed_before: i32 = sqlx::query_scalar(
-        "SELECT failed_count FROM login_attempts WHERE email = 'pwclear@pyme.com'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let failed_before: i32 =
+        sqlx::query_scalar("SELECT failed_count FROM login_attempts WHERE username = 'pwclear'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(failed_before, 2);
 
     let ok = app(pool.clone())
@@ -1013,7 +1021,7 @@ async fn password_change_success_clears_failed_attempts(pool: PgPool) {
     assert_eq!(ok.status(), StatusCode::NO_CONTENT);
 
     let rows: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM login_attempts WHERE email = 'pwclear@pyme.com'")
+        sqlx::query_scalar("SELECT count(*) FROM login_attempts WHERE username = 'pwclear'")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1025,9 +1033,9 @@ async fn password_change_success_clears_failed_attempts(pool: PgPool) {
 
 #[sqlx::test]
 async fn password_change_invalid_new_password_does_not_consume_attempt(pool: PgPool) {
-    let password = seed_user(&pool, "pwshort@pyme.com").await;
+    let password = seed_user(&pool, "pwshort").await;
     let login = app(pool.clone())
-        .oneshot(login_request("pwshort@pyme.com", &password))
+        .oneshot(login_request("pwshort", &password))
         .await
         .unwrap();
     let cookie = extract_session_cookie(&login);
@@ -1047,7 +1055,7 @@ async fn password_change_invalid_new_password_does_not_consume_attempt(pool: PgP
     }
 
     let rows: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM login_attempts WHERE email = 'pwshort@pyme.com'")
+        sqlx::query_scalar("SELECT count(*) FROM login_attempts WHERE username = 'pwshort'")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1070,7 +1078,7 @@ async fn password_change_invalid_new_password_does_not_consume_attempt(pool: PgP
 
 #[sqlx::test]
 async fn password_change_is_rate_limited_by_ip(pool: PgPool) {
-    let password = seed_user(&pool, "pwip@pyme.com").await;
+    let password = seed_user(&pool, "pwip").await;
     let limiter = IpLimiter::new(IpPolicy {
         max_requests: 2,
         window: Duration::from_secs(60),
@@ -1083,7 +1091,7 @@ async fn password_change_is_rate_limited_by_ip(pool: PgPool) {
     let target_ip: IpAddr = "198.51.100.20".parse().unwrap();
     let login = app
         .clone()
-        .oneshot(login_request_from(other_ip, "pwip@pyme.com", &password))
+        .oneshot(login_request_from(other_ip, "pwip", &password))
         .await
         .unwrap();
     assert_eq!(login.status(), StatusCode::OK);

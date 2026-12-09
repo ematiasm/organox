@@ -52,10 +52,11 @@ db-reset: ## Stop Postgres and WIPE development data
 # A reset does not clear a failed-login lockout: if the account is locked, the
 # next login is still rejected until the lock expires, so a rejected login
 # right after this target is the lock at work, not a failed reset.
-dev-user: ## Create or reset the dev user from .env: DEV_PASSWORD, DEV_EMAIL, DEV_ROLE
+dev-user: ## Create or reset the dev user from .env: DEV_PASSWORD, DEV_USERNAME, DEV_DISPLAY_NAME, DEV_ROLE
 	@test -n "$$DEV_PASSWORD" || (echo "missing DEV_PASSWORD in .env (see docs/auth.md)" && exit 1)
 	@printf '%s' "$$DEV_PASSWORD" | cargo run --quiet --bin create-user -- \
-		--email "$(or $(DEV_EMAIL),owner@pyme.com)" \
+		--username "$(or $(DEV_USERNAME),owner)" \
+		--display-name "$(or $(DEV_DISPLAY_NAME),Store Owner)" \
 		--role "$(or $(DEV_ROLE),owner)" \
 		--password-stdin --upsert
 

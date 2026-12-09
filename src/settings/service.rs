@@ -5,7 +5,7 @@ use std::str::FromStr;
 use sqlx::{PgExecutor, PgPool};
 
 use crate::auth::model::Role;
-use crate::settings::model::{AppLocale, AppSettings};
+use crate::settings::model::{AppLocale, AppSettings, AppTimeFormat};
 use crate::settings::repository;
 
 /// Maximum accepted length for an IANA timezone name (longest tzdata name is ~32 chars).
@@ -19,6 +19,9 @@ pub enum SettingsError {
     #[error("invalid locale: {0}")]
     InvalidLocale(String),
 
+    #[error("invalid time format: {0}")]
+    InvalidTimeFormat(String),
+
     #[error("the user does not have permission for this operation")]
     Forbidden,
 
@@ -29,6 +32,11 @@ pub enum SettingsError {
 /// Parse and validate a locale string (`"en"` or `"es"`).
 pub fn parse_locale(raw: &str) -> Result<AppLocale, SettingsError> {
     AppLocale::from_str(raw).map_err(SettingsError::InvalidLocale)
+}
+
+/// Parse and validate an hour format (`"auto"`, `"h12"` or `"h23"`).
+pub fn parse_time_format(raw: &str) -> Result<AppTimeFormat, SettingsError> {
+    AppTimeFormat::from_str(raw).map_err(SettingsError::InvalidTimeFormat)
 }
 
 /// Trim and validate an IANA timezone name against Postgres `pg_timezone_names`.
@@ -60,13 +68,14 @@ pub async fn get_settings(pool: &PgPool) -> Result<AppSettings, SettingsError> {
 
 /// Update general store settings (`owner`-only).
 ///
-/// An empty patch (both fields omitted) is a safe no-op returning the current
+/// An empty patch (every field omitted) is a safe no-op returning the current
 /// settings without bumping `updated_at`.
 pub async fn update_settings(
     pool: &PgPool,
     actor_role: Role,
     timezone: Option<&str>,
     locale: Option<&str>,
+    time_format: Option<&str>,
 ) -> Result<AppSettings, SettingsError> {
     if !actor_role.can_manage_settings() {
         return Err(SettingsError::Forbidden);
@@ -80,14 +89,24 @@ pub async fn update_settings(
         Some(raw) => Some(validate_timezone(pool, raw).await?),
         None => None,
     };
+    let validated_time_format = match time_format {
+        Some(raw) => Some(parse_time_format(raw)?),
+        None => None,
+    };
 
-    if validated_timezone.is_none() && validated_locale.is_none() {
+    if validated_timezone.is_none() && validated_locale.is_none() && validated_time_format.is_none()
+    {
         return Ok(repository::get(pool).await?);
     }
 
     let mut tx = pool.begin().await?;
-    let updated =
-        repository::update(&mut *tx, validated_timezone.as_deref(), validated_locale).await?;
+    let updated = repository::update(
+        &mut *tx,
+        validated_timezone.as_deref(),
+        validated_locale,
+        validated_time_format,
+    )
+    .await?;
     tx.commit().await?;
 
     Ok(updated)

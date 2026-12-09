@@ -1,3 +1,18 @@
+---
+title: Purchases
+owner: TBD
+sources:
+  - src/purchases/**
+  - migrations/0001_init_tables.sql
+  - migrations/0002_init_functions_triggers.sql
+  - migrations/0004_init_indexes_comments.sql
+  - migrations/0008_add_purchase_date_and_search_indexes.up.sql
+  - migrations/0009_add_purchase_external_reference.up.sql
+  - migrations/0011_add_due_dates_and_payment_terms.up.sql
+verified: b86ecb7
+status: current
+---
+
 # Purchases
 
 ## The central decision: the purchase draft lives on the server
@@ -55,8 +70,8 @@ BEGIN
     verify Σ payments + on_account == total and active payment methods / wallets
     authorize_credit:
       pg_advisory_xact_lock(hashtextextended(supplier_id::text, 1)) (5s lock_timeout -> 409)
-      SELECT is_active, credit_limit FROM suppliers WHERE id = ? FOR UPDATE
-      verify active supplier and balance + on_account <= credit_limit (409 otherwise)
+      SELECT is_active FROM suppliers WHERE id = ? FOR UPDATE
+      verify active supplier; read account balances (reused by apply_available_credit below — no credit ceiling compares them)
   else:
     SELECT name, is_active FROM suppliers WHERE id = ? FOR UPDATE
     verify supplier is_active
@@ -76,7 +91,7 @@ COMMIT
 Every item, stock entry, wallet outflow, supplier-account charge, automatic
 advance allocation, and status flip commits atomically. If any check fails
 (missing or inactive supplier, deactivated product, payment sum mismatch,
-inactive method or wallet, credit limit exceeded, or busy supplier account),
+inactive method or wallet, or busy supplier account),
 the transaction rolls back and leaves the purchase as a `draft` with zero
 stock, wallet, or supplier-account movements written.
 
@@ -127,9 +142,14 @@ and the completion invariant is `Σ payments + on_account == purchase.total`.
   balances may go negative, matching `expense` movements.
 - **On account (`on_account > 0`)**: acquires the supplier advisory lock
   (seed `1`) and locks `suppliers FOR UPDATE` via `authorize_credit`. The
-  supplier must be active and `balance + on_account` must fit
-  `suppliers.credit_limit` (`NULL` = unlimited, `0` = cash only, `> 0` = cap;
-  exceeding it returns `409` naming remaining available credit). In the same
+  supplier must be active.
+  `suppliers.credit_limit` is stored and validated as an informational reference
+  cap only: completion never compares `balance + on_account` against it and
+  never rejects for exceeding it (unlike the customer side, which refuses an
+  on-account amount above the customer's remaining credit). The balances
+  `authorize_credit` reads are reused by the automatic credit application in
+  the same transaction. See [ADR 0013](adr/0013-supplier-credit-limit-is-informational.md)
+  for the decision. In the same
   transaction, completion writes one `purchase_charge` entry (`+on_account`) in
   `supplier_account_entries` and runs `apply_available_credit` to allocate any
   unapplied advance credit (`U`) oldest-first across open payments.
@@ -207,8 +227,8 @@ All routes require a session (`401` without a cookie). Errors use
 | Method | Route | What it does |
 |---|---|---|
 | POST | `/api/v1/purchases/draft` | Opens a draft or reuses the operator's open one (`201` created, `200` reused) |
-| GET | `/api/v1/purchases?status=&supplier_id=&supplier_search=&product_search=&limit=&offset=` | Paginated purchases (`{items, limit, offset, total}`), newest first |
-| GET | `/api/v1/purchases/{id}` | Full purchase with items (including `product_sku`), `purchase_date`, `due_date`, `external_reference`, supplier snapshot/live name, and calculated/frozen total |
+| GET | `/api/v1/purchases?status=&supplier_id=&supplier_search=&product_search=&limit=&offset=` | Paginated purchases (`{items, limit, offset, total}`), newest first; every item carries `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the purchase, or of its creator while draft; preserved even if the user is later deactivated, `null` only if the user row is gone) |
+| GET | `/api/v1/purchases/{id}` | Full purchase with items (including `product_sku`), `purchase_date`, `due_date`, `external_reference`, `operator` (`ActorRef`), supplier snapshot/live name, and calculated/frozen total |
 | PUT | `/api/v1/purchases/{id}/supplier` | Attaches or clears the draft's supplier (`{"supplier_id": "<uuid>"}` or `null`) and applies/clears default `due_date` from `payment_term_days` |
 | PUT | `/api/v1/purchases/{id}/date` | Updates the draft's `purchase_date` (`{"purchase_date": "YYYY-MM-DD"}`) and shifts default `due_date` if untouched |
 | PUT | `/api/v1/purchases/{id}/due-date` | Sets or clears the draft's `due_date` (`{"due_date": "YYYY-MM-DD"}` or `null`) |
@@ -227,3 +247,28 @@ All routes require a session (`401` without a cookie). Errors use
 
 See `docs/purchase-returns.md` for returning merchandise against a completed
 purchase.
+
+## Lifecycle
+
+`purchases.status` is `public.purchase_status`, whose values are `draft`,
+`completed` and `cancelled` (`migrations/0001_init_tables.sql:85`), defaulted to
+`draft` (`migrations/0001_init_tables.sql:349`). `PurchaseStatus::is_editable`
+is `true` for `draft` alone (`src/purchases/model.rs:30`).
+
+```mermaid
+stateDiagram-v2
+    [*] --> draft: POST /api/v1/purchases/draft
+    draft --> completed: POST /api/v1/purchases/{id}/complete
+    draft --> cancelled: POST /api/v1/purchases/{id}/cancel
+    completed --> [*]
+    cancelled --> [*]
+```
+
+| Transition | Trigger | Guard | Code |
+|---|---|---|---|
+| (none) -> `draft` | `POST /api/v1/purchases/draft` | one open draft per user: the partial unique index `purchases_one_open_draft_per_user_idx`, with `INSERT ... ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING` | `src/purchases/repository.rs:121` `open_or_find_draft`; `migrations/0004_init_indexes_comments.sql:219` |
+| `draft` -> `completed` | `POST /api/v1/purchases/{id}/complete` | the row is locked and `PurchaseStatus::is_editable()` must hold; the closing `UPDATE` repeats `status = 'draft'`, so a close past the locked read answers `NotEditable` instead of tripping the trigger; a supplier is attached; at least one line; every product active and not a service; `Σ payments + on_account == total`; the supplier must be active on **both** paths: the cash path locks `suppliers FOR UPDATE` and refuses an inactive one before resolving payments (`src/purchases/repository.rs:1160-1170`), and `on_account > 0` takes the supplier advisory lock (seed `1`) and re-checks activity through `authorize_credit` (`src/purchases/repository.rs:1144-1150`, `src/supplier_accounts/repository/writes.rs:134-154`) | guard `src/purchases/repository.rs:1008` `lock_draft`, lines and products `src/purchases/repository.rs:1042` `load_draft_lines` + `src/purchases/repository.rs:1073` `lock_products_and_compute_total`, transition `src/purchases/repository.rs:1257` `close_purchase`, reached from `src/purchases/repository.rs:1374` `complete` |
+| `draft` -> `cancelled` | `POST /api/v1/purchases/{id}/cancel` | `WHERE status = 'draft'` in the `UPDATE` itself; a closed purchase matches no row and answers `NotEditable` | `src/purchases/repository.rs:606` `cancel` |
+| `completed` or `cancelled` -> anything | — | refused: the trigger raises `closed purchases are immutable` on every `UPDATE` and `DELETE` of a row whose old status is not `draft` | `migrations/0002_init_functions_triggers.sql:330` `purchases_closed_are_immutable`, installed at `migrations/0002_init_functions_triggers.sql:812` |
+
+**Findings.** None found.

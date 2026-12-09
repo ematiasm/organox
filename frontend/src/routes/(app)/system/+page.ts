@@ -8,7 +8,7 @@ export async function load({
 	parent,
 	url
 }: {
-	parent: () => Promise<{ user: { role: Role }; settings: AppSettings }>;
+	parent: () => Promise<{ user: { id: string; role: Role }; settings: AppSettings }>;
 	url: URL;
 }) {
 	const { user, settings } = await parent();
@@ -17,6 +17,7 @@ export async function load({
 
 	return {
 		canManage,
+		currentUserId: user.id,
 		settings,
 		users: canManage ? await api.listUsers() : [],
 		initialTab

@@ -8,13 +8,14 @@ import { api, type AppSettings, type Role } from '$lib/api/client';
 export async function load({
 	parent
 }: {
-	parent: () => Promise<{ user: { role: Role }; settings: AppSettings }>;
+	parent: () => Promise<{ user: { id: string; role: Role }; settings: AppSettings }>;
 }) {
 	const { user, settings } = await parent();
 	const canManage = user.role === 'owner';
 
 	return {
 		canManage,
+		currentUserId: user.id,
 		settings,
 		users: canManage ? await api.listUsers() : []
 	};

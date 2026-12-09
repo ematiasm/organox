@@ -644,9 +644,12 @@ pub async fn find_purchase(
             p.external_reference,
             p.created_by AS "created_by!",
             p.created_at AS "created_at!",
-            p.completed_at
+            p.completed_at,
+            u.id AS "operator_id?",
+            u.display_name AS "operator_display_name?"
         FROM purchases p
         LEFT JOIN suppliers s ON s.id = p.supplier_id
+        LEFT JOIN users u ON u.id = COALESCE(p.completed_by, p.created_by)
         WHERE p.id = $1
         "#,
         purchase_id
@@ -704,6 +707,10 @@ pub async fn find_purchase(
         created_by: row.created_by,
         created_at: row.created_at,
         completed_at: row.completed_at,
+        operator: row
+            .operator_id
+            .zip(row.operator_display_name)
+            .map(|(id, display_name)| crate::auth::ActorRef { id, display_name }),
     }))
 }
 
@@ -731,9 +738,12 @@ pub async fn list_purchases(
             p.created_by AS "created_by!",
             p.created_at AS "created_at!",
             p.completed_at,
+            u.id AS "operator_id?",
+            u.display_name AS "operator_display_name?",
             COUNT(*) OVER () AS "row_total!"
         FROM purchases p
         LEFT JOIN suppliers s ON s.id = p.supplier_id
+        LEFT JOIN users u ON u.id = COALESCE(p.completed_by, p.created_by)
         WHERE ($1::purchase_status IS NULL OR p.status = $1)
           AND ($2::uuid IS NULL OR p.supplier_id = $2)
           AND (
@@ -829,6 +839,10 @@ pub async fn list_purchases(
             created_by: row.created_by,
             created_at: row.created_at,
             completed_at: row.completed_at,
+            operator: row
+                .operator_id
+                .zip(row.operator_display_name)
+                .map(|(id, display_name)| crate::auth::ActorRef { id, display_name }),
         })
         .collect();
 
@@ -1235,6 +1249,10 @@ async fn insert_payment_movements(
 /// draft's reference untouched, `Some(Some(value))` overrides it, and
 /// `Some(None)` clears it. One statement, because the trigger on closed
 /// purchases refuses every later update.
+///
+/// The statement repeats the draft guard (`AND status = 'draft'`): a
+/// purchase closed after `lock_draft` read it answers `NotEditable` here
+/// instead of tripping that trigger, which stays the last line of defence.
 #[allow(clippy::too_many_arguments)]
 async fn close_purchase(
     conn: &mut sqlx::PgConnection,
@@ -1268,7 +1286,7 @@ async fn close_purchase(
             purchase_date = COALESCE($6, purchase_date),
             external_reference = CASE WHEN $7::boolean THEN $8::text ELSE external_reference END,
             due_date      = CASE WHEN $9::boolean THEN $10::date ELSE due_date END
-        WHERE id = $1
+        WHERE id = $1 AND status = 'draft'
         RETURNING completed_at AS "completed_at!"
         "#,
         purchase_id,
@@ -1282,10 +1300,26 @@ async fn close_purchase(
         replace_due_date,
         due_date_value,
     )
-    .fetch_one(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
 
-    Ok(completed_at)
+    match completed_at {
+        Some(completed_at) => Ok(completed_at),
+        None => {
+            // Either it does not exist, or it was no longer a draft: the
+            // locked read in `complete` refuses that first, and this repeat
+            // keeps a bypass inside the typed 409 instead of the trigger's
+            // exception (500). Same probe as `cancel`.
+            let exists = sqlx::query_scalar!("SELECT 1 FROM purchases WHERE id = $1", purchase_id)
+                .fetch_optional(&mut *conn)
+                .await?;
+            Err(if exists.is_some() {
+                RepoError::NotEditable
+            } else {
+                RepoError::NotFound
+            })
+        }
+    }
 }
 
 /// Record the on-account payable and automatically apply any available
@@ -1415,5 +1449,92 @@ mod settlement_lock_tests {
                 .unwrap_err();
         assert!(matches!(err, RepoError::SettlementWithoutLock));
         tx.rollback().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod close_guard_tests {
+    use super::*;
+
+    async fn seed_actor(pool: &sqlx::PgPool) -> Uuid {
+        let actor = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO users (id, username, display_name, email, password_hash, role)
+             VALUES ($1, $2, 'Close Guard', $3, '$argon2id$v=19$m=1,t=1,p=1$c2FsdA$aGFzaA', 'owner')",
+        )
+        .bind(actor)
+        .bind(format!("close-guard-{actor}"))
+        .bind(format!("close-guard-{actor}@example.com"))
+        .execute(pool)
+        .await
+        .unwrap();
+        actor
+    }
+
+    /// `close_purchase` repeats the draft guard in its own statement
+    /// (issue #255): closing a draft still completes, and closing an
+    /// already-closed purchase answers `NotEditable` instead of tripping
+    /// the closed-purchases trigger. The public flow cannot express the
+    /// second case — `lock_draft` holds `FOR UPDATE` until commit — so
+    /// the private close is driven directly, on the same connection.
+    #[sqlx::test]
+    async fn close_purchase_repeats_the_draft_guard(pool: sqlx::PgPool) {
+        let actor = seed_actor(&pool).await;
+        let supplier_id = Uuid::now_v7();
+        sqlx::query("INSERT INTO suppliers (id, name) VALUES ($1, 'Close Guard Supplier')")
+            .bind(supplier_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let purchase_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO purchases (id, status, supplier_id, created_by)
+             VALUES ($1, 'draft', $2, $3)",
+        )
+        .bind(purchase_id)
+        .bind(supplier_id)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut conn = pool.acquire().await.unwrap();
+        close_purchase(
+            &mut conn,
+            purchase_id,
+            Decimal::ONE,
+            "Close Guard Supplier",
+            actor,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let status: String = sqlx::query_scalar("SELECT status::text FROM purchases WHERE id = $1")
+            .bind(purchase_id)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(status, "completed");
+
+        let err = close_purchase(
+            &mut conn,
+            purchase_id,
+            Decimal::ONE,
+            "Close Guard Supplier",
+            actor,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, RepoError::NotEditable),
+            "expected NotEditable, got {err:?}"
+        );
     }
 }

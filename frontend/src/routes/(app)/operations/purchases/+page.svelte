@@ -879,20 +879,31 @@
 							</button>
 
 							{#if purchase.status === 'completed'}
-								<div class="mt-1.5 flex items-center justify-between gap-2 border-t border-border/60 pt-1.5">
-									<span class="font-mono text-[0.72rem] text-muted-foreground" title={purchase.id}>
-										#{purchase.id.slice(0, 8)} · {formatIsoDate(purchase.purchase_date, currentLocale(), { includeYear: false })}{#if purchase.due_date} · {t('purchases.dueOn', {
+								<div class="mt-1.5 grid gap-1 border-t border-border/60 pt-1.5">
+									<div class="flex items-center justify-between gap-2">
+										<span class="font-mono text-[0.72rem] text-muted-foreground" title={purchase.id}>
+											#{purchase.id.slice(0, 8)} · {formatIsoDate(purchase.purchase_date, currentLocale(), { includeYear: false })}{#if purchase.due_date} · {t('purchases.dueOn', {
 												date: formatIsoDate(purchase.due_date, currentLocale(), { includeYear: false })
 											})}{/if}
-									</span>
-									<Button
-										variant="ghost"
-										size="xs"
-										href={`/operations/purchases/${purchase.id}/return`}
-										class="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
-									>
-										{t('purchases.returnAction')}
-									</Button>
+										</span>
+										<Button
+											variant="ghost"
+											size="xs"
+											href={`/operations/purchases/${purchase.id}/return`}
+											class="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+										>
+											{t('purchases.returnAction')}
+										</Button>
+									</div>
+									{#if purchase.operator}
+										<span
+											class="truncate text-[0.72rem] text-muted-foreground"
+											title={purchase.operator.display_name}
+										>
+											{t('purchases.registeredBy')}
+											<span class="text-foreground">{purchase.operator.display_name}</span>
+										</span>
+									{/if}
 								</div>
 							{/if}
 						</div>
@@ -1001,8 +1012,8 @@
 				{/if}
 			</div>
 
-			<div class="three-col">
-				<div class="grid gap-1.5">
+			<div class="reference-grid">
+				<div class="cell-supplier grid gap-1.5">
 					<PartyPicker
 						party="supplier"
 						id="draft-supplier"
@@ -1020,19 +1031,7 @@
 					{/if}
 				</div>
 
-				<div class="grid gap-1.5">
-					<Label for="draft-purchase-date">{t('purchases.purchaseDate')}</Label>
-					<Input
-						id="draft-purchase-date"
-						type="date"
-						value={purchaseDateInput}
-						onchange={onPurchaseDateChange}
-						disabled={busy}
-						class="tabular-nums"
-					/>
-				</div>
-
-				<div class="grid gap-1.5">
+				<div class="cell-reference grid gap-1.5">
 					<Label for="purchase-external-reference">
 						{t('purchases.externalReferenceOptional')}
 					</Label>
@@ -1047,10 +1046,20 @@
 						onkeydown={onExternalReferenceKeydown}
 					/>
 				</div>
-			</div>
 
-			<div class="two-col">
-				<div class="grid gap-1.5">
+				<div class="cell-purchase grid gap-1.5">
+					<Label for="draft-purchase-date">{t('purchases.purchaseDate')}</Label>
+					<Input
+						id="draft-purchase-date"
+						type="date"
+						value={purchaseDateInput}
+						onchange={onPurchaseDateChange}
+						disabled={busy}
+						class="tabular-nums"
+					/>
+				</div>
+
+				<div class="cell-due grid gap-1.5">
 					<div class="flex items-center justify-between gap-2">
 						<Label for="draft-due-date">{t('common.dueDate')}</Label>
 						{#if dueDateInput !== ''}
@@ -1076,7 +1085,7 @@
 					/>
 				</div>
 
-				<div class="grid gap-1.5">
+				<div class="cell-note grid gap-1.5">
 					<Label for="purchase-note">{t('purchases.noteOptional')}</Label>
 					<Input
 						id="purchase-note"
@@ -1754,6 +1763,7 @@
 	.queue-list {
 		padding: 0.75rem;
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: 0.4rem;
 		align-content: start;
 		flex: 1;
@@ -1777,11 +1787,34 @@
 		min-width: 0;
 	}
 
-	.three-col {
+	.reference-grid {
 		display: grid;
 		grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.85fr) minmax(0, 1fr);
+		grid-template-areas:
+			'supplier reference purchase'
+			'note note due';
 		gap: 0.9rem;
 		align-items: start;
+	}
+
+	.cell-supplier {
+		grid-area: supplier;
+	}
+
+	.cell-reference {
+		grid-area: reference;
+	}
+
+	.cell-purchase {
+		grid-area: purchase;
+	}
+
+	.cell-due {
+		grid-area: due;
+	}
+
+	.cell-note {
+		grid-area: note;
 	}
 
 	.two-col {
@@ -1826,23 +1859,19 @@
 		}
 	}
 
-	@media (max-width: 860px) {
-		.three-col {
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-		}
-		.three-col > :last-child {
-			grid-column: 1 / -1;
-		}
-	}
-
 	@media (max-width: 680px) {
 		.two-col,
-		.three-col,
 		.summary-strip {
 			grid-template-columns: 1fr;
 		}
-		.three-col > :last-child {
-			grid-column: auto;
+		.reference-grid {
+			grid-template-columns: 1fr;
+			grid-template-areas:
+				'supplier'
+				'reference'
+				'purchase'
+				'due'
+				'note';
 		}
 		.add-row {
 			grid-template-columns: repeat(3, minmax(0, 1fr));
