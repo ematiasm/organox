@@ -9,7 +9,7 @@ sources:
   - migrations/0008_add_purchase_date_and_search_indexes.up.sql
   - migrations/0009_add_purchase_external_reference.up.sql
   - migrations/0011_add_due_dates_and_payment_terms.up.sql
-verified: fca520e
+verified: 109325d
 status: current
 ---
 
@@ -70,8 +70,8 @@ BEGIN
     verify Σ payments + on_account == total and active payment methods / wallets
     authorize_credit:
       pg_advisory_xact_lock(hashtextextended(supplier_id::text, 1)) (5s lock_timeout -> 409)
-      SELECT is_active, credit_limit FROM suppliers WHERE id = ? FOR UPDATE
-      verify active supplier and balance + on_account <= credit_limit (409 otherwise)
+      SELECT is_active FROM suppliers WHERE id = ? FOR UPDATE
+      verify active supplier; read account balances (reused by apply_available_credit below — no credit ceiling compares them)
   else:
     SELECT name, is_active FROM suppliers WHERE id = ? FOR UPDATE
     verify supplier is_active
@@ -91,7 +91,7 @@ COMMIT
 Every item, stock entry, wallet outflow, supplier-account charge, automatic
 advance allocation, and status flip commits atomically. If any check fails
 (missing or inactive supplier, deactivated product, payment sum mismatch,
-inactive method or wallet, credit limit exceeded, or busy supplier account),
+inactive method or wallet, or busy supplier account),
 the transaction rolls back and leaves the purchase as a `draft` with zero
 stock, wallet, or supplier-account movements written.
 
@@ -142,9 +142,14 @@ and the completion invariant is `Σ payments + on_account == purchase.total`.
   balances may go negative, matching `expense` movements.
 - **On account (`on_account > 0`)**: acquires the supplier advisory lock
   (seed `1`) and locks `suppliers FOR UPDATE` via `authorize_credit`. The
-  supplier must be active and `balance + on_account` must fit
-  `suppliers.credit_limit` (`NULL` = unlimited, `0` = cash only, `> 0` = cap;
-  exceeding it returns `409` naming remaining available credit). In the same
+  supplier must be active.
+  `suppliers.credit_limit` is stored and validated as an informational reference
+  cap only: completion never compares `balance + on_account` against it and
+  never rejects for exceeding it (unlike the customer side, which refuses an
+  on-account amount above the customer's remaining credit). The balances
+  `authorize_credit` reads are reused by the automatic credit application in
+  the same transaction. See [ADR 0013](adr/0013-supplier-credit-limit-is-informational.md)
+  for the decision. In the same
   transaction, completion writes one `purchase_charge` entry (`+on_account`) in
   `supplier_account_entries` and runs `apply_available_credit` to allocate any
   unapplied advance credit (`U`) oldest-first across open payments.
