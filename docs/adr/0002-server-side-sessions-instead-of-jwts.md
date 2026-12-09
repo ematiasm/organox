@@ -5,7 +5,7 @@ sources:
   - src/auth/service.rs
   - src/auth/repository.rs
   - src/auth/extract.rs
-verified: b60b781
+verified: e27b863
 status: current
 ---
 

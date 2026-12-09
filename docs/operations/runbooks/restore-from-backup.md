@@ -9,7 +9,7 @@ sources:
   - compose.prod.yaml
   - src/bin/migrate.rs
   - src/routes.rs
-verified: 9e5af1e
+verified: e27b863
 status: current
 ---
 

@@ -6,7 +6,7 @@ sources:
   - README.md
   - AGENTS.md
   - tests/catalog.rs
-verified: 25e07f9
+verified: e27b863
 status: current
 ---
 

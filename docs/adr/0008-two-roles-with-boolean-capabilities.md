@@ -4,7 +4,7 @@ owner: TBD
 sources:
   - src/auth/model.rs
   - src/auth/extract.rs
-verified: b60b781
+verified: e27b863
 status: current
 ---
 

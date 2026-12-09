@@ -7,7 +7,7 @@ sources:
   - src/auth/model.rs
   - src/routes.rs
   - scripts/backup.sh
-verified: 9e5af1e
+verified: e27b863
 status: current
 ---
 

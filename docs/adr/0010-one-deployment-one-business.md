@@ -5,7 +5,7 @@ sources:
   - README.md
   - src/openapi.rs
   - migrations/0001_init_tables.sql
-verified: 25e07f9
+verified: e27b863
 status: current
 ---
 

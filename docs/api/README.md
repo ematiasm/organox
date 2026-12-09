@@ -11,7 +11,7 @@ sources:
   - src/auth/extract.rs
   - Makefile
   - .github/workflows/ci.yml
-verified: 9e5af1e
+verified: e27b863
 status: current
 ---
 

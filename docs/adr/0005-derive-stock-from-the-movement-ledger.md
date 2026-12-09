@@ -5,7 +5,7 @@ sources:
   - README.md
   - migrations/0001_init_tables.sql
   - migrations/0004_init_indexes_comments.sql
-verified: 25e07f9
+verified: e27b863
 status: current
 ---
 

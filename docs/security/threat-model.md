@@ -20,7 +20,7 @@ sources:
   - scripts/backup.sh
   - scripts/restore-check.sh
   - compose.prod.yaml
-verified: 9e5af1e
+verified: e27b863
 status: current
 ---
 

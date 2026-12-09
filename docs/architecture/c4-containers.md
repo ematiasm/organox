@@ -10,7 +10,7 @@ sources:
   - src/bin/migrate.rs
   - src/auth/cleanup.rs
   - scripts/backup.sh
-verified: b60b781
+verified: e27b863
 status: current
 ---
 

@@ -14,7 +14,7 @@ sources:
   - src/auth/handlers.rs
   - frontend/vite.config.ts
   - tests/deploy.rs
-verified: 9e5af1e
+verified: e27b863
 status: current
 ---
 

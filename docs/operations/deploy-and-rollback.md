@@ -16,7 +16,7 @@ sources:
   - .github/workflows/ci.yml
   - .github/workflows/e2e.yml
   - rust-toolchain.toml
-verified: 25e07f9
+verified: e27b863
 status: current
 ---
 

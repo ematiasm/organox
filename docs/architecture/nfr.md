@@ -12,7 +12,7 @@ sources:
   - compose.prod.yaml
   - scripts/backup.sh
   - scripts/install-timer.sh
-verified: 9e5af1e
+verified: e27b863
 status: current
 ---
 
