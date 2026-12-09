@@ -7,7 +7,7 @@ sources:
   - migrations/0002_init_functions_triggers.sql
   - migrations/0004_init_indexes_comments.sql
   - migrations/0014*.up.sql
-verified: b60b781
+verified: 9e5af1e
 status: current
 ---
 

@@ -20,7 +20,7 @@ sources:
   - src/routes.rs
   - src/text.rs
   - scripts/backup.sh
-verified: b60b781
+verified: 9e5af1e
 status: current
 ---
 
