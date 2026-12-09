@@ -76,11 +76,11 @@ Accepted ADRs, each recording a decision the repository already enforces. They e
 
 ## Known stale statements
 
-These were found while writing the tree above and deliberately **not** fixed, because that pass only added front matter and Lifecycle sections. They are real defects in prose, listed here rather than silently corrected:
+These were found while writing the tree above and deliberately **not** fixed, because that pass only added front matter and Lifecycle sections. They are real defects in prose, listed here rather than silently corrected; each is tracked as its own issue so it can be decided rather than forgotten.
 
-1. **[purchases.md](purchases.md)** says `suppliers.credit_limit` is enforced at completion and answers `409` naming the remaining credit. It is not enforced: `authorize_credit` takes `_amount` unused and checks only `is_active` (`src/supplier_accounts/repository/writes.rs:134-154`). [supplier-accounts.md](supplier-accounts.md) describes the real behaviour.
-2. **Six documents cite migrations that no longer exist** after the pre-production schema squash: [customers.md](customers.md), [customer-accounts.md](customer-accounts.md), [supplier-accounts.md](supplier-accounts.md), [suppliers.md](suppliers.md), [payments.md](payments.md), [purchase-returns.md](purchase-returns.md) reference `0024`-`0031` and `0040`-`0042`, of which the schema now lives in `migrations/0001`-`0004`.
-3. **[purchases.md](purchases.md) and [sales.md](sales.md)** describe the transition guards correctly in prose; the code has one asymmetry worth knowing, recorded in the Lifecycle sections: `close_sale` (`src/sales/repository.rs:1032-1045`) relies on the earlier `FOR UPDATE` read for its `draft` guard, while `cancel` (`:481`) repeats it in the `UPDATE`.
+1. **[purchases.md](purchases.md)** says `suppliers.credit_limit` is enforced at completion and answers `409` naming the remaining credit. It is not enforced: `authorize_credit` takes `_amount` unused and checks only `is_active` (`src/supplier_accounts/repository/writes.rs:134-154`). [supplier-accounts.md](supplier-accounts.md) describes the real behaviour. Tracked in [#253](https://github.com/ematiasm/organox/issues/253).
+2. **Six documents cite migrations that no longer exist** after the pre-production schema squash: [customers.md](customers.md), [customer-accounts.md](customer-accounts.md), [supplier-accounts.md](supplier-accounts.md), [suppliers.md](suppliers.md), [payments.md](payments.md), [purchase-returns.md](purchase-returns.md) reference `0024`-`0031` and `0040`-`0042`, of which the schema now lives in `migrations/0001`-`0004`. Tracked in [#254](https://github.com/ematiasm/organox/issues/254).
+3. **[purchases.md](purchases.md) and [sales.md](sales.md)** describe the transition guards correctly in prose; the code has one asymmetry worth knowing, recorded in the Lifecycle sections: `close_sale` (`src/sales/repository.rs:1032-1045`) relies on the earlier `FOR UPDATE` read for its `draft` guard, while `cancel` (`:481`) repeats it in the `UPDATE`. Tracked in [#255](https://github.com/ematiasm/organox/issues/255).
 
 ## Keeping this current
 
