@@ -25,7 +25,7 @@ sources:
   - src/supplier_accounts/service.rs
   - src/payments/service.rs
   - src/auth/service.rs
-verified: 9e5af1e
+verified: fca520e
 status: current
 ---
 

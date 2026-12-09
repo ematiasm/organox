@@ -5,7 +5,7 @@ sources:
   - src/customers/mod.rs
   - src/suppliers/mod.rs
   - migrations/0003_init_constraints.sql
-verified: e27b863
+verified: fca520e
 status: current
 ---
 

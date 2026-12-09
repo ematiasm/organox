@@ -12,7 +12,7 @@ sources:
   - src/auth/extract.rs
   - Makefile
   - .github/workflows/ci.yml
-verified: e27b863
+verified: fca520e
 status: current
 ---
 

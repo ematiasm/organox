@@ -22,7 +22,7 @@ sources:
   - scripts/backup.sh
   - scripts/restore-check.sh
   - compose.prod.yaml
-verified: e27b863
+verified: fca520e
 status: current
 ---
 

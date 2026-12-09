@@ -4,7 +4,7 @@ owner: TBD
 sources:
   - README.md
   - migrations/0002_init_functions_triggers.sql
-verified: e27b863
+verified: fca520e
 status: current
 ---
 

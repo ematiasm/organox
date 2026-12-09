@@ -14,7 +14,7 @@ sources:
   - src/auth/handlers.rs
   - frontend/vite.config.ts
   - tests/deploy.rs
-verified: e27b863
+verified: fca520e
 status: current
 ---
 

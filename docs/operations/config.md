@@ -23,7 +23,7 @@ sources:
   - .github/workflows/ci.yml
   - .github/workflows/e2e.yml
   - rust-toolchain.toml
-verified: e27b863
+verified: fca520e
 status: current
 ---
 

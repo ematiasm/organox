@@ -14,7 +14,7 @@ sources:
   - migrations/0001_init_tables.sql
   - .github/workflows/ci.yml
   - .github/workflows/e2e.yml
-verified: b60b781
+verified: fca520e
 status: current
 ---
 

@@ -8,7 +8,7 @@ sources:
   - scripts/install-timer.sh
   - compose.prod.yaml
   - .github/workflows/ci.yml
-verified: b60b781
+verified: fca520e
 status: current
 ---
 

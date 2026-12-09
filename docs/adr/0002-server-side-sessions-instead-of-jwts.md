@@ -5,7 +5,7 @@ sources:
   - src/auth/service.rs
   - src/auth/repository.rs
   - src/auth/extract.rs
-verified: e27b863
+verified: fca520e
 status: current
 ---
 

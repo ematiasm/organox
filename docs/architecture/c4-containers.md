@@ -11,7 +11,7 @@ sources:
   - src/bin/migrate.rs
   - src/auth/cleanup.rs
   - scripts/backup.sh
-verified: e27b863
+verified: fca520e
 status: current
 ---
 
