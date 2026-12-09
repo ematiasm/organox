@@ -8,7 +8,7 @@ sources:
   - compose.prod.yaml
   - Makefile
   - scripts/dev.sh
-verified: b60b781
+verified: 25e07f9
 status: current
 ---
 

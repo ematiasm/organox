@@ -6,7 +6,7 @@ sources:
   - src/openapi.rs
   - src/routes.rs
   - README.md
-verified: b60b781
+verified: 25e07f9
 status: current
 ---
 

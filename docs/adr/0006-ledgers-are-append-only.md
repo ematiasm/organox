@@ -4,7 +4,7 @@ owner: TBD
 sources:
   - README.md
   - migrations/0002_init_functions_triggers.sql
-verified: b60b781
+verified: 25e07f9
 status: current
 ---
 

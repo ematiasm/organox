@@ -6,7 +6,7 @@ sources:
   - src/routes.rs
   - src/lib.rs
   - Dockerfile
-verified: b60b781
+verified: 25e07f9
 status: current
 ---
 
