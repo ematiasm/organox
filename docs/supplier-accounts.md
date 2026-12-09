@@ -5,7 +5,7 @@ sources:
   - src/supplier_accounts/**
   - src/accounts/**
   - migrations/0001_init_tables.sql
-verified: b60b781
+verified: e5e253c
 status: current
 ---
 
@@ -26,8 +26,7 @@ customers).
 only when cash or bank money actually enters or leaves a wallet — never when a
 purchase goes on account.
 
-Columns on `supplier_account_entries` (`0025_supplier_accounts.sql`,
-extended by `0031`/`0040`/`0042`): `id`, `supplier_id` (`ON DELETE
+Columns on `supplier_account_entries`: `id`, `supplier_id` (`ON DELETE
 RESTRICT`), `kind` (`supplier_account_entry_kind`), `amount numeric(14,2)`,
 `purchase_id` (`ON DELETE RESTRICT`), `purchase_return_id`,
 `wallet_movement_id` (`ON DELETE RESTRICT`), `idempotency_key`,
@@ -47,12 +46,12 @@ sign), `amount` here is **signed**, and the sign is its effect on what we owe:
 | `purchase_return` | `−` | returned merchandise cancelled open payable on a purchase | `purchase_id`, `purchase_return_id` (unique per return) | `wallet_movement_id` |
 | `purchase_return_credit` | `−` | paid surplus from a purchase return applied oldest-first to open purchases, leaving any excess as `available_credit` | `purchase_return_id` (unique per return) | `purchase_id`, `wallet_movement_id` |
 
-Purchase returns and return credits (`0030_purchase_return_enums.sql` and
-`0031_purchase_returns.sql`) are written exclusively by
+Purchase returns and return credits — against the `purchase_returns` table
+and the `purchase_return_surplus_mode` enum — are written exclusively by
 `POST /api/v1/purchases/{id}/returns` (see `docs/purchase-returns.md`).
 
-Database constraints in `0025_supplier_accounts.sql` (updated in
-`0040_remove_account_adjustments.sql`) enforce these invariants:
+Database constraints on `supplier_account_entries` — whose kind enum
+carries no adjustment value — enforce these invariants:
 `supplier_account_entries_amount_not_zero`,
 `supplier_account_entries_sign_matches_kind`,
 `supplier_account_entries_purchase_link`,
@@ -107,16 +106,16 @@ of the same supplier that it pays (`supplier_account_allocations_once_per_purcha
 purchase_id)`, `supplier_account_allocations_amount_positive` `CHECK (amount >
 0)`).
 
-Enforced inside the write transaction and backed by triggers in
-`0025_supplier_accounts.sql` (`supplier_account_allocations_payment_only`, plus
-deferred constraint triggers `supplier_account_allocations_fit_payment` and
+Enforced inside the write transaction and backed by triggers
+(`supplier_account_allocations_payment_only`, plus deferred constraint
+triggers `supplier_account_allocations_fit_payment` and
 `supplier_account_allocations_fit_the_purchase`):
 
 - only a `payment` or `purchase_return_credit` entry may own allocations, and
   only against a completed purchase of the same supplier;
 - `Σ allocations(entry) <= |entry.amount|`;
 - `Σ allocations(purchase) <= charge(purchase) − cancelled(purchase)`
-  (`supplier_account_allocations_fit_the_purchase`, redefined in `0031`);
+  (`supplier_account_allocations_fit_the_purchase`);
 - `Σ allocations + F <= P` per supplier (`U >= 0`).
 
 Any portion of a payment that is not allocated stays as unapplied advance credit
@@ -169,8 +168,8 @@ completions inside — what it serializes is who writes the ledger next.
 - `on_account > 0` requires an active supplier on the draft. Under the supplier
   advisory lock (seed `1`) and `suppliers FOR UPDATE`, `authorize_credit` checks
   that the supplier is active (`409` if deactivated). `suppliers.credit_limit`
-  (`0026_supplier_credit_limit.sql`) is stored and validated as an informational
-  reference cap and does not hard-block on-account purchases.
+  is stored and validated as an informational reference cap and does not
+  hard-block on-account purchases.
 - Inside the same transaction as `stock_movements`, `purchase_payment` wallet
   outflows, and freezing `purchases` (`status = 'completed'`, `total`,
   `supplier_name`), completion writes one `purchase_charge` of `+on_account`

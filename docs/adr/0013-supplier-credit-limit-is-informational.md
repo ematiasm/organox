@@ -3,8 +3,6 @@ title: 0013 — The supplier credit limit is informational, not a purchase ceili
 owner: TBD
 sources:
   - src/supplier_accounts/repository/writes.rs
-  - docs/supplier-accounts.md
-  - docs/suppliers.md
   - tests/purchases.rs
 verified: 109325d
 status: current

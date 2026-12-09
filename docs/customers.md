@@ -7,7 +7,7 @@ sources:
   - migrations/0001_init_tables.sql
   - migrations/0004_init_indexes_comments.sql
   - migrations/0011_add_due_dates_and_payment_terms.up.sql
-verified: b60b781
+verified: e5e253c
 status: current
 ---
 
@@ -29,7 +29,7 @@ already-inactive customer still carries an open position. Once settled, it sets
 idempotent (`204`). Reactivation exists only as a field:
 `PATCH {"is_active": true}`; there is no dedicated activate route.
 
-Why: `sales.customer_id` points at this row (`0014_sales_customer.sql`), and
+Why: `sales.customer_id` points at this row, and
 credit notes hang off sales. History points at a customer, and a row that
 disappears breaks it — the same reasoning that keeps a product with movements
 alive. The foreign key is `ON DELETE RESTRICT`: the last line of defense if a

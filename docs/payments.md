@@ -4,7 +4,7 @@ owner: TBD
 sources:
   - src/payments/**
   - migrations/0001_init_tables.sql
-verified: b60b781
+verified: e5e253c
 status: current
 ---
 
@@ -107,13 +107,13 @@ A `purchase_payment` is the wallet side of a purchase's upfront cash leg
 at write time, written in the same transaction as the inbound `stock_movements`
 and with no wallet-balance floor.
 
-A `supplier_account_payment` (`0027_wallet_supplier_account_payment_kind.sql`)
+A `supplier_account_payment`
 is the wallet outflow written when paying down a supplier's account
 (`POST /suppliers/{id}/payments`, see `docs/supplier-accounts.md`), and
-`supplier_account_refund` (`0028_wallet_supplier_account_refund_kind.sql`) is
+`supplier_account_refund` is
 the wallet inflow written when a supplier refunds unapplied advance credit
-(`POST /suppliers/{id}/credit-refunds`). Both movements carry `supplier_id`
-(`0029_wallet_supplier_account_links.sql`, `ON DELETE RESTRICT`, partial index
+(`POST /suppliers/{id}/credit-refunds`). Both movements carry `wallet_movements.supplier_id`
+(`ON DELETE RESTRICT`, partial index
 `wallet_movements_supplier_idx`) and `payment_method_id`, copy the method's
 default `wallet_id` at write time, impose no wallet-balance floor, and commit
 in the same transaction as their supplier ledger entry (`payment` or
@@ -130,8 +130,7 @@ require `purchase_id` and `payment_method_id`
 name its `purchase_return_id`
 (`wallet_movements_purchase_refund_names_its_return`,
 `wallet_movements_purchase_return_only_for_purchase_refunds`, see
-`docs/purchase-returns.md`). For supplier
-accounts (`0029_wallet_supplier_account_links.sql`), only
+`docs/purchase-returns.md`). For supplier accounts, only
 `supplier_account_payment` and `supplier_account_refund` may carry a
 `supplier_id` (`wallet_movements_supplier_link_only_for_account_kinds`), both
 require `supplier_id` and `payment_method_id`

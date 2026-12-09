@@ -5,7 +5,7 @@ sources:
   - src/customer_accounts/**
   - src/accounts/**
   - migrations/0001_init_tables.sql
-verified: b60b781
+verified: e5e253c
 status: current
 ---
 
@@ -25,8 +25,7 @@ payables mirror for suppliers).
 measuring **real money**. A wallet movement is written only when cash or bank
 money actually enters or leaves a wallet — never when a sale goes on account.
 
-Columns on `customer_account_entries` (`0015_customer_accounts.sql`,
-extended by `0041`/`0042`): `id`, `customer_id` (`ON DELETE RESTRICT`), `kind`
+Columns on `customer_account_entries`: `id`, `customer_id` (`ON DELETE RESTRICT`), `kind`
 (`customer_account_entry_kind`), `amount numeric(14,2)`, `sale_id`,
 `credit_note_id`, `wallet_movement_id`, `idempotency_key`,
 `idempotency_hash`, `note`, `created_by`, `created_at`. `created_by` carries no
@@ -91,9 +90,8 @@ transaction. Only the surplus left after settling every open sale becomes
 `available_credit`.
 
 Enforced inside the write transaction and backed by the database (the
-`customer_account_allocations_are_receipts` owner-kind check, redefined in
-`0042`, plus the deferred constraint triggers
-`customer_account_allocations_fit_receipt` and
+`customer_account_allocations_are_receipts` owner-kind check, plus the
+deferred constraint triggers `customer_account_allocations_fit_receipt` and
 `customer_account_allocations_fit_the_sale`):
 
 - only a `receipt` or `credit_note_credit` entry may own allocations, and only
