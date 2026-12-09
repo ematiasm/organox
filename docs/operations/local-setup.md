@@ -204,10 +204,12 @@ with the database up (`Makefile:63-66`).
 
 ### A login keeps being rejected right after a reset
 
-The account is locked by the failed-attempt limiter, and `make db-reset` does
-not clear it. Wait for `APP_LOGIN_BLOCK_MINUTES` (default 5,
-`src/config.rs:94`) or clear the row in `login_attempts`
-(`Makefile:52-54`, `docs/auth.md:195-198`).
+The account is locked by the failed-attempt limiter (`login_attempts`), and
+`make dev-user` does **not** clear it: it resets the password and leaves the
+lock alone (`Makefile:52-61`). Wait for `APP_LOGIN_BLOCK_MINUTES` (default 5,
+`src/config.rs:94`) or clear the row. `make db-reset` does clear it — by wiping
+the whole volume with `docker compose down -v` (`Makefile:38-42`) — which is
+exactly why it is not the tool to reach for when only a lockout is in the way.
 
 ### Postgres is up but the backend exits immediately
 

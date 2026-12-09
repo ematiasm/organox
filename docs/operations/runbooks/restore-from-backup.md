@@ -146,7 +146,7 @@ exists to prevent. Concretely:
 
 | Check | Why |
 |---|---|
-| Log in as an owner and open the dashboard | Proves the `users` and `sessions` tables restored; sessions from before the backup are gone by design, so log in fresh |
+| Log in as an owner and open the dashboard | Proves the `users` table restored. `sessions` come back too: `scripts/backup.sh:74` dumps the whole database with no table excluded, so sessions issued before the backup keep working. What is gone is every session created **after** it, so those users log in again. `scripts/restore-check.sh:79` skips `sessions` only when comparing row counts |
 | Open a recent sale and a recent purchase | Proves the documents and their lines restored, not just the tables |
 | Open a customer account and a wallet | Proves the append-only ledgers and their derived balances restored |
 | Look at the last row dates in the lists | Says how much time was lost — compare against the incident time |

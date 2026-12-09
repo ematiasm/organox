@@ -49,7 +49,7 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Completed | A sale that recorded its payments and wrote stock and account effects | Draft | `complete_with_options`, `src/sales/service.rs:296` |
 | Cancelled | A draft abandoned before completion | A credit note (which reverses a completed sale) | `cancel`, `src/sales/service.rs` |
 | On account | The part of a completed sale charged to the customer's account instead of being paid at the counter | A receipt (which pays account debt) | `complete_with_on_account`, `src/sales/service.rs:284` |
-| Due date | When an on-account sale is expected to be paid; drives aging | Payment term days (the default it comes from) | `sales.due_date`, `0011…up.sql:52` |
+| Due date | A date recorded on a sale **and** on a purchase; informational — it does not drive aging | Payment term days (the default it comes from) | `sales.due_date`, `purchases.due_date`, `0011…up.sql:39,52` |
 | Payment term days | Per-customer/supplier default that computes the due date | Due date | `customers.payment_term_days`, `0011…up.sql:13` |
 
 ## Money
@@ -83,7 +83,7 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Account invariant | `balance == outstanding_total - available_credit`, `available_credit >= 0`, and never both outstanding and credit at once | A best-effort check | `AccountPosition::is_consistent`, `src/accounts/position.rs:53-70` |
 | Refundable credit | The smaller of the unapplied credit and what the negative balance says was never spent on debt, floored at zero | Available credit | `refundable_credit`, `src/accounts/position.rs:68` |
 | Receivable / Payable | Portfolio views of customer debt / supplier debt | An account statement (one party) | `receivables`, `payables`, `src/customer_accounts/service.rs:201`, `src/supplier_accounts/service.rs:183` |
-| Aging buckets | Open document debt split by age: 0-30, 31-60, 61-90, 90+ days | Due date | `src/accounts/aging.rs:9-12` |
+| Aging buckets | Open document debt split by age: 0-30, 31-60, 61-90, 90+ days, counted from each document's `completed_at` — not from its due date | Due date | `src/accounts/aging.rs:9-12`, age computed at `src/customer_accounts/repository/reads.rs:786` |
 | Credit note | A customer-side reversal of a completed sale, with an operator-chosen surplus mode | Purchase return | `credit_notes`, `credit_note_items` |
 | Surplus mode | Where the paid surplus of a credit note goes: `wallet_refund` (out of a wallet) or `customer_credit` (onto the account) | Refund amount | `credit_note_surplus_mode`, `src/credit_notes/handlers.rs:50` |
 | Credit refund | Paying out credit the account already held | A credit note (which creates credit) | `credit_refund`, `src/customer_accounts/service.rs` |

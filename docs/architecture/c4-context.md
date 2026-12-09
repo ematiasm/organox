@@ -97,8 +97,10 @@ Everything below is deliberately outside; the system has no code for any of it.
   repository says so plainly (`docs/backup.md:21-27`).
 - **The TLS terminator, the host firewall, and the Docker daemon.** The app
   exposes a port and trusts whatever reaches it (`compose.prod.yaml:84-86`).
-- **CI and the container registry.** They build and test the image; they are
-  not reachable from the running system (`.github/workflows/ci.yml:1-30`).
+- **CI.** It formats, lints, tests and type-checks the code and checks the
+  generated files; it never builds the image, and there is no container registry
+  here (`.github/workflows/ci.yml:1-168`). The image is built on the host at
+  release time (`deployment.md`).
 
 ## Open questions
 

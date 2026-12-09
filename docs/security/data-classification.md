@@ -85,7 +85,7 @@ The application writes to stdout/stderr through one `tracing` subscriber
 
 | What appears | Redacted? | Source |
 |---|---|---|
-| Method, path, status, latency, and `x-request-id` for every request | Paths are logged verbatim, so resource UUIDs and usernames in a path appear in full. Request bodies are never logged | `src/routes.rs:91-99` (`TraceLayer`, `PropagateRequestIdLayer`, `SetRequestIdLayer`) |
+| Method, path, status and latency for every request. The request id is generated and echoed in the response header, but the trace span records no headers (`DefaultMakeSpan::new()`, no `include_headers`), so it is **not** in the log line | Paths are logged verbatim, so resource UUIDs and usernames in a path appear in full. Request bodies are never logged | `src/routes.rs:91-99` (`TraceLayer`, `PropagateRequestIdLayer`, `SetRequestIdLayer`) |
 | 5xx failures with the internal error string — including the `sqlx` message for `DatabaseUnavailable`/`Internal` | No. This is deliberate: the detail is logged, never serialized to the client | `src/error.rs:122-126`; the client-facing text is fixed at `src/error.rs:106-117` |
 | 4xx rejections: status only, no internal detail | n/a — nothing internal is included | `src/error.rs:126-128` |
 | The attempted `username` on a login lockout | No | `src/auth/handlers.rs:283-287` |

@@ -91,4 +91,4 @@ node <skill>/scripts/docs-check.mjs          # stale documents, broken links, ba
 node <skill>/scripts/docs-check.mjs --json   # the same, machine-readable
 ```
 
-When a source changes, the check reports the document as stale — re-read the changed code, update the document, and move `verified` to the new commit. The generated contract in `api/` is the exception: it is produced by `make fe-schema` and must never be edited by hand.
+When a source changes, the check reports the document as stale — re-read the changed code, update the document, and move `verified` to the new commit. The generated files [api/README.md](api/README.md) points at — `openapi.json` and `frontend/src/lib/api/schema.d.ts` — are the exception: they are produced by `make fe-schema` and must never be edited by hand. The page itself is written like the rest.

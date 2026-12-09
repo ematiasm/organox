@@ -53,8 +53,11 @@ The per-IP limiter is applied only to the credential-checking and
 account-creation routes (`/setup`, `/auth/login`, `/auth/password`), never to the
 whole API (`src/auth/handlers.rs:32-43`).
 
-There is no request-concurrency cap, queue or bulkhead in the code: concurrency
-is bounded indirectly by the database pool size (`src/db.rs:12-19`).
+Concurrency has exactly one bulkhead: `MAX_CONCURRENT_HASHES = 4`, a semaphore
+bounding concurrent Argon2id evaluations per process so a burst of logins cannot
+exhaust memory or the blocking pool (`src/auth/service.rs:15-24`). No other
+request-concurrency cap, queue or bulkhead exists; the rest is bounded
+indirectly by the database pool size (`src/db.rs:12-19`).
 
 ## Sessions and data retention
 
@@ -81,7 +84,7 @@ is deleted (`migrations/0002_init_functions_triggers.sql:18`).
 | `GET /readyz` | `SELECT 1` against the pool; `204` or `503`. Failure means take it out of rotation, not restart | `src/routes.rs:231-238`, `src/db.rs:31-34` |
 | `app` container healthcheck | `curl -fsS http://127.0.0.1:3000/readyz`, every 10 s, 3 s timeout, 5 retries, 10 s start period | `compose.prod.yaml:92-98` |
 | `db` container healthcheck | `pg_isready`, every 5 s, 3 s timeout, 10 retries | `compose.prod.yaml:57-61` |
-| Request tracing | `tower-http` trace layer at `INFO`, request id generated and propagated | `src/routes.rs:91-99` |
+| Request tracing | `tower-http` trace layer at `INFO`; the request id is generated and returned in the response, but the span records no headers, so the id is not in the log line | `src/routes.rs:91-99` |
 | 5xx logging | Logged at `error` with details; 4xx at `info` without internal details | `src/error.rs:121-127` |
 
 ## Explicitly unknown targets
