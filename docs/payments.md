@@ -1,3 +1,13 @@
+---
+title: Payments, wallets and the money ledger
+owner: TBD
+sources:
+  - src/payments/**
+  - migrations/0001_init_tables.sql
+verified: b60b781
+status: current
+---
+
 # Payments, wallets and the money ledger
 
 ## The idea

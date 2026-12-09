@@ -4,7 +4,7 @@ Single-tenant business management for an SMB: catalog, stock, POS sales, purchas
 
 Built as a **Rust** backend (Axum + SQLx + PostgreSQL) serving a static **SvelteKit 3 / Svelte 5 / TypeScript 6 / Tailwind v4** SPA from a single origin — no separate frontend server, no CORS.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for issue/PR workflow and [AGENTS.md](AGENTS.md) for repository conventions.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for issue/PR workflow and [AGENTS.md](AGENTS.md) for repository conventions. The architecture, the behaviour of every feature, the decisions behind them and the operational runbooks are documented from [docs/README.md](docs/README.md).
 
 ## Quick start
 

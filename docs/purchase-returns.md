@@ -1,3 +1,15 @@
+---
+title: Purchase returns (supplier returns)
+owner: TBD
+sources:
+  - src/purchase_returns/**
+  - src/supplier_accounts/**
+  - src/payments/**
+  - migrations/0001_init_tables.sql
+verified: b60b781
+status: current
+---
+
 # Purchase returns (supplier returns)
 
 ## The central decision: the return is a document, the purchase is a fact
