@@ -17,9 +17,9 @@ status: current
 
 ## Context
 
-The system has two roles — `owner` (everything) and `manager` (everything except managing users) — and no authorization tables: "**There are no `roles`/`permissions` tables.** With two roles and no permission that crosses roles, a permissions table is unused scaffolding. The rule lives in one place" (`docs/auth.md:113-119`).
+The system has two roles — `owner` (everything) and `manager` (everything except user management and store settings, the only two capabilities `impl Role` gates) — and no authorization tables: "**There are no `roles`/`permissions` tables.** With two roles and no permission that crosses roles, a permissions table is unused scaffolding. The rule lives in one place" (`docs/auth.md:113-119`; `docs/auth.md:115` summarizes the split as "everything except managing users", which the second capability narrows: settings are owner-only too, `src/auth/model.rs:70-72`).
 
-That one place is `impl Role` (`src/auth/model.rs:51-73`), documented as "The ONLY point of role-based authorization". Handlers never inspect a role; they call a capability method such as `require_user_management()` (`src/auth/extract.rs:88`) or `require_settings_management()` (`src/auth/extract.rs:97`).
+That one place is `impl Role` (`src/auth/model.rs:51-73`), documented as "The ONLY point of role-based authorization". Handlers never inspect a role; they call a capability method such as `require_user_management()` (`src/auth/extract.rs:88`) or `require_settings_management()` (`src/auth/extract.rs:97`). A `manager` therefore passes every other route in the API — customers, catalog, sales, purchases, payments, accounts — because no handler applies a third check.
 
 ## Decision
 

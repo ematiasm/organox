@@ -3,6 +3,7 @@ title: Backup and restore
 owner: TBD
 sources:
   - scripts/backup.sh
+  - scripts/_backup-env.sh
   - scripts/restore-check.sh
   - scripts/install-timer.sh
   - compose.prod.yaml

@@ -2,6 +2,7 @@
 title: API contract
 owner: TBD
 sources:
+  - README.md
   - openapi.json
   - frontend/src/lib/api/schema.d.ts
   - src/openapi.rs
@@ -125,9 +126,11 @@ status), and `detail` (`src/error.rs:129-146`).
 | `503 Service Unavailable` | The database is not responding | `src/error.rs:109` |
 | `504 Gateway Timeout` | The 30 s request timeout elapsed | `src/error.rs:102`, `src/routes.rs:28` |
 
-`404` and `413`/`504` are produced by the router and middleware too, and are
-rewritten into the same problem shape so a client never has to parse HTML from
-an error path (`src/routes.rs:135-158`).
+`413` and `504` produced by the router's middleware are rewritten into the same
+problem shape by `map_middleware_errors`, and the `404` for an undeclared route
+under `/api` is emitted directly as a problem document by the SPA fallback, so a
+client never has to parse HTML from an error path (`src/routes.rs:135-151`,
+`:175-184`).
 
 ### Payload conventions
 

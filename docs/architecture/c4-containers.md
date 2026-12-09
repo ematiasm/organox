@@ -2,6 +2,7 @@
 title: Containers (C4 level 2)
 owner: TBD
 sources:
+  - README.md
   - Dockerfile
   - compose.yaml
   - compose.prod.yaml

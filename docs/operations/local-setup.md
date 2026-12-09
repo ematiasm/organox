@@ -81,9 +81,9 @@ flowchart LR
     api --> pg
 ```
 
-`> Inferred:` the proxy is what keeps the browser on one origin, which is why
-the `SameSite=Strict` cookie works without CORS in development
-(`frontend/vite.config.ts:28-32`, `README.md:19`).
+> Inferred: the proxy is what keeps the browser on one origin, which is why
+> the `SameSite=Strict` cookie works without CORS in development
+> (`frontend/vite.config.ts:28-32`, `README.md:19`).
 
 ## The first owner account
 

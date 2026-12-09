@@ -2,6 +2,7 @@
 title: Threat model
 owner: TBD
 sources:
+  - README.md
   - src/routes.rs
   - src/auth/extract.rs
   - src/auth/model.rs
@@ -14,6 +15,7 @@ sources:
   - src/ratelimit/middleware.rs
   - src/db.rs
   - src/error.rs
+  - src/extract.rs
   - src/config.rs
   - src/settings/handlers.rs
   - src/bin/migrate.rs
@@ -87,8 +89,10 @@ Applied to every request: a 30 s timeout answered as `504`
 (`src/routes.rs:28`, `:79-82`), a 1 MiB body cap (`src/routes.rs:31`, `:83`),
 security headers (`src/routes.rs:108-130`), and an `x-request-id`
 echoed in the response (`src/routes.rs:98-99`) — the value never reaches the
-log, because the span records no headers, and `400`/`504`/`413` normalization into RFC 7807
-(`src/routes.rs:135-152`).
+log, because the span records no headers. Middleware rejections are normalized
+into RFC 7807: `504` and `413` by `map_middleware_errors` (`src/routes.rs:135-151`),
+`400` by the extractor wrappers (`src/extract.rs:70-119`), and `404` for an
+undeclared `/api` route by the SPA fallback (`src/routes.rs:175-184`).
 
 | STRIDE | Scenario grounded in the code | Existing control (`path:line`) | Residual risk |
 |---|---|---|---|
@@ -114,7 +118,7 @@ way to learn who is calling (`src/auth/extract.rs:1-5`, `:106-133`).
 |---|---|---|---|
 | **S**poofing | A stolen cookie is replayed from another machine. | Only the SHA-256 is stored, so a database read does not yield a usable token (`src/auth/token.rs:39-46`, `docs/auth.md:40-45`); logout, password change, reset, and deactivation delete the row (`src/auth/repository.rs:436`, `:603`); sliding 7-day expiry with a 30-day absolute cap (`src/auth/model.rs:137-147`) | Accepted, no control in code. There is no binding to IP or user agent, so a stolen cookie works from anywhere until it expires. |
 | **T**ampering | Cross-site request forgery: another origin makes the browser POST as the user. | `SameSite=Strict` means the cookie is not sent on cross-site requests, which removes the need for a CSRF token (`src/auth/extract.rs:32-35`, `docs/auth.md:93-99`) | None **while the SPA is served from the same origin**, which is how the router is built (`src/routes.rs:71`, `:162`) and how production compose is wired (`compose.prod.yaml:1-3`). Moving the frontend to another origin would need `Lax` or `None` plus an explicit CSRF token (`docs/auth.md:101-103`); that change is not in the code. |
-| **I**nformation disclosure | Injected script reads the cookie or calls the API as the user. | `HttpOnly` blocks reading the cookie (`src/auth/extract.rs:30`); server-rendered HTML is escaped by the SvelteKit build. | Accepted, no control in code. There is no `script-src` in the CSP (`src/routes.rs:115-118`), so an injection point in stored data would execute. No such point is known; none is prevented by a header. |
+| **I**nformation disclosure | Injected script reads the cookie or calls the API as the user. | `HttpOnly` blocks reading the cookie (`src/auth/extract.rs:30`); the frontend is a static SPA, not server-rendered HTML — every route is served from the build (`src/routes.rs:153-163`), and Svelte escapes interpolated text, with no `{@html}` anywhere under `frontend/src`. | Accepted, no control in code. There is no `script-src` in the CSP (`src/routes.rs:115-118`), so an injection point in stored data would execute. No such point is known; none is prevented by a header. |
 | **R**epudiation | The same cookie is shared by two people on one browser profile. | None: one session row per login, many logins per user (`src/auth/repository.rs:481-503`), and `sessions.user_agent` is the only distinguishing metadata. | Accepted, no control in code. |
 | **D**enial of service | Repeated login attempts lock a known account out. | The lock is the control against brute force (`src/ratelimit/account.rs`), and it is also the attack: `429` with `Retry-After` for the victim (`src/auth/handlers.rs:282-295`) | Accepted, no control in code. Anyone who knows a username can lock that account for `APP_LOGIN_BLOCK_MINUTES` (default 5, `src/config.rs:94`). |
 | **E**levation | An unauthenticated caller reaches a protected handler. | The extractor fails closed with `401` when the cookie is missing or the session is invalid/expired (`src/auth/extract.rs:113-122`); handlers must name `AuthUser` in their signature to get an identity (`src/auth/extract.rs:1-5`) | None known. |
@@ -128,9 +132,9 @@ network (`compose.prod.yaml:62-63`).
 | STRIDE | Scenario grounded in the code | Existing control (`path:line`) | Residual risk |
 |---|---|---|---|
 | **S**poofing | Something else on the compose network answers on `db:5432`. | None. The connection string is plain, without TLS (`compose.prod.yaml:20`). | Accepted, no control in code. |
-| **T**ampering | SQL injection through a user-supplied value. | Every query is a compile-time-checked, parameterized `sqlx::query!`/`query_scalar!` macro (e.g. `src/auth/repository.rs:490-500`, `src/ratelimit/account.rs:339-348`); the build reads the committed `.sqlx/` cache, so a changed query cannot silently skip the check (`Dockerfile:32-35`, `.github/workflows/ci.yml:16-22`); no `sqlx::raw_sql` exists under `src/` | None known. |
+| **T**ampering | SQL injection through a user-supplied value. | Every user-supplied value is bound into a compile-time-checked, parameterized `sqlx::query!`/`query_scalar!` macro (e.g. `src/auth/repository.rs:490-500`, `src/ratelimit/account.rs:339-348`); the build reads the committed `.sqlx/` cache, so a changed query cannot silently skip the check (`Dockerfile:32-35`, `.github/workflows/ci.yml:16-22`). Three runtime `sqlx::query(...)` calls exist — `src/db.rs:32`, `src/credit_notes/repository.rs:314`, `src/purchase_returns/repository.rs:585` — and all three bind no parameter at all: `SELECT 1` and two constant `SET TRANSACTION ISOLATION LEVEL` statements. No `sqlx::raw_sql` exists under `src/` | None known. |
 | **R**epudiation | Someone edits a ledger row directly in Postgres and no one can tell. | Append-only by design (`README.md:95`); `updated_at`/`created_at` columns exist, but there is **no database audit trigger** and no history table | Accepted, no control in code. Direct database access is unlogged. |
-| **I**nformation disclosure | The application leaks the connection string or driver detail to a client. | `AppError::DatabaseUnavailable(_)` and `Internal(_)` never serialize their payload (`src/error.rs:106-117`); `DATABASE_URL` is parsed into a pool and never logged (`src/db.rs:17-25`, `src/main.rs:34-38`) | Low. `AppError::Config` startup failures **do** echo an unparsable value to stderr (`src/config.rs:161-170`), but a missing `DATABASE_URL` echoes only the key name (`src/config.rs:141-147`). |
+| **I**nformation disclosure | The application leaks the connection string or driver detail to a client. | `AppError::DatabaseUnavailable(_)` and `Internal(_)` never serialize their payload (`src/error.rs:106-117`); `DATABASE_URL` is parsed into a pool and never logged (`src/db.rs:17-25`, `src/main.rs:34-38`) | Low. `AppError::Config` startup failures **do** echo an unparsable value, but only to stderr, before any logger exists (`src/config.rs:158-160`, `:172`; `src/main.rs:23-24`), while a missing `DATABASE_URL` echoes only the key name (`src/config.rs:143-148`). |
 | **D**enial of service | The pool is exhausted by slow queries. | Pool size default 5 (`src/db.rs:8-11`), 5 s acquire timeout (`src/db.rs:15`), 30 s request timeout (`src/routes.rs:28`); `/readyz` reports the outage as `503` so the healthcheck notices (`src/routes.rs:233-238`) | Partial: a single long-running query can still block the pool; there is no per-statement timeout. |
 | **E**levation | The application's database role is more privileged than it needs to be. | None. The app connects as `POSTGRES_USER` (`compose.prod.yaml:46-47`), which the official Postgres image creates as a superuser; no migration creates a restricted application role | Accepted, no control in code. Any SQL injection or application compromise therefore owns the whole cluster, including `pg_read_file`-class capabilities. Open question below. |
 
@@ -189,7 +193,7 @@ never from client input.
 | List users | `src/auth/extract.rs:88-94` via `src/auth/handlers.rs:50` | `403 Forbidden` (`src/auth/extract.rs:92`) |
 | Create a user | `src/auth/extract.rs:88-94` via `src/auth/handlers.rs:50` | `403` |
 | Update a user, reset a password | `src/auth/extract.rs:88-94` via `src/auth/handlers.rs:51-52` | `403` |
-| Change store settings (timezone, locale) | `src/auth/extract.rs:97-103` via `src/settings/handlers.rs:130` | `403` (`src/settings/handlers.rs:130`) |
+| Change store settings (timezone, locale, hour format) | `src/auth/extract.rs:97-103` via `src/settings/handlers.rs:130`, validated at `src/settings/service.rs:73-99` | `403` (`src/settings/handlers.rs:130`) |
 
 | STRIDE | Scenario grounded in the code | Existing control (`path:line`) | Residual risk |
 |---|---|---|---|

@@ -46,8 +46,9 @@ variants.
   `retry_after_secs`.
 
 All of the above is asserted, not just documented: the `about:blank` +
-`application/problem+json` shape in `tests/http_errors.rs:14-43`,
-`tests/http_limits.rs:17-35`, and `tests/security.rs:11-42`.
+`application/problem+json` shape in `tests/http_errors.rs:14-43` and
+`tests/http_limits.rs:17-35` (their security headers are asserted separately in
+`tests/security.rs:126-240`).
 
 ## The thirteen variants
 
@@ -87,8 +88,8 @@ specifically.
 
 Every error response also carries the baseline security headers, because they
 are applied by an outer layer that wraps errors and middleware rejections alike
-(`src/routes.rs:84-87`, `:104-131`; asserted for `401`, `404`, `413`, `429`,
-`503` in `tests/security.rs:127-240`), plus `x-request-id`
+(`src/routes.rs:84-87`, `:104-131`; asserted for `204`, `401`, `404` and `413`
+in `tests/security.rs:127-240`), plus `x-request-id`
 (`src/routes.rs:98-99`; asserted for `504` in `tests/http_limits.rs:115-118`).
 
 ## Open questions

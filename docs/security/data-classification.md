@@ -2,8 +2,10 @@
 title: Data classification
 owner: TBD
 sources:
+  - README.md
   - migrations/0001_init_tables.sql
   - migrations/0010_add_app_settings.up.sql
+  - migrations/0012_add_time_format.up.sql
   - migrations/0013_user_identity_and_status.up.sql
   - src/auth/model.rs
   - src/auth/password.rs
@@ -69,7 +71,8 @@ manager, because no handler applies a role check beyond those two.
 | Supplier PII | `suppliers.name`, `tax_id`, `email`, `phone`, `credit_limit`, `is_active` (`migrations/0001_init_tables.sql:489-504`) | Confidential (PII) | Any authenticated user | Life of the record; deactivated, not deleted |
 | Business financials | `sales`, `sale_items`, `purchases`, `purchase_items`, `credit_notes`, `credit_note_items`, `purchase_returns`, `purchase_return_items`, `wallets`, `wallet_movements`, `customer_account_entries`, `supplier_account_entries`, and their allocation tables (`migrations/0001_init_tables.sql:144-225`, `:300-405`, `:437-487`, `:525-567`) | Confidential (business) | Any authenticated user | Permanent. No code path deletes a completed document or a ledger row; draft line items are the only deletes (`src/sales/repository.rs:318-329`, `src/purchases/repository.rs:586-598`) and both are gated on the draft status (`is_editable()`) |
 | Catalog and stock ledger | `products`, `product_groups`, `categories`, `stock_movements` (`migrations/0001_init_tables.sql:276-298`, `:420-435`; `migrations/0005_add_product_groups.up.sql`, `migrations/0007_add_categories.up.sql`) | Internal | Any authenticated user | Permanent (append-only stock ledger, `README.md:95`) |
-| Installation settings | `app_settings`, a single row: `timezone`, `locale` (`migrations/0010_add_app_settings.up.sql:12-20`) | Internal | Owner-only writes (`src/auth/extract.rs:97-103`); reads are part of normal screens | Overwritten in place; `updated_at` records the last change |
+| Payment methods | `payment_methods`: `name`, `wallet_id`, `is_active` (`migrations/0001_init_tables.sql:262-274`). No card, account or bank detail is stored anywhere in the schema | Internal — an operator-chosen label and which wallet it draws from | Any authenticated user: the payments handlers apply no role check (`src/payments/handlers.rs:188-443`) | Mutable in place, deactivated with `is_active` (`src/payments/service.rs:148-166`); `updated_at` is maintained by the trigger (`migrations/0002_init_functions_triggers.sql:782`) |
+| Installation settings | `app_settings`, a single row: `timezone`, `locale` (`migrations/0010_add_app_settings.up.sql:12-20`) and `time_format` (`migrations/0012_add_time_format.up.sql:13-14`) | Internal | Owner-only writes (`src/auth/extract.rs:97-103`); reads are part of normal screens | Overwritten in place; `updated_at` records the last change |
 | Whole-database backups | `organox-YYYY-MM-DD.dump` and monthly `organox-YYYY-MM.dump` files under `BACKUP_DIR`, default `$HOME/organox-backups` (`scripts/backup.sh:28-30`, `:41-42`) | Restricted — one file contains every row above | The operator user who runs the script; mode `0600` with `umask 077` (`scripts/backup.sh:15`, `:86`). The application cannot read them (`docs/backup.md:20-21`) | 14 daily + 12 monthly (`scripts/backup.sh:29-30`), computed from the directory on every run (`scripts/backup.sh:102-143`). Offsite copies do not exist yet (`docs/backup.md:32-40`) |
 
 > Inferred: the `Confidential` rows are readable by `manager` as well as `owner`
@@ -88,11 +91,11 @@ The application writes to stdout/stderr through one `tracing` subscriber
 | Method, path, status and latency for every request. The request id is generated and echoed in the response header, but the trace span records no headers (`DefaultMakeSpan::new()`, no `include_headers`), so it is **not** in the log line | Paths are logged verbatim, so resource UUIDs and usernames in a path appear in full. Request bodies are never logged | `src/routes.rs:91-99` (`TraceLayer`, `PropagateRequestIdLayer`, `SetRequestIdLayer`) |
 | 5xx failures with the internal error string — including the `sqlx` message for `DatabaseUnavailable`/`Internal` | No. This is deliberate: the detail is logged, never serialized to the client | `src/error.rs:122-126`; the client-facing text is fixed at `src/error.rs:106-117` |
 | 4xx rejections: status only, no internal detail | n/a — nothing internal is included | `src/error.rs:126-128` |
-| The attempted `username` on a login lockout | No | `src/auth/handlers.rs:283-287` |
+| The attempted `username` on a login lockout, or on the attempt that arms one | No | `src/auth/handlers.rs:287` (the locked attempt); the three `WARN` events that arm a lock log the same `username` with its `blocked_until` (`src/auth/service.rs:619-624`, `:635-640`, `:651-656`), as does a blocked password change (`src/auth/service.rs:486-490`) |
 | The client IP on an exceeded per-IP limit | No | `src/ratelimit/middleware.rs:32` |
 | Cleanup pass counts (`expired_sessions`, `stale_attempts`) | No identifiers, only counts | `src/auth/cleanup.rs:60-66` |
-| Startup configuration failures | The message names the key; the **invalid value is echoed** (`src/config.rs:161-170`) while a *missing* `DATABASE_URL` echoes only the key name (`src/config.rs:141-147`). Written to stderr as well as the log (`src/main.rs:16`) | Partially |
-| Session tokens, session token hashes, password hashes | Never. All three types have redacted `Debug` impls (`src/auth/token.rs:49-53`, `:65-69`, `src/auth/model.rs:34-39`) | Yes |
+| Startup configuration failures | **Partially.** The message names the key; an *invalid* value is echoed back, while a *missing* `DATABASE_URL` echoes only the key name. It reaches stderr only, never the log: `Config::from_env` runs before `telemetry::init`, so no logger exists yet | `src/config.rs:158-160` (boolean), `:172` (number or duration), `:143-148` (missing key); written at `src/main.rs:15-16`, ordering at `src/main.rs:23-24` |
+| Session tokens, session token hashes, password hashes | **Yes.** All three types have redacted `Debug` impls, so formatting one prints the redaction, never the value | `src/auth/token.rs:49-53`, `:65-69`, `src/auth/model.rs:34-39` |
 
 `DATABASE_URL` — and therefore the database password inside it — is never
 logged: it is parsed into a pool (`src/db.rs:17-25`) and the startup log reports

@@ -2,6 +2,7 @@
 title: Deployment
 owner: TBD
 sources:
+  - README.md
   - compose.yaml
   - compose.prod.yaml
   - Dockerfile

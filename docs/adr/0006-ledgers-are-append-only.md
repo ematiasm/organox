@@ -17,13 +17,14 @@ status: current
 
 ## Context
 
-`README.md:95` states the invariant: "**Append-only ledgers:** stock, wallet movements, and account entries are never mutated in place — corrections are recorded as adjustments or returns." The rule is not a convention in the service layer — it is a trigger in the database, one per ledger table:
+`README.md:95` states the invariant: "**Append-only ledgers:** stock, wallet movements, and account entries are never mutated in place — corrections are recorded as adjustments or returns." The rule is not a convention in the service layer — it is a trigger in the database: **six functions, attached by twelve triggers across twelve tables**. Every line reference below is to `migrations/0002_init_functions_triggers.sql`.
 
-- `credit_notes_are_append_only()` — `migrations/0002_init_functions_triggers.sql:14-21`
-- `customer_accounts_are_append_only()` — `migrations/0002_init_functions_triggers.sql:265-272`
-- `stock_movements_are_append_only()` — `migrations/0002_init_functions_triggers.sql:424-431`
-- `supplier_accounts_are_append_only()` — `migrations/0002_init_functions_triggers.sql:674-681`
-- `wallet_movements_are_append_only()` — `migrations/0002_init_functions_triggers.sql:686-693`
+- `credit_notes_are_append_only()` — `:14-21`, on `credit_notes` (`:704`) and `credit_note_items` (`:698`)
+- `customer_accounts_are_append_only()` — `:265-272`, on `customer_account_entries` (`:770`), `customer_account_allocations` (`:722`) and `customer_account_credit_refund_allocations` (`:752`)
+- `purchase_returns_are_append_only()` — `:318-324`, on `purchase_returns` (`:806`) and `purchase_return_items` (`:800`)
+- `stock_movements_are_append_only()` — `:424-431`, on `stock_movements` (`:842`)
+- `supplier_accounts_are_append_only()` — `:674-681`, on `supplier_account_entries` (`:902`), `supplier_account_allocations` (`:860`) and `supplier_account_credit_refund_allocations` (`:884`)
+- `wallet_movements_are_append_only()` — `:686-693`, on `wallet_movements` (`:926`)
 
 Each raises on `UPDATE` or `DELETE`. The stock one reads "stock_movements is append-only: record an adjustment instead of rewriting history" (`migrations/0002_init_functions_triggers.sql:428`).
 

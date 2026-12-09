@@ -2,6 +2,7 @@
 title: Configuration reference
 owner: TBD
 sources:
+  - README.md
   - src/config.rs
   - src/db.rs
   - src/telemetry.rs
