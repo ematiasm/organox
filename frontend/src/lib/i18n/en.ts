@@ -257,7 +257,8 @@ export const en = {
 		tabs: {
 			products: 'Products',
 			groups: 'Groups',
-			categories: 'Categories'
+			categories: 'Categories',
+			units: 'Units'
 		},
 		new: 'New product',
 		create: 'Create product',
@@ -280,6 +281,7 @@ export const en = {
 		markup: 'Markup',
 		markupPercent: 'Markup %',
 		minStock: 'Min stock',
+		minStockWithUnit: 'Min stock ({unit})',
 		optionalMinStock: 'Optional low-stock threshold',
 		low: 'low',
 		pricingHint:
@@ -387,6 +389,34 @@ export const en = {
 		category: 'Category',
 		noCategory: 'No category',
 		inactiveOption: '{name} (inactive)'
+	},
+	units: {
+		title: 'Units of measure',
+		description:
+			'How products are measured. A unit name is shown exactly as typed here: names are data and are never translated.',
+		new: 'New unit',
+		create: 'Create unit',
+		edit: 'Edit unit',
+		empty: 'No units yet.',
+		total_one: '{count} unit',
+		total_other: '{count} units',
+		products_one: '{count} product',
+		products_other: '{count} products',
+		productCount: 'Products',
+		unit: 'Unit',
+		code: 'Code',
+		allowsFractional: 'Allows fractional quantities',
+		fractional: 'Fractional quantities',
+		whole: 'Whole quantities',
+		createDescription:
+			'The code and whether quantities may be fractional are fixed at creation. Assign a unit to a product or service from the product drawer.',
+		editDescription:
+			'Renaming a unit keeps its products. The code and whether quantities may be fractional are fixed at creation.',
+		immutableHint: 'Fixed at creation: this cannot change afterwards.',
+		activeHint: 'An inactive unit keeps its products but cannot be assigned to new ones.',
+		defaultUnitHint: 'The default unit for new products, so it cannot be deactivated.',
+		inactiveOption: '{name} (inactive)',
+		loadFailed: 'Could not load the units.'
 	},
 	customers: {
 		title: 'Customers',
@@ -543,6 +573,12 @@ export const en = {
 		emptyCart: 'Scan a product or tap a card to start the sale.',
 		removeOne: 'Remove one',
 		addOne: 'Add one',
+		quantityLabel: 'Quantity for {name}',
+		quantityWholeOnly: 'The quantity must be a whole number: this product is measured in {unit}',
+		quantityEmpty: 'Enter a quantity, or 0 to remove the line.',
+		quantityInvalid:
+			'Enter a quantity with digits and at most one decimal separator, or 0 to remove the line.',
+		quantityNegative: 'Quantity cannot be negative.',
 		removeProduct: 'Remove {name}',
 		useCredit: 'Use credit',
 		full: 'Full',

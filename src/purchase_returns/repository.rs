@@ -51,6 +51,9 @@ pub enum RepoError {
     #[error("the product {product_id} is not a line of this purchase")]
     ProductNotInPurchase { product_id: Uuid },
 
+    #[error("the quantity must be a whole number: this product is measured in {unit}")]
+    QuantityNotWhole { unit: String },
+
     #[error("cannot return {requested} of {product_name}: only {available} left to return")]
     ExceedsReturnable {
         product_name: String,
@@ -188,6 +191,8 @@ where
                p.name AS "product_name!",
                pi.quantity,
                pi.unit_cost,
+               u.code AS "unit_code!",
+               u.allows_fractional AS "unit_allows_fractional!",
                COALESCE((
                    SELECT SUM(pri.quantity)
                    FROM purchase_return_items pri
@@ -196,6 +201,7 @@ where
                ), 0) AS "returned_quantity!: Decimal"
         FROM purchase_items pi
         JOIN products p ON p.id = pi.product_id
+        JOIN product_units u ON u.id = p.unit_id
         WHERE pi.purchase_id = $1
         ORDER BY pi.created_at, pi.id
         "#,
@@ -212,6 +218,8 @@ where
             quantity: row.quantity,
             unit_cost: row.unit_cost,
             returned_quantity: row.returned_quantity,
+            unit_code: row.unit_code,
+            unit_allows_fractional: row.unit_allows_fractional,
         })
         .collect())
 }
@@ -732,6 +740,13 @@ fn validate_lines<'a>(
             .ok_or(RepoError::ProductNotInPurchase {
                 product_id: line.product_id,
             })?;
+
+        if !purchased.unit_allows_fractional && !crate::catalog::validation::is_whole(line.quantity)
+        {
+            return Err(RepoError::QuantityNotWhole {
+                unit: purchased.unit_code.clone(),
+            });
+        }
 
         let available = purchased.returnable_quantity();
         if line.quantity > available {

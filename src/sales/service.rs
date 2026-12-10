@@ -52,6 +52,12 @@ pub enum SalesError {
     #[error("the quantity exceeds the allowed maximum")]
     QuantityTooLarge,
 
+    #[error("the quantity must be a whole number: this product is measured in {unit}")]
+    QuantityNotWhole { unit: String },
+
+    #[error("{}", crate::error::QUANTITY_RULE_CONFLICT_MESSAGE)]
+    QuantityRuleConflict,
+
     #[error("the sale total exceeds the allowed maximum")]
     TotalTooLarge,
 
@@ -122,6 +128,7 @@ fn map_repo_error(err: RepoError) -> SalesError {
         RepoError::QuantityNegative => SalesError::QuantityNegative,
         RepoError::QuantityPrecision => SalesError::QuantityPrecision,
         RepoError::QuantityTooLarge => SalesError::QuantityTooLarge,
+        RepoError::QuantityNotWhole { unit } => SalesError::QuantityNotWhole { unit },
         RepoError::TotalTooLarge => SalesError::TotalTooLarge,
         RepoError::PaymentAmountNotPositive => SalesError::PaymentAmountNotPositive,
         RepoError::PaymentAmountPrecision => SalesError::PaymentAmountPrecision,
@@ -146,6 +153,10 @@ fn map_repo_error(err: RepoError) -> SalesError {
         }
         RepoError::CustomerAccountBusy => SalesError::CustomerAccountBusy,
         RepoError::CustomerInactive => SalesError::CustomerInactive,
+        RepoError::Database(sql) if crate::error::is_quantity_rule_violation(&sql) => {
+            crate::error::log_quantity_rule_violation(&sql);
+            SalesError::QuantityRuleConflict
+        }
         other => SalesError::Internal(other),
     }
 }

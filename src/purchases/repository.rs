@@ -48,6 +48,9 @@ pub enum RepoError {
     #[error("the quantity exceeds the allowed maximum")]
     QuantityTooLarge,
 
+    #[error("the quantity must be a whole number: this product is measured in {unit}")]
+    QuantityNotWhole { unit: String },
+
     #[error("the purchase total exceeds the allowed maximum")]
     TotalTooLarge,
 
@@ -418,9 +421,10 @@ pub async fn upsert_item(
 
     let product = sqlx::query!(
         r#"
-        SELECT kind AS "kind: ProductKind", is_active
-        FROM products
-        WHERE id = $1
+        SELECT p.kind AS "kind: ProductKind", p.is_active, u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!"
+        FROM products p
+        JOIN product_units u ON u.id = p.unit_id
+        WHERE p.id = $1
         "#,
         product_id
     )
@@ -437,6 +441,11 @@ pub async fn upsert_item(
 
     if quantity > crate::money::MAX_QUANTITY {
         return Err(RepoError::QuantityTooLarge);
+    }
+    if !product.unit_allows_fractional && !crate::catalog::validation::is_whole(quantity) {
+        return Err(RepoError::QuantityNotWhole {
+            unit: product.unit_code.clone(),
+        });
     }
 
     // Validate the summed line quantity (`numeric(12, 3)`) and projected
@@ -518,6 +527,26 @@ pub async fn set_item(
 
     if !status.is_editable() {
         return Err(RepoError::NotEditable);
+    }
+
+    // The product row this path has not loaded yet: its unit decides the
+    // whole-quantity rule for the quantity being set.
+    let unit_row = sqlx::query!(
+        r#"
+        SELECT u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!"
+        FROM products p
+        JOIN product_units u ON u.id = p.unit_id
+        WHERE p.id = $1
+        "#,
+        product_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::ProductNotFound)?;
+    if !unit_row.unit_allows_fractional && !crate::catalog::validation::is_whole(quantity) {
+        return Err(RepoError::QuantityNotWhole {
+            unit: unit_row.unit_code,
+        });
     }
 
     let existing_items = sqlx::query!(

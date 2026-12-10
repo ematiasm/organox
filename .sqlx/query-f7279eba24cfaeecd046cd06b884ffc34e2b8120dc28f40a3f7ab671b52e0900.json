@@ -1,0 +1,124 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT si.id, si.product_id, p.name AS \"product_name!\", si.quantity, si.unit_price, p.unit_id, u.code AS \"unit_code!\", u.name AS \"unit_name!\", u.allows_fractional AS \"unit_allows_fractional!\"\n        FROM sale_items si\n        JOIN products p ON p.id = si.product_id\n        JOIN product_units u ON u.id = p.unit_id\n        WHERE si.sale_id = $1\n        ORDER BY si.created_at, si.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sale_items",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "product_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sale_items",
+            "name": "product_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "product_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "quantity",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "sale_items",
+            "name": "quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "unit_price",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "sale_items",
+            "name": "unit_price"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "unit_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "unit_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "unit_code!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "product_units",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "unit_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "product_units",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "unit_allows_fractional!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "product_units",
+            "name": "allows_fractional"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f7279eba24cfaeecd046cd06b884ffc34e2b8120dc28f40a3f7ab671b52e0900"
+}

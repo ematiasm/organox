@@ -50,6 +50,18 @@ async fn seed_product(pool: &PgPool, name: &str, price: Decimal) -> Uuid {
     .expect("product")
 }
 
+/// Point a seeded product at the fractional `g` unit (migration 0016):
+/// fixtures that record fractional quantities are measured goods.
+async fn assign_gram_unit(pool: &PgPool, product: Uuid) {
+    let g: Uuid = "22222222-2222-4222-8222-222222222222".parse().unwrap();
+    sqlx::query("UPDATE products SET unit_id = $1 WHERE id = $2")
+        .bind(g)
+        .bind(product)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 async fn stock(pool: &PgPool, actor: Uuid, product: Uuid, qty: Decimal) {
     catalog::record_movement(
         pool,
@@ -380,6 +392,7 @@ async fn notes_and_their_items_are_read_in_a_stable_order(pool: PgPool) {
 async fn a_sale_without_a_stored_total_reports_the_computed_lines_total(pool: PgPool) {
     let actor = seed_user(&pool).await;
     let product = seed_product(&pool, "Flour", dec!(1500.50)).await;
+    assign_gram_unit(&pool, product).await;
     let (draft, _) = sales::open_draft(&pool, actor).await.expect("draft");
     sales::add_item(&pool, draft, product, dec!(2.5))
         .await
@@ -1073,6 +1086,7 @@ async fn concurrent_creates_for_the_last_unit_commit_exactly_once(pool: PgPool) 
 async fn a_fractional_quantity_returns_a_consistent_amount(pool: PgPool) {
     let actor = seed_user(&pool).await;
     let product = seed_product(&pool, "Flour", dec!(3.00)).await;
+    assign_gram_unit(&pool, product).await;
     stock(&pool, actor, product, dec!(1)).await;
 
     // 0.333 * 3.00 = 0.999, rounded to the cent the sale charges 1.00.
@@ -1167,6 +1181,7 @@ async fn the_cumulative_refund_cannot_exceed_the_sale_total(pool: PgPool) {
 
     let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
     let product = seed_product(&pool, "Flour", dec!(33.33)).await;
+    assign_gram_unit(&pool, product).await;
     stock(&pool, actor, product, dec!(1)).await;
 
     // 0.02 * 33.33 = 0.6666, rounded to the cent the sale charges 0.67.
@@ -1552,6 +1567,7 @@ async fn a_fractional_sale_discloses_the_money_allowance(pool: PgPool) {
 
     let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
     let product = seed_product(&pool, "Flour", dec!(33.33)).await;
+    assign_gram_unit(&pool, product).await;
     stock(&pool, actor, product, dec!(1)).await;
 
     // 0.02 units at 33.33 charge 0.67 after cent rounding.
@@ -2201,6 +2217,7 @@ async fn a_note_on_a_cash_sale_keeps_refunding_its_payments(pool: PgPool) {
 async fn three_notes_never_refund_more_than_the_sale_charged(pool: PgPool) {
     let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
     let product = seed_product(&pool, "Flour", dec!(10.00)).await;
+    assign_gram_unit(&pool, product).await;
     stock(&pool, actor, product, dec!(10)).await;
     let method = cash(&pool).await;
     let wallet = wallet_of(&pool, method).await;
@@ -2706,6 +2723,8 @@ async fn credit_notes_match_per_line_half_away_from_zero_rounding_across_two_mid
     let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
     let p_a = seed_product(&pool, "Spice A", dec!(1.01)).await;
     let p_b = seed_product(&pool, "Spice B", dec!(1.01)).await;
+    assign_gram_unit(&pool, p_a).await;
+    assign_gram_unit(&pool, p_b).await;
     stock(&pool, actor, p_a, dec!(5)).await;
     stock(&pool, actor, p_b, dec!(5)).await;
     let method = cash(&pool).await;
@@ -2998,4 +3017,37 @@ async fn walk_in_sale_rejects_customer_credit_with_422(pool: PgPool) {
     assert_eq!(res.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(note_count(&pool, sale).await, 0);
     assert_eq!(balance(&pool, wallet).await, dec!(20.00));
+}
+
+#[sqlx::test]
+async fn http_fractional_credit_note_line_on_whole_unit_product_is_422(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let cookie = login_cookie(&pool, &password).await;
+
+    let whole = seed_product(&pool, "Bottles", dec!(100)).await;
+    stock(&pool, actor, whole, dec!(10)).await;
+    let (sale, _, _) = charged_sale(&pool, actor, whole, dec!(2)).await;
+
+    let (status, detail) = note_http(&pool, &cookie, sale, whole, dec!(1.5)).await;
+    assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        detail["detail"].as_str().unwrap().contains("whole number"),
+        "detail: {detail}"
+    );
+    assert_eq!(note_count(&pool, sale).await, 0);
+    assert_eq!(return_movement_count(&pool, whole).await, 0);
+
+    // The same fraction on a measured (`g`) product is accepted.
+    let measured = seed_product(&pool, "Flour", dec!(100)).await;
+    let g: Uuid = "22222222-2222-4222-8222-222222222222".parse().unwrap();
+    sqlx::query("UPDATE products SET unit_id = $1 WHERE id = $2")
+        .bind(g)
+        .bind(measured)
+        .execute(&pool)
+        .await
+        .unwrap();
+    stock(&pool, actor, measured, dec!(10)).await;
+    let (sale, _, _) = charged_sale(&pool, actor, measured, dec!(2.5)).await;
+    let (status, detail) = note_http(&pool, &cookie, sale, measured, dec!(1.5)).await;
+    assert_eq!(status, axum::http::StatusCode::CREATED, "detail: {detail}");
 }

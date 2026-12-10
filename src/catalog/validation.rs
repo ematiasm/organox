@@ -61,6 +61,12 @@ pub enum ValidationError {
     #[error("minimum stock cannot exceed {max}")]
     MinStockTooLarge { max: Decimal },
 
+    #[error("the quantity must be a whole number: this product is measured in {unit}")]
+    QuantityNotWhole { unit: String },
+
+    #[error("minimum stock must be a whole number in {unit}")]
+    MinStockNotWhole { unit: String },
+
     #[error("the quantity must be greater than zero")]
     QuantityNotPositive,
 
@@ -102,6 +108,24 @@ pub enum ValidationError {
 
     #[error("the category is inactive: reactivate it before assigning products")]
     CategoryInactive,
+
+    #[error("the unit code cannot be blank")]
+    UnitCodeBlank,
+
+    #[error("the unit code exceeds {max} characters")]
+    UnitCodeTooLong { max: usize },
+
+    #[error("the unit was not found")]
+    UnitNotFound,
+
+    #[error("the unit is inactive: reactivate it before assigning products")]
+    UnitInactive,
+
+    #[error("a product always has a unit: send a unit_id or omit the field")]
+    UnitRequired,
+
+    #[error("the unit code and allows_fractional cannot be changed after creation")]
+    UnitImmutableField,
 
     #[error("a service cannot belong to a product group")]
     ServiceInGroup,
@@ -158,6 +182,8 @@ fn category_list_with_none(categories: &str, uncategorized: bool) -> String {
 }
 
 pub const MAX_NAME_LEN: usize = 200;
+/// Unit codes are symbols (`g`, `kg`, `ml`): the DB check allows 16 chars.
+pub const MAX_UNIT_CODE_LEN: usize = 16;
 pub const MAX_SKU_LEN: usize = 64;
 pub const MAX_BARCODE_LEN: usize = 64;
 /// The shared bound: see `crate::text`, which owns text limits.
@@ -194,6 +220,19 @@ pub fn validate_name(raw: &str) -> Result<String, ValidationError> {
     }
     if trimmed.chars().count() > MAX_NAME_LEN {
         return Err(ValidationError::NameTooLong { max: MAX_NAME_LEN });
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_unit_code(raw: &str) -> Result<String, ValidationError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ValidationError::UnitCodeBlank);
+    }
+    if trimmed.chars().count() > MAX_UNIT_CODE_LEN {
+        return Err(ValidationError::UnitCodeTooLong {
+            max: MAX_UNIT_CODE_LEN,
+        });
     }
     Ok(trimmed.to_string())
 }
@@ -296,6 +335,46 @@ pub fn validate_min_stock(raw: Option<Decimal>) -> Result<Option<Decimal>, Valid
         });
     }
     Ok(Some(min))
+}
+
+/// Integrality is `fract().is_zero()`, never `scale() == 0`: `1.000` is a
+/// whole quantity written with trailing zeros, and `scale()` would refuse it.
+pub fn is_whole(value: Decimal) -> bool {
+    value.fract().is_zero()
+}
+
+/// Reject a fractional quantity for a product whose unit does not allow
+/// fractions (S3). The database trigger is the backstop; this is the error
+/// the operator actually sees.
+pub fn validate_whole_quantity(
+    quantity: Decimal,
+    unit_code: &str,
+    allows_fractional: bool,
+) -> Result<(), ValidationError> {
+    if !allows_fractional && !is_whole(quantity) {
+        return Err(ValidationError::QuantityNotWhole {
+            unit: unit_code.to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// The `min_stock` twin of [`validate_whole_quantity`]: a fractional minimum
+/// on a whole-unit product would make "keep 2.5 bottles" a stored state.
+pub fn validate_whole_min_stock(
+    min_stock: Option<Decimal>,
+    unit_code: &str,
+    allows_fractional: bool,
+) -> Result<(), ValidationError> {
+    if let Some(min) = min_stock
+        && !allows_fractional
+        && !is_whole(min)
+    {
+        return Err(ValidationError::MinStockNotWhole {
+            unit: unit_code.to_string(),
+        });
+    }
+    Ok(())
 }
 
 pub fn validate_quantity(raw: Decimal) -> Result<Decimal, ValidationError> {

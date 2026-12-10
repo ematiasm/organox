@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::model::{
     CatalogItem, CatalogItemKind, Category, CategorySummary, CategoryWithProductCount,
     MovementReason, Product, ProductGroup, ProductGroupSummary, ProductGroupWithMemberCount,
-    ProductKind, ProductWithStock,
+    ProductKind, ProductUnit, ProductUnitSummary, ProductUnitWithProductCount, ProductWithStock,
 };
 use super::validation::ValidationError;
 
@@ -30,6 +30,12 @@ pub enum RepoError {
 
     #[error("the category name is already in use")]
     CategoryNameTaken,
+
+    #[error("the unit code is already in use")]
+    UnitCodeTaken,
+
+    #[error("the unit name is already in use")]
+    UnitNameTaken,
 
     #[error("the product has movements: deactivate it instead of deleting it")]
     HasMovements,
@@ -54,6 +60,7 @@ struct ProductRow {
     min_stock: Option<Decimal>,
     group_id: Option<Uuid>,
     category_id: Option<Uuid>,
+    unit_id: Uuid,
     is_active: bool,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -73,6 +80,7 @@ impl From<ProductRow> for Product {
             min_stock: row.min_stock,
             group_id: row.group_id,
             category_id: row.category_id,
+            unit_id: row.unit_id,
             is_active: row.is_active,
             created_at: row.created_at,
             updated_at: row.updated_at,
@@ -107,6 +115,22 @@ fn category_summary(id: Option<Uuid>, name: Option<String>) -> Option<CategorySu
     })
 }
 
+/// The joined unit of a product row. `products.unit_id` is `NOT NULL` and the
+/// read queries join `product_units`, so the summary always exists.
+fn unit_summary(
+    id: Uuid,
+    code: String,
+    name: String,
+    allows_fractional: bool,
+) -> ProductUnitSummary {
+    ProductUnitSummary {
+        id,
+        code,
+        name,
+        allows_fractional,
+    }
+}
+
 pub struct NewProduct<'a> {
     pub kind: ProductKind,
     pub sku: Option<&'a str>,
@@ -118,6 +142,7 @@ pub struct NewProduct<'a> {
     pub min_stock: Option<Decimal>,
     pub group_id: Option<Uuid>,
     pub category_id: Option<Uuid>,
+    pub unit_id: Uuid,
 }
 
 /// Generic over the executor so a create can join the service transaction: the
@@ -130,8 +155,8 @@ where
 
     sqlx::query!(
         r#"
-        INSERT INTO products (id, kind, sku, barcode, name, description, cost, price, min_stock, group_id, category_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        INSERT INTO products (id, kind, sku, barcode, name, description, cost, price, min_stock, group_id, category_id, unit_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
         "#,
         id,
         new.kind as ProductKind,
@@ -144,6 +169,7 @@ where
         new.min_stock,
         new.group_id,
         new.category_id,
+        new.unit_id,
     )
     .execute(executor)
     .await
@@ -170,6 +196,24 @@ fn is_barcode_violation(err: &sqlx::Error) -> bool {
 
 fn is_category_name_violation(err: &sqlx::Error) -> bool {
     matches!(err, sqlx::Error::Database(db_err) if db_err.constraint() == Some("categories_name_unique"))
+}
+
+fn is_unit_code_violation(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db_err) if db_err.constraint() == Some("product_units_code_unique"))
+}
+
+fn is_unit_name_violation(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db_err) if db_err.constraint() == Some("product_units_name_unique"))
+}
+
+fn map_unit_violation(err: sqlx::Error) -> RepoError {
+    if is_unit_code_violation(&err) {
+        RepoError::UnitCodeTaken
+    } else if is_unit_name_violation(&err) {
+        RepoError::UnitNameTaken
+    } else {
+        RepoError::Database(err)
+    }
 }
 
 /// Catalog query with calculated stock.
@@ -220,6 +264,10 @@ pub async fn list_products(
             g.share_category AS "group_share_category?",
             p.category_id,
             c.name AS "category_name?",
+            p.unit_id,
+            u.code AS "unit_code!",
+            u.name AS "unit_name!",
+            u.allows_fractional AS "unit_allows_fractional!",
             p.is_active,
             p.created_at,
             p.updated_at,
@@ -246,6 +294,7 @@ pub async fn list_products(
         FROM products p
         LEFT JOIN public.product_groups g ON g.id = p.group_id
         LEFT JOIN public.categories c ON c.id = p.category_id
+        JOIN public.product_units u ON u.id = p.unit_id
         LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(
                 CASE m.reason
@@ -316,6 +365,7 @@ pub async fn list_products(
                 min_stock: r.min_stock,
                 group_id: r.group_id,
                 category_id: r.category_id,
+                unit_id: r.unit_id,
                 is_active: r.is_active,
                 created_at: r.created_at,
                 updated_at: r.updated_at,
@@ -331,6 +381,12 @@ pub async fn list_products(
                 last_purchase_unit_cost: r.last_purchase_unit_cost,
                 group,
                 category,
+                unit: unit_summary(
+                    r.unit_id,
+                    r.unit_code,
+                    r.unit_name,
+                    r.unit_allows_fractional,
+                ),
             }
         })
         .collect();
@@ -549,6 +605,10 @@ pub async fn search_catalog(
             g.share_category AS "group_share_category?",
             p.category_id,
             c.name AS "category_name?",
+            p.unit_id,
+            u.code AS "unit_code!",
+            u.name AS "unit_name!",
+            u.allows_fractional AS "unit_allows_fractional!",
             p.is_active,
             p.created_at,
             p.updated_at,
@@ -565,6 +625,7 @@ pub async fn search_catalog(
         FROM products p
         LEFT JOIN public.product_groups g ON g.id = p.group_id
         LEFT JOIN public.categories c ON c.id = p.category_id
+        JOIN public.product_units u ON u.id = p.unit_id
         LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(
                 CASE m.reason
@@ -616,6 +677,7 @@ pub async fn search_catalog(
             min_stock: row.min_stock,
             group_id: row.group_id,
             category_id: row.category_id,
+            unit_id: row.unit_id,
             is_active: row.is_active,
             created_at: row.created_at,
             updated_at: row.updated_at,
@@ -628,6 +690,12 @@ pub async fn search_catalog(
             last_purchase_unit_cost: row.last_purchase_unit_cost,
             group,
             category,
+            unit: unit_summary(
+                row.unit_id,
+                row.unit_code,
+                row.unit_name,
+                row.unit_allows_fractional,
+            ),
         };
 
         match group_id {
@@ -750,6 +818,10 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             g.share_category AS "group_share_category?",
             p.category_id,
             c.name AS "category_name?",
+            p.unit_id,
+            u.code AS "unit_code!",
+            u.name AS "unit_name!",
+            u.allows_fractional AS "unit_allows_fractional!",
             p.is_active,
             p.created_at,
             p.updated_at,
@@ -766,6 +838,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
         FROM products p
         LEFT JOIN public.product_groups g ON g.id = p.group_id
         LEFT JOIN public.categories c ON c.id = p.category_id
+        JOIN public.product_units u ON u.id = p.unit_id
         LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(
                 CASE m.reason
@@ -808,6 +881,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             min_stock: r.min_stock,
             group_id: r.group_id,
             category_id: r.category_id,
+            unit_id: r.unit_id,
             is_active: r.is_active,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -821,6 +895,12 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             last_purchase_unit_cost: r.last_purchase_unit_cost,
             group,
             category,
+            unit: unit_summary(
+                r.unit_id,
+                r.unit_code,
+                r.unit_name,
+                r.unit_allows_fractional,
+            ),
         }
     }))
 }
@@ -834,8 +914,15 @@ pub struct ProductCostState {
     pub kind: ProductKind,
     pub cost: Option<Decimal>,
     pub price: Option<Decimal>,
+    pub min_stock: Option<Decimal>,
     pub group_id: Option<Uuid>,
     pub category_id: Option<Uuid>,
+    pub unit_id: Uuid,
+    /// The stored unit's code and fraction rule, joined in the same reads:
+    /// an update validates `min_stock` and blocked unit/kind transitions
+    /// against them without a second query.
+    pub unit_code: String,
+    pub unit_allows_fractional: bool,
 }
 
 /// Read that state **without** a lock.
@@ -851,7 +938,7 @@ where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let row = sqlx::query!(
-        r#"SELECT kind AS "kind: ProductKind", cost, price, group_id, category_id FROM products WHERE id = $1"#,
+        r#"SELECT p.kind AS "kind: ProductKind", p.cost, p.price, p.min_stock, p.group_id, p.category_id, p.unit_id, u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!" FROM products p JOIN product_units u ON u.id = p.unit_id WHERE p.id = $1"#,
         id
     )
     .fetch_optional(executor)
@@ -861,8 +948,12 @@ where
         kind: r.kind,
         cost: r.cost,
         price: r.price,
+        min_stock: r.min_stock,
         group_id: r.group_id,
         category_id: r.category_id,
+        unit_id: r.unit_id,
+        unit_code: r.unit_code,
+        unit_allows_fractional: r.unit_allows_fractional,
     }))
 }
 
@@ -879,7 +970,7 @@ where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let row = sqlx::query!(
-        r#"SELECT kind AS "kind: ProductKind", cost, price, group_id, category_id FROM products WHERE id = $1 FOR UPDATE"#,
+        r#"SELECT p.kind AS "kind: ProductKind", p.cost, p.price, p.min_stock, p.group_id, p.category_id, p.unit_id, u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!" FROM products p JOIN product_units u ON u.id = p.unit_id WHERE p.id = $1 FOR UPDATE OF p"#,
         id
     )
     .fetch_optional(executor)
@@ -889,8 +980,12 @@ where
         kind: r.kind,
         cost: r.cost,
         price: r.price,
+        min_stock: r.min_stock,
         group_id: r.group_id,
         category_id: r.category_id,
+        unit_id: r.unit_id,
+        unit_code: r.unit_code,
+        unit_allows_fractional: r.unit_allows_fractional,
     }))
 }
 
@@ -919,11 +1014,12 @@ where
 {
     let rows = sqlx::query!(
         r#"
-        SELECT id, kind AS "kind: ProductKind", cost, price, group_id, category_id
-        FROM products
-        WHERE id = $1 OR group_id = $2
-        ORDER BY id
-        FOR UPDATE
+        SELECT p.id, p.kind AS "kind: ProductKind", p.cost, p.price, p.min_stock, p.group_id, p.category_id, p.unit_id, u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!"
+        FROM products p
+        JOIN product_units u ON u.id = p.unit_id
+        WHERE p.id = $1 OR p.group_id = $2
+        ORDER BY p.id
+        FOR UPDATE OF p
         "#,
         id,
         group_id,
@@ -938,8 +1034,12 @@ where
             kind: r.kind,
             cost: r.cost,
             price: r.price,
+            min_stock: r.min_stock,
             group_id: r.group_id,
             category_id: r.category_id,
+            unit_id: r.unit_id,
+            unit_code: r.unit_code,
+            unit_allows_fractional: r.unit_allows_fractional,
         }))
 }
 
@@ -969,6 +1069,12 @@ pub struct ProductUpdate<'a> {
     /// The new category when `category_id_changed`: `None` clears it (`null`),
     /// `Some` assigns or moves the product/service to that category.
     pub category_id_value: Option<Uuid>,
+    /// Whether the request states a new unit at all. `false` leaves the
+    /// stored `unit_id` untouched. There is no cleared state: the column is
+    /// `NOT NULL`, so a change always carries a value.
+    pub unit_id_changed: bool,
+    /// The new unit when `unit_id_changed`.
+    pub unit_id_value: Option<Uuid>,
 }
 
 /// Update only fields that are present.
@@ -1004,7 +1110,8 @@ where
             min_stock   = COALESCE($7, min_stock),
             is_active   = COALESCE($8, is_active),
             group_id    = CASE WHEN $9::bool THEN $10::uuid ELSE group_id END,
-            category_id = CASE WHEN $13::bool THEN $14::uuid ELSE category_id END
+            category_id = CASE WHEN $13::bool THEN $14::uuid ELSE category_id END,
+            unit_id     = CASE WHEN $15::bool THEN $16::uuid ELSE unit_id END
         WHERE id = $1
         "#,
         id,
@@ -1021,6 +1128,8 @@ where
         update.barcode_value,
         update.category_id_changed,
         update.category_id_value,
+        update.unit_id_changed,
+        update.unit_id_value,
     )
     .execute(executor)
     .await
@@ -1906,6 +2015,254 @@ pub async fn deactivate_category(pool: &PgPool, id: Uuid) -> Result<(), RepoErro
     Ok(())
 }
 
+// --- Product units -------------------------------------------------------
+
+pub struct NewUnit<'a> {
+    pub code: &'a str,
+    pub name: &'a str,
+    pub allows_fractional: bool,
+}
+
+pub async fn create_unit(pool: &PgPool, new: NewUnit<'_>) -> Result<Uuid, RepoError> {
+    let id = Uuid::now_v7();
+
+    sqlx::query!(
+        r#"
+        INSERT INTO product_units (id, code, name, allows_fractional)
+        VALUES ($1, $2, $3, $4)
+        "#,
+        id,
+        new.code,
+        new.name,
+        new.allows_fractional,
+    )
+    .execute(pool)
+    .await
+    .map_err(map_unit_violation)?;
+
+    Ok(id)
+}
+
+/// The whole collection of units, each with its product count.
+///
+/// A shop manages a handful of units, so there is no pagination or search
+/// (S4): the caller gets every row, inactive ones included when asked.
+pub async fn list_units(
+    pool: &PgPool,
+    include_inactive: bool,
+) -> Result<Vec<ProductUnitWithProductCount>, RepoError> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            u.id,
+            u.code,
+            u.name,
+            u.allows_fractional,
+            u.is_active,
+            u.created_at,
+            u.updated_at,
+            (
+                SELECT COUNT(*) FROM products p WHERE p.unit_id = u.id
+            ) AS "product_count!"
+        FROM product_units u
+        WHERE ($1::bool OR u.is_active)
+        ORDER BY lower(u.code), u.id
+        "#,
+        include_inactive,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| ProductUnitWithProductCount {
+            unit: ProductUnit {
+                id: r.id,
+                code: r.code,
+                name: r.name,
+                allows_fractional: r.allows_fractional,
+                is_active: r.is_active,
+                created_at: r.created_at,
+                updated_at: r.updated_at,
+            },
+            product_count: r.product_count,
+        })
+        .collect())
+}
+
+pub async fn find_unit(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<Option<ProductUnitWithProductCount>, RepoError> {
+    let row = sqlx::query!(
+        r#"
+        SELECT
+            u.id,
+            u.code,
+            u.name,
+            u.allows_fractional,
+            u.is_active,
+            u.created_at,
+            u.updated_at,
+            (
+                SELECT COUNT(*) FROM products p WHERE p.unit_id = u.id
+            ) AS "product_count!"
+        FROM product_units u
+        WHERE u.id = $1
+        "#,
+        id
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.map(|r| ProductUnitWithProductCount {
+        unit: ProductUnit {
+            id: r.id,
+            code: r.code,
+            name: r.name,
+            allows_fractional: r.allows_fractional,
+            is_active: r.is_active,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        },
+        product_count: r.product_count,
+    }))
+}
+
+/// A unit resolved for assignment: the fraction rule rides along so the
+/// caller can validate `min_stock` and blocked transitions against the very
+/// row it locks, with no second query.
+pub struct UnitAssignment {
+    pub is_active: bool,
+    pub code: String,
+    pub allows_fractional: bool,
+}
+
+/// The seeded unit with this code, case-insensitively: its id plus the
+/// fraction rule a create validates `min_stock` against.
+///
+/// Used for the seeded `unit` fallback a product without an explicit
+/// `unit_id` receives. Generic over the executor so the lookup joins the
+/// create transaction.
+pub async fn find_unit_by_code<'e, E>(
+    executor: E,
+    code: &str,
+) -> Result<Option<(Uuid, UnitAssignment)>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let row = sqlx::query!(
+        r#"SELECT id, code, allows_fractional, is_active FROM product_units WHERE lower(code) = lower($1)"#,
+        code,
+    )
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(row.map(|r| {
+        (
+            r.id,
+            UnitAssignment {
+                is_active: r.is_active,
+                code: r.code,
+                allows_fractional: r.allows_fractional,
+            },
+        )
+    }))
+}
+
+/// Lock a unit row with `FOR KEY SHARE` before assigning a product to it,
+/// mirroring [`lock_category_for_assignment`].
+pub async fn lock_unit_for_assignment<'e, E>(
+    executor: E,
+    id: Uuid,
+) -> Result<Option<UnitAssignment>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let row = sqlx::query!(
+        r#"SELECT is_active, code, allows_fractional FROM product_units WHERE id = $1 FOR KEY SHARE"#,
+        id
+    )
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(row.map(|r| UnitAssignment {
+        is_active: r.is_active,
+        code: r.code,
+        allows_fractional: r.allows_fractional,
+    }))
+}
+
+/// Whether any of the five quantity tables holds a fractional quantity for
+/// this product: moving it to a non-fractional unit would invalidate that
+/// history (S3).
+pub async fn has_fractional_quantity_history<'e, E>(
+    executor: E,
+    product_id: Uuid,
+) -> Result<bool, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let has: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (SELECT 1 FROM stock_movements WHERE product_id = $1 AND quantity <> trunc(quantity))
+            OR EXISTS (SELECT 1 FROM sale_items WHERE product_id = $1 AND quantity <> trunc(quantity))
+            OR EXISTS (SELECT 1 FROM purchase_items WHERE product_id = $1 AND quantity <> trunc(quantity))
+            OR EXISTS (SELECT 1 FROM credit_note_items WHERE product_id = $1 AND quantity <> trunc(quantity))
+            OR EXISTS (SELECT 1 FROM purchase_return_items WHERE product_id = $1 AND quantity <> trunc(quantity))
+        "#,
+    )
+    .bind(product_id)
+    .fetch_one(executor)
+    .await?;
+    Ok(has)
+}
+
+pub struct UnitUpdate<'a> {
+    pub name: Option<&'a str>,
+    pub is_active: Option<bool>,
+}
+
+/// Update only the fields present. `code` and `allows_fractional` are not
+/// columns this statement may touch: they are fixed at creation.
+pub async fn update_unit(pool: &PgPool, id: Uuid, update: UnitUpdate<'_>) -> Result<(), RepoError> {
+    let result = sqlx::query!(
+        r#"
+        UPDATE product_units
+        SET name      = COALESCE($2, name),
+            is_active = COALESCE($3, is_active)
+        WHERE id = $1
+        "#,
+        id,
+        update.name,
+        update.is_active,
+    )
+    .execute(pool)
+    .await
+    .map_err(map_unit_violation)?;
+
+    if result.rows_affected() == 0 {
+        return Err(RepoError::NotFound);
+    }
+    Ok(())
+}
+
+/// Soft deactivate a unit. Idempotent, and 404 when the id is unknown.
+/// The caller is responsible for the `unit` fallback guard.
+pub async fn deactivate_unit(pool: &PgPool, id: Uuid) -> Result<(), RepoError> {
+    let result = sqlx::query!(
+        r#"UPDATE product_units SET is_active = false WHERE id = $1"#,
+        id
+    )
+    .execute(pool)
+    .await?;
+
+    if result.rows_affected() == 0 {
+        return Err(RepoError::NotFound);
+    }
+    Ok(())
+}
+
 /// Every member of a group, inactive ones included and ordered by name then id.
 ///
 /// The row shape is the product list's, so a member carries calculated `stock`
@@ -1932,6 +2289,10 @@ pub async fn list_group_members(
             g.share_category AS "group_share_category?",
             p.category_id,
             c.name AS "category_name?",
+            p.unit_id,
+            u.code AS "unit_code!",
+            u.name AS "unit_name!",
+            u.allows_fractional AS "unit_allows_fractional!",
             p.is_active,
             p.created_at,
             p.updated_at,
@@ -1948,6 +2309,7 @@ pub async fn list_group_members(
         FROM products p
         LEFT JOIN public.product_groups g ON g.id = p.group_id
         LEFT JOIN public.categories c ON c.id = p.category_id
+        JOIN public.product_units u ON u.id = p.unit_id
         LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(
                 CASE m.reason
@@ -1993,6 +2355,7 @@ pub async fn list_group_members(
                 min_stock: r.min_stock,
                 group_id: r.group_id,
                 category_id: r.category_id,
+                unit_id: r.unit_id,
                 is_active: r.is_active,
                 created_at: r.created_at,
                 updated_at: r.updated_at,
@@ -2006,6 +2369,12 @@ pub async fn list_group_members(
                 last_purchase_unit_cost: r.last_purchase_unit_cost,
                 group,
                 category,
+                unit: unit_summary(
+                    r.unit_id,
+                    r.unit_code,
+                    r.unit_name,
+                    r.unit_allows_fractional,
+                ),
             }
         })
         .collect())

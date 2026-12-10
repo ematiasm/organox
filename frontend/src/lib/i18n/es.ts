@@ -254,7 +254,8 @@ export const es = {
 		tabs: {
 			products: 'Productos',
 			groups: 'Grupos',
-			categories: 'Categorías'
+			categories: 'Categorías',
+			units: 'Unidades'
 		},
 		new: 'Nuevo producto',
 		create: 'Crear producto',
@@ -277,6 +278,7 @@ export const es = {
 		markup: 'Margen',
 		markupPercent: 'Margen %',
 		minStock: 'Stock mínimo',
+		minStockWithUnit: 'Stock mínimo ({unit})',
 		optionalMinStock: 'Umbral de stock bajo opcional',
 		low: 'bajo',
 		pricingHint:
@@ -386,6 +388,34 @@ export const es = {
 		category: 'Categoría',
 		noCategory: 'Sin categoría',
 		inactiveOption: '{name} (inactiva)'
+	},
+	units: {
+		title: 'Unidades de medida',
+		description:
+			'Cómo se miden los productos. El nombre de una unidad se muestra tal como se escribió aquí: los nombres son datos y nunca se traducen.',
+		new: 'Nueva unidad',
+		create: 'Crear unidad',
+		edit: 'Editar unidad',
+		empty: 'Aún no hay unidades.',
+		total_one: '{count} unidad',
+		total_other: '{count} unidades',
+		products_one: '{count} producto',
+		products_other: '{count} productos',
+		productCount: 'Productos',
+		unit: 'Unidad',
+		code: 'Código',
+		allowsFractional: 'Permite cantidades fraccionarias',
+		fractional: 'Cantidades fraccionarias',
+		whole: 'Cantidades enteras',
+		createDescription:
+			'El código y si las cantidades pueden ser fraccionarias se fijan al crearla. Asigna una unidad a un producto o servicio desde su panel.',
+		editDescription:
+			'Cambiar el nombre conserva los productos. El código y si las cantidades pueden ser fraccionarias se fijan al crearla.',
+		immutableHint: 'Se fija al crearla: no puede cambiar después.',
+		activeHint: 'Una unidad inactiva conserva sus productos pero no puede asignarse a nuevos.',
+		defaultUnitHint: 'La unidad predeterminada para productos nuevos, por eso no puede desactivarse.',
+		inactiveOption: '{name} (inactiva)',
+		loadFailed: 'No se pudieron cargar las unidades.'
 	},
 	customers: {
 		title: 'Clientes',
@@ -544,6 +574,12 @@ export const es = {
 		emptyCart: 'Escanea un producto o toca una tarjeta para empezar la venta.',
 		removeOne: 'Quitar uno',
 		addOne: 'Agregar uno',
+		quantityLabel: 'Cantidad para {name}',
+		quantityWholeOnly: 'La cantidad debe ser un número entero: este producto se mide en {unit}',
+		quantityEmpty: 'Ingresa una cantidad, o 0 para quitar la línea.',
+		quantityInvalid:
+			'Ingresa una cantidad con dígitos y como máximo un separador decimal, o 0 para quitar la línea.',
+		quantityNegative: 'La cantidad no puede ser negativa.',
 		removeProduct: 'Quitar {name}',
 		useCredit: 'Usar crédito',
 		full: 'Todo',

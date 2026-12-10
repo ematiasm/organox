@@ -33,6 +33,9 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Product | A catalog item that is either a physical good or a service | Service (a `products` row with `kind = 'service'`) | `products`, `product_kind`, `0001_init_tables.sql:67` |
 | Product group | A named set of products that share policy flags with their members | Category | `product_groups`, `0005…up.sql:14` |
 | Category | A single classification value assigned to a product | Product group | `categories`, `0007…up.sql:9` |
+| Unit of measure | The editable row in `product_units` that says how a product or service is measured (`unit`, `g`, `kg`, `ml`, `l`, `m`, or a shop-created code); `products.unit_id` points at it and defaults to the seeded `unit` | An enum, or `allows_fractional` on its own | `product_units`, `products.unit_id`, `0016…up.sql` |
+| Measured unit | A unit with `allows_fractional = true` (`g`, `kg`, `ml`, `l`, `m` as seeded): its products record fractional quantities | Whole unit | `product_units.allows_fractional`, `0016…up.sql` |
+| Whole quantity | A quantity with no fractional part, as required for a product whose unit does not allow fractions. `1.000` is whole: the test is a zero fractional part, not the written scale | A quantity written without decimals, or one rounded to a whole number | `is_whole`, `ValidationError::QuantityNotWhole`, `src/catalog/validation.rs` |
 | Shared cost / shared category | Group flags: every member carries one cost, and one category. The shared value is **never stored on the group** — it is derived from the members | A group-level column | `share_cost`, `share_category`, `0014…up.sql:14` |
 | Stock movement | One signed append-only row that changed stock, with a reason | Stock (the sum) | `stock_movements`, `movement_reason` |
 | Movement reason | Why stock moved: `purchase`, `sale`, `adjustment`, `loss`, `return`, `purchase_return` | Any status field | `movement_reason`, `0001_init_tables.sql:54` |

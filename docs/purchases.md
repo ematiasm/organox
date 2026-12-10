@@ -57,6 +57,39 @@ added to or completed in a purchase. Services (`kind = 'service'`) have no stock
 ledger and are rejected with `409`. Inactive products are rejected both when
 adding lines and again under a row lock at completion.
 
+That refusal now also holds in the database, not only in this service: a
+trigger on `purchase_items` (one function shared by all five quantity tables)
+raises `23514` (`a service does not track stock: only products record
+quantities`) for any quantity row naming a service, so direct SQL cannot put a
+service on a purchase line either.
+
+## Whole quantities follow the product's unit
+
+Adding or setting a line checks the quantity against the product's unit at add
+time. When the unit does not allow fractions (`allows_fractional` is `false`,
+as for the seeded `unit`), a fractional quantity is `422`:
+
+```json
+{"title":"Validation Error","status":422,
+ "detail":"the quantity must be a whole number: this product is measured in unit"}
+```
+
+`1.000` is whole — integrality is whether the fractional part is zero, not how
+the value is written. A product in a measured unit (`g`, `kg`, `ml`, `l`, `m`)
+takes fractional quantities as before, which is how loose goods are received.
+
+Purchase returns obey the same rule: a return line is checked against the
+product's unit when the return is created (`422`, same message), because the
+purchase it returns against could never have recorded a fractional quantity
+for a whole-unit product.
+
+The service check is the good error message, not the guarantee: the
+`purchase_items`/`purchase_return_items` triggers are the backstop, and a
+`23514` that slips past the service (a concurrent commit between check and
+write) is answered `409` with the fixed message `the quantity conflicts with
+the product's unit or recorded history; reload the product and try again` —
+never a `500`, and never the trigger's own text, which stays in the server log.
+
 ## Completion: one transaction, stock, wallet, and account together
 
 ```

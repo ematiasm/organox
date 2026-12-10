@@ -130,6 +130,10 @@ pub struct CreditableLine {
     pub quantity: Decimal,
     pub unit_price: Decimal,
     pub credited_quantity: Decimal,
+    /// The product's unit at read time: a return line is a quantity write,
+    /// so it must obey the same whole-quantity rule as the sale line did.
+    pub unit_code: String,
+    pub unit_allows_fractional: bool,
 }
 
 impl CreditableLine {
@@ -399,6 +403,8 @@ mod tests {
             quantity: dec!(10),
             unit_price: dec!(1500.50),
             credited_quantity: dec!(4),
+            unit_code: "g".into(),
+            unit_allows_fractional: true,
         };
         assert_eq!(line.returnable_quantity(), dec!(6));
     }

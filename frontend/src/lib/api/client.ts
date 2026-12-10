@@ -29,6 +29,10 @@ export type CategoryList = components['schemas']['CategoryListResponse'];
 export type CategorySummary = components['schemas']['CategorySummary'];
 export type CreateCategoryRequest = components['schemas']['CreateCategoryRequest'];
 export type UpdateCategoryRequest = components['schemas']['UpdateCategoryRequest'];
+export type ProductUnit = components['schemas']['ProductUnitResponse'];
+export type ProductUnitSummary = components['schemas']['ProductUnitSummary'];
+export type CreateProductUnitRequest = components['schemas']['CreateProductUnitRequest'];
+export type UpdateProductUnitRequest = components['schemas']['UpdateProductUnitRequest'];
 export type CatalogItem = components['schemas']['CatalogItemResponse'];
 export type CatalogSearch = components['schemas']['CatalogSearchResponse'];
 export type Customer = components['schemas']['CustomerResponse'];
@@ -300,6 +304,7 @@ export const api = {
 		min_stock?: string;
 		group_id?: string;
 		category_id?: string;
+		unit_id?: string;
 	}) => request<IdResponse>('/api/v1/products', { method: 'POST', body }),
 
 	// `price` and `markup_percent` state the sale price twice: sending both is a
@@ -327,6 +332,10 @@ export const api = {
 			is_active?: boolean;
 			group_id?: string | null;
 			category_id?: string | null;
+			// Tri-state like `group_id`/`category_id` on the wire, but a product always
+			// has a unit: the drawer omits an unchanged unit and never sends `null`
+			// (the server answers 422 for it).
+			unit_id?: string | null;
 			confirm_group_sync?: boolean;
 		}
 	) => request<void>(`/api/v1/products/${id}`, { method: 'PATCH', body }),
@@ -424,6 +433,39 @@ export const api = {
 
 	deactivateCategory: (id: string) =>
 		request<void>(`/api/v1/categories/${encodeURIComponent(id)}/deactivate`, {
+			method: 'POST'
+		}),
+
+	// --- Product units ---
+	//
+	// Units are data, not an enum: a handful of rows the whole collection
+	// returns at once (no pagination, like wallets and payment methods), each
+	// with how many products carry it. `code` and `allows_fractional` are fixed
+	// at creation — sending either on PATCH is a 422 — so an update names only
+	// `name` and `is_active`; deactivation and reactivation travel the same
+	// PATCH, and the dedicated deactivate endpoint is the idempotent shortcut.
+	// The server is the only validator; its `problem.detail` is the message
+	// (422 blank/too long, 409 duplicate code/name or the `unit` fallback).
+
+	listProductUnits: (params: { includeInactive?: boolean } = {}) =>
+		request<ProductUnit[]>('/api/v1/product-units', {
+			query: { include_inactive: params.includeInactive }
+		}),
+
+	getProductUnit: (id: string) =>
+		request<ProductUnit>(`/api/v1/product-units/${encodeURIComponent(id)}`),
+
+	createProductUnit: (body: CreateProductUnitRequest) =>
+		request<ProductUnit>('/api/v1/product-units', { method: 'POST', body }),
+
+	updateProductUnit: (id: string, body: UpdateProductUnitRequest) =>
+		request<void>(`/api/v1/product-units/${encodeURIComponent(id)}`, {
+			method: 'PATCH',
+			body
+		}),
+
+	deactivateProductUnit: (id: string) =>
+		request<void>(`/api/v1/product-units/${encodeURIComponent(id)}/deactivate`, {
 			method: 'POST'
 		}),
 

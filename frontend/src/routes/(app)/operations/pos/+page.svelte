@@ -1,12 +1,29 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { api, ApiError, type Customer, type Product, type Sale } from '$lib/api/client';
+	import {
+	api,
+	ApiError,
+	type Customer,
+	type Product,
+	type Sale,
+	type SaleItem
+} from '$lib/api/client';
 	import { createCatalogSearch } from '$lib/catalog-search.svelte.ts';
 	import PartyPicker from '$lib/components/party-picker.svelte';
 	import { dueDateOverrideForComplete } from '$lib/dates';
 	import { formatCents, minCents, normalizeDecimalInput, parseCents } from '$lib/money';
 	import { formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
-	import { inStock, posRows, productRows, scanTarget, type PosRow } from '$lib/pos.ts';
+	import {
+		inStock,
+		normalizeQuantity,
+		posRows,
+		productRows,
+		quantityMayBeFractional,
+		scanTarget,
+		steppedQuantity,
+		type PosRow,
+		type QuantityRejection
+	} from '$lib/pos.ts';
 	import * as Select from '$lib/components/ui/select';
 
 	let { data } = $props();
@@ -177,10 +194,51 @@
 		await run(() => api.addItem(sale.id, product.id, '1'));
 	}
 
-	async function changeQuantity(productId: string, current: string, delta: number) {
-		// Decimals travel as strings; Number is used only for the exact increment of 1.
-		const next = Math.max(0, Number(current) + delta);
-		await run(() => api.setItemQuantity(sale.id, productId, String(next)));
+	/**
+	 * The word for a quantity the till refuses, naming the unit when the rule
+	 * is the unit's: a fractional value for a whole unit is rejected before it
+	 * leaves the till, never rounded into a different sale.
+	 */
+	function quantityRejection(reason: QuantityRejection, item: SaleItem): string {
+		switch (reason) {
+			case 'notWhole':
+				return t('pos.quantityWholeOnly', { unit: item.unit.name });
+			case 'empty':
+				return t('pos.quantityEmpty');
+			case 'negative':
+				return t('pos.quantityNegative');
+			case 'invalid':
+				return t('pos.quantityInvalid');
+		}
+	}
+
+	async function changeQuantity(item: SaleItem, delta: number) {
+		// The rule comes from `unit` on the sale item, so a line reloaded from
+		// an open draft is judged by its own unit. `steppedQuantity` works in
+		// thousandths and steps by whole amounts: a whole-unit row moves
+		// 1 -> 2 -> 3, never through a fraction.
+		const next = steppedQuantity(item.quantity, delta);
+		await run(() => api.setItemQuantity(sale.id, item.product_id, next));
+	}
+
+	/**
+	 * The manual quantity, committed on change. `step="1"` on the input is
+	 * presentation only and is not validation: `normalizeQuantity` parses both
+	 * decimal separators and rejects a fraction for a whole unit (and empty,
+	 * negative or malformed input) before anything is sent, restoring the
+	 * quantity the server last answered. `0` is the API's remove-the-line.
+	 */
+	async function commitQuantity(item: SaleItem, raw: string, input: HTMLInputElement) {
+		if (busy) return;
+		const result = normalizeQuantity(raw, item.unit);
+		if (!result.ok) {
+			error = quantityRejection(result.reason, item);
+			input.value = item.quantity;
+			return;
+		}
+		const current = normalizeQuantity(item.quantity, item.unit);
+		if (current.ok && current.quantity === result.quantity) return;
+		await run(() => api.setItemQuantity(sale.id, item.product_id, result.quantity));
 	}
 
 	async function remove(productId: string) {
@@ -413,7 +471,7 @@
 							title={out ? t('pos.outOfStock') : t('pos.addProduct', { name: product.name })}
 						>
 							{#if inCart}
-								<span class="qty-badge">{inCart.quantity}</span>
+								<span class="qty-badge">{inCart.quantity} {inCart.unit.name}</span>
 							{/if}
 							<span class="n">{product.name}</span>
 							<span class="p">{formatMoney(product.price)}</span>
@@ -445,7 +503,7 @@
 										title={out ? t('pos.outOfStock') : t('pos.addProduct', { name: member.name })}
 									>
 										{#if inCart}
-											<span class="qty-badge">{inCart.quantity}</span>
+											<span class="qty-badge">{inCart.quantity} {inCart.unit.name}</span>
 										{/if}
 										{#if member.id === row.matchedProductId}
 											<span class="tag">{t('pos.matched')}</span>
@@ -490,14 +548,26 @@
 								type="button"
 								aria-label={t('pos.removeOne')}
 								disabled={busy}
-								onclick={() => changeQuantity(item.product_id, item.quantity, -1)}>−</button
+								onclick={() => changeQuantity(item, -1)}>−</button
 							>
-							<span class="v">{item.quantity}</span>
+							<!-- `step` is presentation only (1 for a whole unit): the
+							     commit below is the validation, via `normalizeQuantity`. -->
+							<input
+								class="qty-input"
+								type="text"
+								inputmode="decimal"
+								step={quantityMayBeFractional(item.unit) ? 'any' : '1'}
+								value={item.quantity}
+								disabled={busy}
+								aria-label={t('pos.quantityLabel', { name: item.product_name })}
+								onchange={(e) => commitQuantity(item, e.currentTarget.value, e.currentTarget)}
+							/>
+							<span class="qty-unit">{item.unit.name}</span>
 							<button
 								type="button"
 								aria-label={t('pos.addOne')}
 								disabled={busy}
-								onclick={() => changeQuantity(item.product_id, item.quantity, 1)}>+</button
+								onclick={() => changeQuantity(item, 1)}>+</button
 							>
 						</div>
 						<div class="sub">{formatMoney(item.subtotal)}</div>
@@ -974,11 +1044,18 @@
 		font-size: 0.9rem;
 	}
 
-	.qty .v {
-		min-width: 2rem;
+	.qty .qty-input {
+		width: 3.25rem;
 		text-align: center;
 		font-size: 0.87rem;
 		font-variant-numeric: tabular-nums;
+		padding: 0.1rem 0.15rem;
+	}
+
+	.qty .qty-unit {
+		font-size: 0.75rem;
+		color: var(--color-muted-foreground);
+		min-width: 1.25rem;
 	}
 
 	.sub {

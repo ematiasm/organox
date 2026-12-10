@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT kind AS \"kind: ProductKind\", is_active\n        FROM products\n        WHERE id = $1\n        ",
+  "query": "\n        SELECT p.kind AS \"kind: ProductKind\", p.is_active, u.code AS \"unit_code!\", u.allows_fractional AS \"unit_allows_fractional!\"\n        FROM products p\n        JOIN product_units u ON u.id = p.unit_id\n        WHERE p.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -34,6 +34,28 @@
             "name": "is_active"
           }
         }
+      },
+      {
+        "ordinal": 2,
+        "name": "unit_code!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "product_units",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "unit_allows_fractional!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "product_units",
+            "name": "allows_fractional"
+          }
+        }
       }
     ],
     "parameters": {
@@ -43,8 +65,10 @@
     },
     "nullable": [
       false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "d0b482cfcc24c34e78dfcab6ba3827f7f7f5422ffda3103177fb07c52eb87538"
+  "hash": "3bbe6d3d5a6a14481a4546286e29e45f1d1a3f1ab038ff2c93970739cb82c863"
 }

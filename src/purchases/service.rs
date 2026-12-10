@@ -56,6 +56,12 @@ pub enum PurchaseError {
     #[error("the quantity exceeds the allowed maximum")]
     QuantityTooLarge,
 
+    #[error("the quantity must be a whole number: this product is measured in {unit}")]
+    QuantityNotWhole { unit: String },
+
+    #[error("{}", crate::error::QUANTITY_RULE_CONFLICT_MESSAGE)]
+    QuantityRuleConflict,
+
     #[error("the unit cost cannot be negative")]
     UnitCostNegative,
 
@@ -394,6 +400,7 @@ fn map_repo_error(err: RepoError) -> PurchaseError {
         RepoError::SupplierNotFound => PurchaseError::SupplierNotFound,
         RepoError::SupplierInactive => PurchaseError::SupplierInactive,
         RepoError::QuantityTooLarge => PurchaseError::QuantityTooLarge,
+        RepoError::QuantityNotWhole { unit } => PurchaseError::QuantityNotWhole { unit },
         RepoError::TotalTooLarge => PurchaseError::TotalTooLarge,
         RepoError::PaymentAmountNotPositive => PurchaseError::PaymentAmountNotPositive,
         RepoError::PaymentAmountPrecision => PurchaseError::PaymentAmountPrecision,
@@ -412,6 +419,10 @@ fn map_repo_error(err: RepoError) -> PurchaseError {
         RepoError::OnAccountPrecision => PurchaseError::OnAccountPrecision,
         RepoError::OnAccountTooLarge => PurchaseError::OnAccountTooLarge,
         RepoError::SupplierAccountBusy => PurchaseError::SupplierAccountBusy,
+        RepoError::Database(sql) if crate::error::is_quantity_rule_violation(&sql) => {
+            crate::error::log_quantity_rule_violation(&sql);
+            PurchaseError::QuantityRuleConflict
+        }
         other => PurchaseError::Internal(other),
     }
 }

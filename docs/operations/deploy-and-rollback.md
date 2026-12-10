@@ -101,6 +101,40 @@ flowchart LR
 > whose migrations fail is visibly stuck with `db` running and no `app`, instead
 > of serving traffic against a half-migrated schema.
 
+### When migration 0016 aborts: fractional data it refuses to bury
+
+Migration `0016` (product units) starts with a preflight scan. If the database
+already holds fractional quantities in any of the five quantity tables
+(`stock_movements`, `sale_items`, `purchase_items`, `credit_note_items`,
+`purchase_return_items`), or a fractional `products.min_stock`, the migration
+aborts and names the offenders: product name and id, the table and how many
+rows for quantities; name, id and the `min_stock` value for minimums. The
+`migrate` container exits non-zero, `app` never starts, and `0016` is rolled
+back whole — there is no `product_units` table and no `products.unit_id` to
+fix through the application afterwards, because the rollback removed both.
+The two aborts are reported one at a time: fractional quantities are named
+first, so fixing those and re-running can then surface the `min_stock` list.
+
+The migration will not guess a unit for existing data. Assigning every product
+the whole-number default `unit` would silently bury fractional history, and
+the quantity ledgers are append-only — their rows cannot be rewritten to fit.
+There are two resolutions, and they are different:
+
+- **Fractional quantities:** prepare a follow-up migration that runs ahead of
+  `0016`, seeds the units the shop actually needs (for example `kg` for the
+  loose goods), and assigns each listed product its unit; then re-apply
+  `0016`. Nothing can be assigned through the UI or API first, because the
+  rolled-back migration left no unit columns behind.
+- **Fractional `min_stock` only:** no schema work is needed. Set each listed
+  product's minimum to a whole number with a plain `UPDATE` (for example
+  rounding `2.5` to `3`), then re-run the deploy.
+
+Splitting `0016` into a nullable step and a later `NOT NULL` migration would
+not open a window for either fix: `migrate` applies every pending migration
+in a single run (there is no `--to` flag), so both steps would land in the
+same deploy. A database with no fractional quantities and no fractional
+`min_stock` passes the preflight untouched and deploys as normal.
+
 ## The database is not published
 
 `db` declares no `ports`, so it is reachable only from the compose network

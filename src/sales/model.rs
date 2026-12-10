@@ -67,6 +67,10 @@ pub struct SaleItem {
     pub id: Uuid,
     pub product_id: Uuid,
     pub product_name: String,
+    /// The product's unit of measure at read time, joined from
+    /// `product_units`: POS reloads an open draft from `GET /sales/{id}`
+    /// and applies the whole-quantity rule from this summary (S4).
+    pub unit: crate::catalog::model::ProductUnitSummary,
     pub quantity: Decimal,
     pub unit_price: Decimal,
 }
@@ -136,6 +140,12 @@ mod tests {
             id: Uuid::now_v7(),
             product_id: Uuid::now_v7(),
             product_name: "x".into(),
+            unit: crate::catalog::model::ProductUnitSummary {
+                id: Uuid::now_v7(),
+                code: "unit".into(),
+                name: "unit".into(),
+                allows_fractional: false,
+            },
             quantity: qty,
             unit_price: price,
         }

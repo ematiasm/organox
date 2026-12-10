@@ -30,6 +30,12 @@ pub enum PurchaseReturnsError {
     #[error("the quantity exceeds the allowed maximum")]
     QuantityTooLarge,
 
+    #[error("the quantity must be a whole number: this product is measured in {unit}")]
+    QuantityNotWhole { unit: String },
+
+    #[error("{}", crate::error::QUANTITY_RULE_CONFLICT_MESSAGE)]
+    QuantityRuleConflict,
+
     #[error("the purchase return total exceeds the allowed maximum")]
     TotalTooLarge,
 
@@ -104,6 +110,7 @@ fn map_repo_error(err: RepoError) -> PurchaseReturnsError {
         RepoError::SupplierBusy => PurchaseReturnsError::SupplierBusy,
         RepoError::SupplierInactive => PurchaseReturnsError::SupplierInactive,
         RepoError::ProductNotInPurchase { .. } => PurchaseReturnsError::ProductNotInPurchase,
+        RepoError::QuantityNotWhole { unit } => PurchaseReturnsError::QuantityNotWhole { unit },
         RepoError::ExceedsReturnable {
             product_name,
             available,
@@ -139,6 +146,10 @@ fn map_repo_error(err: RepoError) -> PurchaseReturnsError {
             available,
         },
         RepoError::TotalTooLarge => PurchaseReturnsError::TotalTooLarge,
+        RepoError::Database(sql) if crate::error::is_quantity_rule_violation(&sql) => {
+            crate::error::log_quantity_rule_violation(&sql);
+            PurchaseReturnsError::QuantityRuleConflict
+        }
         other => PurchaseReturnsError::Internal(other),
     }
 }

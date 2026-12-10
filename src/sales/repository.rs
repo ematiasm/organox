@@ -50,6 +50,9 @@ pub enum RepoError {
     #[error("the quantity exceeds the allowed maximum")]
     QuantityTooLarge,
 
+    #[error("the quantity must be a whole number: this product is measured in {unit}")]
+    QuantityNotWhole { unit: String },
+
     #[error("the sale total exceeds the allowed maximum")]
     TotalTooLarge,
 
@@ -200,12 +203,15 @@ pub async fn upsert_item(
         return Err(RepoError::NotEditable);
     }
 
-    // Take the product price NOW and freeze it in the item.
+    // Take the product price NOW and freeze it in the item. The joined unit
+    // rides along so the whole-quantity rule is judged on the row already
+    // loaded here.
     let product = sqlx::query!(
         r#"
-        SELECT kind AS "kind: crate::catalog::model::ProductKind", name, price
-        FROM products
-        WHERE id = $1 AND is_active = true
+        SELECT p.kind AS "kind: crate::catalog::model::ProductKind", p.name, p.price, u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!"
+        FROM products p
+        JOIN product_units u ON u.id = p.unit_id
+        WHERE p.id = $1 AND p.is_active = true
         "#,
         product_id
     )
@@ -229,6 +235,11 @@ pub async fn upsert_item(
     }
     if quantity > crate::money::MAX_QUANTITY {
         return Err(RepoError::QuantityTooLarge);
+    }
+    if !product.unit_allows_fractional && !crate::catalog::validation::is_whole(quantity) {
+        return Err(RepoError::QuantityNotWhole {
+            unit: product.unit_code.clone(),
+        });
     }
 
     // Validate the summed line quantity (`numeric(12, 3)`) and projected sale
@@ -329,6 +340,26 @@ pub async fn set_item_quantity(
         .execute(&mut *tx)
         .await?;
     } else {
+        // The product row this path has not loaded yet: its unit decides the
+        // whole-quantity rule for the quantity being set.
+        let unit_row = sqlx::query!(
+            r#"
+            SELECT u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!"
+            FROM products p
+            JOIN product_units u ON u.id = p.unit_id
+            WHERE p.id = $1
+            "#,
+            product_id
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(RepoError::ProductNotFound)?;
+        if !unit_row.unit_allows_fractional && !crate::catalog::validation::is_whole(quantity) {
+            return Err(RepoError::QuantityNotWhole {
+                unit: unit_row.unit_code,
+            });
+        }
+
         let existing_items = sqlx::query!(
             r#"
             SELECT product_id, quantity, unit_price
@@ -525,9 +556,10 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
 
     let items = sqlx::query!(
         r#"
-        SELECT si.id, si.product_id, p.name AS "product_name!", si.quantity, si.unit_price
+        SELECT si.id, si.product_id, p.name AS "product_name!", si.quantity, si.unit_price, p.unit_id, u.code AS "unit_code!", u.name AS "unit_name!", u.allows_fractional AS "unit_allows_fractional!"
         FROM sale_items si
         JOIN products p ON p.id = si.product_id
+        JOIN product_units u ON u.id = p.unit_id
         WHERE si.sale_id = $1
         ORDER BY si.created_at, si.id
         "#,
@@ -559,6 +591,12 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
                 id: i.id,
                 product_id: i.product_id,
                 product_name: i.product_name,
+                unit: crate::catalog::model::ProductUnitSummary {
+                    id: i.unit_id,
+                    code: i.unit_code,
+                    name: i.unit_name,
+                    allows_fractional: i.unit_allows_fractional,
+                },
                 quantity: i.quantity,
                 unit_price: i.unit_price,
             })
@@ -1233,9 +1271,10 @@ pub async fn list_completed(
     let item_rows = sqlx::query!(
         r#"
         SELECT si.id, si.sale_id, si.product_id, p.name AS "product_name!",
-               si.quantity, si.unit_price
+               si.quantity, si.unit_price, p.unit_id, u.code AS "unit_code!", u.name AS "unit_name!", u.allows_fractional AS "unit_allows_fractional!"
         FROM sale_items si
         JOIN products p ON p.id = si.product_id
+        JOIN product_units u ON u.id = p.unit_id
         WHERE si.sale_id = ANY($1)
         ORDER BY si.created_at, si.id
         "#,
@@ -1253,6 +1292,12 @@ pub async fn list_completed(
                 id: item.id,
                 product_id: item.product_id,
                 product_name: item.product_name,
+                unit: crate::catalog::model::ProductUnitSummary {
+                    id: item.unit_id,
+                    code: item.unit_code,
+                    name: item.unit_name,
+                    allows_fractional: item.unit_allows_fractional,
+                },
                 quantity: item.quantity,
                 unit_price: item.unit_price,
             });

@@ -6,7 +6,8 @@
 		type Movement,
 		type Product,
 		type ProductGroup,
-		type ProductKind
+		type ProductKind,
+		type ProductUnit
 	} from '$lib/api/client';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -115,6 +116,8 @@
 		group_id: string;
 		/** The category the product or service belongs to, or `NO_CATEGORY`. */
 		category_id: string;
+		/** The unit the product or service is measured in; `''` until one is picked/loaded. */
+		unit_id: string;
 	};
 
 	let editing = $state(false);
@@ -131,6 +134,9 @@
 	 * to so a stale response cannot be read as the current group's members. */
 	let loadedGroup = $state<{ id: string; members: Product[] } | null>(null);
 	let variantsFailed = $state(false);
+	/** Every unit, inactive included, fetched when the drawer opens: the loader
+	 * page does not carry them, and a shop manages a handful of rows. */
+	let loadedUnits = $state<ProductUnit[]>([]);
 
 	/** Which pricing fields the operator touched, so an untouched save changes
 	 * nothing: renaming a product must never move its price. */
@@ -156,7 +162,8 @@
 			markup: '',
 			min_stock: '',
 			group_id: NO_GROUP,
-			category_id: NO_CATEGORY
+			category_id: NO_CATEGORY,
+			unit_id: ''
 		};
 	}
 
@@ -173,7 +180,8 @@
 			markup: product.markup_percent ?? '',
 			min_stock: product.min_stock ?? '',
 			group_id: product.group_id ?? NO_GROUP,
-			category_id: product.category_id ?? NO_CATEGORY
+			category_id: product.category_id ?? NO_CATEGORY,
+			unit_id: product.unit_id ?? product.unit?.id ?? ''
 		};
 	}
 
@@ -209,6 +217,33 @@
 			})
 			.catch(() => {
 				if (!cancelled) variantsFailed = true;
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	// The units live in their own collection, not in the product response beyond
+	// the current one: load them whenever the drawer opens so a unit created in
+	// the units panel is offered here straight away. On create, preselect the
+	// seeded `unit` fallback (else the first active unit) once they arrive.
+	$effect(() => {
+		if (!open) return;
+		let cancelled = false;
+		api
+			.listProductUnits({ includeInactive: true })
+			.then((units) => {
+				if (cancelled) return;
+				loadedUnits = units;
+				if (creating && !form.unit_id) {
+					const fallback =
+						units.find((unit) => unit.code.trim().toLowerCase() === 'unit') ??
+						units.find((unit) => unit.is_active);
+					if (fallback) form.unit_id = fallback.id;
+				}
+			})
+			.catch(() => {
+				if (!cancelled) loadedUnits = [];
 			});
 		return () => {
 			cancelled = true;
@@ -366,6 +401,47 @@
 		return next;
 	}
 
+	/**
+	 * Tri-state unit assignment, with `null` kept out of it: a product always
+	 * has a unit, so the select has no empty choice to clear to. An unchanged
+	 * unit is omitted (the server preserves it), a different one travels as its
+	 * id, and `null` is never sent — the server answers 422 for it.
+	 */
+	function unitAssignment(): string | undefined {
+		const stored = product?.unit_id ?? product?.unit?.id;
+		if (!stored || !form.unit_id || form.unit_id === stored) return undefined;
+		return form.unit_id;
+	}
+
+	/** A different unit is a different question, like a category or a group. */
+	function editUnit(value: string) {
+		pendingGroupSync = null;
+		form.unit_id = value;
+	}
+
+	function unitLabel(id: string): string {
+		const option = unitOptions.find((candidate) => candidate.id === id);
+		if (!option) return product?.unit?.name ?? t('units.unit');
+		return option.is_active ? option.name : t('units.inactiveOption', { name: option.name });
+	}
+
+	/** Active units plus the item's current one even if inactive, for products and services alike. */
+	let unitOptions = $derived.by((): { id: string; name: string; is_active: boolean }[] => {
+		const options = loadedUnits
+			.filter((unit) => unit.is_active || unit.id === product?.unit_id || unit.id === form.unit_id)
+			.map((unit) => ({ id: unit.id, name: unit.name, is_active: unit.is_active }));
+		const current = product?.unit;
+		if (current && !options.some((option) => option.id === current.id)) {
+			options.push({ id: current.id, name: current.name, is_active: true });
+		}
+		return options;
+	});
+
+	/** The selected unit's name, so the minimum stock can be labelled with it. */
+	let selectedUnitName = $derived(
+		unitOptions.find((option) => option.id === form.unit_id)?.name ?? product?.unit?.name ?? null
+	);
+
 	/** A different category is a different question: never carry the previous
 	 * sibling count into a confirmation for the new one. */
 	function editCategory(value: string) {
@@ -500,6 +576,9 @@
 				min_stock: minStockValue,
 				group_id: membership,
 				category_id: category,
+				// Tri-state without the `null`: omitted when unchanged, the new
+				// unit's id when changed, never `null` (a product always has one).
+				unit_id: unitAssignment(),
 				// Consent travels only when it was given.
 				...(confirmed ? { confirm_group_sync: true } : {})
 			});
@@ -532,7 +611,10 @@
 				// A create has no stored membership to preserve: omitting the field is
 				// "standalone", and a service never names a group.
 				group_id: form.kind === 'service' || form.group_id === NO_GROUP ? undefined : form.group_id,
-				category_id: form.category_id === NO_CATEGORY ? undefined : form.category_id
+				category_id: form.category_id === NO_CATEGORY ? undefined : form.category_id,
+				// Services carry a unit too (display only), so a create always
+				// names the selected one when the list has loaded.
+				unit_id: form.unit_id || undefined
 			});
 			onCreated(id);
 		} catch (error) {
@@ -678,6 +760,24 @@
 						</Select.Root>
 					</div>
 
+					<div class="grid gap-2">
+						<Label for="unit">{t('units.unit')}</Label>
+						<!-- Products and services both carry a unit (a service's is display
+						     only). There is no empty choice: a product always has one, so
+						     the selection is never cleared to `null`. Active units are
+						     offered, plus the item's current one even if deactivated. -->
+						<Select.Root type="single" value={form.unit_id} onValueChange={editUnit}>
+							<Select.Trigger id="unit" class="w-full">
+								{unitLabel(form.unit_id)}
+							</Select.Trigger>
+							<Select.Content>
+								{#each unitOptions as option (option.id)}
+									<Select.Item value={option.id} label={unitLabel(option.id)} />
+								{/each}
+							</Select.Content>
+						</Select.Root>
+					</div>
+
 					{#if form.kind !== 'service'}
 						<div class="grid gap-2">
 							<Label for="group">{t('productGroups.group')}</Label>
@@ -758,7 +858,11 @@
 
 					{#if tracksStock}
 						<div class="grid gap-2">
-							<Label for="min_stock">{t('products.minStock')}</Label>
+							<Label for="min_stock"
+								>{selectedUnitName
+									? t('products.minStockWithUnit', { unit: selectedUnitName })
+									: t('products.minStock')}</Label
+							>
 							<Input
 								id="min_stock"
 								bind:value={form.min_stock}
@@ -947,6 +1051,17 @@
 
 						<div class="border-t border-border pt-2.5">
 							<h3 class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+								{t('units.unit')}
+							</h3>
+							{#if product.unit}
+								<p class="text-xs font-medium">{product.unit.name}</p>
+							{:else}
+								<p class="text-xs text-muted-foreground">{t('common.none')}</p>
+							{/if}
+						</div>
+
+						<div class="border-t border-border pt-2.5">
+							<h3 class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
 								{t('productGroups.group')}
 							</h3>
 							{#if product.group}
@@ -1022,7 +1137,11 @@
 									</dd>
 								</div>
 								<div class="min-w-0">
-									<dt class="text-[11px] text-muted-foreground">{t('products.minStock')}</dt>
+									<dt class="text-[11px] text-muted-foreground"
+										>{product.unit
+											? t('products.minStockWithUnit', { unit: product.unit.name })
+											: t('products.minStock')}</dt
+										>
 									<dd class="truncate tabular-nums">{product.min_stock ?? t('common.none')}</dd>
 								</div>
 							</dl>

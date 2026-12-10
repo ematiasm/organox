@@ -495,6 +495,80 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/product-units": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List every product unit with its product count.
+         * @description The whole collection in one response (no pagination, no search, no
+         *     total), in the shape `/wallets` and `/payment-methods` already return:
+         *     a shop manages a handful of units and the drawer needs all of them.
+         */
+        get: operations["catalog_list_product_units"];
+        put?: never;
+        /**
+         * Create a product unit.
+         * @description `code` and `name` are unique case-insensitively across active and
+         *     inactive units so reactivation can never collide. `code` and
+         *     `allows_fractional` are fixed by this call and cannot change afterwards.
+         */
+        post: operations["catalog_create_product_unit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/product-units/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Fetch a single product unit with its product count. */
+        get: operations["catalog_get_product_unit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update only the fields sent.
+         * @description `code` and `allows_fractional` are fixed at creation: sending either is
+         *     rejected with 422. Deactivating the seeded `unit` fallback is a 409,
+         *     through the same guard as `POST /{id}/deactivate`. Sending
+         *     `is_active: true` reactivates a deactivated unit.
+         */
+        patch: operations["catalog_update_product_unit"];
+        trace?: never;
+    };
+    "/api/v1/product-units/{id}/deactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Soft deactivate a product unit. Idempotent, and never deletes: existing
+         *     products keep their unit assignment, while new assignments to an
+         *     inactive unit are rejected. The seeded `unit` fallback cannot be
+         *     deactivated (409).
+         */
+        post: operations["catalog_deactivate_product_unit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/products": {
         parameters: {
             query?: never;
@@ -1785,6 +1859,19 @@ export interface components {
              */
             price?: string | null;
             sku?: string | null;
+            /**
+             * Format: uuid
+             * @description Optional unit of measure. Omitted assigns the seeded `unit` fallback;
+             *     unknown or inactive units are rejected with 422.
+             */
+            unit_id?: string | null;
+        };
+        CreateProductUnitRequest: {
+            allows_fractional?: boolean;
+            /** @example bag */
+            code: string;
+            /** @example Bag */
+            name: string;
         };
         /** @description Request body for `POST /api/v1/purchases/{id}/returns`. */
         CreatePurchaseReturnRequest: {
@@ -2378,8 +2465,42 @@ export interface components {
             sku?: string | null;
             /** @description `null` for services: not zero, but "not applicable". */
             stock?: string | null;
+            /**
+             * @description Enough of the unit to render it without a second request. Always
+             *     present: the column is `NOT NULL`.
+             */
+            unit: components["schemas"]["ProductUnitSummary"];
+            /**
+             * Format: uuid
+             * @description Unit of measure this product or service is measured in.
+             */
+            unit_id: string;
             /** Format: date-time */
             updated_at: string;
+        };
+        ProductUnitResponse: {
+            allows_fractional: boolean;
+            code: string;
+            /** Format: uuid */
+            id: string;
+            is_active: boolean;
+            name: string;
+            /**
+             * Format: int64
+             * @description How many products carry this unit, active or not.
+             */
+            product_count: number;
+        };
+        /**
+         * @description The unit a product is measured in, in the shape a product response
+         *     carries it.
+         */
+        ProductUnitSummary: {
+            allows_fractional: boolean;
+            code: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
         };
         PurchaseDraftResponse: {
             /** Format: uuid */
@@ -2743,6 +2864,11 @@ export interface components {
              */
             quantity: string;
             subtotal: string;
+            /**
+             * @description The product's unit of measure: POS applies the whole-quantity rule
+             *     from it when it reloads an open draft from `GET /sales/{id}` (S4).
+             */
+            unit: components["schemas"]["ProductUnitSummary"];
             unit_price: string;
         };
         SaleListResponse: {
@@ -3257,6 +3383,21 @@ export interface components {
             /** @example 1500.50 */
             price?: string | null;
             sku?: string | null;
+            /**
+             * Format: uuid
+             * @description Tri-state unit: omitted leaves it as stored, `null` is rejected with
+             *     422 (a product always has a unit), a uuid assigns it or moves the
+             *     product to that active unit.
+             */
+            unit_id?: string | null;
+        };
+        UpdateProductUnitRequest: {
+            /** @description Fixed at creation: sending it is rejected with 422. */
+            allows_fractional?: boolean | null;
+            /** @description Fixed at creation: sending it is rejected with 422. */
+            code?: string | null;
+            is_active?: boolean | null;
+            name?: string | null;
         };
         /** @description Partial update for general store settings (`owner`-only). */
         UpdateSettingsRequest: {
@@ -4712,6 +4853,239 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_list_product_units: {
+        parameters: {
+            query?: {
+                /** @description Include deactivated units. Absent, the list shows only active ones. */
+                include_inactive?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description All product units */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductUnitResponse"][];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_create_product_unit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProductUnitRequest"];
+            };
+        };
+        responses: {
+            /** @description Unit created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductUnitResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unit code or name already in use */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_get_product_unit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Unit ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Unit details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductUnitResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_update_product_unit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Unit ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProductUnitRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unit name already in use, or the unit fallback being deactivated */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_deactivate_product_unit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Unit ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deactivated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The unit fallback cannot be deactivated */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

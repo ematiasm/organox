@@ -121,6 +121,18 @@ async fn seed_product(pool: &PgPool, name: &str) -> Uuid {
     .expect("product")
 }
 
+/// Point a seeded product at the fractional `g` unit (migration 0016):
+/// fixtures that record fractional quantities are measured goods.
+async fn assign_gram_unit(pool: &PgPool, product: Uuid) {
+    let g: Uuid = "22222222-2222-4222-8222-222222222222".parse().unwrap();
+    sqlx::query("UPDATE products SET unit_id = $1 WHERE id = $2")
+        .bind(g)
+        .bind(product)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 async fn seed_supplier(pool: &PgPool, name: &str) -> Uuid {
     suppliers::create_supplier(
         pool,
@@ -887,6 +899,7 @@ async fn rounding_drift_ceiling_rejects_return_exceeding_purchase_total(pool: Pg
 
     let supplier = seed_supplier(&pool, "Rounding Supplier").await;
     let product = seed_product(&pool, "Fractional Grain").await;
+    assign_gram_unit(&pool, product).await;
     let (_wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
 
     // 1.000 unit at 1.00 = 1.00 total. Returning 0.335 x 3 rounds each return
@@ -1296,6 +1309,8 @@ async fn purchase_returns_match_per_line_half_away_from_zero_rounding_across_two
     let (_cash_wallet, cash_method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
     let p_a = seed_product(&pool, "Spice A").await;
     let p_b = seed_product(&pool, "Spice B").await;
+    assign_gram_unit(&pool, p_a).await;
+    assign_gram_unit(&pool, p_b).await;
     let supplier = seed_supplier(&pool, "Midpoint Spice Co").await;
     let app = app(pool.clone());
     let cookie = login_cookie(&app, "owner", &password).await;
@@ -1545,4 +1560,43 @@ async fn credit_paid_purchase_can_be_returned_after_supplier_deactivation_and_re
     assert_eq!(st_ref, StatusCode::CREATED, "refund: {ref_body}");
     assert_eq!(ref_body["balance"], "0.00");
     assert_eq!(ref_body["available_credit"], "0.00");
+}
+
+#[sqlx::test]
+async fn http_fractional_purchase_return_line_on_whole_unit_product_is_422(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "ret-cash", Role::Owner).await;
+    let app = app(pool.clone());
+    let cookie = login_cookie(&app, "ret-cash", &password).await;
+    let supplier = seed_supplier(&pool, "Supplier").await;
+    let (_, method) = seed_wallet_and_method(&pool, "Cash Box", "Cash").await;
+
+    let whole = seed_product(&pool, "Bottles").await;
+    let purchase_id = complete_purchase(
+        &pool,
+        actor,
+        supplier,
+        &[(whole, dec!(2), dec!(50.00))],
+        &[(method, dec!(100.00))],
+        dec!(0.00),
+    )
+    .await;
+
+    let (status, detail) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/purchases/{purchase_id}/returns"),
+        Some(json!({
+            "reason": "Broken bottles",
+            "items": [{ "product_id": whole, "quantity": "1.5" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "detail: {detail}");
+    assert!(
+        detail["detail"].as_str().unwrap().contains("whole number"),
+        "detail: {detail}"
+    );
+    let view = catalog::get_product(&pool, whole).await.unwrap();
+    assert_eq!(view.stock, Some(dec!(2)));
 }

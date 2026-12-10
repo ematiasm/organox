@@ -683,6 +683,7 @@ impl From<PurchaseError> for AppError {
             | PurchaseError::QuantityNotPositive
             | PurchaseError::QuantityPrecision
             | PurchaseError::QuantityTooLarge
+            | PurchaseError::QuantityNotWhole { .. }
             | PurchaseError::UnitCostNegative
             | PurchaseError::UnitCostPrecision
             | PurchaseError::UnitCostTooLarge
@@ -694,6 +695,9 @@ impl From<PurchaseError> for AppError {
             | PurchaseError::OnAccountNegative
             | PurchaseError::OnAccountPrecision
             | PurchaseError::OnAccountTooLarge => AppError::Validation(err.to_string()),
+            PurchaseError::QuantityRuleConflict => {
+                AppError::Conflict(crate::error::QUANTITY_RULE_CONFLICT_MESSAGE.into())
+            }
             PurchaseError::Internal(repo) => AppError::Internal(repo.to_string()),
         }
     }

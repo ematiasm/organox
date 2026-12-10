@@ -1832,6 +1832,296 @@
         }
       }
     },
+    "/api/v1/product-units": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "List every product unit with its product count.",
+        "description": "The whole collection in one response (no pagination, no search, no\ntotal), in the shape `/wallets` and `/payment-methods` already return:\na shop manages a handful of units and the drawer needs all of them.",
+        "operationId": "catalog_list_product_units",
+        "parameters": [
+          {
+            "name": "include_inactive",
+            "in": "query",
+            "description": "Include deactivated units. Absent, the list shows only active ones.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "All product units",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProductUnitResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Create a product unit.",
+        "description": "`code` and `name` are unique case-insensitively across active and\ninactive units so reactivation can never collide. `code` and\n`allows_fractional` are fixed by this call and cannot change afterwards.",
+        "operationId": "catalog_create_product_unit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProductUnitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Unit created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductUnitResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unit code or name already in use",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/product-units/{id}": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Fetch a single product unit with its product count.",
+        "operationId": "catalog_get_product_unit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Unit ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Unit details",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductUnitResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Update only the fields sent.",
+        "description": "`code` and `allows_fractional` are fixed at creation: sending either is\nrejected with 422. Deactivating the seeded `unit` fallback is a 409,\nthrough the same guard as `POST /{id}/deactivate`. Sending\n`is_active: true` reactivates a deactivated unit.",
+        "operationId": "catalog_update_product_unit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Unit ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProductUnitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Updated"
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unit name already in use, or the unit fallback being deactivated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/product-units/{id}/deactivate": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Soft deactivate a product unit. Idempotent, and never deletes: existing\nproducts keep their unit assignment, while new assignments to an\ninactive unit are rejected. The seeded `unit` fallback cannot be\ndeactivated (409).",
+        "operationId": "catalog_deactivate_product_unit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Unit ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deactivated"
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The unit fallback cannot be deactivated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/products": {
       "get": {
         "tags": [
@@ -6567,6 +6857,34 @@
               "string",
               "null"
             ]
+          },
+          "unit_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional unit of measure. Omitted assigns the seeded `unit` fallback;\nunknown or inactive units are rejected with 422."
+          }
+        }
+      },
+      "CreateProductUnitRequest": {
+        "type": "object",
+        "required": [
+          "code",
+          "name"
+        ],
+        "properties": {
+          "allows_fractional": {
+            "type": "boolean"
+          },
+          "code": {
+            "type": "string",
+            "example": "bag"
+          },
+          "name": {
+            "type": "string",
+            "example": "Bag"
           }
         }
       },
@@ -7719,6 +8037,8 @@
           "id",
           "kind",
           "name",
+          "unit_id",
+          "unit",
           "is_active",
           "created_at",
           "updated_at"
@@ -7846,9 +8166,77 @@
             ],
             "description": "`null` for services: not zero, but \"not applicable\"."
           },
+          "unit": {
+            "$ref": "#/components/schemas/ProductUnitSummary",
+            "description": "Enough of the unit to render it without a second request. Always\npresent: the column is `NOT NULL`."
+          },
+          "unit_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Unit of measure this product or service is measured in."
+          },
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "ProductUnitResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "code",
+          "name",
+          "allows_fractional",
+          "is_active",
+          "product_count"
+        ],
+        "properties": {
+          "allows_fractional": {
+            "type": "boolean"
+          },
+          "code": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "product_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many products carry this unit, active or not."
+          }
+        }
+      },
+      "ProductUnitSummary": {
+        "type": "object",
+        "description": "The unit a product is measured in, in the shape a product response\ncarries it.",
+        "required": [
+          "id",
+          "code",
+          "name",
+          "allows_fractional"
+        ],
+        "properties": {
+          "allows_fractional": {
+            "type": "boolean"
+          },
+          "code": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -8777,6 +9165,7 @@
         "required": [
           "product_id",
           "product_name",
+          "unit",
           "quantity",
           "unit_price",
           "subtotal"
@@ -8795,6 +9184,10 @@
           },
           "subtotal": {
             "type": "string"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/ProductUnitSummary",
+            "description": "The product's unit of measure: POS applies the whole-quantity rule\nfrom it when it reloads an open draft from `GET /sales/{id}` (S4)."
           },
           "unit_price": {
             "type": "string"
@@ -9842,6 +10235,45 @@
             "example": "1500.50"
           },
           "sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Tri-state unit: omitted leaves it as stored, `null` is rejected with\n422 (a product always has a unit), a uuid assigns it or moves the\nproduct to that active unit."
+          }
+        }
+      },
+      "UpdateProductUnitRequest": {
+        "type": "object",
+        "properties": {
+          "allows_fractional": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Fixed at creation: sending it is rejected with 422."
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Fixed at creation: sending it is rejected with 422."
+          },
+          "is_active": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
             "type": [
               "string",
               "null"

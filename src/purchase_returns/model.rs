@@ -106,6 +106,10 @@ pub struct ReturnableLine {
     pub quantity: Decimal,
     pub unit_cost: Decimal,
     pub returned_quantity: Decimal,
+    /// The product's unit at read time: a return line is a quantity write,
+    /// so it must obey the same whole-quantity rule as the purchase line.
+    pub unit_code: String,
+    pub unit_allows_fractional: bool,
 }
 
 impl ReturnableLine {
@@ -165,6 +169,8 @@ mod tests {
             quantity: dec!(10),
             unit_cost: dec!(125.50),
             returned_quantity: dec!(3.5),
+            unit_code: "g".into(),
+            unit_allows_fractional: true,
         };
         assert_eq!(line.returnable_quantity(), dec!(6.5));
 

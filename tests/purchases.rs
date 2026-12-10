@@ -110,6 +110,18 @@ async fn seed_good(pool: &PgPool, name: &str) -> Uuid {
     .expect("product")
 }
 
+/// Point a seeded product at the fractional `g` unit (migration 0016):
+/// fixtures that record fractional quantities are measured goods.
+async fn assign_gram_unit(pool: &PgPool, product: Uuid) {
+    let g: Uuid = "22222222-2222-4222-8222-222222222222".parse().unwrap();
+    sqlx::query("UPDATE products SET unit_id = $1 WHERE id = $2")
+        .bind(g)
+        .bind(product)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 async fn seed_service_product(pool: &PgPool, name: &str) -> Uuid {
     catalog::create_product(
         pool,
@@ -345,6 +357,7 @@ async fn add_update_and_remove_items_recalculate_total(pool: PgPool) {
     let (draft_id, _) = purchases::open_draft(&pool, actor).await.unwrap();
     let flour = seed_good(&pool, "Flour").await;
     let sugar = seed_good(&pool, "Sugar").await;
+    assign_gram_unit(&pool, sugar).await;
 
     let p = purchases::add_item(&pool, draft_id, flour, dec!(2), dec!(150.00))
         .await
@@ -1183,6 +1196,7 @@ async fn on_account_purchase_allows_exceeding_informational_credit_limit(pool: P
     let capped_supplier = seed_supplier_with_limit(&pool, "Capped Mill", Some(dec!(500.00))).await;
     let oats = seed_good(&pool, "Oats").await;
     let wheat = seed_good(&pool, "Wheat").await;
+    assign_gram_unit(&pool, wheat).await;
     let (wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
 
     let router = app(pool.clone());
@@ -1858,6 +1872,9 @@ async fn midpoint_rounding_and_line_subtotal_sum_stay_consistent_between_db_and_
     let p_mid = seed_good(&pool, "Midpoint Grain").await;
     let p_a = seed_good(&pool, "Herb A").await;
     let p_b = seed_good(&pool, "Herb B").await;
+    assign_gram_unit(&pool, p_mid).await;
+    assign_gram_unit(&pool, p_a).await;
+    assign_gram_unit(&pool, p_b).await;
 
     let router = app(pool.clone());
     let cookie = login_cookie(&router, "round", &password).await;
@@ -3579,4 +3596,63 @@ async fn purchase_operator_actor_ref_covers_draft_deactivated_and_missing_user(p
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(after_del["operator"].is_null());
+}
+
+#[sqlx::test]
+async fn http_fractional_purchase_line_on_whole_unit_product_is_422(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "buyer", Role::Manager).await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "buyer", &password).await;
+    let whole = seed_good(&pool, "Bottles").await;
+    let measured = seed_good(&pool, "Flour").await;
+    let g: Uuid = "22222222-2222-4222-8222-222222222222".parse().unwrap();
+    sqlx::query("UPDATE products SET unit_id = $1 WHERE id = $2")
+        .bind(g)
+        .bind(measured)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (draft_id, _) = purchases::open_draft(&pool, actor).await.unwrap();
+    let add = |product: Uuid, quantity: String| {
+        let router = router.clone();
+        let cookie = cookie.clone();
+        async move {
+            let response = router
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/purchases/{draft_id}/items"))
+                        .header("cookie", cookie)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({ "product_id": product, "quantity": quantity, "unit_cost": "10.00" })
+                                .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            (status, json_body(response).await)
+        }
+    };
+
+    let (status, detail) = add(whole, "1.5".to_string()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        detail["detail"].as_str().unwrap().contains("whole number"),
+        "detail: {detail}"
+    );
+    assert!(
+        purchases::get_purchase(&pool, draft_id)
+            .await
+            .unwrap()
+            .items
+            .is_empty(),
+        "the rejected line left no trace"
+    );
+
+    let (status, _) = add(measured, "1.5".to_string()).await;
+    assert_eq!(status, StatusCode::OK);
 }
