@@ -32,8 +32,10 @@ e2e: ## Run browser E2E suite in an ephemeral DB (optional: PROBE=drawer)
 fmt: ## Format Rust code
 	cargo fmt --all
 
+# Offline so the migrate binary builds before its own migration ran: otherwise
+# the sqlx macros ask the database for the very schema this command adds.
 migrate: ## Apply pending migrations to DATABASE_URL
-	cargo run --quiet --bin migrate
+	SQLX_OFFLINE=true cargo run --quiet --bin migrate
 
 db-reset: ## Stop Postgres and WIPE development data
 	@printf 'This wipes the development database. Type "yes" to continue: ' && read ans && [ "$$ans" = "yes" ]

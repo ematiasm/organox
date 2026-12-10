@@ -25,8 +25,14 @@ set +a
 
 docker compose -f "$REPO_ROOT/compose.yaml" up -d --wait
 
-cargo build --quiet --manifest-path "$REPO_ROOT/Cargo.toml" --bin migrate --bin organox
+# Migrate before the full build. The app's sqlx macros prepare their queries
+# against the live database, so a migration that adds the schema those queries
+# read has to land before the first compile — otherwise the build fails and the
+# migration never runs. The committed offline cache (`make prepare`) is what lets
+# the migrate binary itself compile before its own migration ran.
+SQLX_OFFLINE=true cargo build --quiet --manifest-path "$REPO_ROOT/Cargo.toml" --bin migrate
 "$REPO_ROOT/target/debug/migrate"
+cargo build --quiet --manifest-path "$REPO_ROOT/Cargo.toml" --bin organox
 
 cleanup() {
     trap - INT TERM EXIT

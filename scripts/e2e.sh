@@ -153,10 +153,14 @@ if [ "${E2E_SKIP_FRONTEND_BUILD:-0}" != "1" ]; then
     npm --prefix "$REPO_ROOT/frontend" run build
 fi
 
-cargo build --quiet --manifest-path "$REPO_ROOT/Cargo.toml" \
-    --bin migrate --bin create-user --bin organox
-
+# Migrate before building the app for the same reason as in dev.sh: the sqlx
+# macros prepare their queries against the live database, and the ephemeral
+# database is empty until the migrate binary runs.
+SQLX_OFFLINE=true cargo build --quiet --manifest-path "$REPO_ROOT/Cargo.toml" --bin migrate
 "$REPO_ROOT/target/debug/migrate" >/dev/null
+
+cargo build --quiet --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --bin create-user --bin organox
 
 # When setup.spec.ts is scheduled, leave the database unseeded so the spec
 # exercises first-run /setup to create $E2E_USERNAME. Otherwise seed immediately.
