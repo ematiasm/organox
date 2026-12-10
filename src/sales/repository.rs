@@ -25,6 +25,9 @@ pub enum RepoError {
     #[error("the product does not sell stock (it is a service)")]
     ProductDoesNotTrackStock,
 
+    #[error("the product has no price")]
+    ProductHasNoPrice,
+
     #[error("insufficient stock")]
     InsufficientStock {
         product_name: String,
@@ -225,7 +228,7 @@ pub async fn upsert_item(
 
     // A product without a price cannot be charged. Reject it here instead of
     // assuming 0, which is what the customer would otherwise be charged.
-    let unit_price = product.price.ok_or(RepoError::ProductDoesNotTrackStock)?;
+    let unit_price = product.price.ok_or(RepoError::ProductHasNoPrice)?;
 
     if quantity <= Decimal::ZERO {
         return Err(RepoError::QuantityNotPositive);

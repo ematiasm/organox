@@ -27,6 +27,11 @@ pub enum SalesError {
     #[error("a service does not track stock: it cannot be sold as a sale item")]
     ServiceNotSellable,
 
+    /// A product with no price cannot be charged: rejecting it as a service
+    /// would send the operator looking for the wrong problem.
+    #[error("the product has no price: set one before selling it")]
+    ProductHasNoPrice,
+
     #[error("insufficient stock for {product_name}: available {available}, requested {requested}")]
     InsufficientStock {
         product_name: String,
@@ -113,6 +118,7 @@ fn map_repo_error(err: RepoError) -> SalesError {
         RepoError::NotFound => SalesError::NotFound,
         RepoError::ProductNotFound => SalesError::ProductNotFound,
         RepoError::ProductDoesNotTrackStock => SalesError::ServiceNotSellable,
+        RepoError::ProductHasNoPrice => SalesError::ProductHasNoPrice,
         RepoError::InsufficientStock {
             product_name,
             available,

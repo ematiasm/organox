@@ -561,6 +561,7 @@ impl From<SalesError> for AppError {
             SalesError::NotFound => AppError::NotFound,
             SalesError::ProductNotFound => AppError::NotFound,
             SalesError::ServiceNotSellable
+            | SalesError::ProductHasNoPrice
             | SalesError::QuantityNotPositive
             | SalesError::QuantityNegative
             | SalesError::QuantityPrecision
