@@ -4513,7 +4513,7 @@
         "tags": [
           "settings"
         ],
-        "summary": "Read general store settings (business timezone, default locale and hour format).",
+        "summary": "Read general store settings (business timezone, default locale, hour\nformat and the out-of-stock sales policy).",
         "description": "Available to any authenticated user so the client can format timestamps and\ncompute the store's local calendar day.",
         "operationId": "get_settings",
         "responses": {
@@ -9448,9 +9448,14 @@
           "timezone",
           "locale",
           "time_format",
+          "allow_out_of_stock_sales",
           "updated_at"
         ],
         "properties": {
+          "allow_out_of_stock_sales": {
+            "type": "boolean",
+            "description": "Whether a sale may complete without enough stock. When enabled, the\nstock ledger still records the sale and the product balance may go\nnegative. Defaults to `false`."
+          },
           "locale": {
             "$ref": "#/components/schemas/AppLocale",
             "description": "Default store UI locale (`en` or `es`)."
@@ -10285,6 +10290,14 @@
         "type": "object",
         "description": "Partial update for general store settings (`owner`-only).",
         "properties": {
+          "allow_out_of_stock_sales": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether a sale may complete without enough stock (`false` rejects it\nwith 409). Omitted keeps the current value.",
+            "example": false
+          },
           "locale": {
             "oneOf": [
               {

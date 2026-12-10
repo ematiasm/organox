@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "comments": [
+    {
+      "id": "154me3rr",
+      "file": "03-ledger-master-detail.html",
+      "selector": "body > div > div > main",
+      "excerpt": "Open draft #01a249b9 3 items Build line items, allocate supplier account or wallets, and confirm to enter stock. Cancel draft Supplier & invoice reference Payable: 45,000.00 · Credit: 15,000.00 · Limit: 100,000.00 Supplier Note (optional) Items Total 142,800.00 Product Qty Unit cost Add item Product",
+      "comment": "me gusta este diseño para cargar compras. Pero falta selector de fecha.",
+      "createdAt": "2026-12-06T06:32:38.716Z",
+      "status": "resolved",
+      "sentAt": "2026-12-06T06:35:22.716Z",
+      "resolvedAt": "2026-12-06T06:39:31.576Z",
+      "resolution": "Added Purchase date selector in Supplier & invoice reference, synced with the pinned draft card in the ledger."
+    },
+    {
+      "id": "xla5lowf",
+      "file": "03-ledger-master-detail.html",
+      "selector": "body > div > div > aside",
+      "excerpt": "Purchases Light Completed Cancelled All ACTIVE WORKSPACE Open draft · Norte SRL 142,800.00 #01a249b9 · 3 items Draft RECENT HISTORY Distribuidora del Norte SRL 98,400.00 May 12, 5:30 PM · 4 items Completed Molinos del Sur SA 41,250.00 May 12, 2:15 PM · 2 items Completed Café Austral Roasters 186,000",
+      "comment": "el ledger de compras tiene que estar si o si, pero necesito buscadores por proveedor y/o productos. Ademas respeta que siga apareciendo el drawler con la info al seleccionar una compra",
+      "createdAt": "2026-12-06T06:35:16.219Z",
+      "status": "resolved",
+      "sentAt": "2026-12-06T06:35:22.716Z",
+      "resolvedAt": "2026-12-06T06:39:31.852Z",
+      "resolution": "Added supplier and product/SKU search inputs to the persistent purchases ledger and restored the slide-over detail drawer when selecting a past purchase while keeping the open draft visible."
+    }
+  ]
+}

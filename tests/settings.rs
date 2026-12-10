@@ -110,6 +110,7 @@ async fn defaults_are_readable_by_owner_and_manager_and_writable_only_by_owner(p
         assert_eq!(body["timezone"], "UTC");
         assert_eq!(body["locale"], "en");
         assert_eq!(body["time_format"], "auto");
+        assert_eq!(body["allow_out_of_stock_sales"], false);
         assert!(body["updated_at"].is_string());
     }
 
@@ -166,6 +167,33 @@ async fn defaults_are_readable_by_owner_and_manager_and_writable_only_by_owner(p
     assert_eq!(third["timezone"], "America/Argentina/Buenos_Aires");
     assert_eq!(third["locale"], "es");
     assert_eq!(third["time_format"], "h23");
+    assert_eq!(third["allow_out_of_stock_sales"], false);
+
+    // Owner updates the out-of-stock sales policy only; everything else stays.
+    let (status, _, fourth) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/settings",
+        Some(&owner_cookie),
+        Some(json!({ "allow_out_of_stock_sales": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fourth["timezone"], "America/Argentina/Buenos_Aires");
+    assert_eq!(fourth["locale"], "es");
+    assert_eq!(fourth["time_format"], "h23");
+    assert_eq!(fourth["allow_out_of_stock_sales"], true);
+
+    // Manager cannot update the policy either.
+    let (status, _, _) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/settings",
+        Some(&manager_cookie),
+        Some(json!({ "allow_out_of_stock_sales": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
     // Empty PATCH is a no-op and preserves updated_at.
     let (status, _, noop) = send(
@@ -180,7 +208,8 @@ async fn defaults_are_readable_by_owner_and_manager_and_writable_only_by_owner(p
     assert_eq!(noop["timezone"], "America/Argentina/Buenos_Aires");
     assert_eq!(noop["locale"], "es");
     assert_eq!(noop["time_format"], "h23");
-    assert_eq!(noop["updated_at"], third["updated_at"]);
+    assert_eq!(noop["allow_out_of_stock_sales"], true);
+    assert_eq!(noop["updated_at"], fourth["updated_at"]);
 
     // Manager sees the persisted updates on GET.
     let (status, _, readback) = send(
@@ -195,6 +224,7 @@ async fn defaults_are_readable_by_owner_and_manager_and_writable_only_by_owner(p
     assert_eq!(readback["timezone"], "America/Argentina/Buenos_Aires");
     assert_eq!(readback["locale"], "es");
     assert_eq!(readback["time_format"], "h23");
+    assert_eq!(readback["allow_out_of_stock_sales"], true);
 }
 
 #[sqlx::test]
@@ -353,14 +383,14 @@ async fn setup_without_timezone_or_locale_keeps_defaults(pool: PgPool) {
 async fn business_today_reflects_configured_timezone(pool: PgPool) {
     // Pacific/Kiritimati (UTC+14) and Pacific/Niue (UTC-11) are 25 hours apart,
     // so their local calendar dates always differ by at least 1 day.
-    repository::update(&pool, Some("Pacific/Kiritimati"), None, None)
+    repository::update(&pool, Some("Pacific/Kiritimati"), None, None, None)
         .await
         .expect("set Kiritimati");
     let east_today = repository::business_today(&pool)
         .await
         .expect("business_today east");
 
-    repository::update(&pool, Some("Pacific/Niue"), None, None)
+    repository::update(&pool, Some("Pacific/Niue"), None, None, None)
         .await
         .expect("set Niue");
     let west_today = repository::business_today(&pool)

@@ -24,6 +24,7 @@
 		type PosRow,
 		type QuantityRejection
 	} from '$lib/pos.ts';
+	import { currentAllowOutOfStockSales } from '$lib/settings.svelte.ts';
 	import * as Select from '$lib/components/ui/select';
 
 	let { data } = $props();
@@ -90,11 +91,14 @@
 				: []
 	);
 
-	/** The stock a tile shows; a service has none, and an empty shelf says so. */
+	/** The stock a tile shows; a service has none, and an empty shelf says so
+	 *  unless the store allows selling without stock. */
 	function stockLabel(item: Product): string {
 		if (item.stock === null || item.stock === undefined) return t('common.none');
-		return inStock(item) ? tp('common.unitCount', Number(item.stock)) : t('pos.outOfStockBadge');
+		return inStock(item, allowOutOfStockSales) ? tp('common.unitCount', Number(item.stock)) : t('pos.outOfStockBadge');
 	}
+
+	const allowOutOfStockSales = $derived(currentAllowOutOfStockSales());
 
 	const itemOf = $derived(
 		(id: string) => sale.items.find((i) => i.product_id === id)
@@ -322,7 +326,7 @@
 		// guessing from the loader's page.
 		const found = catalog.settled ?? (await catalog.run(term));
 		if (found === null) return;
-		const target = scanTarget(posRows(found), term);
+		const target = scanTarget(posRows(found), term, allowOutOfStockSales);
 		if (!target) return;
 		await add(target);
 		catalog.reset();
@@ -460,7 +464,7 @@
 					{#if row.kind === 'product'}
 						{@const product = row.product}
 						{@const inCart = itemOf(product.id)}
-						{@const out = !inStock(product)}
+						{@const out = !inStock(product, allowOutOfStockSales)}
 						<button
 							type="button"
 							class="tile"
@@ -491,7 +495,7 @@
 							<div class="members">
 								{#each row.members as member (member.id)}
 									{@const inCart = itemOf(member.id)}
-									{@const out = !inStock(member)}
+									{@const out = !inStock(member, allowOutOfStockSales)}
 									<button
 										type="button"
 										class="member"

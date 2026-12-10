@@ -200,6 +200,7 @@ pub async fn setup_initial_owner(
             validated_timezone.as_deref(),
             validated_locale,
             None,
+            None,
         )
         .await?;
     }

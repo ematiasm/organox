@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "chosen": "03-ledger-master-detail.html",
+  "handoffs": {
+    "03-ledger-master-detail.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-06T06:44:02.196Z",
+      "startedAt": "2026-12-06T06:44:38.034Z",
+      "implementedAt": "2026-12-06T07:41:51.285Z",
+      "note": "Implemented Ledger Master-Detail workspace on feat/purchases-workspace (commits e1a15cc, 8a9dd02, 3be7c82): full-stack purchase_date (migration 0008 + PUT /purchases/{id}/date), backend supplier/product/SKU ledger search, slide-over detail drawer, en/es i18n, and verified checks (make check, SQLX_OFFLINE check, make fe-build)."
+    }
+  }
+}

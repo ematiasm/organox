@@ -19,6 +19,7 @@
 		timezone: 'UTC',
 		locale: 'en',
 		time_format: 'auto',
+		allow_out_of_stock_sales: false,
 		updated_at: ''
 	});
 	let timezone = $state('UTC');

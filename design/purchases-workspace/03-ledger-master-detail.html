@@ -1,0 +1,1066 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>03 — Ledger Master-Detail · Purchases — organox</title>
+<style>
+  /* Tokens strictly from design/system.md (frontend/src/app.css) */
+  :root {
+    color-scheme: light;
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.153 0.006 107.1);
+    --card: oklch(1 0 0);
+    --card-foreground: oklch(0.153 0.006 107.1);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.153 0.006 107.1);
+    --primary: oklch(0.228 0.013 107.4);
+    --primary-foreground: oklch(0.988 0.003 106.5);
+    --secondary: oklch(0.966 0.005 106.5);
+    --secondary-foreground: oklch(0.228 0.013 107.4);
+    --muted: oklch(0.966 0.005 106.5);
+    --muted-foreground: oklch(0.58 0.031 107.3);
+    --accent: oklch(0.966 0.005 106.5);
+    --accent-foreground: oklch(0.228 0.013 107.4);
+    --destructive: oklch(0.577 0.245 27.325);
+    --border: oklch(0.93 0.007 106.5);
+    --input: oklch(0.93 0.007 106.5);
+    --ring: oklch(0.737 0.021 106.9);
+    --warn: oklch(0.68 0.15 70);
+    --sidebar: oklch(0.988 0.003 106.5);
+    --sidebar-foreground: oklch(0.153 0.006 107.1);
+    --sidebar-accent: oklch(0.966 0.005 106.5);
+    --sidebar-border: oklch(0.93 0.007 106.5);
+
+    --radius: 0.625rem;
+    --radius-sm: calc(var(--radius) - 4px);
+    --radius-md: calc(var(--radius) - 2px);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) + 4px);
+    --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace;
+  }
+
+  html.dark {
+    color-scheme: dark;
+    --background: oklch(0.153 0.006 107.1);
+    --foreground: oklch(0.988 0.003 106.5);
+    --card: oklch(0.228 0.013 107.4);
+    --card-foreground: oklch(0.988 0.003 106.5);
+    --popover: oklch(0.228 0.013 107.4);
+    --popover-foreground: oklch(0.988 0.003 106.5);
+    --primary: oklch(0.93 0.007 106.5);
+    --primary-foreground: oklch(0.228 0.013 107.4);
+    --secondary: oklch(0.286 0.016 107.4);
+    --secondary-foreground: oklch(0.988 0.003 106.5);
+    --muted: oklch(0.286 0.016 107.4);
+    --muted-foreground: oklch(0.737 0.021 106.9);
+    --accent: oklch(0.286 0.016 107.4);
+    --accent-foreground: oklch(0.988 0.003 106.5);
+    --destructive: oklch(0.704 0.191 22.216);
+    --border: oklch(1 0 0 / 10%);
+    --input: oklch(1 0 0 / 15%);
+    --ring: oklch(0.58 0.031 107.3);
+    --warn: oklch(0.78 0.14 75);
+    --sidebar: oklch(0.228 0.013 107.4);
+    --sidebar-foreground: oklch(0.988 0.003 106.5);
+    --sidebar-accent: oklch(0.286 0.016 107.4);
+    --sidebar-border: oklch(1 0 0 / 10%);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.5;
+    min-height: 100vh;
+  }
+
+  .shell { display: flex; min-height: 100vh; }
+
+  .rail {
+    width: 64px; flex: none;
+    background: var(--sidebar);
+    border-right: 1px solid var(--sidebar-border);
+    display: flex; flex-direction: column; align-items: center;
+    padding: 0.75rem 0; gap: 0.35rem;
+  }
+  .rail-brand {
+    width: 36px; height: 36px; border-radius: var(--radius-md);
+    background: var(--primary); color: var(--primary-foreground);
+    font-weight: 700; font-size: 0.875rem;
+    display: grid; place-items: center; margin-bottom: 0.5rem;
+  }
+  .rail-sep { width: 28px; height: 1px; background: var(--sidebar-border); margin: 0.35rem 0; }
+  .rail-item {
+    width: 40px; height: 40px; border-radius: var(--radius-lg);
+    display: grid; place-items: center;
+    color: var(--muted-foreground); text-decoration: none;
+  }
+  .rail-item:hover { background: var(--sidebar-accent); color: var(--sidebar-foreground); }
+  .rail-item[aria-current="page"] {
+    background: color-mix(in oklch, var(--primary) 16%, transparent);
+    color: var(--foreground);
+  }
+  .rail-item svg { width: 18px; height: 18px; }
+  .rail-footer { margin-top: auto; }
+  .avatar {
+    width: 34px; height: 34px; border-radius: 9999px;
+    background: var(--secondary); color: var(--secondary-foreground);
+    font-size: 0.75rem; font-weight: 600; display: grid; place-items: center;
+  }
+
+  /* Two-pane Master-Detail Workspace */
+  .workspace {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: 368px minmax(0, 1fr);
+    min-height: 100vh;
+  }
+
+  /* Left Master Queue */
+  .queue {
+    border-right: 1px solid var(--border);
+    background: color-mix(in oklch, var(--card) 55%, var(--background));
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+  }
+  .queue-head {
+    padding: 1.05rem 1rem 0.9rem;
+    border-bottom: 1px solid var(--border);
+    display: grid;
+    gap: 0.65rem;
+  }
+  .queue-title-row { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+  h1 { font-size: 1.15rem; font-weight: 600; letter-spacing: -0.015em; margin: 0; }
+
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+  .search-stack { display: grid; gap: 0.45rem; }
+  .search-wrap { position: relative; display: flex; align-items: center; }
+  .search-icon {
+    position: absolute; left: 0.6rem; width: 14px; height: 14px;
+    color: var(--muted-foreground); pointer-events: none;
+  }
+  .input.search-input {
+    height: 32px; font-size: 0.8125rem;
+    padding-left: 1.9rem; padding-right: 0.55rem;
+  }
+
+  .filter-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 0.4rem; flex-wrap: wrap;
+  }
+  .filter-pills { display: flex; gap: 0.3rem; }
+  .queue-list {
+    padding: 0.75rem;
+    display: grid;
+    gap: 0.4rem;
+    align-content: start;
+    flex: 1;
+    overflow-y: auto;
+  }
+  .queue-section-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+    padding: 0.45rem 0.4rem 0.15rem;
+  }
+  .queue-section-label {
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted-foreground);
+    font-weight: 600;
+    padding: 0.45rem 0.4rem 0.15rem;
+  }
+  .queue-section-row .queue-section-label { padding: 0; }
+  .queue-count { font-size: 0.72rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+  .q-item {
+    width: 100%;
+    text-align: left;
+    font: inherit;
+    background: transparent;
+    color: var(--foreground);
+    border: 1px solid transparent;
+    border-radius: var(--radius-lg);
+    padding: 0.7rem 0.8rem;
+    cursor: pointer;
+    display: grid;
+    gap: 0.25rem;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+  }
+  .q-item:hover { background: color-mix(in oklch, var(--muted) 55%, transparent); }
+  .q-item[data-active="true"] {
+    background: var(--card);
+    border-color: var(--ring);
+  }
+  .q-item.pinned {
+    border-color: var(--border);
+    background: color-mix(in oklch, var(--muted) 35%, transparent);
+  }
+  .q-item.pinned[data-active="true"] {
+    background: var(--card);
+    border-color: var(--primary);
+  }
+  .q-top { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; }
+  .q-name { font-size: 0.875rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .q-amt { font-size: 0.875rem; font-weight: 600; font-variant-numeric: tabular-nums; flex: none; }
+  .q-meta { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; font-size: 0.75rem; color: var(--muted-foreground); }
+  .q-meta-right { display: inline-flex; align-items: center; gap: 0.25rem; flex: none; }
+  .q-chevron { width: 14px; height: 14px; color: var(--muted-foreground); }
+  .q-match {
+    font-size: 0.72rem; color: var(--muted-foreground);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    padding-top: 0.1rem;
+  }
+  .q-match strong { color: var(--foreground); font-weight: 500; }
+  .q-empty {
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-lg);
+    padding: 1.25rem 0.9rem;
+    text-align: center;
+    display: grid;
+    gap: 0.55rem;
+    justify-items: center;
+    color: var(--muted-foreground);
+    font-size: 0.8125rem;
+    margin-top: 0.25rem;
+  }
+  .q-empty p { margin: 0; }
+
+  .queue-footer {
+    padding: 0.75rem 1rem;
+    border-top: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 0.78rem; color: var(--muted-foreground);
+  }
+
+  /* Right Detail / Composer Pane */
+  .detail {
+    padding: 1.5rem 2rem 3rem;
+    max-width: 1020px;
+    width: 100%;
+    min-width: 0;
+  }
+  .detail-top {
+    display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
+    gap: 1rem; padding-bottom: 1rem; margin-bottom: 1.25rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .detail-heading { display: flex; align-items: center; gap: 0.6rem; }
+  .detail-heading h2 { font-size: 1.15rem; font-weight: 600; margin: 0; }
+  .detail-actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+
+  .btn {
+    font: inherit; font-size: 0.875rem; font-weight: 500; height: 36px; padding: 0 0.75rem;
+    border-radius: var(--radius-md); border: 1px solid transparent; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem;
+    white-space: nowrap;
+  }
+  .btn:focus-visible, .input:focus-visible, .select:focus-visible, .q-item:focus-visible, .rail-item:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+    border-color: var(--ring);
+  }
+  .btn.primary { background: var(--primary); color: var(--primary-foreground); }
+  .btn.outline {
+    background: color-mix(in oklch, var(--input) 30%, transparent);
+    border-color: var(--input); color: var(--foreground);
+  }
+  html:not(.dark) .btn.outline { background: var(--background); border-color: var(--border); }
+  .btn.outline:hover:not(:disabled) { background: var(--muted); }
+  .btn.ghost { background: transparent; color: var(--muted-foreground); }
+  .btn.ghost:hover:not(:disabled) { background: var(--muted); color: var(--foreground); }
+  .btn.destructive-ghost { background: transparent; color: var(--destructive); }
+  .btn.destructive-ghost:hover:not(:disabled) { background: color-mix(in oklch, var(--destructive) 14%, transparent); }
+  .btn.sm { height: 32px; font-size: 0.8125rem; padding: 0 0.6rem; }
+  .btn.xs { height: 26px; font-size: 0.75rem; padding: 0 0.45rem; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .badge {
+    display: inline-flex; align-items: center; height: 20px; padding: 0 0.5rem;
+    border-radius: 9999px; font-size: 0.72rem; font-weight: 500;
+    border: 1px solid transparent; white-space: nowrap;
+  }
+  .badge.secondary { background: var(--secondary); color: var(--secondary-foreground); }
+  .badge.outline { border-color: var(--border); color: var(--foreground); }
+  .badge.warn-soft { background: color-mix(in oklch, var(--warn) 18%, transparent); color: var(--warn); }
+  html:not(.dark) .badge.warn-soft { color: var(--foreground); border-color: var(--warn); }
+
+  .field { display: grid; gap: 0.35rem; }
+  .label { font-size: 0.8125rem; font-weight: 500; }
+  .helper { font-size: 0.78rem; color: var(--muted-foreground); margin: 0; }
+  .input, .select {
+    width: 100%; height: 36px; border-radius: var(--radius-md);
+    border: 1px solid var(--input);
+    background: color-mix(in oklch, var(--input) 28%, transparent);
+    color: var(--foreground); padding: 0 0.65rem; font: inherit; font-size: 0.875rem;
+  }
+  html:not(.dark) .input, html:not(.dark) .select { background: var(--background); border-color: var(--border); }
+  .num { font-variant-numeric: tabular-nums; text-align: right; }
+  .mono { font-family: var(--font-mono); font-size: 0.76rem; }
+
+  .card-block {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    padding: 1.1rem 1.2rem;
+    margin-bottom: 1rem;
+    display: grid;
+    gap: 0.9rem;
+  }
+  .block-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+  .block-title { font-size: 0.88rem; font-weight: 600; margin: 0; }
+
+  .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.9rem; }
+  .three-col {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.85fr) minmax(0, 1fr);
+    gap: 0.9rem;
+  }
+  .add-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 5.5rem 7.5rem auto;
+    gap: 0.6rem;
+    align-items: end;
+  }
+
+  .table-wrap {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    overflow-x: auto;
+    background: var(--background);
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+  th, td { padding: 0.6rem 0.8rem; border-bottom: 1px solid var(--border); text-align: left; }
+  tbody tr:last-child td { border-bottom: 0; }
+  th { font-size: 0.75rem; font-weight: 500; color: var(--muted-foreground); }
+
+  .summary-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+  .metric-box {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--card);
+    padding: 0.8rem 0.95rem;
+  }
+  .metric-k { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted-foreground); }
+  .metric-v { font-size: 1.1rem; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 0.15rem; }
+
+  .pay-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 7.25rem;
+    gap: 0.5rem;
+  }
+
+  .footer-cta {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem;
+    padding-top: 0.25rem;
+  }
+
+  /* Slide-over Purchase Detail Drawer (Sheet per design/system.md) */
+  .sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    background: color-mix(in oklch, var(--background) 72%, transparent);
+    backdrop-filter: blur(2px);
+    display: none;
+    justify-content: flex-end;
+    padding: 0.5rem;
+    z-index: 40;
+  }
+  html:not(.dark) .sheet-backdrop {
+    background: color-mix(in oklch, var(--foreground) 24%, transparent);
+  }
+  .sheet-backdrop.open { display: flex; }
+  .sheet {
+    width: min(580px, 100%);
+    height: 100%;
+    background: var(--popover);
+    color: var(--popover-foreground);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 20px 44px -12px color-mix(in oklch, var(--background) 88%, transparent);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  html:not(.dark) .sheet {
+    box-shadow: 0 20px 44px -12px color-mix(in oklch, var(--foreground) 18%, transparent);
+  }
+  .sheet-head {
+    padding: 1.1rem 1.25rem;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+  .sheet-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 1.15rem 1.25rem;
+    display: grid;
+    gap: 1rem;
+    align-content: start;
+  }
+  .sheet-footer {
+    padding: 0.9rem 1.25rem;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+  .kv-panel {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--background);
+    padding: 0.85rem 1rem;
+    display: grid;
+    gap: 0.45rem;
+    font-size: 0.84rem;
+  }
+  .kv-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 1rem;
+  }
+  .kv-k { color: var(--muted-foreground); }
+  .kv-v { font-weight: 500; font-variant-numeric: tabular-nums; text-align: right; }
+  .sku-sub { display: block; font-size: 0.72rem; color: var(--muted-foreground); font-family: var(--font-mono); }
+
+  .hidden { display: none !important; }
+
+  @media (max-width: 1020px) {
+    .workspace { grid-template-columns: 1fr; }
+    .queue { min-height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+    .detail { padding: 1.25rem; }
+  }
+  @media (max-width: 860px) {
+    .three-col { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .three-col .field:last-child { grid-column: 1 / -1; }
+  }
+  @media (max-width: 680px) {
+    .rail { display: none; }
+    .two-col, .three-col, .summary-strip { grid-template-columns: 1fr; }
+    .three-col .field:last-child { grid-column: auto; }
+    .add-row { grid-template-columns: 1fr 1fr; }
+    .add-row .field:first-child, .add-row .btn { grid-column: 1 / -1; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <nav class="rail" aria-label="Main navigation">
+    <div class="rail-brand" title="organox">O</div>
+    <a class="rail-item" href="#" aria-label="Point of sale" title="Sale">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="20" r="1.5"/><circle cx="17" cy="20" r="1.5"/><path d="M3 4h2l2.4 11.2a1 1 0 0 0 1 .8h9.8a1 1 0 0 0 1-.8L21 7H6"/></svg>
+    </a>
+    <a class="rail-item" href="#" aria-label="Sales" title="Sales">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 3h16v18l-3-2-3 2-2-2-2 2-3-2-3 2z"/><path d="M8 8h8M8 12h6"/></svg>
+    </a>
+    <a class="rail-item" href="#" aria-current="page" aria-label="Purchases" title="Purchases">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9z"/><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/></svg>
+    </a>
+    <div class="rail-sep" role="separator"></div>
+    <a class="rail-item" href="#" aria-label="Products" title="Products">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+    </a>
+    <a class="rail-item" href="#" aria-label="Suppliers" title="Suppliers">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7h11v9H3zM14 10h4l3 3v3h-7z"/><circle cx="7.5" cy="17.5" r="1.5"/><circle cx="17.5" cy="17.5" r="1.5"/></svg>
+    </a>
+    <div class="rail-footer"><div class="avatar">EM</div></div>
+  </nav>
+
+  <div class="workspace">
+    <!-- LEFT MASTER RAIL: Pinned Active Draft + Searchable History Ledger -->
+    <aside class="queue" aria-label="Purchases ledger">
+      <div class="queue-head">
+        <div class="queue-title-row">
+          <h1>Purchases</h1>
+          <button class="btn xs outline" id="theme-btn" type="button">Light</button>
+        </div>
+
+        <div class="search-stack" role="search" aria-label="Filter purchases ledger">
+          <div class="search-wrap">
+            <label class="sr-only" for="search-supplier">Search by supplier</label>
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 7h11v9H3zM14 10h4l3 3v3h-7z"/><circle cx="7.5" cy="17.5" r="1.5"/><circle cx="17.5" cy="17.5" r="1.5"/></svg>
+            <input class="input search-input" id="search-supplier" type="search" placeholder="Search supplier…" autocomplete="off" />
+          </div>
+          <div class="search-wrap">
+            <label class="sr-only" for="search-product">Search by product or SKU</label>
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input class="input search-input" id="search-product" type="search" placeholder="Search product or SKU…" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="filter-row">
+          <div class="filter-pills" role="group" aria-label="History status filter">
+            <button class="btn xs primary" data-status="all" aria-pressed="true" type="button">All</button>
+            <button class="btn xs outline" data-status="completed" aria-pressed="false" type="button">Completed</button>
+            <button class="btn xs outline" data-status="cancelled" aria-pressed="false" type="button">Cancelled</button>
+          </div>
+          <button class="btn xs ghost hidden" id="clear-filters" type="button">Clear</button>
+        </div>
+      </div>
+
+      <div class="queue-list" aria-label="Open draft and past purchases">
+        <div class="queue-section-label">Active workspace</div>
+        <button class="q-item pinned" id="draft-queue-btn" data-active="true" aria-current="true" data-view="draft" type="button">
+          <div class="q-top">
+            <span class="q-name">Open draft · Norte SRL</span>
+            <span class="q-amt">142,800.00</span>
+          </div>
+          <div class="q-meta">
+            <span class="mono" id="draft-queue-meta">#01a249b9 · May 12 · 3 items</span>
+            <span class="badge warn-soft">Draft</span>
+          </div>
+        </button>
+
+        <div class="queue-section-row">
+          <div class="queue-section-label">Purchase ledger</div>
+          <span class="queue-count" id="ledger-count">4 shown</span>
+        </div>
+
+        <div id="history-list" style="display:grid;gap:0.4rem"></div>
+
+        <div class="q-empty hidden" id="history-empty" role="status">
+          <p>No purchases match the active supplier, product, or status filters.</p>
+          <button class="btn xs outline" id="empty-clear-btn" type="button">Clear filters</button>
+        </div>
+      </div>
+
+      <div class="queue-footer">
+        <span id="ledger-range" aria-live="polite">1–4 of 14</span>
+        <div style="display:flex;gap:0.3rem">
+          <button class="btn xs outline" type="button" disabled>Prev</button>
+          <button class="btn xs outline" type="button">Next</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- RIGHT WORKSPACE PANE: Open Draft Composer (stays visible while inspecting receipts in drawer) -->
+    <main class="detail">
+      <div id="view-draft">
+        <header class="detail-top">
+          <div>
+            <div class="detail-heading">
+              <h2>Open draft</h2>
+              <span class="mono" style="color:var(--muted-foreground)">#01a249b9</span>
+              <span class="badge secondary">3 items</span>
+            </div>
+            <p class="helper" style="margin-top:0.2rem">Build line items, set the purchase date, allocate supplier account or wallets, and confirm to enter stock.</p>
+          </div>
+          <div class="detail-actions">
+            <button class="btn sm destructive-ghost" type="button">Cancel draft</button>
+          </div>
+        </header>
+
+        <!-- Supplier + Date + Reference -->
+        <section class="card-block" aria-labelledby="md-sup-title">
+          <div class="block-head">
+            <h3 class="block-title" id="md-sup-title">Supplier &amp; invoice reference</h3>
+            <span class="helper">Payable: 45,000.00 · Credit: 15,000.00 · Limit: 100,000.00</span>
+          </div>
+          <div class="three-col">
+            <div class="field">
+              <label class="label" for="md-supplier">Supplier</label>
+              <select class="select" id="md-supplier">
+                <option selected>Distribuidora del Norte SRL</option>
+                <option>Molinos del Sur SA</option>
+                <option>No supplier</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="label" for="md-date">Purchase date</label>
+              <input class="input" id="md-date" type="date" value="2026-05-12" />
+            </div>
+            <div class="field">
+              <label class="label" for="md-note">Note (optional)</label>
+              <input class="input" id="md-note" type="text" value="Invoice A-0004-00018291" placeholder="Invoice # or delivery reference" />
+            </div>
+          </div>
+        </section>
+
+        <!-- Items -->
+        <section class="card-block" aria-labelledby="md-items-title">
+          <div class="block-head">
+            <h3 class="block-title" id="md-items-title">Items</h3>
+            <span class="mono" style="font-weight:600">Total 142,800.00</span>
+          </div>
+
+          <form class="add-row" onsubmit="event.preventDefault()">
+            <div class="field">
+              <label class="label" for="md-prod">Product</label>
+              <input class="input" id="md-prod" type="text" placeholder="Search by name, SKU, or barcode…" />
+            </div>
+            <div class="field">
+              <label class="label" for="md-qty">Qty</label>
+              <input class="input num" id="md-qty" type="text" value="1" />
+            </div>
+            <div class="field">
+              <label class="label" for="md-cost">Unit cost</label>
+              <input class="input num" id="md-cost" type="text" placeholder="0.00" />
+            </div>
+            <button class="btn primary" type="submit">Add item</button>
+          </form>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Product</th><th class="num">Qty</th><th class="num">Unit cost</th><th class="num">Subtotal</th><th class="num">Actions</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Arabica Espresso Beans 1kg</td>
+                  <td class="num">6</td>
+                  <td class="num">14,500.00</td>
+                  <td class="num" style="font-weight:600">87,000.00</td>
+                  <td class="num"><button class="btn xs ghost" type="button">Edit</button><button class="btn xs destructive-ghost" type="button">Remove</button></td>
+                </tr>
+                <tr>
+                  <td>Barista Oat Milk 1L</td>
+                  <td class="num">12</td>
+                  <td class="num">2,850.00</td>
+                  <td class="num" style="font-weight:600">34,200.00</td>
+                  <td class="num"><button class="btn xs ghost" type="button">Edit</button><button class="btn xs destructive-ghost" type="button">Remove</button></td>
+                </tr>
+                <tr>
+                  <td>Raw Cane Sugar 5kg</td>
+                  <td class="num">4</td>
+                  <td class="num">5,400.00</td>
+                  <td class="num" style="font-weight:600">21,600.00</td>
+                  <td class="num"><button class="btn xs ghost" type="button">Edit</button><button class="btn xs destructive-ghost" type="button">Remove</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Payment & Confirmation -->
+        <section class="card-block" aria-labelledby="md-pay-title">
+          <div class="block-head">
+            <h3 class="block-title" id="md-pay-title">Settlement</h3>
+            <span class="helper">Credit applies automatically before adding payable.</span>
+          </div>
+
+          <div class="two-col">
+            <div class="field">
+              <div class="block-head">
+                <label class="label" for="md-onacct">On account</label>
+                <div style="display:flex;gap:0.25rem">
+                  <button class="btn xs outline" type="button">Use credit</button>
+                  <button class="btn xs outline" type="button">Full</button>
+                </div>
+              </div>
+              <input class="input num" id="md-onacct" type="text" value="40000.00" />
+              <p class="helper">Applies −15,000.00 credit · Adds 25,000.00 payable · 15,000.00 limit left</p>
+            </div>
+
+            <div class="field">
+              <div class="block-head">
+                <label class="label" for="md-wallet">Cash / wallet payment</label>
+                <div style="display:flex;gap:0.25rem">
+                  <button class="btn xs ghost" type="button">Fill 102,800.00</button>
+                  <button class="btn xs outline" type="button">+ Split</button>
+                </div>
+              </div>
+              <div class="pay-row">
+                <select class="select" id="md-wallet">
+                  <option selected>Bank Transfer (Galicia)</option>
+                  <option>Cash Register (Main)</option>
+                </select>
+                <input class="input num" type="text" value="102800.00" aria-label="Cash payment amount" />
+              </div>
+              <p class="helper">Cash covered: 102,800.00 / 102,800.00 · Balanced</p>
+            </div>
+          </div>
+
+          <div class="footer-cta">
+            <span class="helper">Confirming adds 3 stock entries and records 1 wallet payment.</span>
+            <button class="btn primary" type="button">Complete purchase (142,800.00)</button>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- SLIDE-OVER PURCHASE DETAIL DRAWER (Sheet) -->
+<div class="sheet-backdrop" id="receipt-drawer" aria-hidden="true">
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="rcpt-title">
+    <header class="sheet-head">
+      <div>
+        <div class="detail-heading">
+          <h2 id="rcpt-title">Purchase #01a247e6</h2>
+          <span class="badge outline" id="rcpt-status">Completed</span>
+        </div>
+        <p class="helper" id="rcpt-sub" style="margin-top:0.25rem">Distribuidora del Norte SRL · May 12, 2026 · 5:30 PM</p>
+      </div>
+      <button class="btn sm ghost" id="close-drawer" type="button" aria-label="Close purchase drawer">Close</button>
+    </header>
+
+    <div class="sheet-body">
+      <div class="summary-strip">
+        <div class="metric-box">
+          <div class="metric-k">Total</div>
+          <div class="metric-v" id="rcpt-total">98,400.00</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-k">Items</div>
+          <div class="metric-v" id="rcpt-count">4 items</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-k">Purchase date</div>
+          <div class="metric-v" style="font-size:0.92rem;font-weight:600" id="rcpt-date">May 12, 2026</div>
+        </div>
+      </div>
+
+      <section aria-labelledby="rcpt-meta-heading">
+        <h3 class="block-title" id="rcpt-meta-heading" style="margin-bottom:0.5rem">Invoice &amp; settlement</h3>
+        <div class="kv-panel">
+          <div class="kv-row">
+            <span class="kv-k">Supplier</span>
+            <span class="kv-v" id="rcpt-supplier">Distribuidora del Norte SRL</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">Reference</span>
+            <span class="kv-v" id="rcpt-note">Invoice A-0004-00018102</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">Settlement</span>
+            <span class="kv-v" id="rcpt-settlement">On account 40,000.00 · Bank Transfer (Galicia) 58,400.00</span>
+          </div>
+        </div>
+      </section>
+
+      <section aria-labelledby="rcpt-items-heading">
+        <div class="block-head" style="margin-bottom:0.5rem">
+          <h3 class="block-title" id="rcpt-items-heading">Received items</h3>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Product</th><th class="num">Qty</th><th class="num">Unit cost</th><th class="num">Subtotal</th></tr>
+            </thead>
+            <tbody id="rcpt-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <footer class="sheet-footer">
+      <span class="helper">Open draft remains untouched behind this drawer.</span>
+      <div style="display:flex;gap:0.5rem">
+        <button class="btn sm outline" id="rcpt-return-btn" type="button">Return goods</button>
+        <button class="btn sm primary" id="close-drawer-footer" type="button">Done</button>
+      </div>
+    </footer>
+  </div>
+</div>
+
+<script>
+  const records = [
+    {
+      id: 'p1',
+      title: 'Purchase #01a247e6',
+      supplier: 'Distribuidora del Norte SRL',
+      status: 'completed',
+      statusLabel: 'Completed',
+      dateLabel: 'May 12, 2026',
+      listMeta: 'May 12, 5:30 PM · 4 items',
+      sub: 'Distribuidora del Norte SRL · May 12, 2026 · 5:30 PM',
+      total: '98,400.00',
+      count: '4 items',
+      note: 'Invoice A-0004-00018102',
+      settlement: 'On account 40,000.00 · Bank Transfer (Galicia) 58,400.00',
+      rows: [
+        { name: 'Arabica Espresso Beans 1kg', sku: 'COF-ARB-1K', qty: '4', unit: '14,500.00', sub: '58,000.00' },
+        { name: 'Barista Oat Milk 1L', sku: 'MLK-OAT-1L', qty: '14', unit: '2,885.71', sub: '40,400.00' }
+      ]
+    },
+    {
+      id: 'p2',
+      title: 'Purchase #01a247e5',
+      supplier: 'Molinos del Sur SA',
+      status: 'completed',
+      statusLabel: 'Completed',
+      dateLabel: 'May 12, 2026',
+      listMeta: 'May 12, 2:15 PM · 2 items',
+      sub: 'Molinos del Sur SA · May 12, 2026 · 2:15 PM',
+      total: '41,250.00',
+      count: '2 items',
+      note: 'Delivery slip #8812',
+      settlement: 'Cash Register (Main) 41,250.00',
+      rows: [
+        { name: 'Organic Bread Flour 25kg', sku: 'FLR-ORG-25', qty: '2', unit: '20,625.00', sub: '41,250.00' }
+      ]
+    },
+    {
+      id: 'p3',
+      title: 'Purchase #01a247e4',
+      supplier: 'Café Austral Roasters',
+      status: 'completed',
+      statusLabel: 'Completed',
+      dateLabel: 'May 11, 2026',
+      listMeta: 'May 11, 6:05 PM · 6 items',
+      sub: 'Café Austral Roasters · May 11, 2026 · 6:05 PM',
+      total: '186,000.00',
+      count: '6 items',
+      note: 'Invoice B-0002-00004410',
+      settlement: 'On account 86,000.00 · Bank Transfer (Galicia) 100,000.00',
+      rows: [
+        { name: 'Single Origin Colombia 1kg', sku: 'COF-COL-1K', qty: '8', unit: '16,500.00', sub: '132,000.00' },
+        { name: 'Decaf House Blend 1kg', sku: 'COF-DCF-1K', qty: '4', unit: '13,500.00', sub: '54,000.00' }
+      ]
+    },
+    {
+      id: 'p4',
+      title: 'Purchase #01a247e1',
+      supplier: 'Lácteos Pampeanos',
+      status: 'cancelled',
+      statusLabel: 'Cancelled',
+      dateLabel: 'May 10, 2026',
+      listMeta: 'May 10, 11:40 AM · 3 items',
+      sub: 'Lácteos Pampeanos · May 10, 2026 · 11:40 AM',
+      total: '27,900.00',
+      count: '3 items',
+      note: 'Duplicate entry',
+      settlement: 'Cancelled before settlement',
+      rows: [
+        { name: 'Whole Milk 1L', sku: 'MLK-WHL-1L', qty: '18', unit: '1,550.00', sub: '27,900.00' }
+      ]
+    }
+  ];
+
+  const state = {
+    supplierQuery: '',
+    productQuery: '',
+    status: 'all',
+    selectedId: null,
+    lastTrigger: null
+  };
+
+  const historyList = document.getElementById('history-list');
+  const historyEmpty = document.getElementById('history-empty');
+  const ledgerCount = document.getElementById('ledger-count');
+  const ledgerRange = document.getElementById('ledger-range');
+  const searchSupplier = document.getElementById('search-supplier');
+  const searchProduct = document.getElementById('search-product');
+  const clearFiltersBtn = document.getElementById('clear-filters');
+  const emptyClearBtn = document.getElementById('empty-clear-btn');
+  const statusButtons = document.querySelectorAll('[data-status]');
+  const draftQueueBtn = document.getElementById('draft-queue-btn');
+  const draftDateInput = document.getElementById('md-date');
+  const draftQueueMeta = document.getElementById('draft-queue-meta');
+  const drawer = document.getElementById('receipt-drawer');
+  const closeDrawerBtn = document.getElementById('close-drawer');
+  const closeDrawerFooterBtn = document.getElementById('close-drawer-footer');
+
+  function norm(text) {
+    return String(text || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function formatShortDate(isoDate) {
+    if (!isoDate) return 'No date';
+    const [y, m, d] = isoDate.split('-').map(Number);
+    if (!y || !m || !d) return isoDate;
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return `${months[m - 1]} ${d}`;
+  }
+
+  function renderLedger() {
+    const supQ = norm(state.supplierQuery);
+    const prodQ = norm(state.productQuery);
+    const hasFilter = Boolean(supQ || prodQ || state.status !== 'all');
+    clearFiltersBtn.classList.toggle('hidden', !hasFilter);
+
+    const matches = records
+      .map((rec) => {
+        if (state.status !== 'all' && rec.status !== state.status) return null;
+        if (supQ && !norm(rec.supplier).includes(supQ)) return null;
+        const matchedProducts = prodQ
+          ? rec.rows.filter((row) => norm(row.name).includes(prodQ) || norm(row.sku).includes(prodQ))
+          : [];
+        if (prodQ && matchedProducts.length === 0) return null;
+        return { rec, matchedProducts };
+      })
+      .filter(Boolean);
+
+    ledgerCount.textContent = `${matches.length} shown`;
+    ledgerRange.textContent = matches.length === 0
+      ? '0 matches'
+      : hasFilter
+        ? `${matches.length} filtered of ${records.length}`
+        : `1–${matches.length} of 14`;
+
+    historyEmpty.classList.toggle('hidden', matches.length > 0);
+    historyList.innerHTML = matches
+      .map(({ rec, matchedProducts }) => {
+        const isSelected = state.selectedId === rec.id;
+        const badgeClass = rec.status === 'cancelled' ? 'badge secondary' : 'badge outline';
+        const matchLine = matchedProducts.length > 0
+          ? `<div class="q-match">Matches: <strong>${escapeHtml(matchedProducts.map((p) => p.name).join(', '))}</strong></div>`
+          : '';
+        return `
+          <button class="q-item" data-active="${isSelected}" aria-haspopup="dialog" aria-expanded="${isSelected}" data-purchase-id="${rec.id}" type="button" title="Open purchase details in drawer">
+            <div class="q-top">
+              <span class="q-name">${escapeHtml(rec.supplier)}</span>
+              <span class="q-amt">${escapeHtml(rec.total)}</span>
+            </div>
+            <div class="q-meta">
+              <span>${escapeHtml(rec.listMeta)}</span>
+              <span class="q-meta-right">
+                <span class="${badgeClass}">${escapeHtml(rec.statusLabel)}</span>
+                <svg class="q-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+              </span>
+            </div>
+            ${matchLine}
+          </button>`;
+      })
+      .join('');
+
+    historyList.querySelectorAll('[data-purchase-id]').forEach((btn) => {
+      btn.addEventListener('click', () => openDrawer(btn.dataset.purchaseId));
+    });
+  }
+
+  function openDrawer(id) {
+    const r = records.find((item) => item.id === id);
+    if (!r) return;
+    state.selectedId = id;
+    state.lastTrigger = id;
+    draftQueueBtn.setAttribute('data-active', 'false');
+    draftQueueBtn.removeAttribute('aria-current');
+
+    document.getElementById('rcpt-title').textContent = r.title;
+    const st = document.getElementById('rcpt-status');
+    st.textContent = r.statusLabel;
+    st.className = r.status === 'cancelled' ? 'badge secondary' : 'badge outline';
+    document.getElementById('rcpt-sub').textContent = r.sub;
+    document.getElementById('rcpt-total').textContent = r.total;
+    document.getElementById('rcpt-count').textContent = r.count;
+    document.getElementById('rcpt-date').textContent = r.dateLabel;
+    document.getElementById('rcpt-supplier').textContent = r.supplier;
+    document.getElementById('rcpt-note').textContent = r.note;
+    document.getElementById('rcpt-settlement').textContent = r.settlement;
+    document.getElementById('rcpt-return-btn').classList.toggle('hidden', r.status === 'cancelled');
+    document.getElementById('rcpt-tbody').innerHTML = r.rows
+      .map((row) => `
+        <tr>
+          <td>${escapeHtml(row.name)}<span class="sku-sub">${escapeHtml(row.sku)}</span></td>
+          <td class="num">${escapeHtml(row.qty)}</td>
+          <td class="num">${escapeHtml(row.unit)}</td>
+          <td class="num" style="font-weight:600">${escapeHtml(row.sub)}</td>
+        </tr>`)
+      .join('');
+
+    renderLedger();
+    drawer.classList.add('open');
+    drawer.setAttribute('aria-hidden', 'false');
+    closeDrawerBtn.focus();
+  }
+
+  function closeDrawer() {
+    if (!drawer.classList.contains('open')) return;
+    const returnId = state.lastTrigger;
+    drawer.classList.remove('open');
+    drawer.setAttribute('aria-hidden', 'true');
+    state.selectedId = null;
+    state.lastTrigger = null;
+    draftQueueBtn.setAttribute('data-active', 'true');
+    draftQueueBtn.setAttribute('aria-current', 'true');
+    renderLedger();
+    if (returnId) {
+      const target = historyList.querySelector(`[data-purchase-id="${returnId}"]`);
+      if (target) target.focus();
+    }
+  }
+
+  function clearFilters() {
+    state.supplierQuery = '';
+    state.productQuery = '';
+    state.status = 'all';
+    searchSupplier.value = '';
+    searchProduct.value = '';
+    statusButtons.forEach((b) => {
+      const active = b.dataset.status === 'all';
+      b.className = active ? 'btn xs primary' : 'btn xs outline';
+      b.setAttribute('aria-pressed', String(active));
+    });
+    renderLedger();
+  }
+
+  searchSupplier.addEventListener('input', (e) => {
+    state.supplierQuery = e.target.value;
+    renderLedger();
+  });
+  searchProduct.addEventListener('input', (e) => {
+    state.productQuery = e.target.value;
+    renderLedger();
+  });
+  statusButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.status = btn.dataset.status;
+      statusButtons.forEach((b) => {
+        const active = b === btn;
+        b.className = active ? 'btn xs primary' : 'btn xs outline';
+        b.setAttribute('aria-pressed', String(active));
+      });
+      renderLedger();
+    });
+  });
+
+  clearFiltersBtn.addEventListener('click', clearFilters);
+  emptyClearBtn.addEventListener('click', clearFilters);
+  draftQueueBtn.addEventListener('click', closeDrawer);
+  closeDrawerBtn.addEventListener('click', closeDrawer);
+  closeDrawerFooterBtn.addEventListener('click', closeDrawer);
+  drawer.addEventListener('click', (e) => {
+    if (e.target === drawer) closeDrawer();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeDrawer();
+  });
+
+  draftDateInput.addEventListener('change', () => {
+    draftQueueMeta.textContent = `#01a249b9 · ${formatShortDate(draftDateInput.value)} · 3 items`;
+  });
+
+  const themeBtn = document.getElementById('theme-btn');
+  themeBtn.addEventListener('click', () => {
+    const dark = document.documentElement.classList.toggle('dark');
+    themeBtn.textContent = dark ? 'Light' : 'Dark';
+  });
+
+  renderLedger();
+</script>
+</body>
+</html>

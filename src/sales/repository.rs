@@ -872,10 +872,13 @@ async fn load_draft_lines(
 }
 
 /// Pass 1: lock each product, check stock and compute the total. Nothing is
-/// written yet, so a rejected payment leaves no trace at all.
+/// written yet, so a rejected payment leaves no trace at all. When the store
+/// allows selling without stock, the check is skipped and the balance may go
+/// negative; the product locks still serialize concurrent sales.
 async fn lock_products_and_check_stock(
     conn: &mut sqlx::PgConnection,
     items: &[DraftLine],
+    allow_out_of_stock_sales: bool,
 ) -> Result<Decimal, RepoError> {
     let mut total = Decimal::ZERO;
 
@@ -911,7 +914,7 @@ async fn lock_products_and_check_stock(
         .fetch_one(&mut *conn)
         .await?;
 
-        if available < item.quantity {
+        if !allow_out_of_stock_sales && available < item.quantity {
             return Err(RepoError::InsufficientStock {
                 product_name: item.name.clone(),
                 available,
@@ -1196,7 +1199,12 @@ pub async fn complete(
 
     let customer_id = lock_draft(&mut tx, sale_id).await?;
     let items = load_draft_lines(&mut tx, sale_id).await?;
-    let total = lock_products_and_check_stock(&mut tx, &items).await?;
+    // Read inside the transaction: the sale completes under the policy in
+    // force at completion, not when the draft was opened.
+    let allow_out_of_stock_sales = crate::settings::repository::get(&mut *tx)
+        .await?
+        .allow_out_of_stock_sales;
+    let total = lock_products_and_check_stock(&mut tx, &items, allow_out_of_stock_sales).await?;
 
     // The money must add up to the total the server computed — the wallets'
     // part plus the account's part — and every method must still be usable.

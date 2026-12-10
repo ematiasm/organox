@@ -87,5 +87,8 @@ pub struct AppSettings {
     pub timezone: String,
     pub locale: AppLocale,
     pub time_format: AppTimeFormat,
+    /// Whether a sale may complete without enough stock; the stock balance
+    /// may then go negative. Defaults to `false` (the historical behavior).
+    pub allow_out_of_stock_sales: bool,
     pub updated_at: DateTime<Utc>,
 }

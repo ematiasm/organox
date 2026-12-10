@@ -113,6 +113,7 @@ export const en = {
 			payables: 'Payables',
 			movements: 'Movements',
 			payments: 'Payments',
+			salesSettings: 'Sales and stock',
 			users: 'Users',
 			system: 'System'
 		}
@@ -508,6 +509,18 @@ export const en = {
 		methodCreateFailed: 'Could not create the payment method.',
 		methodUpdateFailed: 'Could not update the payment method.',
 		methodStatusFailed: 'Could not change the payment method status.'
+	},
+	salesSettings: {
+		title: 'Sales and stock',
+		description: 'Rules that apply to every sale in the store.',
+		allowOutOfStock: 'Allow selling without stock',
+		allowOutOfStockHint:
+			'When on, a sale can be completed even if a product does not have enough stock, and its stock balance may go negative. When off, the point of sale blocks out-of-stock products and the server rejects the sale.',
+		save: 'Save',
+		saving: 'Saving…',
+		saved: 'Sales settings saved.',
+		saveFailed: 'Could not save the sales settings.',
+		ownerOnly: 'Only the owner role can change the sales settings.'
 	},
 	users: {
 		title: 'Users',

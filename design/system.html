@@ -1,440 +1,288 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Design system — admin-app</title>
+<title>Design system — organox</title>
 <style>
-  /* Tokens copied from frontend/src/app.css (:root and .dark).
-     sRGB equivalents of oklch() values for reading at a glance. */
+  /* Exact tokens from frontend/src/app.css (:root and .dark) */
   :root {
     color-scheme: light;
-    --background: #ffffff;  --foreground: #0c0c09;
-    --card: #ffffff;        --card-foreground: #0c0c09;
-    --popover: #ffffff;     --popover-foreground: #0c0c09;
-    --primary: #1d1d16;     --primary-foreground: #fbfbf9;
-    --secondary: #f4f4f0;   --secondary-foreground: #1d1d16;
-    --muted: #f4f4f0;       --muted-foreground: #7c7c67;
-    --accent: #f4f4f0;      --accent-foreground: #1d1d16;
-    --destructive: #e7000b; --border: #e8e8e3; --input: #e8e8e3; --ring: #abab9c;
-    --chart-1: #dedede; --chart-2: #8e8e8e; --chart-3: #707070; --chart-4: #5e5e5e; --chart-5: #454545;
-    --warn: #d28500;
-    --sidebar: #fbfbf9; --sidebar-foreground: #0c0c09;
-    --sidebar-accent: #f4f4f0; --sidebar-accent-foreground: #1d1d16;
-    --sidebar-border: #e8e8e3;
-    --radius: 10px;
-    --font: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-    --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace;
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.153 0.006 107.1);
+    --card: oklch(1 0 0);
+    --card-foreground: oklch(0.153 0.006 107.1);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.153 0.006 107.1);
+    --primary: oklch(0.228 0.013 107.4);
+    --primary-foreground: oklch(0.988 0.003 106.5);
+    --secondary: oklch(0.966 0.005 106.5);
+    --secondary-foreground: oklch(0.228 0.013 107.4);
+    --muted: oklch(0.966 0.005 106.5);
+    --muted-foreground: oklch(0.58 0.031 107.3);
+    --accent: oklch(0.966 0.005 106.5);
+    --accent-foreground: oklch(0.228 0.013 107.4);
+    --destructive: oklch(0.577 0.245 27.325);
+    --border: oklch(0.93 0.007 106.5);
+    --input: oklch(0.93 0.007 106.5);
+    --ring: oklch(0.737 0.021 106.9);
+    --chart-1: oklch(0.87 0 0);
+    --chart-2: oklch(0.556 0 0);
+    --chart-3: oklch(0.439 0 0);
+    --chart-4: oklch(0.371 0 0);
+    --chart-5: oklch(0.269 0 0);
+    --warn: oklch(0.68 0.15 70);
+    --sidebar: oklch(0.988 0.003 106.5);
+    --sidebar-foreground: oklch(0.153 0.006 107.1);
+    --sidebar-primary: oklch(0.228 0.013 107.4);
+    --sidebar-primary-foreground: oklch(0.988 0.003 106.5);
+    --sidebar-accent: oklch(0.966 0.005 106.5);
+    --sidebar-accent-foreground: oklch(0.228 0.013 107.4);
+    --sidebar-border: oklch(0.93 0.007 106.5);
+    --sidebar-ring: oklch(0.737 0.021 106.9);
+
+    --radius: 0.625rem;
+    --radius-sm: calc(var(--radius) - 4px);
+    --radius-md: calc(var(--radius) - 2px);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) + 4px);
+    --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace;
   }
+
   html.dark {
     color-scheme: dark;
-    --background: #0c0c09;  --foreground: #fbfbf9;
-    --card: #1d1d16;        --card-foreground: #fbfbf9;
-    --popover: #1d1d16;     --popover-foreground: #fbfbf9;
-    --primary: #e8e8e3;     --primary-foreground: #1d1d16;
-    --secondary: #2b2b22;   --secondary-foreground: #fbfbf9;
-    --muted: #2b2b22;       --muted-foreground: #abab9c;
-    --accent: #2b2b22;      --accent-foreground: #fbfbf9;
-    --destructive: #ff6467; --border: rgba(255,255,255,0.10); --input: rgba(255,255,255,0.15); --ring: #7c7c67;
-    --warn: #eba941;
-    --sidebar: #1d1d16; --sidebar-foreground: #fbfbf9;
-    --sidebar-accent: #2b2b22; --sidebar-accent-foreground: #fbfbf9;
-    --sidebar-border: rgba(255,255,255,0.10);
+    --background: oklch(0.153 0.006 107.1);
+    --foreground: oklch(0.988 0.003 106.5);
+    --card: oklch(0.228 0.013 107.4);
+    --card-foreground: oklch(0.988 0.003 106.5);
+    --popover: oklch(0.228 0.013 107.4);
+    --popover-foreground: oklch(0.988 0.003 106.5);
+    --primary: oklch(0.93 0.007 106.5);
+    --primary-foreground: oklch(0.228 0.013 107.4);
+    --secondary: oklch(0.286 0.016 107.4);
+    --secondary-foreground: oklch(0.988 0.003 106.5);
+    --muted: oklch(0.286 0.016 107.4);
+    --muted-foreground: oklch(0.737 0.021 106.9);
+    --accent: oklch(0.286 0.016 107.4);
+    --accent-foreground: oklch(0.988 0.003 106.5);
+    --destructive: oklch(0.704 0.191 22.216);
+    --border: oklch(1 0 0 / 10%);
+    --input: oklch(1 0 0 / 15%);
+    --ring: oklch(0.58 0.031 107.3);
+    --warn: oklch(0.78 0.14 75);
+    --sidebar: oklch(0.228 0.013 107.4);
+    --sidebar-foreground: oklch(0.988 0.003 106.5);
+    --sidebar-primary: oklch(0.488 0.243 264.376);
+    --sidebar-primary-foreground: oklch(0.988 0.003 106.5);
+    --sidebar-accent: oklch(0.286 0.016 107.4);
+    --sidebar-accent-foreground: oklch(0.988 0.003 106.5);
+    --sidebar-border: oklch(1 0 0 / 10%);
+    --sidebar-ring: oklch(0.58 0.031 107.3);
   }
 
   * { box-sizing: border-box; }
   body {
-    margin: 0; padding: 2.25rem 2.5rem 4rem; background: var(--background); color: var(--foreground);
-    font-family: var(--font); font-size: 15px; line-height: 1.5;
+    margin: 0;
+    padding: 2.25rem 2.5rem 4rem;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.5;
   }
-  .page { max-width: 1180px; }
-  h1 { font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 0.35rem; }
-  h2 { font-size: 1rem; font-weight: 600; margin: 2.5rem 0 0.35rem; }
-  h2 + .hint { margin-bottom: 1rem; }
-  h3 { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted-foreground); font-weight: 600; margin: 1.75rem 0 0.6rem; }
-  p { margin: 0 0 0.75rem; max-width: 68ch; }
-  .hint { color: var(--muted-foreground); font-size: 0.85rem; }
-  .sub { color: var(--muted-foreground); margin-bottom: 1.5rem; }
-  code { font-family: var(--mono); font-size: 0.85em; background: color-mix(in srgb, var(--muted-foreground) 14%, transparent); padding: 0.1em 0.35em; border-radius: 4px; }
-  a { color: var(--primary); }
+  .page { max-width: 1360px; margin: 0 auto; }
+  .topbar { display: flex; justify-content: space-between; align-items: flex-start; gap: 1.5rem; margin-bottom: 2rem; }
+  h1 { font-size: 1.25rem; font-weight: 600; letter-spacing: -0.015em; margin: 0 0 0.25rem; }
+  h2 { font-size: 1rem; font-weight: 600; margin: 2.25rem 0 0.35rem; }
+  .sub { margin: 0; color: var(--muted-foreground); font-size: 0.875rem; max-width: 68ch; }
+  code { font-family: var(--font-mono); font-size: 0.82em; background: color-mix(in oklch, var(--muted) 70%, transparent); padding: 0.1rem 0.35rem; border-radius: 4px; }
 
-  .topbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 1.5rem; }
-  .theme-btn {
-    font: inherit; font-size: 0.85rem; cursor: pointer; padding: 0.45rem 0.8rem;
-    border-radius: calc(var(--radius) - 2px); border: 1px solid var(--border);
-    background: var(--card); color: var(--foreground); white-space: nowrap;
+  .btn {
+    font: inherit; font-size: 0.875rem; font-weight: 500; height: 36px; padding: 0 0.625rem;
+    border-radius: var(--radius-md); border: 1px solid transparent; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
   }
-  .theme-btn:hover { background: var(--muted); }
-  .theme-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-
-  /* ---------- color ---------- */
-  .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 0.7rem; }
-  .sw { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--card); }
-  .sw .chip { height: 52px; border-bottom: 1px solid var(--border); }
-  .sw .meta { padding: 0.5rem 0.65rem 0.6rem; font-size: 0.78rem; }
-  .sw .name { font-family: var(--mono); font-size: 0.74rem; }
-  .sw .val { color: var(--muted-foreground); font-size: 0.72rem; }
-  .sw .use { color: var(--muted-foreground); font-size: 0.72rem; margin-top: 0.2rem; }
-  .checker .chip { background-image: linear-gradient(45deg, rgba(0,0,0,.06) 25%, transparent 25%, transparent 75%, rgba(0,0,0,.06) 75%), linear-gradient(45deg, rgba(0,0,0,.06) 25%, transparent 25%, transparent 75%, rgba(0,0,0,.06) 75%); background-size: 10px 10px; background-position: 0 0, 5px 5px; }
-
-  .contrast { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
-  .contrast th, .contrast td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--border); }
-  .contrast th { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted-foreground); }
-  .contrast td.ok { color: var(--sidebar-foreground); }
-  .contrast td.bad { color: var(--destructive); font-weight: 600; }
-
-  /* ---------- typography ---------- */
-  .scale { display: flex; flex-direction: column; gap: 0.55rem; }
-  .row { display: flex; align-items: baseline; gap: 1rem; }
-  .row .tag { font-family: var(--mono); font-size: 0.72rem; color: var(--muted-foreground); width: 8.5rem; flex: none; }
-
-  /* ---------- radius / elevation ---------- */
-  .radii { display: flex; gap: 0.7rem; flex-wrap: wrap; }
-  .rad { width: 96px; height: 58px; background: var(--card); border: 1px solid var(--border); display: grid; place-items: center; font-size: 0.7rem; color: var(--muted-foreground); text-align: center; }
-  .elev { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 0.9rem; }
-  .elev .box { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 0.9rem; font-size: 0.82rem; }
-  .elev .box.shadowy { box-shadow: 0 4px 6px -1px rgba(0,0,0,.10), 0 2px 4px -2px rgba(0,0,0,.10); }
-  .elev .box.ringy { box-shadow: 0 4px 6px -1px rgba(0,0,0,.10); outline: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent); }
-  .elev .box .k { font-family: var(--mono); font-size: 0.72rem; color: var(--muted-foreground); display: block; margin-bottom: 0.3rem; }
-
-  /* ---------- components ---------- */
-  .specimens { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 1rem; }
-  .card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); padding: 1rem; }
-  .card .label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted-foreground); margin-bottom: 0.7rem; }
-
-  .btn { font: inherit; font-size: 0.875rem; font-weight: 500; cursor: pointer; height: 36px; padding: 0 0.625rem;
-         border-radius: calc(var(--radius) - 2px); border: 1px solid transparent; display: inline-flex; align-items: center; gap: 0.375rem; }
-  .btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  .btn:focus-visible, .input:focus-visible, .tab-trigger:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+    border-color: var(--ring);
+  }
   .btn.default { background: var(--primary); color: var(--primary-foreground); }
-  .btn.default:hover { background: color-mix(in srgb, var(--primary) 82%, transparent); }
-  .btn.outline { background: var(--background); border-color: var(--border); color: var(--foreground); box-shadow: 0 1px 2px rgba(0,0,0,.05); }
-  .btn.outline:hover { background: var(--muted); }
+  .btn.outline { background: color-mix(in oklch, var(--input) 30%, transparent); border-color: var(--input); color: var(--foreground); }
+  html:not(.dark) .btn.outline { background: var(--background); border-color: var(--border); }
   .btn.secondary { background: var(--secondary); color: var(--secondary-foreground); }
   .btn.ghost { background: transparent; color: var(--foreground); }
   .btn.ghost:hover { background: var(--muted); }
-  .btn.destructive { background: color-mix(in srgb, var(--destructive) 10%, transparent); color: var(--destructive); }
-  .btn.destructive:hover { background: color-mix(in srgb, var(--destructive) 20%, transparent); }
-  .btn.sm { height: 32px; font-size: 0.8rem; }
-  .btn.xs { height: 24px; font-size: 0.75rem; padding: 0 0.5rem; }
-  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-  .btn svg { width: 16px; height: 16px; }
+  .btn.destructive { background: color-mix(in oklch, var(--destructive) 16%, transparent); color: var(--destructive); }
+  .btn.sm { height: 32px; font-size: 0.8125rem; }
 
-  label { display: block; font-size: 0.85rem; color: var(--foreground); margin-bottom: 0.25rem; }
-  input[type="text"], input[type="search"], select {
-    font: inherit; font-size: 0.875rem; height: 36px; width: 100%; padding: 0 0.625rem;
-    border-radius: calc(var(--radius) - 2px); border: 1px solid var(--input); background: transparent; color: var(--foreground);
+  .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 0.75rem; margin-top: 1rem; }
+  .sw { border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; background: var(--card); }
+  .sw-chip { height: 48px; border-bottom: 1px solid var(--border); }
+  .sw-meta { padding: 0.55rem 0.7rem; }
+  .sw-name { font-family: var(--font-mono); font-size: 0.75rem; font-weight: 500; }
+  .sw-val { font-family: var(--font-mono); font-size: 0.68rem; color: var(--muted-foreground); margin-top: 0.15rem; }
+  .sw-use { font-size: 0.74rem; color: var(--muted-foreground); margin-top: 0.2rem; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-top: 1rem; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; margin-top: 1rem; }
+  .panel { border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--card); padding: 1.15rem; }
+  .eyebrow { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted-foreground); font-weight: 600; margin-bottom: 0.75rem; }
+
+  .type-row { display: flex; align-items: baseline; gap: 1rem; padding: 0.45rem 0; border-bottom: 1px solid var(--border); }
+  .type-row:last-child { border-bottom: 0; }
+  .type-tag { width: 8.5rem; flex: none; font-family: var(--font-mono); font-size: 0.72rem; color: var(--muted-foreground); }
+
+  .radii { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+  .rad { width: 108px; height: 64px; border: 1px solid var(--border); background: var(--background); display: grid; place-items: center; text-align: center; font-size: 0.72rem; color: var(--muted-foreground); }
+
+  .row-wrap { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+  .badge { display: inline-flex; align-items: center; height: 20px; padding: 0 0.5rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 500; border: 1px solid transparent; }
+  .badge.default { background: var(--primary); color: var(--primary-foreground); }
+  .badge.secondary { background: var(--secondary); color: var(--secondary-foreground); }
+  .badge.outline { border-color: var(--border); color: var(--foreground); }
+  .badge.destructive { background: color-mix(in oklch, var(--destructive) 16%, transparent); color: var(--destructive); }
+
+  .input {
+    width: 100%; height: 36px; border-radius: var(--radius-md); border: 1px solid var(--input);
+    background: color-mix(in oklch, var(--input) 30%, transparent); color: var(--foreground);
+    padding: 0 0.625rem; font: inherit; font-size: 0.875rem;
   }
-  input::placeholder { color: var(--muted-foreground); }
-  input:focus-visible, select:focus-visible { outline: none; border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 50%, transparent); }
+  html:not(.dark) .input { background: transparent; }
 
-  .table-wrap { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--card); }
-  table.data { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
-  table.data th, table.data td { text-align: left; padding: 0.5rem 0.6rem; border-bottom: 1px solid var(--border); }
-  table.data th { font-size: 0.8rem; font-weight: 500; color: var(--foreground); }
-  table.data tbody tr:last-child td { border-bottom: none; }
-  table.data tbody tr:hover { background: color-mix(in srgb, var(--muted) 60%, transparent); }
-  table.data .num { text-align: right; font-variant-numeric: tabular-nums; }
-  table.data .muted { color: var(--muted-foreground); }
+  .tabs-list { display: inline-flex; background: var(--muted); border-radius: var(--radius-lg); padding: 3px; height: 36px; gap: 2px; }
+  .tab-trigger {
+    border: 1px solid transparent; background: transparent; color: var(--muted-foreground);
+    border-radius: var(--radius-md); padding: 0 0.75rem; font: inherit; font-size: 0.875rem; font-weight: 500; cursor: pointer;
+  }
+  .tab-trigger[aria-selected="true"] {
+    background: color-mix(in oklch, var(--input) 30%, transparent); border-color: var(--input); color: var(--foreground);
+  }
+  html:not(.dark) .tab-trigger[aria-selected="true"] { background: var(--background); border-color: transparent; box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
 
-  .badge { display: inline-flex; align-items: center; height: 20px; padding: 0 0.5rem; border-radius: 999px; font-size: 0.75rem; font-weight: 500; border: 1px solid transparent; white-space: nowrap; }
-  .badge.outline { border-color: var(--border); }
-  .badge.low { border: 1px solid currentColor; border-radius: 4px; height: auto; padding: 0 0.35rem; font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--warn); }
-  .badge.dot { background: var(--primary); color: var(--primary-foreground); font-weight: 700; }
+  .alert { border-radius: var(--radius-lg); border: 1px solid var(--border); background: var(--card); padding: 0.75rem 1rem; font-size: 0.875rem; }
+  .alert.destructive { color: var(--destructive); border-color: color-mix(in oklch, var(--destructive) 40%, transparent); }
 
-  .alert { border: 1px solid color-mix(in srgb, var(--destructive) 40%, transparent); background: color-mix(in srgb, var(--destructive) 10%, transparent); color: var(--destructive); padding: 0.5rem 0.75rem; border-radius: calc(var(--radius) - 2px); font-size: 0.875rem; }
-
-  /* dropdown menu, static version of the real component */
-  .menu { width: 232px; background: var(--popover); color: var(--popover-foreground); border-radius: calc(var(--radius) - 2px); padding: 0.25rem; box-shadow: 0 4px 6px -1px rgba(0,0,0,.12); outline: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent); }
-  .menu .m-label { padding: 0.5rem; display: flex; flex-direction: column; gap: 0.1rem; }
-  .menu .m-email { font-size: 0.75rem; }
-  .menu .m-role { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted-foreground); }
-  .menu .m-sep { height: 1px; background: var(--border); margin: 0.25rem -0.25rem; }
-  .menu .m-item { display: flex; align-items: center; gap: 0.5rem; padding: 0.375rem 0.5rem; border-radius: calc(var(--radius) - 4px); font-size: 0.875rem; }
-  .menu .m-item svg { width: 16px; height: 16px; flex: none; }
-  .menu .m-item.focus { background: var(--accent); color: var(--accent-foreground); }
-  .menu .m-item.danger { color: var(--destructive); }
-
-  /* real rail, in both states */
-  .rails { display: flex; gap: 1.5rem; align-items: flex-start; flex-wrap: wrap; }
-  .rail { background: var(--sidebar); color: var(--sidebar-foreground); border: 1px solid var(--sidebar-border); border-radius: var(--radius); display: flex; flex-direction: column; gap: 0.3rem; padding: 0.85rem 0.6rem; }
-  .rail.compact { width: 64px; }
-  .rail.wide { width: 236px; }
-  .rail .r-head { display: flex; align-items: center; gap: 0.65rem; padding: 0 0.35rem 0.4rem; }
-  .rail .logo { width: 34px; height: 34px; border-radius: 9px; background: var(--primary); color: var(--primary-foreground); display: grid; place-items: center; font-weight: 700; flex: none; }
-  .rail .brand { display: flex; flex-direction: column; line-height: 1.2; }
-  .rail .brand b { font-size: 0.9rem; font-weight: 600; }
-  .rail .brand small { font-size: 0.66rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted-foreground); }
-  .rail .toggle { display: flex; align-items: center; gap: 0.65rem; height: 32px; padding: 0 0.7rem; border-radius: 7px; color: var(--muted-foreground); font-size: 0.78rem; }
-  .rail .toggle svg { width: 16px; height: 16px; flex: none; }
-  .rail .toggle .rot { transform: rotate(180deg); }
-  .rail .g-label { padding: 0.65rem 0.6rem 0.25rem; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted-foreground); }
-  .rail .sep { height: 1px; margin: 0.5rem 0.7rem; background: var(--sidebar-border); }
-  .rail .item { display: flex; align-items: center; gap: 0.7rem; height: 40px; padding: 0 0.7rem; border-radius: 9px; color: var(--muted-foreground); font-size: 0.92rem; }
-  .rail .item svg { width: 19px; height: 19px; flex: none; }
-  .rail .item.on { background: color-mix(in srgb, var(--primary) 18%, transparent); color: var(--primary); font-weight: 600; }
-  .rail.compact .item, .rail.compact .toggle { justify-content: center; padding: 0; }
-  .rail .user { display: flex; align-items: center; gap: 0.65rem; padding: 0.35rem; border-radius: 9px; border: 1px solid transparent; margin-top: auto; }
-  .rail.compact .user { justify-content: center; }
-  .rail .avatar { width: 34px; height: 34px; border-radius: 50%; background: var(--sidebar-accent); color: var(--sidebar-accent-foreground); display: grid; place-items: center; font-size: 0.72rem; font-weight: 600; border: 1px solid var(--sidebar-border); flex: none; }
-  .rail .u-text { display: flex; flex-direction: column; line-height: 1.2; min-width: 0; }
-  .rail .u-email { font-size: 0.76rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .rail .u-role { font-size: 0.64rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--primary); }
-  .rail .u-caret { width: 15px; height: 15px; margin-left: auto; color: var(--muted-foreground); }
-  .caption { font-size: 0.75rem; color: var(--muted-foreground); margin-top: 0.4rem; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+  th, td { padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--border); text-align: left; }
+  th { font-size: 0.75rem; color: var(--muted-foreground); font-weight: 500; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .mono { font-family: var(--font-mono); font-size: 0.75rem; }
 
   @media (prefers-reduced-motion: reduce) {
-    * { transition: none !important; animation: none !important; }
+    * { transition: none !important; }
   }
 </style>
 </head>
 <body>
-<div class="page">
-  <div class="topbar">
+<main class="page">
+  <header class="topbar">
     <div>
-      <h1>Design system — admin-app</h1>
-      <p class="sub">Tokens captured from <code>frontend/src/app.css</code> and components in <code>frontend/src/lib/components/ui/</code>. Everything below exists in the project today.</p>
+      <h1>organox Design System</h1>
+      <p class="sub">Synced from <code>frontend/src/app.css</code> (Tailwind v4 + shadcn-svelte vega preset, olive base) and <code>frontend/src/lib/components/ui/</code>.</p>
     </div>
-    <button class="theme-btn" id="themeBtn" type="button" aria-pressed="false">Dark theme</button>
-  </div>
+    <button type="button" class="btn outline" id="theme-toggle">Switch to light mode</button>
+  </header>
 
-  <p class="hint">Stack: Tailwind v4 + shadcn-svelte (<strong>vega</strong> preset, <strong>olive</strong> base). Raw values are <code>oklch()</code>; here they are converted to sRGB for readability.</p>
-
-  <h2>Color</h2>
-  <p class="hint">The 33 tokens in <code>:root</code>; the dark theme redefines 32. The Tailwind utility is the name prefixed with <code>--color-</code> (<code>bg-card</code>, <code>text-muted-foreground</code>…).</p>
-  <div class="swatches" id="swatches"></div>
-
-  <h3>Verified contrast</h3>
-  <table class="contrast">
-    <thead><tr><th>Pair</th><th>Light</th><th>Dark</th><th>AA (4.5:1)</th></tr></thead>
-    <tbody>
-      <tr><td><code>foreground</code> / <code>background</code></td><td>19.6:1</td><td>18.9:1</td><td class="ok">passes</td></tr>
-      <tr><td><code>muted-foreground</code> / <code>card</code></td><td>4.3:1</td><td>7.3:1</td><td class="bad">light borderline</td></tr>
-      <tr><td><code>warn</code> / <code>sidebar</code></td><td>2.86:1</td><td>9.6:1</td><td class="bad">dot/border only</td></tr>
-      <tr><td><code>primary</code> / <code>background</code></td><td>16.9:1</td><td>15.9:1</td><td class="ok">passes</td></tr>
-      <tr><td><code>primary-foreground</code> / <code>primary</code></td><td>16.4:1</td><td>13.8:1</td><td class="ok">passes</td></tr>
-      <tr><td><code>destructive</code> / <code>background</code></td><td>4.8:1</td><td>6.8:1</td><td class="ok">passes</td></tr>
-      <tr><td><code>warn</code> / <code>background</code></td><td>2.96:1</td><td>9.6:1</td><td class="bad">dot/border only</td></tr>
-    </tbody>
-  </table>
-  <p class="caption">⚠️ Two sync findings, not corrected in <code>app.css</code>: <strong>--warn</strong> in light mode (2.96:1) is insufficient for normal text — use it for a dot, border or fill; and <strong>--muted-foreground</strong> in light mode (4.25:1) is just below AA, as supplied by the vega preset. One darker step fixes it without changing the color family.</p>
-
-  <h2>Typography</h2>
-  <p class="hint">Self-hosted Inter Variable (fallback: <code>system-ui</code>). Base 15 px / 1.5. No scale is declared: Tailwind utilities are used.</p>
-  <div class="scale">
-    <div class="row"><span class="tag">h1 · text-xl · 600</span><span style="font-size:1.25rem;font-weight:600;letter-spacing:-0.01em">Products</span></div>
-    <div class="row"><span class="tag">h1 login · text-lg</span><span style="font-size:1.125rem;font-weight:600;letter-spacing:-0.01em">Administration</span></div>
-    <div class="row"><span class="tag">body · 15px</span><span>Yerba mate 1kg — 9.5 units available</span></div>
-    <div class="row"><span class="tag">table · text-sm</span><span style="font-size:0.875rem">Flour 000 · HAR-001 · 5.5 units</span></div>
-    <div class="row"><span class="tag">help · text-xs muted</span><span style="font-size:0.75rem;color:var(--muted-foreground)">Stock is deducted at checkout.</span></div>
-    <div class="row"><span class="tag">numeric · tabular</span><span style="font-variant-numeric:tabular-nums">2 800.00 · 20 630.50</span></div>
-    <div class="row"><span class="tag">SKU · font-mono</span><span style="font-family:var(--mono);font-size:0.82rem;color:var(--muted-foreground)">YER-1 · HAR-001 · ACE-002</span></div>
-    <div class="row"><span class="tag">group label</span><span style="font-size:0.7rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted-foreground);font-weight:600">Catalog · System</span></div>
-  </div>
-
-  <h2>Radius</h2>
-  <div class="radii">
-    <div class="rad" style="border-radius:calc(var(--radius) - 4px)">sm · 6px</div>
-    <div class="rad" style="border-radius:calc(var(--radius) - 2px)">md · 8px</div>
-    <div class="rad" style="border-radius:var(--radius)">lg · 10px<br><code>--radius</code></div>
-    <div class="rad" style="border-radius:calc(var(--radius) + 4px)">xl · 14px</div>
-    <div class="rad" style="border-radius:999px">4xl · pill</div>
-  </div>
-
-  <h2>Surfaces and elevation</h2>
-  <p class="hint">Elevation is communicated with border + background. Shadows exist only on floating components.</p>
-  <div class="elev">
-    <div class="box"><span class="k">card on background</span>Cards, tables and the cart use <code>--card</code> with a 1 px border.</div>
-    <div class="box shadowy"><span class="k">shadow-xs / sm</span><code>outline</code> button and input: minimal shadow.</div>
-    <div class="box ringy"><span class="k">shadow-md + ring</span>Popovers and dropdown menus.</div>
-  </div>
-
-  <h2>Components</h2>
-
-  <h3>Buttons</h3>
-  <div class="specimens">
-    <div class="card">
-      <div class="label">Variants</div>
-      <p style="display:flex;gap:.5rem;flex-wrap:wrap;margin:0">
-        <button class="btn default" type="button">New product</button>
-        <button class="btn outline" type="button">Export</button>
-        <button class="btn secondary" type="button">Secondary</button>
-        <button class="btn ghost" type="button">Ghost</button>
-        <button class="btn destructive" type="button">Delete</button>
-        <button class="btn outline" type="button" disabled>Disabled</button>
-      </p>
+  <section aria-labelledby="colors-heading">
+    <h2 id="colors-heading">Color tokens</h2>
+    <p class="sub">Semantic OKLCH roles for surfaces, borders, text, warnings, and sidebar chrome.</p>
+    <div class="swatches">
+      <div class="sw"><div class="sw-chip" style="background:var(--background)"></div><div class="sw-meta"><div class="sw-name">--background</div><div class="sw-use">App canvas</div></div></div>
+      <div class="sw"><div class="sw-chip" style="background:var(--card)"></div><div class="sw-meta"><div class="sw-name">--card</div><div class="sw-use">Cards, tables, panels</div></div></div>
+      <div class="sw"><div class="sw-chip" style="background:var(--popover)"></div><div class="sw-meta"><div class="sw-name">--popover</div><div class="sw-use">Menus, dialogs, sheets</div></div></div>
+      <div class="sw"><div class="sw-chip" style="background:var(--foreground)"></div><div class="sw-meta"><div class="sw-name">--foreground</div><div class="sw-use">Primary text</div></div></div>
+      <div class="sw"><div class="sw-chip" style="background:var(--muted-foreground)"></div><div class="sw-meta"><div class="sw-name">--muted-foreground</div><div class="sw-use">Secondary text &amp; labels</div></div></div>
+      <div class="sw"><div class="sw-chip" style="background:var(--primary)"></div><div class="sw-meta"><div class="sw-name">--primary</div><div class="sw-use">Primary CTA &amp; active accent</div></div></div>
+      <div class="sw"><div class="sw-chip" style="background:var(--secondary)"></div><div class="sw-meta"><div class="sw-name">--secondary</div><div class="sw-use">Secondary controls &amp; pills</div></div></div>
+      <div class="sw"><div class="sw-chip" style="background:var(--muted)"></div><div class="sw-meta"><div class="sw-name">--muted</div><div class="sw-use">Subtle tracks &amp; soft fills</div></div></div>
+      <div class="sw"><div class="sw-chip" style="background:var(--destructive)"></div><div class="sw-meta"><div class="sw-name">--destructive</div><div class="sw-use">Errors &amp; over-limit state</div></div></div>
+      <div class="sw"><div class="sw-chip" style="background:var(--warn)"></div><div class="sw-meta"><div class="sw-name">--warn</div><div class="sw-use">Project warning token</div></div></div>
+      <div class="sw"><div class="sw-chip" style="background:var(--border)"></div><div class="sw-meta"><div class="sw-name">--border</div><div class="sw-use">1px structural dividers</div></div></div>
+      <div class="sw"><div class="sw-chip" style="background:var(--sidebar)"></div><div class="sw-meta"><div class="sw-name">--sidebar</div><div class="sw-use">Left navigation rail</div></div></div>
     </div>
-    <div class="card">
-      <div class="label">Sizes</div>
-      <p style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin:0">
-        <button class="btn default xs" type="button">xs · h-6</button>
-        <button class="btn default sm" type="button">sm · h-8</button>
-        <button class="btn default" type="button">default · h-9</button>
-      </p>
-      <p class="caption" style="margin-top:.6rem">With icon: <code>gap-1.5</code>, SVG 16 px.</p>
-      <p style="display:flex;gap:.5rem;margin:0">
-        <button class="btn outline sm" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Movement</button>
-        <button class="btn default" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18l-2 12H5L3 6z"/><path d="M8 6V4h8v2"/></svg>Charge</button>
-      </p>
-    </div>
-  </div>
+  </section>
 
-  <h3>Fields</h3>
-  <div class="specimens">
-    <div class="card">
-      <div class="label">Input and select</div>
-      <label for="demo-search">Search by name</label>
-      <input id="demo-search" type="search" placeholder="Yerba mate…" />
-      <p class="caption" style="margin:.75rem 0 .35rem">Select</p>
-      <select aria-label="Product type"><option>All types</option><option>Products</option><option>Services</option></select>
+  <section class="grid-2" aria-labelledby="type-heading">
+    <div class="panel">
+      <div class="eyebrow" id="type-heading">Typography (Inter Variable, 15px / 1.5)</div>
+      <div class="type-row"><span class="type-tag">h1 / text-xl</span><span style="font-size:1.25rem;font-weight:600;letter-spacing:-0.015em">Purchases</span></div>
+      <div class="type-row"><span class="type-tag">h2 / text-base</span><span style="font-size:1rem;font-weight:600">Open draft</span></div>
+      <div class="type-row"><span class="type-tag">h3 / text-sm</span><span style="font-size:0.875rem;font-weight:600">Cash payment</span></div>
+      <div class="type-row"><span class="type-tag">body / 15px</span><span>Build a supplier purchase and settle with wallets or account credit.</span></div>
+      <div class="type-row"><span class="type-tag">tabular-nums</span><span class="num" style="font-weight:600;font-size:1.125rem">142,850.00</span></div>
+      <div class="type-row"><span class="type-tag">font-mono</span><span class="mono" style="color:var(--muted-foreground)">#01a249b9 · SKU-4029</span></div>
     </div>
-    <div class="card">
-      <div class="label">Error alert</div>
-      <div class="alert" role="alert">Invalid credentials or expired session.</div>
-      <p class="caption">Border and text <code>--destructive</code>, background at 10%.</p>
-    </div>
-  </div>
 
-  <h3>Table and badges</h3>
-  <div class="table-wrap">
-    <table class="data">
-      <thead><tr><th>Name</th><th>SKU</th><th>Type</th><th class="num">Price</th><th class="num">Stock</th></tr></thead>
-      <tbody>
-        <tr><td>Yerba mate 1kg</td><td class="muted" style="font-family:var(--mono);font-size:.78rem">YER-1</td><td><span class="badge outline">Product</span></td><td class="num">2 800.00</td><td class="num">9.5</td></tr>
-        <tr><td>Flour 000</td><td class="muted" style="font-family:var(--mono);font-size:.78rem">HAR-001</td><td><span class="badge outline">Product</span></td><td class="num">1 500.50</td><td class="num">5.5 <span class="badge low">low</span></td></tr>
-        <tr><td>Local delivery</td><td class="muted" style="font-family:var(--mono);font-size:.78rem">—</td><td><span class="badge outline">Service</span></td><td class="num">8 000.00</td><td class="num muted">—</td></tr>
-      </tbody>
-    </table>
-  </div>
-  <p class="caption">Rows with bottom border, hover with <code>--muted</code> at 60%, numeric columns right-aligned with <code>tabular-nums</code>.</p>
-
-  <h3>User menu</h3>
-  <div class="specimens">
-    <div class="card">
-      <div class="label">Opened from the rail footer</div>
-      <div class="menu" role="menu" aria-label="User menu">
-        <div class="m-label"><span class="m-email">duenio@pyme.com</span><span class="m-role">owner</span></div>
-        <div class="m-sep"></div>
-        <div class="m-item" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></svg>Dark</div>
-        <div class="m-sep"></div>
-        <div class="m-item danger" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>Sign out</div>
+    <div class="panel">
+      <div class="eyebrow">Radius &amp; surfaces</div>
+      <div class="radii">
+        <div class="rad" style="border-radius:var(--radius-sm)">rounded-sm<br>6px</div>
+        <div class="rad" style="border-radius:var(--radius-md)">rounded-md<br>8px</div>
+        <div class="rad" style="border-radius:var(--radius-lg)">rounded-lg<br>10px</div>
+        <div class="rad" style="border-radius:var(--radius-xl)">rounded-xl<br>14px</div>
+        <div class="rad" style="border-radius:9999px">rounded-4xl<br>pill</div>
       </div>
-      <p class="caption">Theme and Sign out live here, not separately on the rail.</p>
-    </div>
-    <div class="card">
-      <div class="label">Badges</div>
-      <p style="display:flex;gap:.5rem;flex-wrap:wrap;margin:0 0 .5rem">
-        <span class="badge outline">Product</span>
-        <span class="badge outline">Service</span>
-        <span class="badge low">low</span>
-        <span class="badge dot">3</span>
-      </p>
-      <p class="caption" style="margin:0.75rem 0 0.35rem">Cart counter: <code>--primary</code> with pill.</p>
-    </div>
-  </div>
-
-  <h3>Navigation rail</h3>
-  <p class="hint">One rail for the entire app: compact (icons only, 64 px) and expanded (icon + name, 236 px). Groups separate Operations / Catalog / System.</p>
-  <div class="rails">
-    <div>
-      <div class="rail compact" aria-label="Compact rail">
-        <div class="r-head"><div class="logo" aria-hidden="true">A</div></div>
-        <div class="toggle" title="Expand menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></div>
-        <div class="item on" title="Sale"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18l-2 12H5L3 6z"/><path d="M8 6V4h8v2"/></svg></div>
-        <div class="sep" role="presentation"></div>
-        <div class="item" title="Products"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 7h18M3 12h18M3 17h18"/></svg></div>
-        <div class="item" title="Movements"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 4v16M4 7l3-3 3 3M17 20V4M14 17l3 3 3-3"/></svg></div>
-        <div class="sep" role="presentation"></div>
-        <div class="item" title="Users"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg></div>
-        <div class="user"><span class="avatar" aria-hidden="true">DU</span></div>
+      <div style="margin-top:1rem;font-size:0.84rem;color:var(--muted-foreground)">
+        Elevation comes from 1px <code>--border</code> and surface contrast (<code>--background</code> vs <code>--card</code> / <code>--muted</code>), keeping shadows minimal (<code>shadow-xs</code> on controls, <code>shadow-lg</code> on floating sheets).
       </div>
-      <p class="caption">64 px · groups become a 1 px line</p>
     </div>
-    <div>
-      <div class="rail wide" aria-label="Expanded rail">
-        <div class="r-head"><div class="logo" aria-hidden="true">A</div><div class="brand"><b>Warehouse</b><small>Administration</small></div></div>
-        <div class="toggle"><svg class="rot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>Collapse</div>
-        <div class="g-label">Operations</div>
-        <div class="item on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18l-2 12H5L3 6z"/><path d="M8 6V4h8v2"/></svg>Sale</div>
-        <div class="g-label">Catalog</div>
-        <div class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 7h18M3 12h18M3 17h18"/></svg>Products</div>
-        <div class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 4v16M4 7l3-3 3 3M17 20V4M14 17l3 3 3-3"/></svg>Movements</div>
-        <div class="g-label">System</div>
-        <div class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>Users</div>
-        <div class="user" style="margin-top:1rem">
-          <span class="avatar" aria-hidden="true">DU</span>
-          <span class="u-text"><span class="u-email">duenio@pyme.com</span><span class="u-role">owner</span></span>
-          <svg class="u-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
+  </section>
+
+  <section class="grid-3" aria-labelledby="comp-heading">
+    <div class="panel">
+      <div class="eyebrow" id="comp-heading">Buttons &amp; badges</div>
+      <div class="row-wrap" style="margin-bottom:0.85rem">
+        <button class="btn default" type="button">Complete purchase</button>
+        <button class="btn outline" type="button">Cancel draft</button>
+        <button class="btn secondary" type="button">Split payment</button>
+        <button class="btn ghost sm" type="button">Edit</button>
+        <button class="btn destructive sm" type="button">Remove</button>
+      </div>
+      <div class="row-wrap">
+        <span class="badge default">Active</span>
+        <span class="badge secondary">3 items</span>
+        <span class="badge outline">Completed</span>
+        <span class="badge destructive">Over limit</span>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="eyebrow">Inputs, tabs &amp; alerts</div>
+      <div style="display:grid;gap:0.65rem">
+        <input class="input" type="text" value="Whole Milk 1L (SKU-104)" aria-label="Sample input" />
+        <div class="tabs-list" role="tablist">
+          <button class="tab-trigger" role="tab" aria-selected="true" type="button">New purchase</button>
+          <button class="tab-trigger" role="tab" aria-selected="false" type="button">History (14)</button>
         </div>
+        <div class="alert destructive">Credit limit exceeded by 12,500.00. Pay the difference in cash.</div>
       </div>
-      <p class="caption">236 px · icon + name, groups with labels</p>
     </div>
-  </div>
 
-  <h2>Notes</h2>
-  <p class="hint">No standalone hex colors on screens: always use a token utility. Decimals are displayed as strings exactly as received from the API. The only custom project token is <code>--warn</code>, because the vega preset has no warning color and <code>--chart-*</code> is grayscale.</p>
-</div>
-
+    <div class="panel">
+      <div class="eyebrow">Data table specimen</div>
+      <div style="border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden">
+        <table>
+          <thead>
+            <tr><th>Product</th><th class="num">Qty</th><th class="num">Subtotal</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Arabica Beans 1kg</td><td class="num">6</td><td class="num">72,000.00</td></tr>
+            <tr><td>Oat Milk Barista 1L</td><td class="num">12</td><td class="num">34,800.00</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
 <script>
-  (function () {
-    // Swatches generated from the same list documented in system.md.
-    var TOKENS = [
-      ['background', 'App background'],
-      ['foreground', 'Main text'],
-      ['card', 'Cards, tables, cart, rail base'],
-      ['card-foreground', 'Text on card'],
-      ['popover', 'Menus and dialogs'],
-      ['primary', 'Primary action, active item, logo'],
-      ['primary-foreground', 'Text on primary'],
-      ['secondary', 'Secondary button'],
-      ['secondary-foreground', 'Text on secondary'],
-      ['muted', 'Soft backgrounds, hover'],
-      ['muted-foreground', 'Secondary text, inactive icons'],
-      ['accent', 'Menu item hover'],
-      ['accent-foreground', 'Text on accent'],
-      ['destructive', 'Error, sign out, negative quantity'],
-      ['border', '1px borders'],
-      ['input', 'Field border'],
-      ['ring', 'Focus ring'],
-      ['warn', 'Low stock (custom token)'],
-      ['sidebar', 'Rail background'],
-      ['sidebar-foreground', 'Rail text'],
-      ['sidebar-accent', 'Rail hover'],
-      ['sidebar-accent-foreground', 'Rail text on hover'],
-      ['sidebar-border', 'Rail border'],
-      ['chart-1', 'Charts (gray)'],
-      ['chart-3', 'Charts (gray)'],
-      ['chart-5', 'Charts (gray)']
-    ];
-    var host = document.getElementById('swatches');
-    var shallow = ['border', 'input', 'sidebar-border'];
-
-    TOKENS.forEach(function (entry) {
-      var name = entry[0], use = entry[1];
-      var el = document.createElement('div');
-      el.className = 'sw' + (shallow.indexOf(name) !== -1 ? ' checker' : '');
-      el.innerHTML =
-        '<div class="chip" style="background: var(--' + name + ')"></div>' +
-        '<div class="meta"><div class="name">--' + name + '</div>' +
-        '<div class="val">bg-' + name + ' · text-' + name + '</div>' +
-        '<div class="use">' + use + '</div></div>';
-      host.appendChild(el);
-    });
-
-    // Theme starts with the system preference and the button sets a choice.
-    var root = document.documentElement;
-    var btn = document.getElementById('themeBtn');
-    var mq = window.matchMedia('(prefers-color-scheme: dark)');
-
-    function apply(dark) {
-      root.classList.toggle('dark', dark);
-      btn.textContent = dark ? 'Light theme' : 'Dark theme';
-      btn.setAttribute('aria-pressed', String(dark));
-    }
-
-    apply(mq.matches);
-    mq.addEventListener('change', function (event) { apply(event.matches); });
-    btn.addEventListener('click', function () { apply(!root.classList.contains('dark')); });
-  }());
+  const btn = document.getElementById('theme-toggle');
+  btn.addEventListener('click', () => {
+    const isDark = document.documentElement.classList.toggle('dark');
+    btn.textContent = isDark ? 'Switch to light mode' : 'Switch to dark mode';
+  });
 </script>
 </body>
 </html>

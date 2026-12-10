@@ -76,6 +76,7 @@ pub async fn update_settings(
     timezone: Option<&str>,
     locale: Option<&str>,
     time_format: Option<&str>,
+    allow_out_of_stock_sales: Option<bool>,
 ) -> Result<AppSettings, SettingsError> {
     if !actor_role.can_manage_settings() {
         return Err(SettingsError::Forbidden);
@@ -94,7 +95,10 @@ pub async fn update_settings(
         None => None,
     };
 
-    if validated_timezone.is_none() && validated_locale.is_none() && validated_time_format.is_none()
+    if validated_timezone.is_none()
+        && validated_locale.is_none()
+        && validated_time_format.is_none()
+        && allow_out_of_stock_sales.is_none()
     {
         return Ok(repository::get(pool).await?);
     }
@@ -105,6 +109,7 @@ pub async fn update_settings(
         validated_timezone.as_deref(),
         validated_locale,
         validated_time_format,
+        allow_out_of_stock_sales,
     )
     .await?;
     tx.commit().await?;

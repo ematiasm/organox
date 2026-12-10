@@ -1,7 +1,8 @@
 /**
- * Reactive general store settings (`timezone`, default `locale` and `time_format`),
- * loaded once in `(app)/+layout.ts` and updated when the owner saves in
- * System -> General.
+ * Reactive general store settings (`timezone`, default `locale`, `time_format`
+ * and whether sales may complete without stock), loaded once in
+ * `(app)/+layout.ts` and updated when the owner saves in System -> General or
+ * Administration -> Sales and stock.
  */
 
 import type { AppSettings, AppTimeFormat } from './api/client';
@@ -10,6 +11,7 @@ let settings = $state<AppSettings>({
 	timezone: 'UTC',
 	locale: 'en',
 	time_format: 'auto',
+	allow_out_of_stock_sales: false,
 	updated_at: ''
 });
 
@@ -32,6 +34,16 @@ export function currentTimezone(): string {
  */
 export function currentTimeFormat(): AppTimeFormat {
 	return settings.time_format;
+}
+
+/**
+ * Whether a sale may complete without enough stock.
+ *
+ * Defaults to `false` before load, which is the behavior every build had
+ * before this setting existed: the POS blocks out-of-stock products.
+ */
+export function currentAllowOutOfStockSales(): boolean {
+	return settings.allow_out_of_stock_sales;
 }
 
 /** Replace the active store settings after initial load or a successful PATCH. */

@@ -32,6 +32,10 @@ pub struct SettingsResponse {
     /// convention), `h12` (AM/PM) or `h23` (24-hour). Presentation only; wire
     /// timestamps stay ISO 8601.
     pub time_format: AppTimeFormat,
+    /// Whether a sale may complete without enough stock. When enabled, the
+    /// stock ledger still records the sale and the product balance may go
+    /// negative. Defaults to `false`.
+    pub allow_out_of_stock_sales: bool,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -41,6 +45,7 @@ impl From<AppSettings> for SettingsResponse {
             timezone: settings.timezone,
             locale: settings.locale,
             time_format: settings.time_format,
+            allow_out_of_stock_sales: settings.allow_out_of_stock_sales,
             updated_at: settings.updated_at,
         }
     }
@@ -58,11 +63,16 @@ pub struct UpdateSettingsRequest {
     /// Store-wide hour format (`auto`, `h12` or `h23`). Omitted keeps the current value.
     #[schema(value_type = Option<AppTimeFormat>, example = "h23")]
     pub time_format: Option<String>,
+    /// Whether a sale may complete without enough stock (`false` rejects it
+    /// with 409). Omitted keeps the current value.
+    #[schema(example = false)]
+    pub allow_out_of_stock_sales: Option<bool>,
 }
 
 // --- Handlers -----------------------------------------------------------
 
-/// Read general store settings (business timezone, default locale and hour format).
+/// Read general store settings (business timezone, default locale, hour
+/// format and the out-of-stock sales policy).
 ///
 /// Available to any authenticated user so the client can format timestamps and
 /// compute the store's local calendar day.
@@ -114,6 +124,7 @@ pub async fn update_settings(
         body.timezone.as_deref(),
         body.locale.as_deref(),
         body.time_format.as_deref(),
+        body.allow_out_of_stock_sales,
     )
     .await?;
     Ok(Json(updated.into()))

@@ -35,12 +35,14 @@ export type PosRow =
  * Whether the till can sell this item.
  *
  * Only products track stock, so a service (`stock = null`) is always sellable
- * and a product is sellable while its calculated stock is positive. A negative
- * balance is out too: the server does not block the sale, so the screen must.
+ * and a product is sellable while its calculated stock is positive. When the
+ * store allows selling without stock (`Administration -> Sales and stock`),
+ * any balance is sellable and the ledger may go negative; otherwise the
+ * server rejects the completion, so the screen must block here too.
  */
-export function inStock(product: Pick<Product, 'stock'>): boolean {
+export function inStock(product: Pick<Product, 'stock'>, allowOutOfStock = false): boolean {
 	if (product.stock === null || product.stock === undefined) return true;
-	return Number(product.stock) > 0;
+	return allowOutOfStock || Number(product.stock) > 0;
 }
 
 /** The rows of the initial, unsearched grid: the products the loader returned. */
@@ -81,9 +83,10 @@ export function posRows(items: readonly CatalogItem[]): PosRow[] {
  * even when it is the out-of-stock one, because scanning it is an explicit
  * choice the search text only reflects. Exact barcode matches take precedence
  * over exact SKU matches; without either, the fallback offers the first item
- * still in stock, never an unavailable one.
+ * still in stock (or any item, when the store allows selling without stock),
+ * never an unavailable one.
  */
-export function scanTarget(rows: readonly PosRow[], term: string): Product | null {
+export function scanTarget(rows: readonly PosRow[], term: string, allowOutOfStock = false): Product | null {
 	const wanted = term.trim().toLowerCase();
 	if (!wanted) return null;
 
@@ -92,7 +95,7 @@ export function scanTarget(rows: readonly PosRow[], term: string): Product | nul
 		products.find((product) => (product.barcode ?? '').toLowerCase() === wanted) ??
 		products.find((product) => (product.sku ?? '').toLowerCase() === wanted);
 	if (exact) return exact;
-	return products.find(inStock) ?? null;
+	return products.find((product) => inStock(product, allowOutOfStock)) ?? null;
 }
 
 // --- Product units: fractional quantities only where the unit allows them ---
