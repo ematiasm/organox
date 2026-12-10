@@ -219,6 +219,43 @@ pub struct CategorySummary {
     pub name: String,
 }
 
+/// A product unit of measure as stored in the DB.
+///
+/// Flat configuration table, like [`Category`]: `code` is the short symbol
+/// (`g`, `kg`) and `name` is the operator-facing label. Both are unique
+/// case-insensitively across active and inactive rows. `code` and
+/// `allows_fractional` are immutable after creation (also enforced by the
+/// DB trigger from migration 0016).
+#[derive(Debug, Clone)]
+pub struct ProductUnit {
+    pub id: Uuid,
+    pub code: String,
+    pub name: String,
+    pub allows_fractional: bool,
+    pub is_active: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A unit plus how many products carry it.
+///
+/// `product_count` is a query result, never a stored column.
+#[derive(Debug, Clone)]
+pub struct ProductUnitWithProductCount {
+    pub unit: ProductUnit,
+    pub product_count: i64,
+}
+
+/// The unit a product is measured in, in the shape a product response
+/// carries it.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct ProductUnitSummary {
+    pub id: Uuid,
+    pub code: String,
+    pub name: String,
+    pub allows_fractional: bool,
+}
+
 /// What a catalog search hit is.
 ///
 /// Flat, beside the hit's payload fields, so the OpenAPI and TypeScript types
@@ -276,6 +313,10 @@ pub struct Product {
     pub group_id: Option<Uuid>,
     /// Optional category organizing this product or service.
     pub category_id: Option<Uuid>,
+    /// Unit of measure this product or service is measured in. Always
+    /// present: the column is `NOT NULL` with the seeded `unit` fallback as
+    /// its default.
+    pub unit_id: Uuid,
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -319,6 +360,9 @@ pub struct ProductWithStock {
     /// The joined category summary, present exactly when
     /// [`Product::category_id`] is: the foreign key guarantees the row exists.
     pub category: Option<CategorySummary>,
+    /// The joined unit summary. `products.unit_id` is `NOT NULL`, so every
+    /// product carries one: the foreign key guarantees the row exists.
+    pub unit: ProductUnitSummary,
 }
 
 /// Whether the product is below the minimum.
@@ -416,6 +460,7 @@ mod tests {
             min_stock: None,
             group_id: None,
             category_id: None,
+            unit_id: Uuid::now_v7(),
             is_active: true,
             created_at: Utc::now(),
             updated_at: Utc::now(),
@@ -452,6 +497,7 @@ mod tests {
             min_stock: None,
             group_id: None,
             category_id: None,
+            unit_id: Uuid::now_v7(),
             is_active: true,
             created_at: Utc::now(),
             updated_at: Utc::now(),

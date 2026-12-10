@@ -314,6 +314,7 @@ impl From<PurchaseReturnsError> for AppError {
             | PurchaseReturnsError::QuantityNotPositive
             | PurchaseReturnsError::QuantityPrecision
             | PurchaseReturnsError::QuantityTooLarge
+            | PurchaseReturnsError::QuantityNotWhole { .. }
             | PurchaseReturnsError::TotalTooLarge
             | PurchaseReturnsError::DuplicateProduct
             | PurchaseReturnsError::ReasonMissing
@@ -321,6 +322,9 @@ impl From<PurchaseReturnsError> for AppError {
             | PurchaseReturnsError::IdempotencyKeyMissing
             | PurchaseReturnsError::IdempotencyKeyTooLong
             | PurchaseReturnsError::ProductNotInPurchase => AppError::Validation(err.to_string()),
+            PurchaseReturnsError::QuantityRuleConflict => {
+                AppError::Conflict(crate::error::QUANTITY_RULE_CONFLICT_MESSAGE.into())
+            }
             PurchaseReturnsError::Internal(repo) => AppError::Internal(repo.to_string()),
         }
     }

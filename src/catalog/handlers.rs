@@ -19,8 +19,9 @@ use crate::auth::AuthUser;
 use crate::catalog::model::{self, MovementReason, ProductKind};
 use crate::catalog::repository::MovementRow;
 use crate::catalog::service::{
-    self, CatalogError, CreateCategoryInput, CreateGroupInput, CreateProductInput,
+    self, CatalogError, CreateCategoryInput, CreateGroupInput, CreateProductInput, CreateUnitInput,
     RecordMovementInput, UpdateCategoryInput, UpdateGroupInput, UpdateProductInput,
+    UpdateUnitInput,
 };
 use crate::catalog::validation::ValidationError;
 use crate::error::AppError;
@@ -53,6 +54,18 @@ pub fn router() -> Router<AppState> {
         .route("/categories", get(list_categories).post(create_category))
         .route("/categories/{id}", get(get_category).patch(update_category))
         .route("/categories/{id}/deactivate", post(deactivate_category))
+        .route(
+            "/product-units",
+            get(list_product_units).post(create_product_unit),
+        )
+        .route(
+            "/product-units/{id}",
+            get(get_product_unit).patch(update_product_unit),
+        )
+        .route(
+            "/product-units/{id}/deactivate",
+            post(deactivate_product_unit),
+        )
 }
 
 // --- DTOs ---------------------------------------------------------------
@@ -92,6 +105,11 @@ pub struct ProductResponse {
     pub category_id: Option<Uuid>,
     /// Enough of the category to render it without a second request.
     pub category: Option<model::CategorySummary>,
+    /// Unit of measure this product or service is measured in.
+    pub unit_id: Uuid,
+    /// Enough of the unit to render it without a second request. Always
+    /// present: the column is `NOT NULL`.
+    pub unit: model::ProductUnitSummary,
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -228,6 +246,9 @@ pub struct CreateProductRequest {
     /// Optional category organizing the new product or service. Unknown or
     /// inactive categories are rejected with 422.
     pub category_id: Option<Uuid>,
+    /// Optional unit of measure. Omitted assigns the seeded `unit` fallback;
+    /// unknown or inactive units are rejected with 422.
+    pub unit_id: Option<Uuid>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -261,6 +282,12 @@ pub struct UpdateProductRequest {
     #[serde(default, deserialize_with = "crate::http::present_option")]
     #[schema(value_type = Option<Uuid>)]
     pub category_id: Option<Option<Uuid>>,
+    /// Tri-state unit: omitted leaves it as stored, `null` is rejected with
+    /// 422 (a product always has a unit), a uuid assigns it or moves the
+    /// product to that active unit.
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<Uuid>)]
+    pub unit_id: Option<Option<Uuid>>,
     /// Consent to rewriting every other variant of the group. A product in a
     /// group with `share_cost = true` shares one cost, so changing that cost
     /// changes its siblings' price too: without this flag the request is
@@ -409,6 +436,49 @@ pub struct UpdateCategoryRequest {
     pub is_active: Option<bool>,
 }
 
+#[derive(Serialize, ToSchema)]
+pub struct ProductUnitResponse {
+    pub id: Uuid,
+    pub code: String,
+    pub name: String,
+    pub allows_fractional: bool,
+    pub is_active: bool,
+    /// How many products carry this unit, active or not.
+    pub product_count: i64,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct CreateProductUnitRequest {
+    #[schema(example = "bag")]
+    pub code: String,
+    #[schema(example = "Bag")]
+    pub name: String,
+    #[serde(default)]
+    pub allows_fractional: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct UpdateProductUnitRequest {
+    pub name: Option<String>,
+    pub is_active: Option<bool>,
+    /// Fixed at creation: sending it is rejected with 422.
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<String>)]
+    pub code: Option<Option<String>>,
+    /// Fixed at creation: sending it is rejected with 422.
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<bool>)]
+    pub allows_fractional: Option<Option<bool>>,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListProductUnitsQuery {
+    /// Include deactivated units. Absent, the list shows only active ones.
+    #[serde(default)]
+    pub include_inactive: bool,
+}
+
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListCategoriesQuery {
@@ -537,7 +607,7 @@ async fn create_product(
     _user: AuthUser,
     AppJson(body): AppJson<CreateProductRequest>,
 ) -> Result<(StatusCode, Json<IdResponse>), AppError> {
-    let id = service::create_product_with_relations(
+    let id = service::create_product_with_relations_and_unit(
         &state.pool,
         CreateProductInput {
             kind: body.kind,
@@ -552,6 +622,7 @@ async fn create_product(
         },
         body.group_id,
         body.category_id,
+        body.unit_id,
     )
     .await?;
 
@@ -624,7 +695,7 @@ async fn update_product(
     AppPath(id): AppPath<Uuid>,
     AppJson(body): AppJson<UpdateProductRequest>,
 ) -> Result<StatusCode, AppError> {
-    service::update_product_with_relations(
+    service::update_product_with_relations_and_unit(
         &state.pool,
         id,
         UpdateProductInput {
@@ -640,6 +711,7 @@ async fn update_product(
         },
         body.group_id,
         body.category_id,
+        body.unit_id,
         body.confirm_group_sync,
     )
     .await?;
@@ -1109,6 +1181,172 @@ async fn deactivate_category(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// --- Product unit handlers ------------------------------------------------
+
+/// List every product unit with its product count.
+///
+/// The whole collection in one response (no pagination, no search, no
+/// total), in the shape `/wallets` and `/payment-methods` already return:
+/// a shop manages a handful of units and the drawer needs all of them.
+#[utoipa::path(
+    get,
+    operation_id = "catalog_list_product_units",
+    path = "/api/v1/product-units",
+    tag = "catalog",
+    params(ListProductUnitsQuery),
+    responses(
+        (status = 200, description = "All product units", body = Vec<ProductUnitResponse>),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn list_product_units(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppQuery(query): AppQuery<ListProductUnitsQuery>,
+) -> Result<Json<Vec<ProductUnitResponse>>, AppError> {
+    let units = service::list_units(&state.pool, query.include_inactive).await?;
+    Ok(Json(units.iter().map(to_unit_response).collect()))
+}
+
+/// Create a product unit.
+///
+/// `code` and `name` are unique case-insensitively across active and
+/// inactive units so reactivation can never collide. `code` and
+/// `allows_fractional` are fixed by this call and cannot change afterwards.
+#[utoipa::path(
+    post,
+    operation_id = "catalog_create_product_unit",
+    path = "/api/v1/product-units",
+    tag = "catalog",
+    request_body = CreateProductUnitRequest,
+    responses(
+        (status = 201, description = "Unit created", body = ProductUnitResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Unit code or name already in use", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid input", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn create_product_unit(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppJson(body): AppJson<CreateProductUnitRequest>,
+) -> Result<(StatusCode, Json<ProductUnitResponse>), AppError> {
+    let unit = service::create_unit(
+        &state.pool,
+        CreateUnitInput {
+            code: body.code,
+            name: body.name,
+            allows_fractional: body.allows_fractional,
+        },
+    )
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(to_unit_response(&unit))))
+}
+
+/// Fetch a single product unit with its product count.
+#[utoipa::path(
+    get,
+    operation_id = "catalog_get_product_unit",
+    path = "/api/v1/product-units/{id}",
+    tag = "catalog",
+    params(("id" = Uuid, Path, description = "Unit ID")),
+    responses(
+        (status = 200, description = "Unit details", body = ProductUnitResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_product_unit(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+) -> Result<Json<ProductUnitResponse>, AppError> {
+    let unit = service::get_unit(&state.pool, id).await?;
+    Ok(Json(to_unit_response(&unit)))
+}
+
+/// Update only the fields sent.
+///
+/// `code` and `allows_fractional` are fixed at creation: sending either is
+/// rejected with 422. Deactivating the seeded `unit` fallback is a 409,
+/// through the same guard as `POST /{id}/deactivate`. Sending
+/// `is_active: true` reactivates a deactivated unit.
+#[utoipa::path(
+    patch,
+    operation_id = "catalog_update_product_unit",
+    path = "/api/v1/product-units/{id}",
+    tag = "catalog",
+    params(("id" = Uuid, Path, description = "Unit ID")),
+    request_body = UpdateProductUnitRequest,
+    responses(
+        (status = 204, description = "Updated"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Unit name already in use, or the unit fallback being deactivated", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid input", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn update_product_unit(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<UpdateProductUnitRequest>,
+) -> Result<StatusCode, AppError> {
+    service::update_unit(
+        &state.pool,
+        id,
+        UpdateUnitInput {
+            name: body.name,
+            is_active: body.is_active,
+            code: body.code,
+            allows_fractional: body.allows_fractional,
+        },
+    )
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Soft deactivate a product unit. Idempotent, and never deletes: existing
+/// products keep their unit assignment, while new assignments to an
+/// inactive unit are rejected. The seeded `unit` fallback cannot be
+/// deactivated (409).
+#[utoipa::path(
+    post,
+    operation_id = "catalog_deactivate_product_unit",
+    path = "/api/v1/product-units/{id}/deactivate",
+    tag = "catalog",
+    params(("id" = Uuid, Path, description = "Unit ID")),
+    responses(
+        (status = 204, description = "Deactivated"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "The unit fallback cannot be deactivated", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn deactivate_product_unit(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+) -> Result<StatusCode, AppError> {
+    service::deactivate_unit(&state.pool, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // --- Conversions --------------------------------------------------------
 
 use crate::money::{format_money, format_percent, format_quantity};
@@ -1135,6 +1373,8 @@ fn to_response(item: model::ProductWithStock) -> ProductResponse {
         group: item.group,
         category_id: item.product.category_id,
         category: item.category,
+        unit_id: item.product.unit_id,
+        unit: item.unit,
         is_active: item.product.is_active,
         created_at: item.product.created_at,
         updated_at: item.product.updated_at,
@@ -1152,6 +1392,17 @@ fn to_group_response(item: &model::ProductGroupWithMemberCount) -> ProductGroupR
         member_count: item.member_count,
         created_at: item.group.created_at,
         updated_at: item.group.updated_at,
+    }
+}
+
+fn to_unit_response(item: &model::ProductUnitWithProductCount) -> ProductUnitResponse {
+    ProductUnitResponse {
+        id: item.unit.id,
+        code: item.unit.code.clone(),
+        name: item.unit.name.clone(),
+        allows_fractional: item.unit.allows_fractional,
+        is_active: item.unit.is_active,
+        product_count: item.product_count,
     }
 }
 
@@ -1210,6 +1461,15 @@ impl From<CatalogError> for AppError {
             CatalogError::CategoryNameTaken => {
                 AppError::Conflict("the category name is already in use".to_string())
             }
+            CatalogError::UnitCodeTaken => {
+                AppError::Conflict("the unit code is already in use".to_string())
+            }
+            CatalogError::UnitNameTaken => {
+                AppError::Conflict("the unit name is already in use".to_string())
+            }
+            CatalogError::UnitIsFallback => {
+                AppError::Conflict("the fallback unit cannot be deactivated".to_string())
+            }
             CatalogError::NotFound => AppError::NotFound,
             CatalogError::InsufficientStock {
                 available,
@@ -1232,6 +1492,12 @@ impl From<CatalogError> for AppError {
             CatalogError::GroupChangedConcurrently => AppError::Conflict(
                 "the product group changed concurrently; retry the request".into(),
             ),
+            CatalogError::FractionalHistoryUnit { unit } => AppError::Conflict(format!(
+                "the unit {unit} does not allow fractions and this product already has fractional quantities"
+            )),
+            CatalogError::QuantityRuleConflict => {
+                AppError::Conflict(crate::error::QUANTITY_RULE_CONFLICT_MESSAGE.into())
+            }
             CatalogError::Internal(repo) => AppError::Internal(repo.to_string()),
         }
     }

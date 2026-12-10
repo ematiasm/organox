@@ -3473,6 +3473,7 @@ async fn midpoint_rounding_line_subtotals_and_frozen_total_stay_consistent(pool:
     // 1. Exact issue #103 repro: 1.500 * 1.07 = 1.605 (midpoint with even hundredths digit).
     //    Half-away-from-zero rounds 1.605 -> 1.61 across Postgres refresh_total, GET, and complete.
     let p_mid = seed_product(&pool, "Midpoint Flour", dec!(1.07)).await;
+    assign_gram_unit(&pool, p_mid).await;
     stock(&pool, actor, p_mid, dec!(10)).await;
     let (draft1, _) = sales::open_draft(&pool, actor).await.unwrap();
     sales::add_item(&pool, draft1, p_mid, dec!(1.500))
@@ -3531,6 +3532,8 @@ async fn midpoint_rounding_line_subtotals_and_frozen_total_stay_consistent(pool:
     //    and the document total equals the sum of rounded line subtotals (1.02) in DB and Rust.
     let p_a = seed_product(&pool, "Spice A", dec!(1.01)).await;
     let p_b = seed_product(&pool, "Spice B", dec!(1.01)).await;
+    assign_gram_unit(&pool, p_a).await;
+    assign_gram_unit(&pool, p_b).await;
     stock(&pool, actor, p_a, dec!(10)).await;
     stock(&pool, actor, p_b, dec!(10)).await;
 
@@ -3665,6 +3668,7 @@ async fn midpoint_rounding_line_subtotals_and_frozen_total_stay_consistent(pool:
     let p_big1 = seed_product(&pool, "Big 1", dec!(999_999.99)).await;
     let p_big2 = seed_product(&pool, "Big 2", dec!(9_999.99)).await;
     let p_unit = seed_product(&pool, "Unit 1", dec!(1.00)).await;
+    assign_gram_unit(&pool, p_unit).await;
     let (draft_cap, _) = sales::open_draft(&pool, actor).await.unwrap();
     sales::add_item(&pool, draft_cap, p_big1, dec!(1_000_000))
         .await
@@ -3876,5 +3880,148 @@ async fn sale_due_date_defaults_override_tri_state_and_open_account_exposure(poo
     assert_eq!(
         sales::get(&pool, d3).await.unwrap().due_date,
         Some(chrono::NaiveDate::from_ymd_opt(2027, 2, 14).unwrap())
+    );
+}
+
+// --- Product units: whole-quantity rule on sale lines (S3/S4) ----------
+
+/// Point a seeded product at the fractional `g` unit (migration 0016).
+async fn assign_gram_unit(pool: &PgPool, product: Uuid) {
+    let g: Uuid = "22222222-2222-4222-8222-222222222222".parse().unwrap();
+    sqlx::query("UPDATE products SET unit_id = $1 WHERE id = $2")
+        .bind(g)
+        .bind(product)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test]
+async fn http_fractional_sale_line_on_whole_unit_product_is_422(pool: PgPool) {
+    use tower::ServiceExt;
+
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let cookie = login_cookie(&pool, &password).await;
+    let whole = seed_product(&pool, "Bottles", dec!(100)).await;
+    let measured = seed_product(&pool, "Flour", dec!(100)).await;
+    assign_gram_unit(&pool, measured).await;
+    stock(&pool, actor, whole, dec!(10)).await;
+    stock(&pool, actor, measured, dec!(10)).await;
+
+    let (sale_id, _) = sales::open_draft(&pool, actor).await.unwrap();
+    let router = app(pool.clone());
+
+    let rejected = router
+        .clone()
+        .oneshot(
+            with_session("POST", &format!("/api/v1/sales/{sale_id}/items"), &cookie)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({ "product_id": whole, "quantity": "1.5" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rejected.status(),
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let detail: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(rejected.into_body(), 65536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        detail["detail"].as_str().unwrap().contains("whole number"),
+        "detail: {detail}"
+    );
+    // The rejected line left no trace in the draft.
+    assert!(sales::get(&pool, sale_id).await.unwrap().items.is_empty());
+
+    // The same fraction on a measured (`g`) product is accepted.
+    let accepted = router
+        .clone()
+        .oneshot(
+            with_session("POST", &format!("/api/v1/sales/{sale_id}/items"), &cookie)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({ "product_id": measured, "quantity": "1.5" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), axum::http::StatusCode::OK);
+
+    let whole_added = router
+        .clone()
+        .oneshot(
+            with_session("POST", &format!("/api/v1/sales/{sale_id}/items"), &cookie)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({ "product_id": whole, "quantity": "2" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(whole_added.status(), axum::http::StatusCode::OK);
+
+    // Setting a fractional quantity on a whole-unit line is rejected too.
+    let rejected_set = router
+        .clone()
+        .oneshot(
+            with_session(
+                "PUT",
+                &format!("/api/v1/sales/{sale_id}/items/{whole}"),
+                &cookie,
+            )
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::json!({ "quantity": "2.5" }).to_string(),
+            ))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rejected_set.status(),
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    // GET /sales/{id} carries each line's unit, so a reloaded draft can
+    // apply the rule without the catalog.
+    let fetched = router
+        .oneshot(
+            with_session("GET", &format!("/api/v1/sales/{sale_id}"), &cookie)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fetched.status(), axum::http::StatusCode::OK);
+    let sale: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(fetched.into_body(), 65536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let by_product: std::collections::HashMap<String, serde_json::Value> = sale["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["product_id"].as_str().unwrap().to_string(), i.clone()))
+        .collect();
+    assert_eq!(by_product[&measured.to_string()]["unit"]["code"], "g");
+    assert_eq!(
+        by_product[&measured.to_string()]["unit"]["allows_fractional"],
+        true
+    );
+    assert_eq!(by_product[&whole.to_string()]["unit"]["code"], "unit");
+    assert_eq!(
+        by_product[&whole.to_string()]["unit"]["allows_fractional"],
+        false
     );
 }

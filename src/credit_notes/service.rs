@@ -37,6 +37,12 @@ pub enum CreditNotesError {
     #[error("the quantity exceeds the allowed maximum")]
     QuantityTooLarge,
 
+    #[error("the quantity must be a whole number: this product is measured in {unit}")]
+    QuantityNotWhole { unit: String },
+
+    #[error("{}", crate::error::QUANTITY_RULE_CONFLICT_MESSAGE)]
+    QuantityRuleConflict,
+
     #[error("the credit note total exceeds the allowed maximum")]
     TotalTooLarge,
 
@@ -101,6 +107,7 @@ fn map_repo_error(err: RepoError) -> CreditNotesError {
         RepoError::CustomerBusy => CreditNotesError::CustomerBusy,
         RepoError::SaleNotCreditable => CreditNotesError::SaleNotCreditable,
         RepoError::ProductNotInSale { .. } => CreditNotesError::ProductNotInSale,
+        RepoError::QuantityNotWhole { unit } => CreditNotesError::QuantityNotWhole { unit },
         RepoError::ExceedsReturnable {
             product_name,
             available,
@@ -128,6 +135,10 @@ fn map_repo_error(err: RepoError) -> CreditNotesError {
             available,
         },
         RepoError::TotalTooLarge => CreditNotesError::TotalTooLarge,
+        RepoError::Database(sql) if crate::error::is_quantity_rule_violation(&sql) => {
+            crate::error::log_quantity_rule_violation(&sql);
+            CreditNotesError::QuantityRuleConflict
+        }
         other => CreditNotesError::Internal(other),
     }
 }

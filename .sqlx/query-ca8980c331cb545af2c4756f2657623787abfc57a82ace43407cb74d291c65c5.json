@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT kind AS \"kind: crate::catalog::model::ProductKind\", name, price\n        FROM products\n        WHERE id = $1 AND is_active = true\n        ",
+  "query": "SELECT p.kind AS \"kind: ProductKind\", u.code AS \"unit_code!\", u.allows_fractional AS \"unit_allows_fractional!\" FROM products p JOIN product_units u ON u.id = p.unit_id WHERE p.id = $1 FOR UPDATE OF p",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "kind: crate::catalog::model::ProductKind",
+        "name": "kind: ProductKind",
         "type_info": {
           "Custom": {
             "name": "product_kind",
@@ -26,23 +26,23 @@
       },
       {
         "ordinal": 1,
-        "name": "name",
+        "name": "unit_code!",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "products",
-            "name": "name"
+            "table": "product_units",
+            "name": "code"
           }
         }
       },
       {
         "ordinal": 2,
-        "name": "price",
-        "type_info": "Numeric",
+        "name": "unit_allows_fractional!",
+        "type_info": "Bool",
         "origin": {
           "Table": {
-            "table": "products",
-            "name": "price"
+            "table": "product_units",
+            "name": "allows_fractional"
           }
         }
       }
@@ -55,8 +55,8 @@
     "nullable": [
       false,
       false,
-      true
+      false
     ]
   },
-  "hash": "aa0a60f78ce93b9c3ea5f4c658acc02ef6973fac8c078b2c952b18a8729d3714"
+  "hash": "ca8980c331cb545af2c4756f2657623787abfc57a82ace43407cb74d291c65c5"
 }

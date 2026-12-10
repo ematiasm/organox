@@ -45,6 +45,9 @@ pub fn router() -> Router<AppState> {
 pub struct SaleItemResponse {
     pub product_id: Uuid,
     pub product_name: String,
+    /// The product's unit of measure: POS applies the whole-quantity rule
+    /// from it when it reloads an open draft from `GET /sales/{id}` (S4).
+    pub unit: crate::catalog::model::ProductUnitSummary,
     /// Quantity as a string: `numeric(12,3)` does not fit in a float without
     /// losing precision for fractional quantities.
     pub quantity: String,
@@ -530,6 +533,7 @@ fn to_response(sale: Sale) -> SaleResponse {
         .map(|i| SaleItemResponse {
             product_id: i.product_id,
             product_name: i.product_name.clone(),
+            unit: i.unit.clone(),
             quantity: format_quantity(i.quantity),
             unit_price: format_money(i.unit_price),
             subtotal: format_money(i.subtotal()),
@@ -561,6 +565,7 @@ impl From<SalesError> for AppError {
             | SalesError::QuantityNegative
             | SalesError::QuantityPrecision
             | SalesError::QuantityTooLarge
+            | SalesError::QuantityNotWhole { .. }
             | SalesError::TotalTooLarge => AppError::Validation(err.to_string()),
             SalesError::InsufficientStock {
                 product_name,
@@ -610,6 +615,9 @@ impl From<SalesError> for AppError {
                     "the payments do not add up to the sale total".to_string()
                 };
                 AppError::Validation(detail)
+            }
+            SalesError::QuantityRuleConflict => {
+                AppError::Conflict(crate::error::QUANTITY_RULE_CONFLICT_MESSAGE.into())
             }
             SalesError::CustomerInactive => AppError::Conflict(err.to_string()),
             SalesError::CustomerAccountBusy => AppError::Conflict(err.to_string()),

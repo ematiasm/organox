@@ -319,6 +319,7 @@ impl From<CreditNotesError> for AppError {
             | CreditNotesError::QuantityNotPositive
             | CreditNotesError::QuantityPrecision
             | CreditNotesError::QuantityTooLarge
+            | CreditNotesError::QuantityNotWhole { .. }
             | CreditNotesError::TotalTooLarge
             | CreditNotesError::DuplicateProduct
             | CreditNotesError::ReasonMissing
@@ -330,6 +331,9 @@ impl From<CreditNotesError> for AppError {
             CreditNotesError::RefundExceedsSale { .. }
             | CreditNotesError::InsufficientWalletRefundCapacity { .. }
             | CreditNotesError::CustomerBusy => AppError::Conflict(err.to_string()),
+            CreditNotesError::QuantityRuleConflict => {
+                AppError::Conflict(crate::error::QUANTITY_RULE_CONFLICT_MESSAGE.into())
+            }
             CreditNotesError::Internal(repo) => AppError::Internal(repo.to_string()),
         }
     }

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE product_units\n        SET name      = COALESCE($2, name),\n            is_active = COALESCE($3, is_active)\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "988048cf0d850e755f67e103068d2ecdfecb5560d30a63e6b17d6f638245631d"
+}

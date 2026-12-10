@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT kind AS \"kind: ProductKind\", cost, price, group_id, category_id FROM products WHERE id = $1 FOR UPDATE",
+  "query": "\n        SELECT p.kind AS \"kind: crate::catalog::model::ProductKind\", p.name, p.price, u.code AS \"unit_code!\", u.allows_fractional AS \"unit_allows_fractional!\"\n        FROM products p\n        JOIN product_units u ON u.id = p.unit_id\n        WHERE p.id = $1 AND p.is_active = true\n        ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "kind: ProductKind",
+        "name": "kind: crate::catalog::model::ProductKind",
         "type_info": {
           "Custom": {
             "name": "product_kind",
@@ -26,12 +26,12 @@
       },
       {
         "ordinal": 1,
-        "name": "cost",
-        "type_info": "Numeric",
+        "name": "name",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "products",
-            "name": "cost"
+            "name": "name"
           }
         }
       },
@@ -48,23 +48,23 @@
       },
       {
         "ordinal": 3,
-        "name": "group_id",
-        "type_info": "Uuid",
+        "name": "unit_code!",
+        "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "products",
-            "name": "group_id"
+            "table": "product_units",
+            "name": "code"
           }
         }
       },
       {
         "ordinal": 4,
-        "name": "category_id",
-        "type_info": "Uuid",
+        "name": "unit_allows_fractional!",
+        "type_info": "Bool",
         "origin": {
           "Table": {
-            "table": "products",
-            "name": "category_id"
+            "table": "product_units",
+            "name": "allows_fractional"
           }
         }
       }
@@ -76,11 +76,11 @@
     },
     "nullable": [
       false,
+      false,
       true,
-      true,
-      true,
-      true
+      false,
+      false
     ]
   },
-  "hash": "b4c0c80b820d2af5a6a2ee94e55fa7dbbfde547d0fbaf8655738ebf07db09441"
+  "hash": "21117e9ce2b3d73e98477d0bce614180d609cf375de8210896c668df5ce3dff8"
 }

@@ -12,11 +12,11 @@ use uuid::Uuid;
 
 use super::model::{
     CatalogItem, CategoryWithProductCount, MovementReason, ProductGroupWithMemberCount,
-    ProductKind, ProductWithStock,
+    ProductKind, ProductUnitWithProductCount, ProductWithStock,
 };
 use super::repository::{
     self, CategoryUpdate, GroupUpdate, MovementRow, NewCategory, NewGroup, NewMovement, NewProduct,
-    ProductUpdate, RepoError,
+    NewUnit, ProductUpdate, RepoError, UnitUpdate,
 };
 use super::validation::{self, ValidationError};
 use crate::money::{MAX_UNIT_PRICE, round_money};
@@ -34,6 +34,15 @@ pub enum CatalogError {
 
     #[error("the category name is already in use")]
     CategoryNameTaken,
+
+    #[error("the unit code is already in use")]
+    UnitCodeTaken,
+
+    #[error("the unit name is already in use")]
+    UnitNameTaken,
+
+    #[error("the fallback unit cannot be deactivated")]
+    UnitIsFallback,
 
     #[error("product not found")]
     NotFound,
@@ -61,6 +70,19 @@ pub enum CatalogError {
     /// waited for the group row (D6). No retry loop: the client retries.
     #[error("the product group changed concurrently; retry the request")]
     GroupChangedConcurrently,
+
+    /// `PATCH` to a non-fractional unit for a product with fractional
+    /// history (S3/S4).
+    #[error(
+        "the unit {unit} does not allow fractions and this product already has fractional quantities"
+    )]
+    FractionalHistoryUnit { unit: String },
+
+    /// A `23514` from the quantity triggers reached the write despite the
+    /// Rust pre-checks (a concurrent commit in between). Answered with the
+    /// fixed shared message, never the trigger's text (S3).
+    #[error("{}", crate::error::QUANTITY_RULE_CONFLICT_MESSAGE)]
+    QuantityRuleConflict,
 }
 
 pub struct CreateProductInput {
@@ -115,7 +137,22 @@ pub async fn create_product_with_relations(
     pool: &PgPool,
     input: CreateProductInput,
     group_id: Option<Uuid>,
+    category_id: Option<Uuid>,
+) -> Result<Uuid, CatalogError> {
+    create_product_with_relations_and_unit(pool, input, group_id, category_id, None).await
+}
+
+/// [`create_product_with_relations`], plus an optional unit assignment.
+///
+/// `unit_id: None` (the unit was omitted) assigns the seeded `unit`
+/// fallback row, whose code the migration fixes. An explicit unit must
+/// exist and be active, validated inside the create transaction.
+pub async fn create_product_with_relations_and_unit(
+    pool: &PgPool,
+    input: CreateProductInput,
+    group_id: Option<Uuid>,
     mut category_id: Option<Uuid>,
+    unit_id: Option<Uuid>,
 ) -> Result<Uuid, CatalogError> {
     let name = validation::validate_name(&input.name)?;
     let sku = validation::validate_sku(input.sku.as_deref())?;
@@ -184,6 +221,22 @@ pub async fn create_product_with_relations(
         validate_category_for_assignment(&mut tx, target_category).await?;
     }
 
+    let (unit_id, unit_assignment) = match unit_id {
+        Some(target) => {
+            let assignment = validate_unit_for_assignment(&mut tx, target).await?;
+            (target, assignment)
+        }
+        None => repository::find_unit_by_code(&mut *tx, "unit")
+            .await
+            .map_err(map_repo_error)?
+            .ok_or(ValidationError::UnitNotFound)?,
+    };
+    validation::validate_whole_min_stock(
+        min_stock,
+        &unit_assignment.code,
+        unit_assignment.allows_fractional,
+    )?;
+
     // A new row has nothing stored, so only the request can drive the pair.
     let (cost, price) = resolve_cost_and_price(None, None, cost, price, markup_percent)?;
 
@@ -200,6 +253,7 @@ pub async fn create_product_with_relations(
             min_stock,
             group_id,
             category_id,
+            unit_id,
         },
     )
     .await
@@ -409,6 +463,36 @@ pub async fn update_product_with_relations(
     category_id: Option<Option<Uuid>>,
     confirm_group_sync: bool,
 ) -> Result<(), CatalogError> {
+    update_product_with_relations_and_unit(
+        pool,
+        id,
+        input,
+        group_id,
+        category_id,
+        None,
+        confirm_group_sync,
+    )
+    .await
+}
+
+/// [`update_product_with_relations`], plus tri-state `unit_id` assignment.
+///
+/// Omitted preserves the stored unit, `null` is rejected (the column is
+/// `NOT NULL`), and a stated unit must be active unless it is the unit the
+/// product already carries. Validated inside the update transaction, after
+/// the product row is locked, exactly like the category assignment. A move
+/// to a non-fractional unit with fractional history is blocked (`409`, S4);
+/// the database trigger is the backstop.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_product_with_relations_and_unit(
+    pool: &PgPool,
+    id: Uuid,
+    input: UpdateProductInput,
+    group_id: Option<Option<Uuid>>,
+    category_id: Option<Option<Uuid>>,
+    unit_id: Option<Option<Uuid>>,
+    confirm_group_sync: bool,
+) -> Result<(), CatalogError> {
     let mut tx = pool.begin().await.map_err(RepoError::Database)?;
 
     // (1) Which group the product belongs to now, and the pair an edit derives
@@ -438,7 +522,12 @@ pub async fn update_product_with_relations(
     let input_markup = validation::validate_markup_percent(input.markup_percent)?;
     let min_stock = validation::validate_min_stock(input.min_stock)?;
 
-    if preview.kind == ProductKind::Service && min_stock.is_some() {
+    // The kind this write ends with is the stored kind (`PATCH` never changes
+    // it), and the min_stock it ends with: a service must not strand a stored
+    // minimum, and joining a group is judged on that stored kind.
+    let effective_kind = preview.kind;
+    let effective_min_stock = min_stock.or(preview.min_stock);
+    if effective_kind == ProductKind::Service && effective_min_stock.is_some() {
         return Err(ValidationError::ServiceHasNoStock.into());
     }
 
@@ -475,7 +564,7 @@ pub async fn update_product_with_relations(
         // The destination's policy comes with its exists/active/service rules.
         Some((
             target,
-            lock_group_to_join(&mut tx, preview.kind, target).await?,
+            lock_group_to_join(&mut tx, effective_kind, target).await?,
         ))
     } else if assigning {
         // `group_id: null`: the product ends up standalone, so there is no group
@@ -531,6 +620,46 @@ pub async fn update_product_with_relations(
             (true, Some(target))
         }
     };
+
+    let (unit_id_value, unit_id_changed, target_unit) = match unit_id {
+        None => (None, false, None),
+        Some(None) => {
+            return Err(ValidationError::UnitRequired.into());
+        }
+        Some(Some(target)) => {
+            let assignment = if Some(target) != Some(locked.unit_id) {
+                Some(validate_unit_for_assignment(&mut tx, target).await?)
+            } else {
+                None
+            };
+            (Some(target), true, assignment)
+        }
+    };
+
+    // The unit this write ends with: the locked target's summary when the
+    // request states a different unit, else the stored one the locked row
+    // already carries. `min_stock` is judged against it, and the blocked
+    // unit transition is pre-checked against the locked history below.
+    let (effective_unit_code, effective_unit_allows_fractional) = match &target_unit {
+        Some(assignment) => (assignment.code.clone(), assignment.allows_fractional),
+        None => (locked.unit_code.clone(), locked.unit_allows_fractional),
+    };
+    validation::validate_whole_min_stock(
+        min_stock.or(locked.min_stock),
+        &effective_unit_code,
+        effective_unit_allows_fractional,
+    )?;
+    if unit_id_changed
+        && unit_id_value != Some(locked.unit_id)
+        && !effective_unit_allows_fractional
+        && repository::has_fractional_quantity_history(&mut *tx, id)
+            .await
+            .map_err(map_repo_error)?
+    {
+        return Err(CatalogError::FractionalHistoryUnit {
+            unit: effective_unit_code.clone(),
+        });
+    }
 
     // The policy that applies after the write, read from the one group this
     // transaction locked: it is always the post-write group, so no lock means
@@ -714,6 +843,8 @@ pub async fn update_product_with_relations(
             group_id_value: new_group_id,
             category_id_changed,
             category_id_value,
+            unit_id_changed,
+            unit_id_value,
         },
     )
     .await
@@ -780,6 +911,23 @@ async fn validate_category_for_assignment(
     Ok(())
 }
 
+/// Lock the target unit (`FOR KEY SHARE`) and require it to exist and be
+/// active before assigning a product or service to it. The locked summary
+/// rides back so callers validate against the row they locked.
+async fn validate_unit_for_assignment(
+    conn: &mut PgConnection,
+    unit_id: Uuid,
+) -> Result<repository::UnitAssignment, CatalogError> {
+    let assignment = repository::lock_unit_for_assignment(&mut *conn, unit_id)
+        .await
+        .map_err(map_repo_error)?
+        .ok_or(ValidationError::UnitNotFound)?;
+    if !assignment.is_active {
+        return Err(ValidationError::UnitInactive.into());
+    }
+    Ok(assignment)
+}
+
 /// A group's shared cost (D4).
 ///
 /// Derived, never stored: the single distinct non-null member cost when every
@@ -833,6 +981,8 @@ async fn propagate_group_cost(
                 group_id_value: None,
                 category_id_changed: false,
                 category_id_value: None,
+                unit_id_changed: false,
+                unit_id_value: None,
             },
         )
         .await
@@ -932,6 +1082,8 @@ async fn propagate_group_category(
                 group_id_value: None,
                 category_id_changed: true,
                 category_id_value: target_category,
+                unit_id_changed: false,
+                unit_id_value: None,
             },
         )
         .await
@@ -1279,6 +1431,123 @@ pub async fn deactivate_category(pool: &PgPool, id: Uuid) -> Result<(), CatalogE
         .map_err(map_repo_error)
 }
 
+// --- Product units -------------------------------------------------------
+
+pub struct CreateUnitInput {
+    pub code: String,
+    pub name: String,
+    pub allows_fractional: bool,
+}
+
+/// Create a unit and return it with `product_count`.
+pub async fn create_unit(
+    pool: &PgPool,
+    input: CreateUnitInput,
+) -> Result<ProductUnitWithProductCount, CatalogError> {
+    let code = validation::validate_unit_code(&input.code)?;
+    let name = validation::validate_name(&input.name)?;
+
+    let id = repository::create_unit(
+        pool,
+        NewUnit {
+            code: &code,
+            name: &name,
+            allows_fractional: input.allows_fractional,
+        },
+    )
+    .await
+    .map_err(map_repo_error)?;
+
+    get_unit(pool, id).await
+}
+
+/// The whole collection of units.
+///
+/// No pagination or search (S4): a shop manages a handful of units and the
+/// product drawer needs all of them.
+pub async fn list_units(
+    pool: &PgPool,
+    include_inactive: bool,
+) -> Result<Vec<ProductUnitWithProductCount>, CatalogError> {
+    repository::list_units(pool, include_inactive)
+        .await
+        .map_err(map_repo_error)
+}
+
+pub async fn get_unit(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<ProductUnitWithProductCount, CatalogError> {
+    repository::find_unit(pool, id)
+        .await
+        .map_err(map_repo_error)?
+        .ok_or(CatalogError::NotFound)
+}
+
+pub struct UpdateUnitInput {
+    pub name: Option<String>,
+    pub is_active: Option<bool>,
+    /// Tri-state as sent: `Some` on the outer option means the request
+    /// carried `code` at all, which creation fixes forever.
+    pub code: Option<Option<String>>,
+    /// Same presence rule for `allows_fractional`.
+    pub allows_fractional: Option<Option<bool>>,
+}
+
+pub async fn update_unit(
+    pool: &PgPool,
+    id: Uuid,
+    input: UpdateUnitInput,
+) -> Result<(), CatalogError> {
+    if input.code.is_some() || input.allows_fractional.is_some() {
+        return Err(ValidationError::UnitImmutableField.into());
+    }
+
+    let name = input
+        .name
+        .as_deref()
+        .map(validation::validate_name)
+        .transpose()?;
+
+    if input.is_active == Some(false) {
+        ensure_unit_can_be_deactivated(pool, id).await?;
+    }
+
+    repository::update_unit(
+        pool,
+        id,
+        UnitUpdate {
+            name: name.as_deref(),
+            is_active: input.is_active,
+        },
+    )
+    .await
+    .map_err(map_repo_error)
+}
+
+pub async fn deactivate_unit(pool: &PgPool, id: Uuid) -> Result<(), CatalogError> {
+    ensure_unit_can_be_deactivated(pool, id).await?;
+    repository::deactivate_unit(pool, id)
+        .await
+        .map_err(map_repo_error)
+}
+
+/// The one guard both deactivation paths share (S4): the seeded `unit`
+/// row is the fallback default of `products.unit_id`, so it can never be
+/// deactivated. `PATCH` with `is_active: false` and
+/// `POST /{id}/deactivate` both reach this function; the database trigger
+/// from migration 0016 is the backstop.
+async fn ensure_unit_can_be_deactivated(pool: &PgPool, id: Uuid) -> Result<(), CatalogError> {
+    let unit = repository::find_unit(pool, id)
+        .await
+        .map_err(map_repo_error)?
+        .ok_or(CatalogError::NotFound)?;
+    if unit.unit.code.eq_ignore_ascii_case("unit") {
+        return Err(CatalogError::UnitIsFallback);
+    }
+    Ok(())
+}
+
 fn normalize_optional_text(value: Option<String>) -> Option<String> {
     value
         .map(|s| s.trim().to_string())
@@ -1318,9 +1587,10 @@ pub async fn record_movement(
 
     // Lock the product row until commit: serialize concurrent outflows for
     // this product. The cost is per-product contention, not global; the right
-    // price to pay for not selling nonexistent stock.
-    let kind = sqlx::query_scalar!(
-        r#"SELECT kind AS "kind: ProductKind" FROM products WHERE id = $1 FOR UPDATE"#,
+    // price to pay for not selling nonexistent stock. The joined unit rides
+    // along so the whole-quantity rule is judged on the row already loaded.
+    let product = sqlx::query!(
+        r#"SELECT p.kind AS "kind: ProductKind", u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!" FROM products p JOIN product_units u ON u.id = p.unit_id WHERE p.id = $1 FOR UPDATE OF p"#,
         input.product_id
     )
     .fetch_optional(&mut *tx)
@@ -1328,9 +1598,14 @@ pub async fn record_movement(
     .map_err(RepoError::Database)?
     .ok_or(CatalogError::NotFound)?;
 
-    if !kind.tracks_stock() {
+    if !product.kind.tracks_stock() {
         return Err(ValidationError::ServiceHasNoStock.into());
     }
+    validation::validate_whole_quantity(
+        quantity,
+        &product.unit_code,
+        product.unit_allows_fractional,
+    )?;
 
     // If the movement subtracts, it cannot leave stock negative.
     if input.reason.sign() < 0 {
@@ -1511,6 +1786,12 @@ fn map_repo_error(err: RepoError) -> CatalogError {
         RepoError::SkuTaken => CatalogError::SkuTaken,
         RepoError::BarcodeTaken => CatalogError::BarcodeTaken,
         RepoError::CategoryNameTaken => CatalogError::CategoryNameTaken,
+        RepoError::UnitCodeTaken => CatalogError::UnitCodeTaken,
+        RepoError::UnitNameTaken => CatalogError::UnitNameTaken,
+        RepoError::Database(sql) if crate::error::is_quantity_rule_violation(&sql) => {
+            crate::error::log_quantity_rule_violation(&sql);
+            CatalogError::QuantityRuleConflict
+        }
         other => CatalogError::Internal(other),
     }
 }

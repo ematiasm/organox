@@ -49,6 +49,19 @@ async fn seed_product(
     .expect("product")
 }
 
+/// Point a seeded product at the fractional `g` unit (seeded by migration
+/// 0016) so the quantity trigger accepts fractional movements. Fixtures
+/// that record fractions need a measured unit explicitly.
+async fn assign_gram_unit(pool: &PgPool, product: Uuid) {
+    let g: Uuid = "22222222-2222-4222-8222-222222222222".parse().unwrap();
+    sqlx::query("UPDATE products SET unit_id = $1 WHERE id = $2")
+        .bind(g)
+        .bind(product)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 async fn move_stock(
     pool: &PgPool,
     actor: Uuid,
@@ -190,6 +203,7 @@ async fn multiple_products_without_sku_are_allowed(pool: PgPool) {
 async fn stock_is_the_signed_sum_of_movements(pool: PgPool) {
     let actor = seed_user(&pool, "user_a", Role::Owner).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
+    assign_gram_unit(&pool, product).await;
 
     move_stock(&pool, actor, product, MovementReason::Purchase, dec!(10))
         .await
@@ -899,7 +913,7 @@ async fn http_flow_creates_product_and_moves_stock(pool: PgPool) {
                 .header("content-type", "application/json")
                 .header("cookie", format!("session={cookie}"))
                 .body(Body::from(
-                    json!({ "kind": "product", "name": "Flour 000", "price": "1500.50" })
+                    json!({ "kind": "product", "name": "Flour 000", "price": "1500.50", "unit_id": "22222222-2222-4222-8222-222222222222" })
                         .to_string(),
                 ))
                 .unwrap(),
@@ -1095,6 +1109,7 @@ async fn http_insufficient_stock_returns_409_with_normalized_quantities(pool: Pg
     let (actor, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
     let cookie = login_cookie(&pool, "user_a", &password).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
+    assign_gram_unit(&pool, product).await;
     move_stock(&pool, actor, product, MovementReason::Purchase, dec!(12.5))
         .await
         .unwrap();
@@ -1306,6 +1321,8 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
             group_id_value: None,
             category_id_changed: false,
             category_id_value: None,
+            unit_id_changed: false,
+            unit_id_value: None,
         },
     )
     .await;
@@ -1700,7 +1717,8 @@ async fn http_catalog_rejects_values_above_numeric_column_ceilings_with_422(pool
                         "kind": "product",
                         "name": "Max Boundary Item",
                         "price": "9999999999.99",
-                        "min_stock": "999999999.999"
+                        "min_stock": "999999999.999",
+                        "unit_id": "22222222-2222-4222-8222-222222222222"
                     })
                     .to_string(),
                 ))
@@ -7638,4 +7656,741 @@ async fn products_and_services_support_categories_tristate_patch_and_filtering(p
     assert_eq!(status, StatusCode::OK);
     assert_eq!(moved["category_id"], services_cat_id);
     assert_eq!(moved["category"]["name"], "Workshop Services");
+}
+
+// --- Product units -------------------------------------------------------
+
+/// The seeded fallback unit (migration 0016).
+const UNIT_SEED: &str = "11111111-1111-4111-8111-111111111111";
+/// The seeded gram unit (migration 0016).
+const G_SEED: &str = "22222222-2222-4222-8222-222222222222";
+/// The seeded kilogram unit (migration 0016).
+const KG_SEED: &str = "33333333-3333-4333-8333-333333333333";
+
+/// Create a product unit through the API, returning (status, body).
+async fn create_unit_request(
+    pool: &PgPool,
+    cookie: &str,
+    code: &str,
+    name: &str,
+    allows_fractional: bool,
+) -> (StatusCode, Value) {
+    request_json(
+        pool,
+        "POST",
+        "/api/v1/product-units",
+        cookie,
+        Some(json!({ "code": code, "name": name, "allows_fractional": allows_fractional })),
+    )
+    .await
+}
+
+/// Create a unit through the API and return its id, asserting 201.
+async fn create_unit(pool: &PgPool, cookie: &str, code: &str, name: &str) -> Uuid {
+    let (status, body) = create_unit_request(pool, cookie, code, name, true).await;
+    assert_eq!(status, StatusCode::CREATED, "create unit {code}: {body}");
+    body["id"].as_str().expect("id").parse().expect("uuid")
+}
+
+/// Create a product through the API, optionally in a group and with a unit.
+async fn create_unit_product(
+    pool: &PgPool,
+    cookie: &str,
+    name: &str,
+    group_id: Option<Uuid>,
+    unit_id: Option<Uuid>,
+) -> (StatusCode, Value) {
+    let mut payload = json!({ "kind": "product", "name": name, "price": "100.00" });
+    if let Some(group_id) = group_id {
+        payload["group_id"] = json!(group_id);
+    }
+    if let Some(unit_id) = unit_id {
+        payload["unit_id"] = json!(unit_id);
+    }
+    request_json(pool, "POST", "/api/v1/products", cookie, Some(payload)).await
+}
+
+#[sqlx::test]
+async fn product_units_create_list_get_patch_deactivate(pool: PgPool) {
+    let (_user, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
+
+    let (status, body) = create_unit_request(&pool, &cookie, "bag", "Bag", true).await;
+    assert_eq!(status, StatusCode::CREATED, "create unit: {body}");
+    assert_eq!(body["code"], "bag");
+    assert_eq!(body["name"], "Bag");
+    assert_eq!(body["allows_fractional"], true);
+    assert_eq!(body["is_active"], true);
+    assert_eq!(body["product_count"], 0);
+    let bag: Uuid = body["id"].as_str().expect("id").parse().unwrap();
+
+    let (status, list) = request_json(&pool, "GET", "/api/v1/product-units", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK, "list units: {list}");
+    let items = list.as_array().expect("the whole collection as an array");
+    assert!(
+        items.iter().any(|u| u["code"] == "unit"),
+        "seeds listed: {list}"
+    );
+    assert!(items.iter().any(|u| u["id"] == json!(bag.to_string())));
+
+    let (status, one) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/product-units/{bag}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "get unit: {one}");
+    assert_eq!(one["code"], "bag");
+
+    let (status, _) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/product-units/{bag}"),
+        &cookie,
+        Some(json!({ "name": "Sack" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, created) = create_unit_product(&pool, &cookie, "RiceBag", None, Some(bag)).await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "product in bag unit: {created}"
+    );
+    let created_view = product_json(
+        &pool,
+        &cookie,
+        created["id"].as_str().unwrap().parse().unwrap(),
+    )
+    .await;
+    assert_eq!(created_view["unit_id"], json!(bag.to_string()));
+    assert_eq!(created_view["unit"]["code"], "bag");
+    assert_eq!(created_view["unit"]["name"], "Sack");
+
+    let (status, one) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/product-units/{bag}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(one["product_count"], 1, "one product uses the unit: {one}");
+
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/product-units/{bag}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "deactivate: {status}");
+    // Idempotent: a second deactivate is still 204.
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/product-units/{bag}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Deactivating a unit in use is allowed and the product keeps it.
+    let product_id: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    let kept = product_json(&pool, &cookie, product_id).await;
+    assert_eq!(kept["unit_id"], json!(bag.to_string()));
+
+    let (status, active) = request_json(&pool, "GET", "/api/v1/product-units", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !active
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["id"] == json!(bag.to_string())),
+        "inactive unit hidden by default: {active}"
+    );
+    let (status, all) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/product-units?include_inactive=true",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let found = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["id"] == json!(bag.to_string()))
+        .expect("inactive unit listed");
+    assert_eq!(found["is_active"], false);
+
+    let (status, _) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/product-units/{}", Uuid::now_v7()),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/product-units/{}/deactivate", Uuid::now_v7()),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn product_unit_duplicate_code_or_name_is_409_blank_or_long_is_422(pool: PgPool) {
+    let (_user, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
+
+    let box_id = create_unit(&pool, &cookie, "box", "Box").await;
+
+    let (status, body) = create_unit_request(&pool, &cookie, "BOX", "Other", true).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "duplicate code, any case: {body}"
+    );
+    let (status, body) = create_unit_request(&pool, &cookie, "crate", "box", true).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "duplicate name, any case: {body}"
+    );
+
+    // Duplicates span inactive rows too, so reactivation can never collide.
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/product-units/{box_id}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = create_unit_request(&pool, &cookie, "Box", "New box", true).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "duplicate code of inactive unit: {body}"
+    );
+
+    // Patching onto another unit's name is also 409.
+    let other = create_unit(&pool, &cookie, "tin", "Tin").await;
+    let (status, body) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/product-units/{other}"),
+        &cookie,
+        Some(json!({ "name": "box" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "rename onto inactive name: {body}"
+    );
+
+    let (status, body) = create_unit_request(&pool, &cookie, "  ", "Blank code", true).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "blank code: {body}"
+    );
+    let (status, body) =
+        create_unit_request(&pool, &cookie, "12345678901234567", "Long", true).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "17-char code: {body}"
+    );
+    let (status, body) = create_unit_request(&pool, &cookie, "ok", "  ", true).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "blank name: {body}"
+    );
+}
+
+#[sqlx::test]
+async fn product_unit_patch_rejects_code_and_allows_fractional(pool: PgPool) {
+    let (_user, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
+    let tin = create_unit(&pool, &cookie, "tin", "Tin").await;
+
+    for payload in [
+        json!({ "code": "can" }),
+        json!({ "allows_fractional": false }),
+    ] {
+        let (status, body) = request_json(
+            &pool,
+            "PATCH",
+            &format!("/api/v1/product-units/{tin}"),
+            &cookie,
+            Some(payload.clone()),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{payload}: {body}"
+        );
+    }
+
+    let (status, one) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/product-units/{tin}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        one["code"], "tin",
+        "a rejected patch changes nothing: {one}"
+    );
+    assert_eq!(one["allows_fractional"], true);
+}
+
+#[sqlx::test]
+async fn deactivating_the_unit_fallback_is_409_on_both_endpoints(pool: PgPool) {
+    let (_user, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
+
+    let (status, body) = request_json(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/product-units/{UNIT_SEED}"),
+        &cookie,
+        Some(json!({ "is_active": false })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "PATCH deactivate unit: {body}"
+    );
+
+    let (status, body) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/product-units/{UNIT_SEED}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "POST deactivate unit: {body}");
+
+    let (status, one) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/product-units/{UNIT_SEED}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(one["is_active"], true, "the fallback stays active: {one}");
+}
+
+#[sqlx::test]
+async fn product_without_unit_id_gets_the_unit_fallback_and_with_g_gets_g(pool: PgPool) {
+    let (_user, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
+
+    let (status, body) = create_unit_product(&pool, &cookie, "PlainNails", None, None).await;
+    assert_eq!(status, StatusCode::CREATED, "create without unit: {body}");
+    let view = product_json(
+        &pool,
+        &cookie,
+        body["id"].as_str().unwrap().parse().unwrap(),
+    )
+    .await;
+    assert_eq!(view["unit_id"], UNIT_SEED);
+    assert_eq!(view["unit"]["id"], UNIT_SEED);
+    assert_eq!(view["unit"]["code"], "unit");
+    assert_eq!(view["unit"]["allows_fractional"], false);
+
+    let g: Uuid = G_SEED.parse().unwrap();
+    let (status, body) = create_unit_product(&pool, &cookie, "FlourG", None, Some(g)).await;
+    assert_eq!(status, StatusCode::CREATED, "create with g: {body}");
+    let view = product_json(
+        &pool,
+        &cookie,
+        body["id"].as_str().unwrap().parse().unwrap(),
+    )
+    .await;
+    assert_eq!(view["unit_id"], G_SEED);
+    assert_eq!(view["unit"]["code"], "g");
+    assert_eq!(view["unit"]["allows_fractional"], true);
+
+    let (status, body) =
+        create_unit_product(&pool, &cookie, "BadUnit", None, Some(Uuid::now_v7())).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "unknown unit: {body}"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM products WHERE name = 'BadUnit'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "a rejected unit leaves no product behind");
+}
+
+#[sqlx::test]
+async fn product_patch_unit_id_is_tri_state(pool: PgPool) {
+    let (_user, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
+    let g: Uuid = G_SEED.parse().unwrap();
+
+    let (status, created) = create_unit_product(&pool, &cookie, "TriState", None, None).await;
+    assert_eq!(status, StatusCode::CREATED, "create: {created}");
+    let product: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+
+    // `null` cannot clear a NOT NULL column.
+    let (status, body) = patch_product(&pool, &cookie, product, json!({ "unit_id": null })).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "null unit: {body}"
+    );
+    assert_eq!(
+        product_json(&pool, &cookie, product).await["unit_id"],
+        UNIT_SEED
+    );
+
+    let (status, _) = patch_product(&pool, &cookie, product, json!({ "unit_id": g })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let view = product_json(&pool, &cookie, product).await;
+    assert_eq!(view["unit_id"], G_SEED);
+    assert_eq!(view["unit"]["code"], "g");
+
+    // Omitted preserves.
+    let (status, _) = patch_product(&pool, &cookie, product, json!({ "name": "TriState2" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        product_json(&pool, &cookie, product).await["unit_id"],
+        G_SEED
+    );
+
+    // Unknown is 422 and leaves the stored unit unchanged.
+    let (status, body) = patch_product(
+        &pool,
+        &cookie,
+        product,
+        json!({ "unit_id": Uuid::now_v7() }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "unknown unit: {body}"
+    );
+    assert_eq!(
+        product_json(&pool, &cookie, product).await["unit_id"],
+        G_SEED
+    );
+}
+
+#[sqlx::test]
+async fn assigning_an_inactive_unit_is_422_but_keeping_it_is_allowed(pool: PgPool) {
+    let (_user, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
+    let bag = create_unit(&pool, &cookie, "bag", "Bag").await;
+
+    let (status, created) = create_unit_product(&pool, &cookie, "InBag", None, Some(bag)).await;
+    assert_eq!(status, StatusCode::CREATED, "create: {created}");
+    let product: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+
+    let (status, _) = request_json(
+        &pool,
+        "POST",
+        &format!("/api/v1/product-units/{bag}/deactivate"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "deactivate in-use unit");
+
+    // The product keeps its now-inactive unit: restating the current unit
+    // and omitting it both succeed.
+    let (status, body) = patch_product(&pool, &cookie, product, json!({ "unit_id": bag })).await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "keeping the current unit: {body}"
+    );
+    let (status, body) = patch_product(&pool, &cookie, product, json!({ "name": "InBag2" })).await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "omitted unit preserves: {body}"
+    );
+    assert_eq!(
+        product_json(&pool, &cookie, product).await["unit_id"],
+        json!(bag.to_string())
+    );
+
+    // Moving away and back is a new assignment of an inactive unit: 422.
+    let unit_seed: Uuid = UNIT_SEED.parse().unwrap();
+    let (status, _) = patch_product(&pool, &cookie, product, json!({ "unit_id": unit_seed })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = patch_product(&pool, &cookie, product, json!({ "unit_id": bag })).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "patch inactive: {body}"
+    );
+    assert_eq!(
+        product_json(&pool, &cookie, product).await["unit_id"],
+        UNIT_SEED
+    );
+
+    // Creating with the inactive unit is 422 too.
+    let (status, body) = create_unit_product(&pool, &cookie, "TooLate", None, Some(bag)).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "create inactive: {body}"
+    );
+}
+
+#[sqlx::test]
+async fn product_unit_appears_on_every_read_path(pool: PgPool) {
+    let (_user, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
+    let kg: Uuid = KG_SEED.parse().unwrap();
+
+    let (status, group) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/product-groups",
+        &cookie,
+        Some(json!({ "name": "RiceUnits" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "group: {group}");
+    let group_id: Uuid = group["id"].as_str().unwrap().parse().unwrap();
+
+    let (status, created) =
+        create_unit_product(&pool, &cookie, "RiceKg", Some(group_id), Some(kg)).await;
+    assert_eq!(status, StatusCode::CREATED, "product: {created}");
+    let product: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+
+    // GET /products
+    let (status, list) = request_json(&pool, "GET", "/api/v1/products", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK, "list: {list}");
+    let item = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == json!(product.to_string()))
+        .expect("product in list");
+    assert_eq!(item["unit_id"], KG_SEED);
+    assert_eq!(item["unit"]["code"], "kg");
+
+    // GET /products/{id}
+    let one = product_json(&pool, &cookie, product).await;
+    assert_eq!(one["unit_id"], KG_SEED);
+    assert_eq!(one["unit"]["code"], "kg");
+
+    // GET /products/search (group member)
+    let (status, found) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/products/search?search=RiceKg",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "search: {found}");
+    let members = found["items"][0]["members"]
+        .as_array()
+        .expect("group members");
+    assert_eq!(members[0]["unit_id"], KG_SEED);
+    assert_eq!(members[0]["unit"]["code"], "kg");
+
+    // GET /product-groups/{id}
+    let detail = group_detail(&pool, &cookie, group_id).await;
+    assert_eq!(detail["members"][0]["unit_id"], KG_SEED);
+    assert_eq!(detail["members"][0]["unit"]["code"], "kg");
+}
+
+// --- Product units: quantity rules (S3/S4) -----------------------------
+
+#[sqlx::test]
+async fn http_fractional_movement_on_whole_unit_product_is_422(pool: PgPool) {
+    let (_, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
+
+    // No unit_id: the seeded `unit` fallback, which does not allow fractions.
+    let created = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/products")
+                .header("content-type", "application/json")
+                .header("cookie", format!("session={cookie}"))
+                .body(Body::from(
+                    json!({ "kind": "product", "name": "Bottles" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let id = body_json(created).await["id"].as_str().unwrap().to_string();
+
+    let rejected = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/products/{id}/movements"))
+                .header("content-type", "application/json")
+                .header("cookie", format!("session={cookie}"))
+                .body(Body::from(
+                    json!({ "reason": "purchase", "quantity": "1.5" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let detail = body_json(rejected).await;
+    assert!(
+        detail["detail"].as_str().unwrap().contains("whole number"),
+        "detail: {detail}"
+    );
+    assert!(
+        detail["detail"].as_str().unwrap().contains("unit"),
+        "detail: {detail}"
+    );
+
+    // A measured product accepts the same fraction.
+    let gram = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/products")
+                .header("content-type", "application/json")
+                .header("cookie", format!("session={cookie}"))
+                .body(Body::from(json!({ "kind": "product", "name": "Flour", "unit_id": "22222222-2222-4222-8222-222222222222" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(gram.status(), StatusCode::CREATED);
+    let gram_id = body_json(gram).await["id"].as_str().unwrap().to_string();
+    let accepted = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/products/{gram_id}/movements"))
+                .header("content-type", "application/json")
+                .header("cookie", format!("session={cookie}"))
+                .body(Body::from(
+                    json!({ "reason": "purchase", "quantity": "1.5" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::CREATED);
+}
+
+#[sqlx::test]
+async fn http_fractional_min_stock_on_whole_unit_product_is_422(pool: PgPool) {
+    let (_, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
+
+    let created = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/products")
+                .header("content-type", "application/json")
+                .header("cookie", format!("session={cookie}"))
+                .body(Body::from(
+                    json!({ "kind": "product", "name": "Bottles", "min_stock": "2.5" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let detail = body_json(created).await;
+    assert!(
+        detail["detail"].as_str().unwrap().contains("whole number"),
+        "detail: {detail}"
+    );
+
+    // The update path enforces it too.
+    let product = seed_product(&pool, ProductKind::Product, "Crates", None).await;
+    let patched = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/products/{product}"))
+                .header("content-type", "application/json")
+                .header("cookie", format!("session={cookie}"))
+                .body(Body::from(json!({ "min_stock": "2.5" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patched.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test]
+async fn http_patch_to_whole_unit_with_fractional_history_is_409(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+    let cookie = login_cookie(&pool, "user_a", &password).await;
+    let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
+    assign_gram_unit(&pool, product).await;
+    move_stock(&pool, actor, product, MovementReason::Purchase, dec!(1.5))
+        .await
+        .expect("stock entry");
+
+    let patched = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/products/{product}"))
+                .header("content-type", "application/json")
+                .header("cookie", format!("session={cookie}"))
+                .body(Body::from(
+                    json!({ "unit_id": "11111111-1111-4111-8111-111111111111" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patched.status(), StatusCode::CONFLICT);
+    let detail = body_json(patched).await;
+    assert!(
+        detail["detail"]
+            .as_str()
+            .unwrap()
+            .contains("does not allow fractions"),
+        "detail: {detail}"
+    );
+    let view = service::get_product(&pool, product).await.unwrap();
+    assert_eq!(view.unit.code, "g");
 }

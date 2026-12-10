@@ -54,6 +54,31 @@ pub enum AppError {
     Internal(String),
 }
 
+/// Fixed client-facing message for a database quantity-rule rejection
+/// (SQLSTATE `23514` from migration 0016's triggers). The trigger's own text
+/// names internal columns and ids, so it stays in the server log only; the
+/// operator sees this sentence and a `409`.
+pub const QUANTITY_RULE_CONFLICT_MESSAGE: &str = "the quantity conflicts with the product's unit or recorded history; reload the product and try again";
+
+/// Whether a sqlx error is a `23514` check/trigger violation. This is the
+/// backstop conversion every module's repository-error mapping shares: a
+/// quantity rule that slips past the Rust checks (a concurrent commit
+/// between check and write) must surface as `409`, never the `500` a raw
+/// database error would become.
+pub fn is_quantity_rule_violation(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db) if db.code().as_deref() == Some("23514"))
+}
+
+/// Log the raw database text of a `23514` before it is replaced by
+/// [`QUANTITY_RULE_CONFLICT_MESSAGE`]: the detail belongs in the log, not in
+/// the response.
+pub fn log_quantity_rule_violation(err: &sqlx::Error) {
+    tracing::error!(
+        error = %err,
+        "database quantity-rule check (23514) rejected the write; answering with a fixed conflict message"
+    );
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, title, detail) = match &self {
