@@ -3,10 +3,16 @@ name: Browser probes
 # Browser E2E checks under `frontend/e2e/` (`*.spec.ts` via `@playwright/test`
 # and legacy `*.cjs` probes) are the only automated proof of behaviour that
 # needs a real browser. They are not part of `make check`, which stays fast and
-# browser-free, so they run here on demand through the same `scripts/e2e.sh`
-# harness used locally (`make e2e`).
+# browser-free, so they run here on every pull request and on `main`, through
+# the same `scripts/e2e.sh` harness used locally (`make e2e`).
+#
+# They used to run on demand only, and a merged change shipped with a red suite
+# nobody saw (#260 added a nav entry the `nav-shell` probe still rejected).
 
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
     inputs:
       probe:
