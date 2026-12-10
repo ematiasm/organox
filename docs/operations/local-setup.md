@@ -211,6 +211,16 @@ lock alone (`Makefile:52-61`). Wait for `APP_LOGIN_BLOCK_MINUTES` (default 5,
 the whole volume with `docker compose down -v` (`Makefile:38-42`) — which is
 exactly why it is not the tool to reach for when only a lockout is in the way.
 
+### `make migrate` stops at migration 0016
+
+Migration `0016` (product units) refuses to run over a database that already
+holds fractional quantities or a fractional `min_stock`, and lists the
+affected products. Fractional quantities are resolved with a follow-up
+migration that seeds the needed units and assigns them per product;
+a fractional `min_stock` is a plain `UPDATE` to a whole number. The
+production deploy sees the same abort; see "When migration 0016 aborts" in
+[`deploy-and-rollback.md`](deploy-and-rollback.md).
+
 ### Postgres is up but the backend exits immediately
 
 Read the first lines of its output: the configuration loader refuses to start on

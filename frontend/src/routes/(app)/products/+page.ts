@@ -39,13 +39,15 @@ export async function load({ url }: { url: URL }) {
 	// shareable URL keeps that choice across search, paging and drawer navigation.
 	const includeInactive = url.searchParams.get('include_inactive') === '1';
 
-	// The page hosts three panels (products, groups, categories) and the URL says
+	// The page hosts four panels (products, groups, categories, units) and the URL says
 	// which one is on screen, exactly like the search and the page: Back returns to
 	// the previous tab and a link opens the panel it names. Anything unknown is the
 	// products panel, so a hand-typed or stale parameter never lands on a blank tab.
 	const requestedTab = url.searchParams.get('tab');
 	const tab =
-		requestedTab === 'groups' || requestedTab === 'categories' ? requestedTab : 'products';
+		requestedTab === 'groups' || requestedTab === 'categories' || requestedTab === 'units'
+			? requestedTab
+			: 'products';
 
 	const [list, groups, categories] = await Promise.all([
 		api.listProducts({
@@ -124,7 +126,7 @@ export async function load({ url }: { url: URL }) {
 		categoryId: string;
 		page: number;
 		includeInactive: boolean;
-		tab: 'products' | 'groups' | 'categories';
+		tab: 'products' | 'groups' | 'categories' | 'units';
 		id: string;
 		creating: boolean;
 		product: Product | null;

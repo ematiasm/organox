@@ -17,6 +17,7 @@ sources:
   - migrations/0012_add_time_format.up.sql
   - migrations/0013_user_identity_and_status.up.sql
   - migrations/0014_add_product_group_share_category.up.sql
+  - migrations/0016_add_product_units.up.sql
   - src/money.rs
   - src/catalog/service.rs
   - src/sales/service.rs
@@ -33,7 +34,7 @@ status: current
 
 ## How to read this document
 
-The schema is 27 tables in one Postgres database, built by immutable numbered
+The schema is 28 tables in one Postgres database, built by immutable numbered
 migrations. `migrations/0001_init_tables.sql:1-10` is the squashed pre-production
 baseline: from there on, a schema change is a new migration, never an edit.
 
@@ -56,6 +57,7 @@ Two mechanisms do most of the work:
 erDiagram
     product_groups ||--o{ products : "groups variants"
     categories ||--o{ products : "organizes"
+    product_units ||--o{ products : "measures"
     products ||--o{ stock_movements : "records"
 
     product_groups {
@@ -76,6 +78,15 @@ erDiagram
         timestamptz created_at
         timestamptz updated_at
     }
+    product_units {
+        uuid id PK
+        text code
+        text name
+        boolean allows_fractional
+        boolean is_active
+        timestamptz created_at
+        timestamptz updated_at
+    }
     products {
         uuid id PK
         product_kind kind
@@ -88,6 +99,7 @@ erDiagram
         numeric min_stock
         uuid group_id FK
         uuid category_id FK
+        uuid unit_id FK
         boolean is_active
         timestamptz created_at
         timestamptz updated_at
@@ -106,7 +118,10 @@ erDiagram
 
 `products` has no stock column. Stock is always the signed sum of
 `stock_movements` (`README.md:60`). A service product has no `min_stock` and no
-`group_id` (`0001:292`, `0005:64-65`).
+`group_id` (`0001:292`, `0005:64-65`). Every product and service has a `unit_id`
+(`0016`): the seeded whole-number `unit` is the default, a service carries its
+unit for display only, and the unit decides whether quantities may be
+fractional (see [Invariants](#invariants)).
 
 ## Sales and customer accounts
 
@@ -401,8 +416,8 @@ a user would let an attacker enumerate accounts (`0013:118`).
   `set_updated_at()` trigger, never by the `UPDATE` statement
   (`0002:411-422`), attached on `customers`, `payment_methods`, `products`,
   `purchases`, `sales`, `suppliers`, `users`, `wallets` (`0002:776-932`),
-  `product_groups` (`0005:38`), `categories` (`0007:30`) and `app_settings`
-  (`0010:44-46`).
+  `product_groups` (`0005:38`), `categories` (`0007:30`), `product_units`
+  (`0016`) and `app_settings` (`0010:44-46`).
 - Enum types are Postgres enums (`user_role`, `sale_status`, `purchase_status`,
   `product_kind`, `movement_reason`, `wallet_movement_kind`,
   `customer_account_entry_kind`, `supplier_account_entry_kind`,
@@ -413,7 +428,8 @@ a user would let an attacker enumerate accounts (`0013:118`).
 
 | Table | Purpose | Key columns | Written by | Append-only |
 |---|---|---|---|---|
-| `products` | The sellable or stockable unit; the atomic SKU (`0001:276-298`) | `id uuid PK`, `kind product_kind`, `sku text` (partial unique, `0004:171`), `barcode text` (partial unique, `0006:29-32`), `price numeric(12,2)`, `cost numeric(12,2)`, `min_stock numeric(12,3)`, `group_id uuid`, `category_id uuid` | `catalog::service::create_product_with_relations` (`src/catalog/service.rs:114`), `update_product_with_relations` (`:404`), `deactivate_product` (`:944`), and `update_group` (`:1065`) when the group's cost or category policy is propagated to its members | No — mutable; deactivation is a flag |
+| `products` | The sellable or stockable unit; the atomic SKU (`0001:276-298`) | `id uuid PK`, `kind product_kind`, `sku text` (partial unique, `0004:171`), `barcode text` (partial unique, `0006:29-32`), `price numeric(12,2)`, `cost numeric(12,2)`, `min_stock numeric(12,3)`, `group_id uuid`, `category_id uuid`, `unit_id uuid NOT NULL` (FK to `product_units`, `ON DELETE RESTRICT`, default the seeded `unit` row, `0016`) | `catalog::service::create_product_with_relations` (`src/catalog/service.rs:136`), `update_product_with_relations` (`:458`), `deactivate_product` (`:1096`), and `update_group` (`:1217`) when the group's cost or category policy is propagated to its members | No — mutable; deactivation is a flag |
+| `product_units` | Editable units of measure above products and services; seeds `unit` (whole only), `g`, `kg`, `ml`, `l`, `m` (`0016`). `code` and `allows_fractional` are immutable after creation and the seeded `unit` fallback can be neither deactivated nor deleted — trigger `product_units_keep_their_identity` (`0016`) | `id uuid PK`, `code text` (nonblank, trimmed, ≤ 16 chars, case-insensitive unique), `name text` (nonblank, trimmed, case-insensitive unique), `allows_fractional boolean NOT NULL DEFAULT false`, `is_active boolean NOT NULL DEFAULT true` | `catalog::service::create_unit` (`src/catalog/service.rs:1443`), `update_unit` (`:1497`), `deactivate_unit` (`:1528`) | No — mutable `name`/`is_active` only; deactivation is a flag |
 | `product_groups` | One row above `products`, so variants share a name without touching per-SKU rows (`0005:1-3`) | `id uuid PK`, `name text`, `share_cost boolean`, `share_category boolean` (`0014:14-15`) | `catalog::service::create_group` (`src/catalog/service.rs:961`), `update_group` (`:1065`), `deactivate_group` (`:1164`) | No |
 | `categories` | Flat 1:N taxonomy above products and services (`0007:1-3`) | `id uuid PK`, `name text` (case-insensitive unique, `0007:38`) | `catalog::service::create_category` (`src/catalog/service.rs:1178`), `update_category` (`:1246`), `deactivate_category` (`:1276`) | No |
 | `stock_movements` | The stock ledger; stock is derived from it, never stored (`0001:420-435`) | `id uuid PK`, `product_id uuid`, `reason movement_reason`, `quantity numeric(12,3) > 0`, `unit_cost numeric(12,2)` | `catalog::service::record_movement` (`src/catalog/service.rs:1303`) for manual adjustments; sale, purchase, credit-note and purchase-return completion insert their own rows | **Yes** — trigger `stock_movements_no_update` (`0002:424-435`, `0002:842`) |
@@ -508,6 +524,32 @@ than `CHECK`s because they read another row:
 - A supplier allocation — and the credit-refund attribution that mirrors it — follows the same rules on the payable side (`0002:436-637`: `supplier_account_allocations_are_payments`, `…_fit_payment`, `…_fit_the_purchase`, and the `supplier_account_credit_refund_allocations_{are_valid,fit_refund,fit_source}` plus `…_is_attributed` guards).
 - A purchase return's account entry must fit the purchase it returns against
   (`0002:643-672`).
+
+Quantity rules follow the product's unit (`0016`; ADR
+`docs/adr/0014-quantity-rules-follow-the-product-unit.md`). One trigger
+function, `product_quantities_are_valid()`, is attached `BEFORE INSERT OR
+UPDATE` to all five tables that store a product quantity (`stock_movements`,
+`sale_items`, `purchase_items`, `credit_note_items`, `purchase_return_items`)
+and raises `23514` when the rule is broken; a second function,
+`products_keep_their_quantity_history_valid()`, guards the product side:
+
+- **No quantity row for a service.** Any row in the five quantity tables whose
+  product is a `service` is refused (`a service does not track stock: only
+  products record quantities`).
+- **Whole quantities for non-fractional units.** A fractional `quantity`
+  (`quantity <> trunc(quantity)`) is refused when the product's unit has
+  `allows_fractional = false` (`the quantity % cannot be recorded for product
+  %: its unit does not allow fractions`). `products` itself enforces the same
+  rule for `min_stock` (`products_are_consistent_with_their_unit`, `BEFORE
+  INSERT OR UPDATE`: `minimum stock must be a whole number in %`).
+- **No unit change that would orphan fractional history.** Moving a product to
+  a non-fractional unit while any of the five quantity tables holds a
+  fractional quantity for it is refused (`the unit % does not allow fractions
+  and this product already has fractional quantities`).
+- **No service conversion with history.** Turning a product that has rows in
+  any of the five quantity tables into a `service` is refused (`a product with
+  stock movements cannot become a service`), so a service can never sit in an
+  open draft either.
 
 ## Open questions
 

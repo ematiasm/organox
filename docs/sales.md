@@ -87,6 +87,42 @@ outbound movement. If a service ever has to be invoiced, the model changes: it
 becomes an item that does not deduct stock, and that needs its own reasoning
 about the ledger.
 
+That refusal now also holds in the database, not only in this service: a
+trigger on `sale_items` (one function shared by all five quantity tables)
+raises `23514` (`a service does not track stock: only products record
+quantities`) for any quantity row naming a service, so direct SQL cannot put a
+service in a cart either. A product with quantity history likewise cannot be
+turned into a service at the database level.
+
+## Whole quantities follow the product's unit
+
+Adding or setting a line checks the quantity against the product's unit at add
+time — the operator is told there, not at checkout. When the unit does not
+allow fractions (`allows_fractional` is `false`, as for the seeded `unit`), a
+fractional quantity (no selling 1.5 bottles) is `422`:
+
+```json
+{"title":"Validation Error","status":422,
+ "detail":"the quantity must be a whole number: this product is measured in unit"}
+```
+
+`1.000` is whole — integrality is whether the fractional part is zero, not how
+the value is written. A product in a measured unit (`g`, `kg`, `ml`, `l`, `m`)
+takes fractional quantities as before. `SaleItemResponse` carries the line's
+`unit` summary, so a draft reloaded from `GET /sales/{id}` applies the same
+rule to the lines already in the cart, with no second request per row.
+
+Credit notes obey the same rule: a credit-note line for a whole-unit product
+cannot carry a fractional quantity (`422`, same message), because the
+underlying sale could never have recorded one.
+
+The service check is the good error message, not the guarantee: the
+`sale_items` trigger is the backstop, and a `23514` that slips past the service
+(a concurrent commit between check and write) is answered `409` with the fixed
+message `the quantity conflicts with the product's unit or recorded history;
+reload the product and try again` — never a `500`, and never the trigger's own
+text, which stays in the server log.
+
 ## The customer is optional, and its name freezes at checkout
 
 A sale may name the customer it serves: `PUT /sales/{id}/customer` attaches or
@@ -113,7 +149,7 @@ is documented in `docs/customers.md`.
 | Method | Route | What it does |
 |---|---|---|
 | POST | `/api/v1/sales/draft` | Opens a draft or returns the open one (`reused: true`) |
-| GET | `/api/v1/sales/{id}` | Sale with items, total, and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the sale, or its creator while draft; preserved if deactivated, `null` only if the user row is gone) |
+| GET | `/api/v1/sales/{id}` | Sale with items (each carrying its product's `unit`), total, and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the sale, or its creator while draft; preserved if deactivated, `null` only if the user row is gone) |
 | POST | `/api/v1/sales/{id}/items` | Adds; if it was already there, adds the quantity |
 | PUT | `/api/v1/sales/{id}/items/{product_id}` | Sets the quantity; `0` removes it |
 | DELETE | `/api/v1/sales/{id}/items/{product_id}` | Removes the item |

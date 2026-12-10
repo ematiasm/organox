@@ -3,6 +3,7 @@
 	import CategoryPanel from '$lib/components/category-panel.svelte';
 	import ProductDrawer from '$lib/components/product-drawer.svelte';
 	import ProductGroupPanel from '$lib/components/product-group-panel.svelte';
+	import UnitPanel from '$lib/components/unit-panel.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -24,11 +25,11 @@
 	const ALL_CATEGORIES = 'all';
 
 	/**
-	 * The page hosts three panels and the tab says which one is on screen. The URL
+	 * The page hosts four panels and the tab says which one is on screen. The URL
 	 * is the source of truth for it too, for the same reason as the search and the
 	 * page: Back returns to the previous tab and a link opens the panel it names.
 	 */
-	const TABS = ['products', 'groups', 'categories'] as const;
+	const TABS = ['products', 'groups', 'categories', 'units'] as const;
 	type Tab = (typeof TABS)[number];
 
 	/** Local state so the trigger reacts before the navigation completes; the
@@ -168,14 +169,15 @@
 	<h1 class="text-xl font-semibold tracking-tight">{t('products.title')}</h1>
 </div>
 
-<!-- One page, three panels: the catalog, the groups that join variants and the
-     categories that classify them. Assignments between the three stay in the
-     product drawer. -->
+<!-- One page, four panels: the catalog, the groups that join variants, the
+     categories that classify them and the units they are measured in.
+     Assignments between the four stay in the product drawer. -->
 <Tabs value={activeTab} onValueChange={onTabChange}>
 	<TabsList class="mb-4">
 		<TabsTrigger value="products">{t('products.tabs.products')}</TabsTrigger>
 		<TabsTrigger value="groups">{t('products.tabs.groups')}</TabsTrigger>
 		<TabsTrigger value="categories">{t('products.tabs.categories')}</TabsTrigger>
+		<TabsTrigger value="units">{t('products.tabs.units')}</TabsTrigger>
 	</TabsList>
 
 	<TabsContent value="products">
@@ -248,6 +250,7 @@
 						<TableRow>
 							<TableHead>{t('common.name')}</TableHead>
 							<TableHead>{t('products.category')}</TableHead>
+							<TableHead>{t('units.unit')}</TableHead>
 							<TableHead>{t('products.sku')}</TableHead>
 							<TableHead>{t('products.barcode')}</TableHead>
 							<TableHead>{t('common.type')}</TableHead>
@@ -268,6 +271,11 @@
 								</TableCell>
 								<TableCell class="text-muted-foreground">
 									{product.category?.name ?? t('common.none')}
+								</TableCell>
+								<!-- The unit's name is the operator's data (e.g. `kg`), shown as
+								     typed and never translated. -->
+								<TableCell class="text-muted-foreground">
+									{product.unit?.name ?? t('common.none')}
 								</TableCell>
 								<TableCell class="text-muted-foreground">{product.sku ?? t('common.none')}</TableCell>
 								<TableCell class="font-mono text-muted-foreground">
@@ -336,6 +344,10 @@
 			total={data.categoriesTotal}
 			onChanged={invalidateAll}
 		/>
+	</TabsContent>
+
+	<TabsContent value="units">
+		<UnitPanel />
 	</TabsContent>
 </Tabs>
 

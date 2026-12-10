@@ -10,6 +10,7 @@ sources:
   - migrations/0006_add_product_barcode.up.sql
   - migrations/0007_add_categories.up.sql
   - migrations/0014_add_product_group_share_category.up.sql
+  - migrations/0016_add_product_units.up.sql
   - tests/catalog.rs
 verified: b60b781
 status: current
@@ -121,14 +122,81 @@ One catalog, two types:
 |---|---|---|
 | Stock | calculated | `null` (**not** `0`) |
 | `min_stock` | allowed | forbidden (DB `CHECK`) |
-| Movements | allowed | rejected by the service |
+| `unit_id` | required; decides whether quantities may be fractional | required, display only — a service never records a quantity |
+| Movements | allowed | rejected by the database |
 
 `stock: null` vs `stock: "0"` is not a stylistic detail: "not applicable" and
 "zero units" are different, and the client needs to distinguish them to avoid
 showing "out of stock" for a delivery service.
 
-A service cannot receive movements either: the service layer checks this, backed
-by the fact that `kind` is read inside the transaction.
+A service cannot receive movements either. The service layer refuses them, and
+the database now refuses them too: one trigger function on `stock_movements`
+(and on the four document-line tables) raises `23514` for any quantity row
+naming a service, so direct SQL cannot slip a movement past the API. Turning a
+product with rows in any of the five quantity tables into a `service` is
+rejected the same way at the database level.
+
+## Units of measure
+
+Every product and service carries a `unit_id` pointing at `product_units`, a
+flat configuration table in the shape of `categories`. Units are data, not an
+enum: a shop can create its own, and the product drawer offers the active ones
+(plus the current one on an edit, even if it has since been deactivated).
+
+| Column | Rule |
+|---|---|
+| `code` | Short symbol (`g`, `kg`); nonblank, trimmed, ≤ 16 chars; unique case-insensitively across active and inactive rows |
+| `name` | Operator-facing label; nonblank, trimmed; unique case-insensitively across active and inactive rows |
+| `allows_fractional` | Whether quantities for a product in this unit may be fractional. Defaults to `false` |
+| `is_active` | Defaults to `true`; deactivation is a flag, never a delete |
+
+Migration `0016` seeds six units with fixed ids, `code` and `name` both the
+symbol (unit names are operator data and are never translated; rename the row
+if the shop wants "Kilogramo"):
+
+| `code` | `allows_fractional` |
+|---|---|
+| `unit` | `false` |
+| `g` | `true` |
+| `kg` | `true` |
+| `ml` | `true` |
+| `l` | `true` |
+| `m` | `true` |
+
+`kg` and `l` are seeded alongside `g` and `ml` because `price` and `cost` are
+`numeric(12,2)`: a price per gram would not be representable, while
+`numeric(12,3)` quantities keep gram/millilitre precision when the unit is
+`kg`/`l`.
+
+`code` and `allows_fractional` are fixed at creation. Sending either on
+`PATCH /product-units/{id}` is `422`, and the database trigger
+`product_units_keep_their_identity` raises `23514` on any later change, so a
+script or migration cannot silently invalidate historical quantities. Only
+`name` and `is_active` can change afterwards.
+
+`products.unit_id` is `NOT NULL` with the seeded `unit` row as its default, so a
+product created without a unit — and every product that predates units — is
+measured in whole units. That row is the fallback: it cannot be deactivated
+(`409` from both `POST /product-units/{id}/deactivate` and
+`PATCH /product-units/{id}` with `{"is_active": false}`, through one shared service guard) and the
+database trigger refuses its `DELETE` as well, because it is the column
+default and a dangling default would break later product inserts. Deactivating
+any other unit in use is allowed: existing products keep it, and assigning it
+to a product afterwards is `422`.
+
+The unit decides the shape of quantities. A product whose unit does not allow
+fractions takes whole quantities only — in a manual movement, on a sale or
+purchase line, on a credit-note or purchase-return line — and its `min_stock`
+must be whole too. The service answers `422` at the moment the quantity is
+entered (`docs/sales.md`, `docs/purchases.md`); the same rules are database
+triggers, and a `23514` that slips past the service checks (a concurrent commit
+in between) is answered `409` with a fixed message, never a `500`. Moving a
+product to a non-fractional unit while it already has fractional quantities is
+`409` (`the unit … does not allow fractions and this product already has
+fractional quantities`), and the database trigger is the backstop.
+
+A service may carry any unit: it is display data only, because a service never
+reaches a quantity table.
 
 ## Cost, sale price and markup
 
@@ -483,6 +551,11 @@ operational work: `owner` and `manager` can do it.
 | POST | `/api/v1/products/{id}/deactivate` | Soft-deactivate, idempotent |
 | GET | `/api/v1/products/{id}/movements` | History, newest first; each `MovementResponse` carries `operator: { id, display_name } \| null` (`ActorRef`, preserved if deactivated, `null` if the user row is gone) instead of a raw `created_by` UUID |
 | POST | `/api/v1/products/{id}/movements` | Records a movement |
+| GET | `/api/v1/product-units` | The whole unit collection with product counts (`include_inactive`); no pagination, search or `total` |
+| POST | `/api/v1/product-units` | Create a unit (`code`, `name`, `allows_fractional`); `201` |
+| GET | `/api/v1/product-units/{id}` | Unit details with its product count |
+| PATCH | `/api/v1/product-units/{id}` | Updates `name` / `is_active` only; carrying `code` or `allows_fractional` is `422` |
+| POST | `/api/v1/product-units/{id}/deactivate` | Soft-deactivate, idempotent; `409` for the `unit` fallback |
 | GET | `/api/v1/product-groups` | List product groups with their member counts |
 | POST | `/api/v1/product-groups` | Create a product group |
 | GET | `/api/v1/product-groups/{id}` | Group details with its member variants |
@@ -537,7 +610,13 @@ curl -b jar.txt -X POST localhost:3000/api/v1/products/<id>/movements \
 | `price` | ≥ 0, ≤ 2 decimal places | service |
 | `cost` | ≥ 0, ≤ 2 decimal places | service + `CHECK` |
 | `markup_percent` | ≥ 0, ≤ 2 decimal places, ≤ 1 000 000 | service |
-| `quantity` | > 0, ≤ 3 decimal places | service + `CHECK` |
+| `quantity` | > 0, ≤ 3 decimal places; whole when the product's unit does not allow fractions (`the quantity must be a whole number: this product is measured in {unit}`, `422` at add time; a database `23514` that slips past is `409` with a fixed message) | service + `CHECK` + DB trigger |
+| `min_stock` | as above, but whole: `minimum stock must be a whole number in {unit}` (`422`) when the unit does not allow fractions | service + DB trigger |
+| `unit_id` | optional on create (omitted assigns the seeded `unit` fallback); unknown or inactive is `422`. On `PATCH` it is tri-state: omitted preserves, `null` is `422` (a product always has a unit), a value must be active or the unit the product already carries. Moving to a non-fractional unit with fractional history is `409` | service + FK (`ON DELETE RESTRICT`) + DB trigger |
+| `unit.code` | nonempty, ≤ 16 chars, trimmed, unique case-insensitively across active and inactive rows (`409` when taken); fixed at creation — sending it on `PATCH` is `422` | service + `CHECK` + unique index + DB trigger |
+| `unit.name` | nonempty, trimmed, unique case-insensitively across active and inactive rows (`409` when taken) | service + `CHECK` + unique index |
+| `unit.allows_fractional` | set at creation, fixed afterwards — sending it on `PATCH` is `422` (`the unit code and allows_fractional cannot be changed after creation`) | service + DB trigger |
+| fallback unit | the seeded `unit` row cannot be deactivated (`409`, `the fallback unit cannot be deactivated`) by either deactivation path, and cannot be deleted at the database level | service guard + DB trigger |
 | `note` | truncated to 500 chars (not rejected) | service |
 | `category.name` | nonempty, ≤ 200 chars, trimmed, unique case-insensitively across active and inactive rows | service + `CHECK` + unique index |
 | `category_id` | optional for both products and services; target must exist and be active on new assignment; tri-state on `PATCH` (`null` clears) | service + FK (`ON DELETE RESTRICT`) |
