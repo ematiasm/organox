@@ -109,6 +109,7 @@ export const es = {
 			payables: 'A pagar',
 			movements: 'Movimientos',
 			payments: 'Cobros y pagos',
+			salesSettings: 'Ventas y stock',
 			users: 'Usuarios',
 			system: 'Sistema'
 		}
@@ -509,6 +510,18 @@ export const es = {
 		methodCreateFailed: 'No se pudo crear el método de pago.',
 		methodUpdateFailed: 'No se pudo actualizar el método de pago.',
 		methodStatusFailed: 'No se pudo cambiar el estado del método de pago.'
+	},
+	salesSettings: {
+		title: 'Ventas y stock',
+		description: 'Reglas que se aplican a todas las ventas del negocio.',
+		allowOutOfStock: 'Permitir vender sin stock',
+		allowOutOfStockHint:
+			'Si está activado, una venta puede completarse aunque un producto no tenga stock suficiente y su saldo puede quedar negativo. Si está desactivado, el punto de venta bloquea los productos sin stock y el servidor rechaza la venta.',
+		save: 'Guardar',
+		saving: 'Guardando…',
+		saved: 'Configuración de ventas guardada.',
+		saveFailed: 'No se pudo guardar la configuración de ventas.',
+		ownerOnly: 'Solo el rol de propietario puede cambiar la configuración de ventas.'
 	},
 	users: {
 		title: 'Usuarios',

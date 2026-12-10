@@ -460,6 +460,33 @@ async fn insufficient_stock_leaves_no_state_change(pool: PgPool) {
     assert_eq!(sale_movements, 0);
 }
 
+/// With the store setting enabled, completion succeeds without stock and the
+/// ledger records the sale, leaving the balance negative.
+#[sqlx::test]
+async fn sale_without_stock_completes_when_the_store_allows_it(pool: PgPool) {
+    let actor = seed_user(&pool).await;
+    let product = seed_product(&pool, "Flour", dec!(100)).await;
+    stock(&pool, actor, product, dec!(2)).await;
+
+    sqlx::query("UPDATE app_settings SET allow_out_of_stock_sales = true WHERE id = true")
+        .execute(&pool)
+        .await
+        .expect("enable selling without stock");
+
+    let (draft, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, draft, product, dec!(5))
+        .await
+        .unwrap();
+
+    complete(&pool, draft, actor, dec!(500))
+        .await
+        .expect("a sale without stock completes when the store allows it");
+
+    let sale = sales::get(&pool, draft).await.unwrap();
+    assert_eq!(sale.status, SaleStatus::Completed);
+    assert_eq!(current_stock(&pool, product).await, dec!(-3));
+}
+
 /// Register A sees the draft, not deducted stock. Stock falls only upon
 /// completion, at which point B's draft becomes invalid.
 #[sqlx::test]

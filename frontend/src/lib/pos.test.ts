@@ -247,3 +247,17 @@ test('steppedQuantity steps by whole amounts exact to the thousandth and never b
 	assert.equal(steppedQuantity('1.5', 1), '2.5');
 	assert.equal(steppedQuantity('1.500', -1), '0.5');
 });
+
+test('inStock allows selling without stock only when the store setting permits it', () => {
+	const empty = product('a', 'A', 'A', '1.00', '0');
+	const negative = product('a', 'A', 'A', '1.00', '-2');
+	assert.equal(inStock(empty, true), true);
+	assert.equal(inStock(negative, true), true);
+	assert.equal(inStock(empty, false), false);
+	assert.equal(inStock(negative, false), false);
+	// The scanner fallback names the first sellable row: without stock it must
+	// skip the empty member, with the setting it may name it.
+	const rows = posRows([group('g-1', 'Oil Filter VW/Audi', [WEGA])]);
+	assert.equal(scanTarget(rows, 'Oil Filter'), null);
+	assert.equal(scanTarget(rows, 'Oil Filter', true)?.id, WEGA.id);
+});

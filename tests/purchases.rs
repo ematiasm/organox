@@ -3191,7 +3191,7 @@ async fn purchase_due_date_defaults_smart_shift_override_and_open_account_exposu
     let cookie = login_cookie(&router, "duedate", &pw).await;
 
     // 1. open_draft uses configured app_settings.timezone for purchase_date.
-    organox::settings::repository::update(&pool, Some("Pacific/Kiritimati"), None, None)
+    organox::settings::repository::update(&pool, Some("Pacific/Kiritimati"), None, None, None)
         .await
         .unwrap();
     let (east_draft, _) = purchases::open_draft(&pool, Uuid::now_v7()).await.unwrap();
@@ -3200,7 +3200,7 @@ async fn purchase_due_date_defaults_smart_shift_override_and_open_account_exposu
         .unwrap()
         .purchase_date;
 
-    organox::settings::repository::update(&pool, Some("Pacific/Niue"), None, None)
+    organox::settings::repository::update(&pool, Some("Pacific/Niue"), None, None, None)
         .await
         .unwrap();
     let (west_draft, _) = purchases::open_draft(&pool, Uuid::now_v7()).await.unwrap();
@@ -3211,7 +3211,7 @@ async fn purchase_due_date_defaults_smart_shift_override_and_open_account_exposu
     assert!((1..=2).contains(&(east_date - west_date).num_days()));
 
     // Reset timezone to UTC for deterministic assertions below.
-    organox::settings::repository::update(&pool, Some("UTC"), None, None)
+    organox::settings::repository::update(&pool, Some("UTC"), None, None, None)
         .await
         .unwrap();
 

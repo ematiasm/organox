@@ -11,6 +11,7 @@ struct SettingsRow {
     timezone: String,
     locale: String,
     time_format: String,
+    allow_out_of_stock_sales: bool,
     updated_at: DateTime<Utc>,
 }
 
@@ -31,6 +32,7 @@ impl TryFrom<SettingsRow> for AppSettings {
             timezone: row.timezone,
             locale,
             time_format,
+            allow_out_of_stock_sales: row.allow_out_of_stock_sales,
             updated_at: row.updated_at,
         })
     }
@@ -41,7 +43,7 @@ pub async fn get<'e, E: PgExecutor<'e>>(executor: E) -> Result<AppSettings, sqlx
     let row = sqlx::query_as!(
         SettingsRow,
         r#"
-        SELECT timezone, locale, time_format, updated_at
+        SELECT timezone, locale, time_format, allow_out_of_stock_sales, updated_at
         FROM app_settings
         WHERE id = true
         "#
@@ -75,6 +77,7 @@ pub async fn update<'e, E: PgExecutor<'e>>(
     timezone: Option<&str>,
     locale: Option<AppLocale>,
     time_format: Option<AppTimeFormat>,
+    allow_out_of_stock_sales: Option<bool>,
 ) -> Result<AppSettings, sqlx::Error> {
     let locale_str = locale.map(AppLocale::as_str);
     let time_format_str = time_format.map(AppTimeFormat::as_str);
@@ -84,13 +87,15 @@ pub async fn update<'e, E: PgExecutor<'e>>(
         UPDATE app_settings
         SET timezone = COALESCE($1, timezone),
             locale = COALESCE($2, locale),
-            time_format = COALESCE($3, time_format)
+            time_format = COALESCE($3, time_format),
+            allow_out_of_stock_sales = COALESCE($4, allow_out_of_stock_sales)
         WHERE id = true
-        RETURNING timezone, locale, time_format, updated_at
+        RETURNING timezone, locale, time_format, allow_out_of_stock_sales, updated_at
         "#,
         timezone,
         locale_str,
-        time_format_str
+        time_format_str,
+        allow_out_of_stock_sales
     )
     .fetch_one(executor)
     .await?;

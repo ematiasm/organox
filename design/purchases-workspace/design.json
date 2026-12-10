@@ -1,0 +1,27 @@
+{
+  "title": "Purchases workspace — layout and IA directions",
+  "brief": "Reorganize the Purchases screen (/operations/purchases) so active draft building, supplier credit and split wallet settlement, and purchase history feel structured instead of scattered across a full-width form.",
+  "artboards": [
+    {
+      "file": "01-split-receiving-desk.html",
+      "title": "Split receiving desk (Tabs + Sticky Settlement Rail)",
+      "tradeoff": "Separates draft building from history and keeps totals, credit, and Complete purchase pinned alongside line items; requires switching tabs to inspect history.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "02-invoice-flow-workbench.html",
+      "title": "Invoice-order workbench (Bounded 3-step Document + History Sheet)",
+      "tradeoff": "Mirrors a paper supplier invoice top-to-bottom in a tight 1040px column with wide table room; settlement sits below the items table so long drafts require scrolling to complete.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "03-ledger-master-detail.html",
+      "title": "Ledger master-detail (Pinned Draft + History Queue)",
+      "tradeoff": "Keeps open draft and past purchases simultaneously visible for fast switching and returns without modals; gives the draft composer slightly less horizontal space than full-width layouts.",
+      "width": 1440,
+      "height": 900
+    }
+  ]
+}

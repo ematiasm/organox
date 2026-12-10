@@ -1139,7 +1139,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read general store settings (business timezone, default locale and hour format).
+         * Read general store settings (business timezone, default locale, hour
+         *     format and the out-of-stock sales policy).
          * @description Available to any authenticated user so the client can format timestamps and
          *     compute the store's local calendar day.
          */
@@ -2996,6 +2997,12 @@ export interface components {
             due_date?: string | null;
         };
         SettingsResponse: {
+            /**
+             * @description Whether a sale may complete without enough stock. When enabled, the
+             *     stock ledger still records the sale and the product balance may go
+             *     negative. Defaults to `false`.
+             */
+            allow_out_of_stock_sales: boolean;
             /** @description Default store UI locale (`en` or `es`). */
             locale: components["schemas"]["AppLocale"];
             /**
@@ -3401,6 +3408,12 @@ export interface components {
         };
         /** @description Partial update for general store settings (`owner`-only). */
         UpdateSettingsRequest: {
+            /**
+             * @description Whether a sale may complete without enough stock (`false` rejects it
+             *     with 409). Omitted keeps the current value.
+             * @example false
+             */
+            allow_out_of_stock_sales?: boolean | null;
             locale?: components["schemas"]["AppLocale"] | null;
             time_format?: components["schemas"]["AppTimeFormat"] | null;
             /**

@@ -1,0 +1,928 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>01 — Split Receiving Desk · Purchases — organox</title>
+<style>
+  /* Tokens strictly from design/system.md (frontend/src/app.css) */
+  :root {
+    color-scheme: light;
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.153 0.006 107.1);
+    --card: oklch(1 0 0);
+    --card-foreground: oklch(0.153 0.006 107.1);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.153 0.006 107.1);
+    --primary: oklch(0.228 0.013 107.4);
+    --primary-foreground: oklch(0.988 0.003 106.5);
+    --secondary: oklch(0.966 0.005 106.5);
+    --secondary-foreground: oklch(0.228 0.013 107.4);
+    --muted: oklch(0.966 0.005 106.5);
+    --muted-foreground: oklch(0.58 0.031 107.3);
+    --accent: oklch(0.966 0.005 106.5);
+    --accent-foreground: oklch(0.228 0.013 107.4);
+    --destructive: oklch(0.577 0.245 27.325);
+    --border: oklch(0.93 0.007 106.5);
+    --input: oklch(0.93 0.007 106.5);
+    --ring: oklch(0.737 0.021 106.9);
+    --warn: oklch(0.68 0.15 70);
+    --sidebar: oklch(0.988 0.003 106.5);
+    --sidebar-foreground: oklch(0.153 0.006 107.1);
+    --sidebar-accent: oklch(0.966 0.005 106.5);
+    --sidebar-border: oklch(0.93 0.007 106.5);
+
+    --radius: 0.625rem;
+    --radius-sm: calc(var(--radius) - 4px);
+    --radius-md: calc(var(--radius) - 2px);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) + 4px);
+    --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace;
+  }
+
+  html.dark {
+    color-scheme: dark;
+    --background: oklch(0.153 0.006 107.1);
+    --foreground: oklch(0.988 0.003 106.5);
+    --card: oklch(0.228 0.013 107.4);
+    --card-foreground: oklch(0.988 0.003 106.5);
+    --popover: oklch(0.228 0.013 107.4);
+    --popover-foreground: oklch(0.988 0.003 106.5);
+    --primary: oklch(0.93 0.007 106.5);
+    --primary-foreground: oklch(0.228 0.013 107.4);
+    --secondary: oklch(0.286 0.016 107.4);
+    --secondary-foreground: oklch(0.988 0.003 106.5);
+    --muted: oklch(0.286 0.016 107.4);
+    --muted-foreground: oklch(0.737 0.021 106.9);
+    --accent: oklch(0.286 0.016 107.4);
+    --accent-foreground: oklch(0.988 0.003 106.5);
+    --destructive: oklch(0.704 0.191 22.216);
+    --border: oklch(1 0 0 / 10%);
+    --input: oklch(1 0 0 / 15%);
+    --ring: oklch(0.58 0.031 107.3);
+    --warn: oklch(0.78 0.14 75);
+    --sidebar: oklch(0.228 0.013 107.4);
+    --sidebar-foreground: oklch(0.988 0.003 106.5);
+    --sidebar-accent: oklch(0.286 0.016 107.4);
+    --sidebar-border: oklch(1 0 0 / 10%);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.5;
+    min-height: 100vh;
+  }
+
+  .shell { display: flex; min-height: 100vh; }
+
+  /* AppShell compact left navigation rail */
+  .rail {
+    width: 64px;
+    flex: none;
+    background: var(--sidebar);
+    border-right: 1px solid var(--sidebar-border);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 0.75rem 0;
+    gap: 0.35rem;
+  }
+  .rail-brand {
+    width: 36px; height: 36px; border-radius: var(--radius-md);
+    background: var(--primary); color: var(--primary-foreground);
+    font-weight: 700; font-size: 0.875rem;
+    display: grid; place-items: center; margin-bottom: 0.5rem;
+  }
+  .rail-sep { width: 28px; height: 1px; background: var(--sidebar-border); margin: 0.35rem 0; }
+  .rail-item {
+    width: 40px; height: 40px; border-radius: var(--radius-lg);
+    display: grid; place-items: center;
+    color: var(--muted-foreground); text-decoration: none;
+    border: 1px solid transparent;
+  }
+  .rail-item:hover { background: var(--sidebar-accent); color: var(--sidebar-foreground); }
+  .rail-item[aria-current="page"] {
+    background: color-mix(in oklch, var(--primary) 16%, transparent);
+    color: var(--foreground);
+  }
+  .rail-item svg { width: 18px; height: 18px; }
+  .rail-footer { margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: 0.5rem; }
+  .avatar {
+    width: 34px; height: 34px; border-radius: 9999px;
+    background: var(--secondary); color: var(--secondary-foreground);
+    font-size: 0.75rem; font-weight: 600; display: grid; place-items: center;
+  }
+
+  /* Main content container */
+  .main {
+    flex: 1;
+    min-width: 0;
+    padding: 1.5rem 2rem 3rem;
+    max-width: 1380px;
+    margin: 0 auto;
+    width: 100%;
+  }
+
+  /* Page header */
+  .page-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 1.25rem;
+  }
+  h1 { font-size: 1.25rem; font-weight: 600; letter-spacing: -0.015em; margin: 0; }
+  .page-desc { margin: 0.2rem 0 0; font-size: 0.875rem; color: var(--muted-foreground); }
+  .header-right { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+
+  /* Tabs */
+  .tabs-list {
+    display: inline-flex;
+    align-items: center;
+    background: var(--muted);
+    border-radius: var(--radius-lg);
+    padding: 3px;
+    height: 36px;
+    gap: 2px;
+  }
+  .tab-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted-foreground);
+    border-radius: var(--radius-md);
+    padding: 0 0.8rem;
+    height: 30px;
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .tab-btn:hover { color: var(--foreground); }
+  .tab-btn[aria-selected="true"] {
+    background: color-mix(in oklch, var(--input) 30%, var(--background));
+    border-color: var(--input);
+    color: var(--foreground);
+  }
+  html:not(.dark) .tab-btn[aria-selected="true"] {
+    background: var(--background);
+    border-color: transparent;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  }
+
+  /* Demo preview switcher bar (quiet utility) */
+  .preview-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.2rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--card);
+  }
+  .preview-label {
+    font-size: 0.72rem;
+    color: var(--muted-foreground);
+    padding: 0 0.45rem;
+  }
+
+  /* Buttons, Inputs, Badges */
+  .btn {
+    font: inherit; font-size: 0.875rem; font-weight: 500; height: 36px; padding: 0 0.75rem;
+    border-radius: var(--radius-md); border: 1px solid transparent; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem;
+    white-space: nowrap; transition: background-color 0.12s ease, opacity 0.12s ease;
+  }
+  .btn:focus-visible, .input:focus-visible, .select:focus-visible, .tab-btn:focus-visible, .rail-item:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+    border-color: var(--ring);
+  }
+  .btn.primary { background: var(--primary); color: var(--primary-foreground); }
+  .btn.primary:hover:not(:disabled) { opacity: 0.9; }
+  .btn.outline {
+    background: color-mix(in oklch, var(--input) 30%, transparent);
+    border-color: var(--input);
+    color: var(--foreground);
+  }
+  html:not(.dark) .btn.outline { background: var(--background); border-color: var(--border); }
+  .btn.outline:hover:not(:disabled) { background: var(--muted); }
+  .btn.ghost { background: transparent; color: var(--muted-foreground); }
+  .btn.ghost:hover:not(:disabled) { background: var(--muted); color: var(--foreground); }
+  .btn.destructive-ghost { background: transparent; color: var(--destructive); }
+  .btn.destructive-ghost:hover:not(:disabled) { background: color-mix(in oklch, var(--destructive) 14%, transparent); }
+  .btn.sm { height: 32px; font-size: 0.8125rem; padding: 0 0.6rem; }
+  .btn.xs { height: 26px; font-size: 0.75rem; padding: 0 0.5rem; }
+  .btn.full { width: 100%; height: 40px; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .badge {
+    display: inline-flex; align-items: center; height: 20px; padding: 0 0.5rem;
+    border-radius: 9999px; font-size: 0.75rem; font-weight: 500;
+    border: 1px solid transparent; white-space: nowrap;
+  }
+  .badge.secondary { background: var(--secondary); color: var(--secondary-foreground); }
+  .badge.outline { border-color: var(--border); color: var(--foreground); }
+  .badge.destructive { background: color-mix(in oklch, var(--destructive) 16%, transparent); color: var(--destructive); }
+
+  .field { display: grid; gap: 0.35rem; }
+  .label { font-size: 0.8125rem; font-weight: 500; color: var(--foreground); }
+  .helper { font-size: 0.75rem; color: var(--muted-foreground); margin: 0; }
+
+  .input, .select {
+    width: 100%; height: 36px; border-radius: var(--radius-md);
+    border: 1px solid var(--input);
+    background: color-mix(in oklch, var(--input) 28%, transparent);
+    color: var(--foreground);
+    padding: 0 0.65rem; font: inherit; font-size: 0.875rem;
+  }
+  html:not(.dark) .input, html:not(.dark) .select { background: var(--background); border-color: var(--border); }
+  .input::placeholder { color: var(--muted-foreground); }
+  .num { font-variant-numeric: tabular-nums; text-align: right; }
+  .mono { font-family: var(--font-mono); font-size: 0.78rem; }
+
+  /* Two-column Split Receiving Desk */
+  .desk-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 390px;
+    gap: 1.25rem;
+    align-items: start;
+  }
+
+  .surface {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    overflow: hidden;
+  }
+  .surface-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.9rem 1.2rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .surface-title-group { display: flex; align-items: center; gap: 0.55rem; }
+  .surface-title { font-size: 0.95rem; font-weight: 600; margin: 0; }
+  .surface-body { padding: 1.2rem; display: grid; gap: 1.15rem; }
+
+  /* Supplier strip inside left column */
+  .supplier-band {
+    display: grid;
+    grid-template-columns: minmax(220px, 320px) minmax(0, 1fr);
+    gap: 1rem;
+    align-items: end;
+    padding-bottom: 1.1rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .supplier-snapshot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1.25rem;
+    align-items: center;
+    padding: 0.5rem 0.85rem;
+    border-radius: var(--radius-md);
+    background: color-mix(in oklch, var(--muted) 45%, transparent);
+    border: 1px solid var(--border);
+    min-height: 36px;
+  }
+  .snap-stat { display: flex; flex-direction: column; gap: 0.05rem; }
+  .snap-k { font-size: 0.7rem; color: var(--muted-foreground); text-transform: uppercase; letter-spacing: 0.05em; }
+  .snap-v { font-size: 0.85rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .snap-v.credit { color: var(--foreground); }
+  .snap-v.warn { color: var(--warn); }
+
+  /* Add-item composer */
+  .add-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 5.75rem 7.5rem auto;
+    gap: 0.65rem;
+    align-items: end;
+  }
+
+  /* Line items table */
+  .table-wrap {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    overflow-x: auto;
+    background: var(--background);
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+  th, td { padding: 0.65rem 0.85rem; border-bottom: 1px solid var(--border); text-align: left; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr:hover { background: color-mix(in oklch, var(--muted) 40%, transparent); }
+  th { font-size: 0.75rem; font-weight: 500; color: var(--muted-foreground); }
+  .prod-name { font-weight: 500; }
+  .prod-sku { display: block; font-family: var(--font-mono); font-size: 0.72rem; color: var(--muted-foreground); }
+  .row-actions { display: inline-flex; gap: 0.25rem; justify-content: flex-end; }
+
+  .empty-state {
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-lg);
+    padding: 2.5rem 1.5rem;
+    text-align: center;
+    background: color-mix(in oklch, var(--background) 60%, transparent);
+  }
+  .empty-state h3 { margin: 0 0 0.3rem; font-size: 0.92rem; font-weight: 600; }
+  .empty-state p { margin: 0 auto; font-size: 0.84rem; color: var(--muted-foreground); max-width: 44ch; }
+
+  /* Sticky Right Settlement Rail */
+  .settlement {
+    position: sticky;
+    top: 1.25rem;
+  }
+  .total-banner {
+    padding: 1.15rem 1.2rem;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in oklch, var(--muted) 35%, transparent);
+  }
+  .total-label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted-foreground); font-weight: 600; }
+  .total-amount { font-size: 1.75rem; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; margin-top: 0.15rem; }
+  .total-breakdown {
+    margin-top: 0.65rem;
+    display: grid;
+    gap: 0.25rem;
+    font-size: 0.8rem;
+  }
+  .bd-row { display: flex; justify-content: space-between; gap: 0.75rem; font-variant-numeric: tabular-nums; }
+  .bd-row .k { color: var(--muted-foreground); }
+
+  .rail-section {
+    padding: 1rem 1.2rem;
+    border-bottom: 1px solid var(--border);
+    display: grid;
+    gap: 0.7rem;
+  }
+  .rail-section:last-child { border-bottom: 0; }
+  .sec-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+  .sec-title { font-size: 0.85rem; font-weight: 600; margin: 0; }
+  .quick-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+
+  .pay-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 6.75rem auto;
+    gap: 0.45rem;
+    align-items: center;
+  }
+
+  .progress-line {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.78rem;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .alert-inline {
+    border-radius: var(--radius-md);
+    border: 1px solid color-mix(in oklch, var(--destructive) 40%, transparent);
+    background: color-mix(in oklch, var(--destructive) 12%, transparent);
+    color: var(--destructive);
+    padding: 0.55rem 0.75rem;
+    font-size: 0.8rem;
+    line-height: 1.4;
+  }
+  .cta-hint {
+    font-size: 0.76rem;
+    color: var(--muted-foreground);
+    text-align: center;
+    margin: 0;
+  }
+
+  /* History tab */
+  .history-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.85rem;
+  }
+  .filter-group { display: inline-flex; gap: 0.35rem; }
+  .history-row { cursor: pointer; }
+  .table-footer {
+    margin-top: 0.75rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.82rem;
+    color: var(--muted-foreground);
+  }
+
+  /* Floating Detail Sheet */
+  .sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    display: none;
+    justify-content: flex-end;
+    padding: 0.5rem;
+    z-index: 40;
+  }
+  .sheet-backdrop.open { display: flex; }
+  .sheet {
+    width: min(520px, 100%);
+    background: var(--popover);
+    color: var(--popover-foreground);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    overflow-y: auto;
+  }
+  .sheet-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+  .sheet-dl {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.45rem 0.75rem;
+    margin: 0;
+    font-size: 0.85rem;
+  }
+  .sheet-dl dt { color: var(--muted-foreground); }
+  .sheet-dl dd { margin: 0; }
+
+  .hidden { display: none !important; }
+
+  @media (max-width: 1080px) {
+    .desk-grid { grid-template-columns: 1fr; }
+    .settlement { position: static; }
+    .supplier-band { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 720px) {
+    .rail { display: none; }
+    .main { padding: 1rem; }
+    .add-form { grid-template-columns: 1fr 1fr; }
+    .add-form .field:first-child { grid-column: 1 / -1; }
+    .add-form .btn { grid-column: 1 / -1; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <nav class="rail" aria-label="Main navigation">
+    <div class="rail-brand" title="organox">O</div>
+    <a class="rail-item" href="#" aria-label="Point of sale" title="Sale">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="20" r="1.5"/><circle cx="17" cy="20" r="1.5"/><path d="M3 4h2l2.4 11.2a1 1 0 0 0 1 .8h9.8a1 1 0 0 0 1-.8L21 7H6"/></svg>
+    </a>
+    <a class="rail-item" href="#" aria-label="Sales history" title="Sales">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 3h16v18l-3-2-3 2-2-2-2 2-3-2-3 2z"/><path d="M8 8h8M8 12h6"/></svg>
+    </a>
+    <a class="rail-item" href="#" aria-current="page" aria-label="Purchases" title="Purchases">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9z"/><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/></svg>
+    </a>
+    <div class="rail-sep" role="separator"></div>
+    <a class="rail-item" href="#" aria-label="Products" title="Products">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+    </a>
+    <a class="rail-item" href="#" aria-label="Suppliers" title="Suppliers">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7h11v9H3zM14 10h4l3 3v3h-7z"/><circle cx="7.5" cy="17.5" r="1.5"/><circle cx="17.5" cy="17.5" r="1.5"/></svg>
+    </a>
+    <div class="rail-footer">
+      <div class="avatar" title="owner@organox.local">EM</div>
+    </div>
+  </nav>
+
+  <main class="main">
+    <header class="page-header">
+      <div>
+        <h1>Purchases</h1>
+        <p class="page-desc">Receive stock from a supplier, allocate credit or wallet payments, and inspect past orders.</p>
+      </div>
+      <div class="header-right">
+        <div class="tabs-list" role="tablist" aria-label="Purchases view">
+          <button class="tab-btn" role="tab" id="tab-draft" aria-selected="true" aria-controls="panel-draft" type="button">
+            Open draft <span class="badge secondary" id="tab-item-badge">3</span>
+          </button>
+          <button class="tab-btn" role="tab" id="tab-history" aria-selected="false" aria-controls="panel-history" type="button">
+            History <span class="badge secondary">14</span>
+          </button>
+        </div>
+        <div class="preview-controls" aria-label="Mockup state controls">
+          <span class="preview-label">State:</span>
+          <button class="btn xs outline" id="state-populated" type="button">Populated</button>
+          <button class="btn xs ghost" id="state-empty" type="button">Empty</button>
+          <button class="btn xs ghost" id="state-overlimit" type="button">Over limit</button>
+          <button class="btn xs ghost" id="theme-btn" type="button">Light</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- PANEL 1: ACTIVE DRAFT (Two-column split) -->
+    <section id="panel-draft" role="tabpanel" aria-labelledby="tab-draft">
+      <div class="desk-grid">
+        <!-- LEFT COLUMN: Supplier + Quick-Add + Line Items -->
+        <div class="surface">
+          <div class="surface-head">
+            <div class="surface-title-group">
+              <h2 class="surface-title">Draft order</h2>
+              <span class="mono" style="color:var(--muted-foreground)">#01a249b9</span>
+              <span class="badge secondary" id="draft-count-badge">3 items</span>
+            </div>
+            <button class="btn sm destructive-ghost" type="button">Cancel draft</button>
+          </div>
+
+          <div class="surface-body">
+            <!-- Supplier row paired with live account snapshot -->
+            <div class="supplier-band">
+              <div class="field">
+                <label class="label" for="supplier-select">Supplier</label>
+                <select class="select" id="supplier-select">
+                  <option value="norte" selected>Distribuidora del Norte SRL</option>
+                  <option value="molinos">Molinos del Sur SA</option>
+                  <option value="">No supplier selected</option>
+                </select>
+              </div>
+              <div class="supplier-snapshot" id="supplier-snapshot">
+                <div class="snap-stat">
+                  <span class="snap-k">Current payable</span>
+                  <span class="snap-v">45,000.00</span>
+                </div>
+                <div class="snap-stat">
+                  <span class="snap-k">Available credit</span>
+                  <span class="snap-v credit">15,000.00</span>
+                </div>
+                <div class="snap-stat">
+                  <span class="snap-k">Credit limit</span>
+                  <span class="snap-v">100,000.00</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Proportional Add-Item Bar -->
+            <form class="add-form" onsubmit="event.preventDefault()">
+              <div class="field">
+                <label class="label" for="add-product">Add product</label>
+                <input class="input" id="add-product" type="text" placeholder="Search by name, SKU, or barcode…" />
+              </div>
+              <div class="field">
+                <label class="label" for="add-qty">Qty</label>
+                <input class="input num" id="add-qty" type="text" inputmode="decimal" value="1" />
+              </div>
+              <div class="field">
+                <label class="label" for="add-cost">Unit cost</label>
+                <input class="input num" id="add-cost" type="text" inputmode="decimal" placeholder="0.00" />
+              </div>
+              <button class="btn primary" type="submit">Add item</button>
+            </form>
+
+            <!-- Populated Lines Table -->
+            <div class="table-wrap" id="lines-table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th class="num">Qty</th>
+                    <th class="num">Unit cost</th>
+                    <th class="num">Subtotal</th>
+                    <th class="num">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <span class="prod-name">Arabica Espresso Beans 1kg</span>
+                      <span class="prod-sku">SKU-CAF-014</span>
+                    </td>
+                    <td class="num">6</td>
+                    <td class="num">14,500.00</td>
+                    <td class="num" style="font-weight:600">87,000.00</td>
+                    <td class="num">
+                      <span class="row-actions">
+                        <button class="btn xs ghost" type="button">Edit</button>
+                        <button class="btn xs destructive-ghost" type="button">Remove</button>
+                      </span>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <span class="prod-name">Barista Oat Milk 1L</span>
+                      <span class="prod-sku">SKU-DAI-108</span>
+                    </td>
+                    <td class="num">12</td>
+                    <td class="num">2,850.00</td>
+                    <td class="num" style="font-weight:600">34,200.00</td>
+                    <td class="num">
+                      <span class="row-actions">
+                        <button class="btn xs ghost" type="button">Edit</button>
+                        <button class="btn xs destructive-ghost" type="button">Remove</button>
+                      </span>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <span class="prod-name">Raw Cane Sugar 5kg</span>
+                      <span class="prod-sku">SKU-PAN-203</span>
+                    </td>
+                    <td class="num">4</td>
+                    <td class="num">5,400.00</td>
+                    <td class="num" style="font-weight:600">21,600.00</td>
+                    <td class="num">
+                      <span class="row-actions">
+                        <button class="btn xs ghost" type="button">Edit</button>
+                        <button class="btn xs destructive-ghost" type="button">Remove</button>
+                      </span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Empty Draft State -->
+            <div class="empty-state hidden" id="lines-empty-state">
+              <h3>No items in this draft yet</h3>
+              <p>Select a supplier above, then search for a physical product and enter its quantity and unit cost to begin building the order.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- RIGHT COLUMN: Sticky Settlement Rail -->
+        <aside class="surface settlement" aria-label="Settlement summary">
+          <div class="total-banner">
+            <div class="total-label">Purchase total</div>
+            <div class="total-amount" id="total-display">142,800.00</div>
+            <div class="total-breakdown" id="total-breakdown">
+              <div class="bd-row"><span class="k">On account (credit + payable)</span><span id="bd-account">40,000.00</span></div>
+              <div class="bd-row"><span class="k">Auto-applied supplier credit</span><span id="bd-credit">−15,000.00</span></div>
+              <div class="bd-row" style="font-weight:600"><span>Cash to pay now</span><span id="bd-cash">102,800.00</span></div>
+            </div>
+          </div>
+
+          <!-- On account section -->
+          <div class="rail-section" id="rail-account-section">
+            <div class="sec-head">
+              <h3 class="sec-title">On account</h3>
+              <div class="quick-chips">
+                <button class="btn xs outline" type="button">Use credit</button>
+                <button class="btn xs outline" type="button">Full</button>
+              </div>
+            </div>
+            <div class="field">
+              <input class="input num" id="on-account-input" type="text" inputmode="decimal" value="40000.00" aria-label="On account amount" />
+            </div>
+            <div class="progress-line" id="limit-status-line">
+              <span>Adds 25,000.00 payable</span>
+              <span>Limit left: 15,000.00</span>
+            </div>
+            <div class="alert-inline hidden" id="overlimit-alert" role="alert">
+              Exceeds credit limit by 32,800.00. Reduce the on-account amount or pay the difference with a wallet below.
+            </div>
+          </div>
+
+          <!-- Cash / wallet payment legs -->
+          <div class="rail-section" id="rail-cash-section">
+            <div class="sec-head">
+              <h3 class="sec-title">Wallet payment</h3>
+              <div class="quick-chips" id="cash-actions">
+                <button class="btn xs ghost" type="button">Fill 102,800.00</button>
+                <button class="btn xs outline" type="button">+ Split</button>
+              </div>
+            </div>
+
+            <div id="cash-rows-block" style="display:grid;gap:0.5rem">
+              <div class="pay-row">
+                <select class="select" aria-label="Payment method 1">
+                  <option selected>Bank Transfer (Galicia)</option>
+                  <option>Cash Register (Main)</option>
+                  <option>Debit Card (Galicia)</option>
+                </select>
+                <input class="input num" type="text" value="80000.00" aria-label="Amount 1" />
+                <button class="btn xs ghost" type="button" aria-label="Remove payment leg">×</button>
+              </div>
+              <div class="pay-row">
+                <select class="select" aria-label="Payment method 2">
+                  <option>Bank Transfer (Galicia)</option>
+                  <option selected>Cash Register (Main)</option>
+                </select>
+                <input class="input num" type="text" value="22800.00" aria-label="Amount 2" />
+                <button class="btn xs ghost" type="button" aria-label="Remove payment leg">×</button>
+              </div>
+              <div class="progress-line">
+                <span>Covered now: 102,800.00 / 102,800.00</span>
+                <span style="color:var(--foreground);font-weight:500">Balanced</span>
+              </div>
+            </div>
+
+            <p class="helper hidden" id="zero-cash-note">Total is 0.00: add items above before assigning wallet payments.</p>
+          </div>
+
+          <!-- Note + Primary CTA -->
+          <div class="rail-section">
+            <div class="field">
+              <label class="label" for="note-input">Note (optional)</label>
+              <input class="input" id="note-input" type="text" placeholder="Invoice # or delivery reference" value="Invoice A-0004-00018291" />
+            </div>
+            <button class="btn primary full" id="complete-btn" type="button">Complete purchase (142,800.00)</button>
+            <p class="cta-hint hidden" id="cta-disabled-hint">Select a supplier and add at least one item to complete.</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- PANEL 2: HISTORY -->
+    <section id="panel-history" role="tabpanel" aria-labelledby="tab-history" class="hidden">
+      <div class="history-toolbar">
+        <div class="filter-group" role="group" aria-label="Filter by status">
+          <button class="btn sm primary" type="button">Completed</button>
+          <button class="btn sm outline" type="button">Cancelled</button>
+          <button class="btn sm outline" type="button">All</button>
+        </div>
+        <span class="helper">Click any row to inspect line items or process a return.</span>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>When</th>
+              <th>Purchase</th>
+              <th>Supplier</th>
+              <th>Items</th>
+              <th>Status</th>
+              <th class="num">Total</th>
+              <th class="num">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="history-row" data-id="01a247e6">
+              <td style="color:var(--muted-foreground)">May 12, 2026 · 5:30 PM</td>
+              <td class="mono">#01a247e6</td>
+              <td style="font-weight:500">Distribuidora del Norte SRL</td>
+              <td><span class="badge secondary">4 items</span></td>
+              <td><span class="badge outline">Completed</span></td>
+              <td class="num" style="font-weight:600">98,400.00</td>
+              <td class="num"><button class="btn sm outline" type="button" onclick="event.stopPropagation()">Return</button></td>
+            </tr>
+            <tr class="history-row" data-id="01a247e5">
+              <td style="color:var(--muted-foreground)">May 12, 2026 · 2:15 PM</td>
+              <td class="mono">#01a247e5</td>
+              <td style="font-weight:500">Molinos del Sur SA</td>
+              <td><span class="badge secondary">2 items</span></td>
+              <td><span class="badge outline">Completed</span></td>
+              <td class="num" style="font-weight:600">41,250.00</td>
+              <td class="num"><button class="btn sm outline" type="button" onclick="event.stopPropagation()">Return</button></td>
+            </tr>
+            <tr class="history-row" data-id="01a247e4">
+              <td style="color:var(--muted-foreground)">May 11, 2026 · 6:05 PM</td>
+              <td class="mono">#01a247e4</td>
+              <td style="font-weight:500">Café Austral Roasters</td>
+              <td><span class="badge secondary">6 items</span></td>
+              <td><span class="badge outline">Completed</span></td>
+              <td class="num" style="font-weight:600">186,000.00</td>
+              <td class="num"><button class="btn sm outline" type="button" onclick="event.stopPropagation()">Return</button></td>
+            </tr>
+            <tr class="history-row" data-id="01a247e1">
+              <td style="color:var(--muted-foreground)">May 10, 2026 · 11:40 AM</td>
+              <td class="mono">#01a247e1</td>
+              <td style="font-weight:500">Lácteos Pampeanos</td>
+              <td><span class="badge secondary">3 items</span></td>
+              <td><span class="badge secondary">Cancelled</span></td>
+              <td class="num" style="font-weight:600">27,900.00</td>
+              <td class="num"></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="table-footer">
+        <span>Showing 1–4 of 14 purchases</span>
+        <div class="filter-group">
+          <button class="btn sm outline" type="button" disabled>Previous</button>
+          <span style="padding:0 0.5rem;align-self:center">Page 1 of 4</span>
+          <button class="btn sm outline" type="button">Next</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Purchase Detail Sheet -->
+<div class="sheet-backdrop" id="detail-sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+  <div class="sheet">
+    <div class="sheet-head">
+      <div>
+        <h2 class="surface-title" id="sheet-title">Purchase #01a247e6</h2>
+        <p class="helper">Distribuidora del Norte SRL · Completed</p>
+      </div>
+      <button class="btn sm ghost" id="close-sheet" type="button" aria-label="Close detail">Close</button>
+    </div>
+    <dl class="sheet-dl">
+      <dt>Supplier</dt><dd>Distribuidora del Norte SRL</dd>
+      <dt>Status</dt><dd><span class="badge outline">Completed</span></dd>
+      <dt>Total</dt><dd style="font-weight:600;font-variant-numeric:tabular-nums">98,400.00</dd>
+      <dt>Note</dt><dd>Invoice A-0004-00018102</dd>
+      <dt>Completed</dt><dd style="color:var(--muted-foreground)">May 12, 2026 · 5:30 PM</dd>
+    </dl>
+    <div class="sec-head" style="margin-top:0.25rem">
+      <h3 class="sec-title">Items</h3>
+      <button class="btn sm outline" type="button">Return goods</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Product</th><th class="num">Qty</th><th class="num">Unit cost</th><th class="num">Subtotal</th></tr></thead>
+        <tbody>
+          <tr><td>Arabica Espresso Beans 1kg</td><td class="num">4</td><td class="num">14,500.00</td><td class="num">58,000.00</td></tr>
+          <tr><td>Barista Oat Milk 1L</td><td class="num">14</td><td class="num">2,885.71</td><td class="num">40,400.00</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+  const tabDraft = document.getElementById('tab-draft');
+  const tabHistory = document.getElementById('tab-history');
+  const panelDraft = document.getElementById('panel-draft');
+  const panelHistory = document.getElementById('panel-history');
+
+  function setTab(which) {
+    const isDraft = which === 'draft';
+    tabDraft.setAttribute('aria-selected', String(isDraft));
+    tabHistory.setAttribute('aria-selected', String(!isDraft));
+    panelDraft.classList.toggle('hidden', !isDraft);
+    panelHistory.classList.toggle('hidden', isDraft);
+  }
+  tabDraft.addEventListener('click', () => setTab('draft'));
+  tabHistory.addEventListener('click', () => setTab('history'));
+
+  // State switcher (Populated / Empty / Over limit)
+  const stateBtns = {
+    populated: document.getElementById('state-populated'),
+    empty: document.getElementById('state-empty'),
+    overlimit: document.getElementById('state-overlimit'),
+  };
+  function setDemoState(mode) {
+    setTab('draft');
+    Object.entries(stateBtns).forEach(([k, el]) => {
+      el.className = k === mode ? 'btn xs outline' : 'btn xs ghost';
+    });
+    const isEmpty = mode === 'empty';
+    const isOver = mode === 'overlimit';
+
+    document.getElementById('lines-table-wrap').classList.toggle('hidden', isEmpty);
+    document.getElementById('lines-empty-state').classList.toggle('hidden', !isEmpty);
+    document.getElementById('supplier-snapshot').classList.toggle('hidden', isEmpty);
+    document.getElementById('supplier-select').value = isEmpty ? '' : 'norte';
+    document.getElementById('tab-item-badge').textContent = isEmpty ? '0' : '3';
+    document.getElementById('draft-count-badge').textContent = isEmpty ? '0 items' : '3 items';
+
+    document.getElementById('total-display').textContent = isEmpty ? '0.00' : '142,800.00';
+    document.getElementById('total-breakdown').classList.toggle('hidden', isEmpty);
+    document.getElementById('rail-account-section').classList.toggle('hidden', isEmpty);
+    document.getElementById('cash-rows-block').classList.toggle('hidden', isEmpty);
+    document.getElementById('cash-actions').classList.toggle('hidden', isEmpty);
+    document.getElementById('zero-cash-note').classList.toggle('hidden', !isEmpty);
+
+    document.getElementById('overlimit-alert').classList.toggle('hidden', !isOver);
+    document.getElementById('limit-status-line').classList.toggle('hidden', isOver);
+    document.getElementById('on-account-input').value = isOver ? '102800.00' : '40000.00';
+    document.getElementById('bd-account').textContent = isOver ? '102,800.00' : '40,000.00';
+    document.getElementById('bd-cash').textContent = isOver ? '40,000.00' : '102,800.00';
+
+    const completeBtn = document.getElementById('complete-btn');
+    completeBtn.disabled = isEmpty || isOver;
+    completeBtn.textContent = isEmpty ? 'Complete purchase (0.00)' : 'Complete purchase (142,800.00)';
+    const hint = document.getElementById('cta-disabled-hint');
+    hint.classList.toggle('hidden', !(isEmpty || isOver));
+    hint.textContent = isOver
+      ? 'Resolve the credit limit alert above to complete.'
+      : 'Select a supplier and add at least one item to complete.';
+  }
+  stateBtns.populated.addEventListener('click', () => setDemoState('populated'));
+  stateBtns.empty.addEventListener('click', () => setDemoState('empty'));
+  stateBtns.overlimit.addEventListener('click', () => setDemoState('overlimit'));
+
+  // Theme toggle
+  const themeBtn = document.getElementById('theme-btn');
+  themeBtn.addEventListener('click', () => {
+    const dark = document.documentElement.classList.toggle('dark');
+    themeBtn.textContent = dark ? 'Light' : 'Dark';
+  });
+
+  // History sheet
+  const sheet = document.getElementById('detail-sheet');
+  document.querySelectorAll('.history-row').forEach((row) => {
+    row.addEventListener('click', () => {
+      document.getElementById('sheet-title').textContent = 'Purchase #' + row.dataset.id;
+      sheet.classList.add('open');
+    });
+  });
+  document.getElementById('close-sheet').addEventListener('click', () => sheet.classList.remove('open'));
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.classList.remove('open'); });
+</script>
+</body>
+</html>

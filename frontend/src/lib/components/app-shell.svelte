@@ -28,6 +28,7 @@
 	import ArrowLeftRightIcon from '@lucide/svelte/icons/arrow-left-right';
 	import SettingsIcon from '@lucide/svelte/icons/settings';
 	import WalletIcon from '@lucide/svelte/icons/wallet';
+	import BoxesIcon from '@lucide/svelte/icons/boxes';
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
 	import ChevronUpIcon from '@lucide/svelte/icons/chevron-up';
 	import LogOutIcon from '@lucide/svelte/icons/log-out';
@@ -127,6 +128,15 @@
 					labelKey: 'nav.items.payments',
 					icon: WalletIcon,
 					current: (path) => path.startsWith('/settings/payments')
+				},
+				{
+					// The sales policy lives in the owner-only store settings, so
+					// only the owner sees the page that edits it; the backend enforces it.
+					href: '/settings/sales',
+					labelKey: 'nav.items.salesSettings',
+					icon: BoxesIcon,
+					ownerOnly: true,
+					current: (path) => path.startsWith('/settings/sales')
 				}
 			]
 		},
