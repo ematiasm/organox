@@ -4052,3 +4052,48 @@ async fn http_fractional_sale_line_on_whole_unit_product_is_422(pool: PgPool) {
         false
     );
 }
+
+/// A product with no price cannot be charged. It is a product, not a service,
+/// so the operator must get the real reason instead of the service message.
+#[sqlx::test]
+async fn http_selling_a_product_without_a_price_says_so(pool: PgPool) {
+    use tower::ServiceExt;
+
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let cookie = login_cookie(&pool, &password).await;
+    let unpriced: uuid::Uuid = uuid::Uuid::now_v7();
+    sqlx::query("INSERT INTO products (id, kind, name) VALUES ($1, 'product', 'No price')")
+        .bind(unpriced)
+        .execute(&pool)
+        .await
+        .expect("seed unpriced product");
+
+    let (sale_id, _) = sales::open_draft(&pool, actor).await.unwrap();
+
+    let rejected = app(pool.clone())
+        .oneshot(
+            with_session("POST", &format!("/api/v1/sales/{sale_id}/items"), &cookie)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({ "product_id": unpriced, "quantity": "1" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        rejected.status(),
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let body = axum::body::to_bytes(rejected.into_body(), 65536)
+        .await
+        .unwrap();
+    let detail: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let message = detail["detail"].as_str().unwrap();
+    assert!(
+        message.contains("no price"),
+        "the operator must learn about the price, not about services: {message}"
+    );
+    assert!(!message.contains("service"), "{message}");
+}
