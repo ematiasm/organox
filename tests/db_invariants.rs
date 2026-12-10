@@ -1613,3 +1613,590 @@ async fn migration_0011_due_dates_and_payment_terms_invariants_and_round_trip(po
     .expect("check columns restored");
     assert_eq!(restored, 4, "0011 up must restore all 4 columns");
 }
+
+// --- Product units and quantity rules (0016) ------------------------------
+//
+// The rules live in triggers, so they are exercised with raw SQL: the point is
+// that the database refuses the row even when the application layer is
+// bypassed, and that a concurrent writer cannot slip past a unit change.
+
+const QUANTITY_LINE_INSERTS: [&str; 4] = [
+    "INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price)
+     VALUES ($1, $2, $3, $4, 10.00)",
+    "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
+     VALUES ($1, $2, $3, $4, 10.00)",
+    "INSERT INTO credit_note_items (id, credit_note_id, product_id, quantity, unit_price)
+     VALUES ($1, $2, $3, $4, 10.00)",
+    "INSERT INTO purchase_return_items (id, purchase_return_id, product_id, quantity, unit_cost)
+     VALUES ($1, $2, $3, $4, 10.00)",
+];
+
+async fn seed_service(pool: &PgPool, name: &str) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query("INSERT INTO products (id, kind, name, price) VALUES ($1, 'service', $2, 100.00)")
+        .bind(id)
+        .bind(name)
+        .execute(pool)
+        .await
+        .expect("seed service");
+    id
+}
+
+async fn seed_product_in_unit(pool: &PgPool, name: &str, unit_code: &str) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO products (id, kind, name, price, unit_id)
+         VALUES ($1, 'product', $2, 100.00, (SELECT id FROM product_units WHERE code = $3))",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(unit_code)
+    .execute(pool)
+    .await
+    .expect("seed product in unit");
+    id
+}
+
+async fn seed_draft_sale(pool: &PgPool, actor: Uuid) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query("INSERT INTO sales (id, created_by) VALUES ($1, $2)")
+        .bind(id)
+        .bind(actor)
+        .execute(pool)
+        .await
+        .expect("seed draft sale");
+    id
+}
+
+async fn seed_draft_purchase(pool: &PgPool, actor: Uuid) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query("INSERT INTO purchases (id, created_by) VALUES ($1, $2)")
+        .bind(id)
+        .bind(actor)
+        .execute(pool)
+        .await
+        .expect("seed draft purchase");
+    id
+}
+
+async fn seed_credit_note(pool: &PgPool, sale: Uuid, actor: Uuid) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO credit_notes (id, sale_id, total, reason, created_by)
+         VALUES ($1, $2, 10.00, 'Damaged unit', $3)",
+    )
+    .bind(id)
+    .bind(sale)
+    .bind(actor)
+    .execute(pool)
+    .await
+    .expect("seed credit note");
+    id
+}
+
+async fn seed_purchase_return(pool: &PgPool, purchase: Uuid, actor: Uuid) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO purchase_returns (id, purchase_id, total, surplus_mode, reason, created_by)
+         VALUES ($1, $2, 10.00, 'wallet_refund', 'Wrong item', $3)",
+    )
+    .bind(id)
+    .bind(purchase)
+    .bind(actor)
+    .execute(pool)
+    .await
+    .expect("seed purchase return");
+    id
+}
+
+async fn try_movement(
+    pool: &PgPool,
+    product: Uuid,
+    quantity: rust_decimal::Decimal,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO stock_movements (id, product_id, reason, quantity)
+         VALUES ($1, $2, 'purchase', $3)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(product)
+    .bind(quantity)
+    .execute(pool)
+    .await
+}
+
+async fn try_line(
+    pool: &PgPool,
+    sql: &'static str,
+    parent: Uuid,
+    product: Uuid,
+    quantity: rust_decimal::Decimal,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    sqlx::query(sql)
+        .bind(Uuid::now_v7())
+        .bind(parent)
+        .bind(product)
+        .bind(quantity)
+        .execute(pool)
+        .await
+}
+
+#[sqlx::test]
+async fn a_service_cannot_receive_stock_movements(pool: PgPool) {
+    let service = seed_service(&pool, "Delivery").await;
+
+    let err = try_movement(&pool, service, dec!(1))
+        .await
+        .expect_err("a service has no stock");
+
+    assert_eq!(
+        db_error_code(&err).as_deref(),
+        Some("23514"),
+        "the database, not only the service layer, must refuse this"
+    );
+}
+
+#[sqlx::test]
+async fn a_service_cannot_be_a_quantity_line(pool: PgPool) {
+    let actor = Uuid::now_v7();
+    let service = seed_service(&pool, "Installation").await;
+    let customer = seed_customer(&pool, "Alice").await;
+    let sale = seed_completed_sale(&pool, actor, customer).await;
+    let note = seed_credit_note(&pool, sale, actor).await;
+    let purchase = seed_draft_purchase(&pool, actor).await;
+    let purchase_return = seed_purchase_return(&pool, purchase, actor).await;
+
+    for (sql, parent) in QUANTITY_LINE_INSERTS
+        .iter()
+        .zip([sale, purchase, note, purchase_return])
+    {
+        let err = try_line(&pool, sql, parent, service, dec!(1))
+            .await
+            .expect_err("a service produces no quantity row");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{sql}");
+    }
+}
+
+#[sqlx::test]
+async fn whole_quantities_are_enforced_for_a_unit_product(pool: PgPool) {
+    let actor = Uuid::now_v7();
+    let bottle = seed_product(&pool, "Bottle of wine").await;
+    let customer = seed_customer(&pool, "Alice").await;
+    let sale = seed_completed_sale(&pool, actor, customer).await;
+    let note = seed_credit_note(&pool, sale, actor).await;
+    let purchase = seed_draft_purchase(&pool, actor).await;
+    let purchase_return = seed_purchase_return(&pool, purchase, actor).await;
+
+    let err = try_movement(&pool, bottle, dec!(1.5))
+        .await
+        .expect_err("1.5 bottles is not a quantity");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    for (sql, parent) in QUANTITY_LINE_INSERTS
+        .iter()
+        .zip([sale, purchase, note, purchase_return])
+    {
+        let err = try_line(&pool, sql, parent, bottle, dec!(1.5))
+            .await
+            .expect_err("1.5 bottles is not a line either");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{sql}");
+    }
+
+    // Integral is integral whatever the scale the client typed: 2.000 is two.
+    try_movement(&pool, bottle, dec!(2.000))
+        .await
+        .expect("2.000 is a whole quantity");
+}
+
+#[sqlx::test]
+async fn a_measured_unit_allows_fractional_quantities(pool: PgPool) {
+    let actor = Uuid::now_v7();
+    let flour = seed_product_in_unit(&pool, "Flour", "g").await;
+    let sale = seed_draft_sale(&pool, actor).await;
+
+    try_movement(&pool, flour, dec!(1.5))
+        .await
+        .expect("grams are fractional by nature");
+    try_line(&pool, QUANTITY_LINE_INSERTS[0], sale, flour, dec!(0.25))
+        .await
+        .expect("a sale line may weigh 250 milligrams");
+}
+
+#[sqlx::test]
+async fn a_unit_change_cannot_orphan_fractional_history(pool: PgPool) {
+    let flour = seed_product_in_unit(&pool, "Flour", "g").await;
+    try_movement(&pool, flour, dec!(1.5)).await.expect("grams");
+
+    let err = sqlx::query(
+        "UPDATE products SET unit_id = (SELECT id FROM product_units WHERE code = 'unit')
+         WHERE id = $1",
+    )
+    .bind(flour)
+    .execute(&pool)
+    .await
+    .expect_err("the history is fractional");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    // No fractional history, no objection.
+    let rice = seed_product_in_unit(&pool, "Rice", "g").await;
+    try_movement(&pool, rice, dec!(2)).await.expect("grams");
+    sqlx::query(
+        "UPDATE products SET unit_id = (SELECT id FROM product_units WHERE code = 'unit')
+         WHERE id = $1",
+    )
+    .bind(rice)
+    .execute(&pool)
+    .await
+    .expect("whole history can move to a whole unit");
+}
+
+#[sqlx::test]
+async fn a_product_with_quantity_history_cannot_become_a_service(pool: PgPool) {
+    // A completed movement.
+    let actor = Uuid::now_v7();
+    let delivered = seed_product(&pool, "Delivered").await;
+    try_movement(&pool, delivered, dec!(1))
+        .await
+        .expect("stock");
+    let err = sqlx::query("UPDATE products SET kind = 'service' WHERE id = $1")
+        .bind(delivered)
+        .execute(&pool)
+        .await
+        .expect_err("the ledger already names it");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    // An open draft line: no movement yet, and it still counts (the symmetry
+    // that keeps a draft from becoming unclosable).
+    let drafted = seed_product(&pool, "Drafted").await;
+    let sale = seed_draft_sale(&pool, actor).await;
+    try_line(&pool, QUANTITY_LINE_INSERTS[0], sale, drafted, dec!(1))
+        .await
+        .expect("draft line");
+    let err = sqlx::query("UPDATE products SET kind = 'service' WHERE id = $1")
+        .bind(drafted)
+        .execute(&pool)
+        .await
+        .expect_err("a draft already sells it");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    // Without history the conversion is fine.
+    let untouched = seed_product(&pool, "Untouched").await;
+    sqlx::query("UPDATE products SET kind = 'service' WHERE id = $1")
+        .bind(untouched)
+        .execute(&pool)
+        .await
+        .expect("a product with no history may become a service");
+}
+
+#[sqlx::test]
+async fn fractional_min_stock_is_refused_on_a_unit_product(pool: PgPool) {
+    let id = Uuid::now_v7();
+    let err = sqlx::query(
+        "INSERT INTO products (id, kind, name, price, min_stock)
+         VALUES ($1, 'product', 'Bottle', 100.00, 2.5)",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .expect_err("2.5 bottles is not a minimum");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    sqlx::query(
+        "INSERT INTO products (id, kind, name, price) VALUES ($1, 'product', 'Bottle', 100.00)",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .expect("seed bottle");
+    let err = sqlx::query("UPDATE products SET min_stock = 2.5 WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .expect_err("2.5 bottles is not a minimum");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    // The same value is fine where fractions are allowed.
+    let flour = seed_product_in_unit(&pool, "Flour", "g").await;
+    sqlx::query("UPDATE products SET min_stock = 2.5 WHERE id = $1")
+        .bind(flour)
+        .execute(&pool)
+        .await
+        .expect("2500 g is a whole story");
+}
+
+#[sqlx::test]
+async fn unit_identity_and_the_fallback_are_protected(pool: PgPool) {
+    let err = sqlx::query("UPDATE product_units SET code = 'ud' WHERE code = 'unit'")
+        .execute(&pool)
+        .await
+        .expect_err("the code is fixed at creation");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    let err = sqlx::query("UPDATE product_units SET allows_fractional = true WHERE code = 'unit'")
+        .execute(&pool)
+        .await
+        .expect_err("the flag is fixed at creation");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    // The id is the unit's identity: rewriting it on an unreferenced row would
+    // leave the products.unit_id default pointing at nothing.
+    let err = sqlx::query("UPDATE product_units SET id = $1 WHERE code = 'g'")
+        .bind(Uuid::now_v7())
+        .execute(&pool)
+        .await
+        .expect_err("the id is fixed at creation");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    sqlx::query("UPDATE product_units SET name = 'Unit' WHERE code = 'unit'")
+        .execute(&pool)
+        .await
+        .expect("the name is operator data");
+
+    let err = sqlx::query("DELETE FROM product_units WHERE code = 'unit'")
+        .execute(&pool)
+        .await
+        .expect_err("the fallback default cannot dangle");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    let err = sqlx::query("UPDATE product_units SET is_active = false WHERE code = 'unit'")
+        .execute(&pool)
+        .await
+        .expect_err("new products need the fallback");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    let custom = Uuid::now_v7();
+    sqlx::query("INSERT INTO product_units (id, code, name) VALUES ($1, 'dozen', 'Dozen')")
+        .bind(custom)
+        .execute(&pool)
+        .await
+        .expect("a unit the shop invents");
+    sqlx::query("DELETE FROM product_units WHERE id = $1")
+        .bind(custom)
+        .execute(&pool)
+        .await
+        .expect("an unused custom unit can go");
+}
+
+#[sqlx::test]
+async fn a_quantity_insert_waits_for_a_concurrent_unit_change(pool: PgPool) {
+    // READ COMMITTED write skew: without FOR SHARE in the child trigger both
+    // transactions read each other's previous state and both commit.
+    let flour = seed_product_in_unit(&pool, "Flour", "g").await;
+
+    let mut changer = pool.begin().await.expect("tx changer");
+    sqlx::query(
+        "UPDATE products SET unit_id = (SELECT id FROM product_units WHERE code = 'unit')
+         WHERE id = $1",
+    )
+    .bind(flour)
+    .execute(&mut *changer)
+    .await
+    .expect("the change itself is legal: no fractional history yet");
+
+    let mut writer = pool.begin().await.expect("tx writer");
+    sqlx::query("SET LOCAL lock_timeout = '200ms'")
+        .execute(&mut *writer)
+        .await
+        .expect("lock_timeout");
+    let err = sqlx::query(
+        "INSERT INTO stock_movements (id, product_id, reason, quantity)
+         VALUES ($1, $2, 'purchase', 1.5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(flour)
+    .execute(&mut *writer)
+    .await
+    .expect_err("the writer must wait for the unit change");
+    assert_eq!(
+        db_error_code(&err).as_deref(),
+        Some("55P03"),
+        "a lock timeout proves the wait; a statement timeout would not"
+    );
+    drop(writer);
+
+    changer.commit().await.expect("commit the unit change");
+
+    // Once the change is committed, the same row is refused by the rule.
+    let err = try_movement(&pool, flour, dec!(1.5))
+        .await
+        .expect_err("the unit is whole now");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+}
+
+#[sqlx::test]
+async fn product_units_reactivation_never_collides(pool: PgPool) {
+    // The unique indexes carry no `WHERE is_active` filter: an inactive unit
+    // still owns its code and name, so reactivating it can never collide
+    // with a newer unit that reused them.
+    let original = Uuid::now_v7();
+    sqlx::query("INSERT INTO product_units (id, code, name) VALUES ($1, 'BOX', 'Box')")
+        .bind(original)
+        .execute(&pool)
+        .await
+        .expect("seed unit");
+    sqlx::query("UPDATE product_units SET is_active = false WHERE id = $1")
+        .bind(original)
+        .execute(&pool)
+        .await
+        .expect("deactivating the unit must succeed");
+
+    let err =
+        sqlx::query("INSERT INTO product_units (id, code, name) VALUES ($1, 'box', 'Parcel')")
+            .bind(Uuid::now_v7())
+            .execute(&pool)
+            .await
+            .expect_err("an inactive unit still owns its code, case-insensitively");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23505"), "{err}");
+    assert!(
+        err.to_string().contains("product_units_code_unique"),
+        "unexpected error: {err}"
+    );
+
+    let err =
+        sqlx::query("INSERT INTO product_units (id, code, name) VALUES ($1, 'parcel', 'BOX')")
+            .bind(Uuid::now_v7())
+            .execute(&pool)
+            .await
+            .expect_err("an inactive unit still owns its name, case-insensitively");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23505"), "{err}");
+    assert!(
+        err.to_string().contains("product_units_name_unique"),
+        "unexpected error: {err}"
+    );
+
+    sqlx::query("UPDATE product_units SET is_active = true WHERE id = $1")
+        .bind(original)
+        .execute(&pool)
+        .await
+        .expect("reactivating the original unit must succeed");
+    let is_active: bool = sqlx::query_scalar("SELECT is_active FROM product_units WHERE id = $1")
+        .bind(original)
+        .fetch_one(&pool)
+        .await
+        .expect("query reactivated unit");
+    assert!(is_active, "the original unit must be active again");
+}
+
+#[sqlx::test]
+async fn quantity_trigger_leaves_missing_products_to_the_fk(pool: PgPool) {
+    // The quantity trigger's `NOT FOUND` branch returns the row untouched so
+    // the foreign key, not a crash and not the quantity rule, rejects a
+    // line naming a product that does not exist -- even a fractional one.
+    let actor = Uuid::now_v7();
+    let customer = seed_customer(&pool, "Alice").await;
+    let sale = seed_completed_sale(&pool, actor, customer).await;
+    let note = seed_credit_note(&pool, sale, actor).await;
+    let draft_sale = seed_draft_sale(&pool, actor).await;
+    let purchase = seed_draft_purchase(&pool, actor).await;
+    let purchase_return = seed_purchase_return(&pool, purchase, actor).await;
+    let missing = Uuid::now_v7();
+
+    for (sql, parent) in
+        QUANTITY_LINE_INSERTS
+            .iter()
+            .zip([draft_sale, purchase, note, purchase_return])
+    {
+        let err = try_line(&pool, sql, parent, missing, dec!(1.5))
+            .await
+            .expect_err("a missing product must fail the foreign key");
+        assert_eq!(
+            db_error_code(&err).as_deref(),
+            Some("23503"),
+            "{sql}: {err}"
+        );
+    }
+
+    let err = try_movement(&pool, missing, dec!(1.5))
+        .await
+        .expect_err("a missing product must fail the foreign key");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+}
+
+/// The `0016` up script's preflight refuses to bury fractional history under
+/// the whole-quantity default, and the down/up pair round-trips cleanly
+/// once the offending rows are gone.
+#[sqlx::test]
+async fn migration_0016_preflight_and_down_up_roundtrip(pool: PgPool) {
+    // Down: back to the pre-0016 schema, with no quantity rules at all.
+    sqlx::raw_sql(include_str!(
+        "../migrations/0016_add_product_units.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("the 0016 down migration must apply cleanly");
+
+    let product_name = "Preflight Flour";
+    let product = seed_product(&pool, product_name).await;
+    let movement = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO stock_movements (id, product_id, reason, quantity)
+         VALUES ($1, $2, 'purchase', 1.5)",
+    )
+    .bind(movement)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect("a fractional movement is legal before the migration");
+
+    // Up: the preflight must refuse, naming the offending product.
+    let err = sqlx::raw_sql(include_str!("../migrations/0016_add_product_units.up.sql"))
+        .execute(&pool)
+        .await
+        .expect_err("the 0016 preflight must refuse fractional history");
+    assert!(
+        err.to_string()
+            .contains("already record fractional quantities"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        err.to_string().contains(product_name),
+        "the preflight must name the offending product, got: {err}"
+    );
+
+    // Down again (idempotent after the failed up), remove the offending
+    // movement, and the up migration applies and backfills.
+    sqlx::raw_sql(include_str!(
+        "../migrations/0016_add_product_units.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("the 0016 down migration must be repeatable");
+    // `stock_movements` has been append-only since 0002, long before 0016,
+    // so removing this test row needs its trigger disabled -- and restored
+    // immediately, as the credit-notes test above does in a transaction.
+    sqlx::query("ALTER TABLE stock_movements DISABLE TRIGGER stock_movements_no_update")
+        .execute(&pool)
+        .await
+        .expect("disable stock_movements_no_update");
+    sqlx::query("DELETE FROM stock_movements WHERE id = $1")
+        .bind(movement)
+        .execute(&pool)
+        .await
+        .expect("deleting the offending movement must succeed");
+    sqlx::query("ALTER TABLE stock_movements ENABLE TRIGGER stock_movements_no_update")
+        .execute(&pool)
+        .await
+        .expect("re-enable stock_movements_no_update");
+
+    sqlx::raw_sql(include_str!("../migrations/0016_add_product_units.up.sql"))
+        .execute(&pool)
+        .await
+        .expect("the 0016 up migration must re-apply cleanly");
+
+    let units: i64 = sqlx::query_scalar("SELECT count(*) FROM product_units")
+        .fetch_one(&pool)
+        .await
+        .expect("query seeded units");
+    assert_eq!(units, 6, "the up migration must re-seed exactly 6 units");
+
+    let unit_id: Uuid = sqlx::query_scalar("SELECT unit_id FROM products WHERE id = $1")
+        .bind(product)
+        .fetch_one(&pool)
+        .await
+        .expect("query backfilled unit");
+    assert_eq!(
+        unit_id,
+        Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("fallback unit id"),
+        "the pre-existing product must be backfilled to the fallback unit"
+    );
+}
