@@ -211,25 +211,31 @@ async function login(page) {
 		})))) throw new Error('setup failed: see the checks above');
 
 		// --- S2: the list and its action -----------------------------------
-		const shortId = saleId.slice(0, 8);
+		// The row is anchored by the return link's href, which carries the full
+		// identifier without rendering it: the identifier is backend data and the
+		// list shows only what a human recognises the sale by.
+		const rowLocator = () =>
+			page.locator(`tbody tr:has(a[href="/operations/sales/${saleId}/credit-note"])`).first();
 		const listed = await attempt('S2', 'the sales list shows the charged sale', async () => {
 			await page.goto(`${BASE}/operations/sales`, { waitUntil: 'networkidle' });
-			const row = page.locator('tbody tr', { hasText: shortId }).first();
+			const row = rowLocator();
 			await row.waitFor({ state: 'visible', timeout: 15000 });
 			const text = await row.innerText();
+			const headers = await page.locator('thead th').allInnerTexts();
+			const leaksId = text.includes(saleId.slice(0, 8));
 			return {
-				ok: text.includes(shortId) && text.includes('3') && text.includes(total),
-				detail: text
+				ok: text.includes('3') && text.includes(total) && !leaksId && !headers.includes('Sale'),
+				detail: `leaks identifier=${leaksId} row=${text} headers=${headers.join(' | ')}`
 			};
 		});
 		if (listed) {
 			await attempt('S2', 'selecting the row opens the sale drawer', async () => {
-				const row = page.locator('tbody tr', { hasText: shortId }).first();
-				// The identifier cell's button is the row's keyboard handle, so selecting
-				// through it survives a column being added or reordered; a cell index would
+				const row = rowLocator();
+				// The date cell's button is the row's keyboard handle, so selecting through
+				// it survives a column being added or reordered; a cell index would
 				// silently retarget another column.
-				await row.getByRole('button', { name: shortId }).click();
-				const drawer = page.getByRole('dialog').filter({ hasText: shortId });
+				await row.getByRole('button', { name: 'Open sale' }).click();
+				const drawer = page.getByRole('dialog').filter({ hasText: PRODUCT });
 				await drawer.waitFor({ state: 'visible', timeout: 10000 });
 				const text = await drawer.innerText();
 				await drawer.getByRole('button', { name: 'Done' }).click();
@@ -240,10 +246,7 @@ async function login(page) {
 				};
 			});
 			await attempt('S2', 'the row links to the return screen', async () => {
-				const link = page
-					.locator('tbody tr', { hasText: shortId })
-					.first()
-					.getByRole('link', { name: 'Credit note' });
+				const link = rowLocator().getByRole('link', { name: 'Credit note' });
 				const href = await link.getAttribute('href');
 				await link.click();
 				await page.waitForURL(

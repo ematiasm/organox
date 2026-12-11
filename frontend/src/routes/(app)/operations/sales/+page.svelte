@@ -104,7 +104,6 @@
 			<TableHeader>
 				<TableRow>
 					<TableHead>{t('common.when')}</TableHead>
-					<TableHead>{t('sales.sale')}</TableHead>
 					<TableHead>{t('common.customer')}</TableHead>
 					<TableHead>{t('common.operator')}</TableHead>
 					<TableHead>{t('common.dueDate')}</TableHead>
@@ -116,21 +115,25 @@
 			<TableBody>
 				{#each data.items as sale (sale.id)}
 					{@const stamp = sale.completed_at ?? sale.created_at}
+					{@const when = stamp ? formatDateTime(stamp) : t('common.none')}
 					{@const isSelected = inspected?.id === sale.id}
 					<TableRow
 						class={cn('cursor-pointer', isSelected && 'bg-muted/55')}
 						data-active={isSelected}
 						onclick={() => (inspected = sale)}
 					>
-						<TableCell class="text-muted-foreground"
-							>{stamp ? formatDateTime(stamp) : t('common.none')}</TableCell
-						>
-						<!-- The identifier is the row's keyboard handle: this button has no
-						     handler of its own, so activating it bubbles to the row and opens
-						     the drawer, exactly like a pointer click anywhere else in the row. -->
-						<TableCell class="font-mono text-xs" title={sale.id}
-							><button type="button" class="text-left">{sale.id.slice(0, 8)}</button></TableCell
-						>
+						<!-- The date is the row's keyboard handle: this button has no handler
+						     of its own, so activating it bubbles to the row and opens the
+						     drawer, exactly like a pointer click anywhere else in the row. -->
+						<TableCell class="text-muted-foreground">
+							<button
+								type="button"
+								class="text-left"
+								aria-label={`${t('sales.openDetail')}: ${when}`}
+							>
+								{when}
+							</button>
+						</TableCell>
 						<!-- The name the server carries: for a charged sale it is the one
 						     frozen at checkout, never the registry's live name. -->
 						<TableCell>{sale.customer_name ?? t('common.none')}</TableCell>
@@ -217,7 +220,7 @@
 			<SheetHeader class="border-b border-border px-5 py-4 pr-12">
 				<div class="flex flex-wrap items-center gap-2">
 					<SheetTitle class="text-base font-semibold">
-						{t('sales.detailTitle', { id: inspected.id.slice(0, 8) })}
+						{t('sales.sale')}
 					</SheetTitle>
 					<Badge variant={inspected.status === 'completed' ? 'outline' : 'secondary'}>
 						{statusLabel(inspected.status)}
