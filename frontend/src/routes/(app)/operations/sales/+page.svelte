@@ -48,13 +48,26 @@
 	/** The selected row, or null when the detail drawer is closed. */
 	let inspected = $state<Sale | null>(null);
 
+	/**
+	 * The label a human reads for a wire status. Every value is listed, so a new
+	 * SaleStatus fails to compile here instead of silently reading as a draft.
+	 */
 	function statusLabel(status: SaleStatus): string {
-		if (status === 'completed') return t('sales.statusCompleted');
-		if (status === 'cancelled') return t('sales.statusCancelled');
-		return t('sales.statusDraft');
+		switch (status) {
+			case 'completed':
+				return t('sales.statusCompleted');
+			case 'cancelled':
+				return t('sales.statusCancelled');
+			case 'draft':
+				return t('sales.statusDraft');
+		}
 	}
 
-	/** A stored decimal quantity without its trailing zeros: "3.000" -> "3". */
+	/**
+	 * A stored decimal quantity without its trailing zeros: "3.000" -> "3".
+	 * The column keeps three fraction digits (numeric(12,3)), so the cap below
+	 * never rounds a real quantity away; anything unparsable is shown untouched.
+	 */
 	function quantityLabel(raw: string): string {
 		const value = Number(raw);
 		return Number.isFinite(value) ? formatNumber(value, { maximumFractionDigits: 3 }) : raw;
@@ -112,6 +125,9 @@
 						<TableCell class="text-muted-foreground"
 							>{stamp ? formatDateTime(stamp) : t('common.none')}</TableCell
 						>
+						<!-- The identifier is the row's keyboard handle: this button has no
+						     handler of its own, so activating it bubbles to the row and opens
+						     the drawer, exactly like a pointer click anywhere else in the row. -->
 						<TableCell class="font-mono text-xs" title={sale.id}
 							><button type="button" class="text-left">{sale.id.slice(0, 8)}</button></TableCell
 						>
@@ -171,12 +187,33 @@
 	</div>
 {/if}
 
+<!-- One summary metric. Dates take the compact value size so a full date still
+     fits on one line inside the 580px panel. -->
+{#snippet metric(label: string, value: string, compact = false)}
+	<div class="rounded-lg border border-border bg-card px-3.5 py-3">
+		<div class="text-[0.72rem] tracking-[0.05em] text-muted-foreground uppercase">
+			{label}
+		</div>
+		<div
+			class={cn(
+				'mt-0.5 font-semibold tabular-nums',
+				compact ? 'text-[0.95rem]' : 'text-[1.1rem]'
+			)}
+		>
+			{value}
+		</div>
+	</div>
+{/snippet}
+
 <!-- SALE DETAIL DRAWER — the selected row, following the purchases ledger
      master-detail design (design/purchases-workspace/03-ledger-master-detail.html). -->
 <Sheet open={inspected !== null} onOpenChange={(open) => !open && (inspected = null)}>
 	<SheetContent side="right" class="gap-0 overflow-hidden p-0 sm:max-w-[580px]">
 		{#if inspected}
 			{@const stamp = inspected.completed_at ?? inspected.created_at}
+			{@const dueDate = inspected.due_date
+				? formatIsoDate(inspected.due_date, currentLocale())
+				: t('common.none')}
 			<SheetHeader class="border-b border-border px-5 py-4 pr-12">
 				<div class="flex flex-wrap items-center gap-2">
 					<SheetTitle class="text-base font-semibold">
@@ -194,32 +231,9 @@
 
 			<div class="grid flex-1 content-start gap-4 overflow-y-auto px-5 py-4">
 				<div class="grid gap-3 sm:grid-cols-3">
-					<div class="rounded-lg border border-border bg-card px-3.5 py-3">
-						<div class="text-[0.72rem] tracking-[0.05em] text-muted-foreground uppercase">
-							{t('common.total')}
-						</div>
-						<div class="mt-0.5 text-[1.1rem] font-semibold tabular-nums">
-							{formatMoney(inspected.total)}
-						</div>
-					</div>
-					<div class="rounded-lg border border-border bg-card px-3.5 py-3">
-						<div class="text-[0.72rem] tracking-[0.05em] text-muted-foreground uppercase">
-							{t('common.items')}
-						</div>
-						<div class="mt-0.5 text-[1.1rem] font-semibold tabular-nums">
-							{tp('common.itemCount', inspected.item_count)}
-						</div>
-					</div>
-					<div class="rounded-lg border border-border bg-card px-3.5 py-3">
-						<div class="text-[0.72rem] tracking-[0.05em] text-muted-foreground uppercase">
-							{t('common.dueDate')}
-						</div>
-						<div class="mt-0.5 text-[0.95rem] font-semibold tabular-nums">
-							{inspected.due_date
-								? formatIsoDate(inspected.due_date, currentLocale())
-								: t('common.none')}
-						</div>
-					</div>
+					{@render metric(t('common.total'), formatMoney(inspected.total))}
+					{@render metric(t('common.items'), tp('common.itemCount', inspected.item_count))}
+					{@render metric(t('common.dueDate'), dueDate, true)}
 				</div>
 
 				<section aria-labelledby="sale-detail-meta-heading">

@@ -225,8 +225,10 @@ async function login(page) {
 		if (listed) {
 			await attempt('S2', 'selecting the row opens the sale drawer', async () => {
 				const row = page.locator('tbody tr', { hasText: shortId }).first();
-				// The customer cell: not the credit-note link, which navigates away.
-				await row.getByRole('cell').nth(2).click();
+				// The identifier cell's button is the row's keyboard handle, so selecting
+				// through it survives a column being added or reordered; a cell index would
+				// silently retarget another column.
+				await row.getByRole('button', { name: shortId }).click();
 				const drawer = page.getByRole('dialog').filter({ hasText: shortId });
 				await drawer.waitFor({ state: 'visible', timeout: 10000 });
 				const text = await drawer.innerText();
