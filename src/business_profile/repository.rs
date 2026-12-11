@@ -54,6 +54,32 @@ pub async fn get<'e, E: PgExecutor<'e>>(executor: E) -> Result<BusinessProfile, 
     Ok(row.into())
 }
 
+/// Read the singleton row locked for update (`SELECT … FOR UPDATE`).
+///
+/// The PATCH merge reads the current row, applies the patched fields in
+/// memory, and rewrites every column, so the read must hold the row lock
+/// until the transaction commits: a second overlapping PATCH then waits
+/// and re-reads the committed row instead of silently reverting the first
+/// patch's fields with a stale snapshot. Only valid inside a transaction.
+pub async fn get_for_update<'e, E: PgExecutor<'e>>(
+    executor: E,
+) -> Result<BusinessProfile, sqlx::Error> {
+    let row = sqlx::query_as!(
+        BusinessProfileRow,
+        r#"
+        SELECT trade_name, legal_name, address, phone, email, tax_id,
+               bank_name, bank_account, bank_account_holder, bank_note, updated_at
+        FROM business_profile
+        WHERE id = true
+        FOR UPDATE
+        "#
+    )
+    .fetch_one(executor)
+    .await?;
+
+    Ok(row.into())
+}
+
 /// Replace every profile field on the singleton row with `data`.
 ///
 /// The service merges tri-state patches into a full `BusinessProfileData`

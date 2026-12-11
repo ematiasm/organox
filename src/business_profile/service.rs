@@ -204,7 +204,9 @@ pub async fn update_business_profile(
     }
 
     let mut tx = pool.begin().await?;
-    let current = repository::get(&mut *tx).await?;
+    // Lock the row for the whole merge: the rewrite below replaces every
+    // column, so an unlocked read could revert a concurrent owner's patch.
+    let current = repository::get_for_update(&mut *tx).await?;
     let mut merged = BusinessProfileData::from(&current);
     if let Some(value) = trade_name {
         merged.trade_name = value;

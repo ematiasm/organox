@@ -6,6 +6,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use organox::auth::model::Role;
+use organox::business_profile::model::BusinessProfileData;
 use organox::business_profile::repository;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -403,4 +404,113 @@ async fn setup_without_business_fields_keeps_empty_profile_and_settings(pool: Pg
         };
         assert_eq!(value, &None, "seeded {field} must be None");
     }
+}
+
+#[sqlx::test]
+async fn concurrent_owner_patches_do_not_revert_each_other(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let owner_cookie = login_cookie(&pool, "owner", &owner_pw).await;
+
+    let (status, _, _) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        Some(json!({
+            "trade_name": "Almacen Don Jose",
+            "bank_account": "0170099820000001234567"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Two overlapping owner PATCHes touching disjoint fields: the merge in
+    // the update transaction must serialize on the singleton row, so the
+    // later commit cannot silently revert the earlier one's field.
+    let (first, second) = tokio::join!(
+        send(
+            app(pool.clone()),
+            "PATCH",
+            "/api/v1/business-profile",
+            Some(&owner_cookie),
+            Some(json!({ "trade_name": "Almacen Nuevo" })),
+        ),
+        send(
+            app(pool.clone()),
+            "PATCH",
+            "/api/v1/business-profile",
+            Some(&owner_cookie),
+            Some(json!({ "bank_account": "0170099820000007654321" })),
+        ),
+    );
+    assert_eq!(first.0, StatusCode::OK, "first concurrent patch");
+    assert_eq!(second.0, StatusCode::OK, "second concurrent patch");
+
+    let (status, _, readback) = send(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        readback["trade_name"], "Almacen Nuevo",
+        "the trade_name patch must survive the concurrent bank patch: {readback}"
+    );
+    assert_eq!(
+        readback["bank_account"], "0170099820000007654321",
+        "the bank_account patch must survive the concurrent trade_name patch: {readback}"
+    );
+}
+
+/// Two overlapping read-modify-write merges on the singleton row must not
+/// revert each other: the second merge blocks on the FOR UPDATE row lock
+/// until the first commits, then re-reads the committed row. This is the
+/// deterministic detector for the lost-update the service merge relies on
+/// `get_for_update` to prevent (the HTTP test above is a pin; its race
+/// window is too small to trip reliably).
+#[sqlx::test]
+async fn overlapping_locked_merges_keep_both_patches(pool: PgPool) {
+    let seed = BusinessProfileData {
+        trade_name: Some("Almacen Don Jose".into()),
+        bank_account: Some("0170099820000001234567".into()),
+        ..Default::default()
+    };
+    repository::replace(&pool, &seed).await.expect("seed");
+
+    // The server-side sleep between locked read and replace guarantees the
+    // two merge windows overlap, so the second merge always reads while the
+    // first holds the row lock.
+    async fn merge(pool: &PgPool, trade: Option<&str>, bank: Option<&str>) {
+        let mut tx = pool.begin().await.expect("begin");
+        let current = repository::get_for_update(&mut *tx)
+            .await
+            .expect("locked read");
+        sqlx::query("SELECT pg_sleep(0.05)")
+            .execute(&mut *tx)
+            .await
+            .expect("hold the window open");
+        let mut merged = BusinessProfileData::from(&current);
+        if let Some(value) = trade {
+            merged.trade_name = Some(value.to_string());
+        }
+        if let Some(value) = bank {
+            merged.bank_account = Some(value.to_string());
+        }
+        repository::replace(&mut *tx, &merged)
+            .await
+            .expect("replace");
+        tx.commit().await.expect("commit");
+    }
+
+    tokio::join!(
+        merge(&pool, Some("Almacen Nuevo"), None),
+        merge(&pool, None, Some("0170099820000007654321")),
+    );
+
+    let row = repository::get(&pool).await.expect("read");
+    assert_eq!(row.trade_name.as_deref(), Some("Almacen Nuevo"));
+    assert_eq!(row.bank_account.as_deref(), Some("0170099820000007654321"));
 }
