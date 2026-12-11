@@ -769,8 +769,8 @@
 					</span>
 				</div>
 				<div class="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-					<span class="truncate font-mono text-[0.74rem]" title={draft.id}>
-						#{draft.id.slice(0, 8)} · {draftShortDate}{#if draft.due_date} · {t('purchases.dueOn', {
+					<span class="truncate text-[0.74rem]">
+						{draftShortDate}{#if draft.due_date} · {t('purchases.dueOn', {
 								date: formatIsoDate(draft.due_date, currentLocale(), { includeYear: false })
 							})}{/if} · {tp('common.itemCount', draft.item_count)}
 					</span>
@@ -881,8 +881,8 @@
 							{#if purchase.status === 'completed'}
 								<div class="mt-1.5 grid gap-1 border-t border-border/60 pt-1.5">
 									<div class="flex items-center justify-between gap-2">
-										<span class="font-mono text-[0.72rem] text-muted-foreground" title={purchase.id}>
-											#{purchase.id.slice(0, 8)} · {formatIsoDate(purchase.purchase_date, currentLocale(), { includeYear: false })}{#if purchase.due_date} · {t('purchases.dueOn', {
+										<span class="text-[0.72rem] text-muted-foreground">
+											{formatIsoDate(purchase.purchase_date, currentLocale(), { includeYear: false })}{#if purchase.due_date} · {t('purchases.dueOn', {
 												date: formatIsoDate(purchase.due_date, currentLocale(), { includeYear: false })
 											})}{/if}
 										</span>
@@ -946,7 +946,6 @@
 			>
 				<div class="font-medium">
 					{t('purchases.completedBanner', {
-						id: completedBanner.result.purchase_id.slice(0, 8),
 						total: formatMoney(completedBanner.result.total)
 					})}
 				</div>
@@ -976,9 +975,6 @@
 			<div>
 				<div class="flex flex-wrap items-center gap-2.5">
 					<h2 class="text-[1.15rem] font-semibold tracking-tight">{t('purchases.openDraft')}</h2>
-					<span class="font-mono text-xs text-muted-foreground" title={draft.id}>
-						#{draft.id.slice(0, 8)}
-					</span>
 					<Badge variant="secondary">{tp('common.itemCount', draft.item_count)}</Badge>
 				</div>
 				<p class="mt-1 text-xs text-muted-foreground">{t('purchases.draftHelper')}</p>
@@ -1577,7 +1573,7 @@
 			<SheetHeader class="border-b border-border px-5 py-4 pr-12">
 				<div class="flex flex-wrap items-center gap-2">
 					<SheetTitle class="text-base font-semibold">
-						{t('purchases.detailTitle', { id: inspected.id.slice(0, 8) })}
+						{t('purchases.purchase')}
 					</SheetTitle>
 					<Badge variant={inspected.status === 'completed' ? 'outline' : 'secondary'}>
 						{statusLabel(inspected.status)}

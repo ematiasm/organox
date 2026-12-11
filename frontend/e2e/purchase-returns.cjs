@@ -153,6 +153,22 @@ async function login(page) {
 		// Navigate to /operations/purchases and click the Return link for our purchase.
 		await page.goto(`${BASE}/operations/purchases`, { waitUntil: 'networkidle' });
 		const returnLink = page.locator(`a[href="/operations/purchases/${purchaseId}/return"]`).first();
+		await attempt('S2', 'the purchases history renders no purchase identifier', async () => {
+			await returnLink.waitFor({ state: 'visible', timeout: 10000 });
+			const leaks = await page.evaluate((id) => {
+				const short = id.slice(0, 8);
+				return {
+					text: document.body.innerText.includes(short),
+					title: [...document.querySelectorAll('[title]')].some(
+						(element) => element.getAttribute('title') === id
+					)
+				};
+			}, purchaseId);
+			return {
+				ok: !leaks.text && !leaks.title,
+				detail: `text=${leaks.text} title=${leaks.title}`
+			};
+		});
 		await attempt('S2', 'purchases history exposes Return link to return screen', async () => {
 			await returnLink.waitFor({ state: 'visible', timeout: 10000 });
 			await returnLink.click();
