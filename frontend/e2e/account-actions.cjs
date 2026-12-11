@@ -299,17 +299,19 @@ async function selectOption(page, triggerId, optionText) {
 
 		await attempt(
 			'C3',
-			'customer unified ledger shows open sale + nested credit note + receipts + refunds',
+			'customer ledger shows the open sale and no record identifier',
 			async () => {
 				await page.reload({ waitUntil: 'networkidle' });
 				await sheet.waitFor({ state: 'visible', timeout: 10000 });
-				const ledgerText = await sheet.locator('[data-slot="balance-ledger"]').innerText();
+				const ledger = sheet.locator('[data-slot="balance-ledger"]');
+				const ledgerText = await ledger.innerText();
 				const ok =
-					ledgerText.includes(`Sale #${saleId.slice(0, 8)}`) &&
+					(await ledger.locator(`button[data-ref="${saleId}"]`).count()) === 1 &&
 					ledgerText.includes('Partially paid') &&
 					ledgerText.includes('Credit note') &&
 					ledgerText.includes('-50.00') &&
-					ledgerText.includes('Credit refund');
+					ledgerText.includes('Credit refund') &&
+					!ledgerText.includes(saleId);
 				return { ok, detail: ok ? '' : ledgerText.slice(0, 800) };
 			}
 		);
@@ -322,7 +324,7 @@ async function selectOption(page, triggerId, optionText) {
 				const dialog = page.locator('[data-slot="account-document-dialog"]');
 
 				// 1. Open Sale document
-				await ledger.locator('button', { hasText: `Sale #${saleId.slice(0, 8)}` }).click();
+				await ledger.locator(`button[data-ref="${saleId}"]`).click();
 				await dialog.waitFor({ state: 'visible', timeout: 10000 });
 				await page.waitForFunction(
 					(prod) => {
@@ -464,18 +466,20 @@ async function selectOption(page, triggerId, optionText) {
 
 		await attempt(
 			'S3',
-			'supplier unified ledger shows open purchase + nested return + payments + refunds',
+			'supplier ledger shows the open purchase and no record identifier',
 			async () => {
 				await page.reload({ waitUntil: 'networkidle' });
 				await sheet.waitFor({ state: 'visible', timeout: 10000 });
-				const ledgerText = await sheet.locator('[data-slot="balance-ledger"]').innerText();
+				const ledger = sheet.locator('[data-slot="balance-ledger"]');
+				const ledgerText = await ledger.innerText();
 				const ok =
-					ledgerText.includes(`Purchase #${creditPurchaseId.slice(0, 8)}`) &&
+					(await ledger.locator(`button[data-ref="${creditPurchaseId}"]`).count()) === 1 &&
 					ledgerText.includes('Partially paid') &&
 					ledgerText.includes('Purchase return') &&
 					ledgerText.includes('-25.00') &&
 					ledgerText.includes(`Partial supplier refund ${stamp}`) &&
-					ledgerText.includes(`Final supplier refund ${stamp}`);
+					ledgerText.includes(`Final supplier refund ${stamp}`) &&
+					!ledgerText.includes(creditPurchaseId);
 				return { ok, detail: ok ? '' : ledgerText.slice(0, 800) };
 			}
 		);
@@ -488,9 +492,7 @@ async function selectOption(page, triggerId, optionText) {
 				const dialog = page.locator('[data-slot="account-document-dialog"]');
 
 				// 1. Open Purchase document
-				await ledger
-					.locator('button', { hasText: `Purchase #${creditPurchaseId.slice(0, 8)}` })
-					.click();
+				await ledger.locator(`button[data-ref="${creditPurchaseId}"]`).click();
 				await dialog.waitFor({ state: 'visible', timeout: 10000 });
 				await page.waitForFunction(
 					(prod) => {

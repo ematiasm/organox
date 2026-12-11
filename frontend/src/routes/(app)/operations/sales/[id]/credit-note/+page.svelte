@@ -204,7 +204,7 @@
 		<div>
 			<h1 class="text-xl font-semibold tracking-tight">{t('creditNote.title')}</h1>
 			<p class="mt-1 text-sm text-muted-foreground">
-				{t('sales.sale')} <span class="font-mono text-xs" title={data.saleId}>{data.saleId.slice(0, 8)}</span>
+				{t('sales.sale')}
 				{#if credits.customer_name}
 					· {credits.customer_name}
 				{/if}

@@ -187,7 +187,7 @@
 		<div>
 			<h1 class="text-xl font-semibold tracking-tight">{t('purchaseReturn.title')}</h1>
 			<p class="mt-1 text-sm text-muted-foreground">
-				{t('purchases.purchase')} <span class="font-mono text-xs" title={data.purchaseId}>{data.purchaseId.slice(0, 8)}</span>
+				{t('purchases.purchase')}
 				({summary.purchase_status})
 			</p>
 		</div>
@@ -204,7 +204,7 @@
 		<div>
 			<h1 class="text-xl font-semibold tracking-tight">{t('purchaseReturn.title')}</h1>
 			<p class="mt-1 text-sm text-muted-foreground">
-				{t('purchases.purchase')} <span class="font-mono text-xs" title={data.purchaseId}>{data.purchaseId.slice(0, 8)}</span>
+				{t('purchases.purchase')}
 				{#if summary.supplier_name}
 					· {summary.supplier_name}
 				{/if}

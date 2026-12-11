@@ -124,41 +124,35 @@
 			switch (e.kind) {
 				case 'sale_charge':
 					return {
-						title: t('account.document.saleTitle', {
-							id: (e.sale_id ?? e.id).slice(0, 8)
-						}),
+						title: t('account.document.saleTitle'),
 						subtitle: t('account.document.saleSubtitle', {
 							when: formatDateTime(e.created_at)
 						})
 					};
 				case 'credit_note':
 					return {
-						title: t('account.document.creditNoteTitle', {
-							id: (e.credit_note_id ?? e.id).slice(0, 8)
-						}),
+						title: t('account.document.creditNoteTitle'),
 						subtitle: t('account.document.creditNoteSubtitle', {
 							when: formatDateTime(e.created_at)
 						})
 					};
 				case 'credit_note_credit':
 					return {
-						title: t('account.document.creditNoteCreditTitle', {
-							id: (e.credit_note_id ?? e.id).slice(0, 8)
-						}),
+						title: t('account.document.creditNoteCreditTitle'),
 						subtitle: t('account.document.creditNoteCreditSubtitle', {
 							when: formatDateTime(e.created_at)
 						})
 					};
 				case 'receipt':
 					return {
-						title: t('account.document.receiptTitle', { id: e.id.slice(0, 8) }),
+						title: t('account.document.receiptTitle'),
 						subtitle: t('account.document.receiptSubtitle', {
 							when: formatDateTime(e.created_at)
 						})
 					};
 				case 'credit_refund':
 					return {
-						title: t('account.document.creditRefundTitle', { id: e.id.slice(0, 8) }),
+						title: t('account.document.creditRefundTitle'),
 						subtitle: t('account.document.creditRefundCustomerSubtitle', {
 							when: formatDateTime(e.created_at)
 						})
@@ -169,41 +163,35 @@
 			switch (e.kind) {
 				case 'purchase_charge':
 					return {
-						title: t('account.document.purchaseTitle', {
-							id: (e.purchase_id ?? e.id).slice(0, 8)
-						}),
+						title: t('account.document.purchaseTitle'),
 						subtitle: t('account.document.purchaseSubtitle', {
 							when: formatDateTime(e.created_at)
 						})
 					};
 				case 'purchase_return':
 					return {
-						title: t('account.document.purchaseReturnTitle', {
-							id: (e.purchase_return_id ?? e.id).slice(0, 8)
-						}),
+						title: t('account.document.purchaseReturnTitle'),
 						subtitle: t('account.document.purchaseReturnSubtitle', {
 							when: formatDateTime(e.created_at)
 						})
 					};
 				case 'purchase_return_credit':
 					return {
-						title: t('account.document.returnCreditTitle', {
-							id: (e.purchase_return_id ?? e.id).slice(0, 8)
-						}),
+						title: t('account.document.returnCreditTitle'),
 						subtitle: t('account.document.returnCreditSubtitle', {
 							when: formatDateTime(e.created_at)
 						})
 					};
 				case 'payment':
 					return {
-						title: t('account.document.paymentTitle', { id: e.id.slice(0, 8) }),
+						title: t('account.document.paymentTitle'),
 						subtitle: t('account.document.paymentSubtitle', {
 							when: formatDateTime(e.created_at)
 						})
 					};
 				case 'credit_refund':
 					return {
-						title: t('account.document.creditRefundTitle', { id: e.id.slice(0, 8) }),
+						title: t('account.document.creditRefundTitle'),
 						subtitle: t('account.document.creditRefundSupplierSubtitle', {
 							when: formatDateTime(e.created_at)
 						})
@@ -554,10 +542,10 @@
 								<div class="flex items-center justify-between gap-2">
 									<a
 										href={`/operations/sales/${alloc.sale_id}/credit-note`}
-										class="font-mono underline-offset-2 hover:underline"
-										title={alloc.sale_id}
+										class="underline-offset-2 hover:underline"
+										aria-label={`${t('account.document.saleTitle')} · ${formatMoney(alloc.amount)}`}
 									>
-										{t('account.document.saleTitle', { id: alloc.sale_id.slice(0, 8) })}
+										{t('account.document.saleTitle')}
 									</a>
 									<span class="font-medium tabular-nums">{formatMoney(alloc.amount)}</span>
 								</div>
@@ -824,10 +812,10 @@
 								<div class="flex items-center justify-between gap-2">
 									<a
 										href={`/operations/purchases/${alloc.purchase_id}/return`}
-										class="font-mono underline-offset-2 hover:underline"
-										title={alloc.purchase_id}
+										class="underline-offset-2 hover:underline"
+										aria-label={`${t('account.document.purchaseTitle')} · ${formatMoney(alloc.amount)}`}
 									>
-										{t('account.document.purchaseTitle', { id: alloc.purchase_id.slice(0, 8) })}
+										{t('account.document.purchaseTitle')}
 									</a>
 									<span class="font-medium tabular-nums">{formatMoney(alloc.amount)}</span>
 								</div>

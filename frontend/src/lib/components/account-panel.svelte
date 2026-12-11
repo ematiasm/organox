@@ -1011,9 +1011,6 @@
 							<div class="flex items-center justify-between gap-3 text-xs">
 								<div class="min-w-0">
 									<div class="flex flex-wrap items-center gap-1.5">
-										<span class="font-mono" title={doc.id}>
-											{doc.id.slice(0, 8)}
-										</span>
 										{#if isOverdueDate(doc.due_date, todayIso)}
 											<Badge variant="destructive" class="text-[11px]">
 												{t('common.overdue')}
@@ -1032,7 +1029,10 @@
 									type="text"
 									inputmode="decimal"
 									placeholder="0.00"
-									aria-label={t(adapter.allocationFor, { id: doc.id.slice(0, 8) })}
+									aria-label={t(adapter.allocationFor, {
+										when: formatDateTime(doc.completed_at),
+										amount: formatMoney(doc.outstanding)
+									})}
 									class="h-8 w-28 text-right text-xs tabular-nums"
 									disabled={submitting}
 									value={allocations[doc.id] ?? ''}
@@ -1252,6 +1252,7 @@
 					<button
 						type="button"
 						class="flex w-full cursor-pointer items-start justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+						data-ref={item.entry.refId}
 						onclick={() => {
 							selectedDoc = item.entry.dialogTarget;
 						}}
@@ -1259,8 +1260,8 @@
 						<div class="min-w-0 grid gap-1">
 							{#if item.entry.isCharge && item.entry.refId}
 								<div class="flex flex-wrap items-center gap-1.5">
-									<span class="font-mono text-xs font-medium" title={item.entry.refId}>
-										{t(adapter.chargeRef, { id: item.entry.refId.slice(0, 8) })}
+									<span class="text-xs font-medium">
+										{t(adapter.chargeRef)}
 									</span>
 									{#if item.openDoc}
 										{#if isPartiallyPaid(item.openDoc)}
@@ -1355,11 +1356,6 @@
 									<div class="flex min-w-0 flex-wrap items-center gap-1.5">
 										<span class="font-mono text-muted-foreground" aria-hidden="true">↳</span>
 										<Badge variant="outline" class="text-[10px]">{t(adapter.nestedLabel)}</Badge>
-										{#if nested.refId}
-											<span class="font-mono text-muted-foreground" title={nested.refId}>
-												#{nested.refId.slice(0, 8)}
-											</span>
-										{/if}
 										<span class="text-muted-foreground">{formatDateTime(nested.created_at)}</span>
 										{#if nested.operator}
 											<span class="text-muted-foreground">· {nested.operator.display_name}</span>
