@@ -111,7 +111,8 @@ export const es = {
 			payments: 'Cobros y pagos',
 			salesSettings: 'Ventas y stock',
 			users: 'Usuarios',
-			system: 'Sistema'
+			system: 'Sistema',
+			business: 'Negocio'
 		}
 	},
 	theme: {
@@ -165,10 +166,12 @@ export const es = {
 	},
 	system: {
 		title: 'Sistema',
-		subtitle: 'Administra la configuración general de la tienda y las cuentas de usuario.',
+		subtitle:
+			'Administra la configuración general de la tienda, el perfil del negocio y las cuentas de usuario.',
 		ownerOnly: 'Solo el rol de propietario puede administrar la configuración del sistema.',
 		tabs: {
 			general: 'General',
+			business: 'Negocio',
 			users: 'Usuarios'
 		},
 		general: {
@@ -196,6 +199,29 @@ export const es = {
 			saved: 'Configuración general guardada.',
 			saveFailed:
 				'No se pudo guardar la configuración general. Revisa la conexión e intenta de nuevo.'
+		},
+		business: {
+			title: 'Perfil del negocio',
+			description:
+				'Datos de identidad, contacto y bancarios de la tienda. Solo el propietario puede ver o editar este perfil; los datos bancarios nunca se muestran a los encargados.',
+			identity: 'Identidad',
+			contact: 'Contacto',
+			bank: 'Datos bancarios',
+			tradeName: 'Nombre comercial',
+			legalName: 'Razón social',
+			address: 'Dirección',
+			phone: 'Teléfono',
+			email: 'Correo electrónico',
+			taxId: 'CUIT',
+			bankName: 'Banco',
+			bankAccount: 'CBU o alias',
+			bankAccountHolder: 'Titular de la cuenta',
+			bankNote: 'Nota bancaria',
+			save: 'Guardar cambios',
+			saving: 'Guardando…',
+			saved: 'Perfil del negocio guardado.',
+			saveFailed:
+				'No se pudo guardar el perfil del negocio. Revisa la conexión e intenta de nuevo.'
 		}
 	},
 	enums: {

@@ -18,6 +18,8 @@ export type AppLocale = components['schemas']['AppLocale'];
 export type AppTimeFormat = components['schemas']['AppTimeFormat'];
 export type AppSettings = components['schemas']['SettingsResponse'];
 export type UpdateSettingsRequest = components['schemas']['UpdateSettingsRequest'];
+export type BusinessProfile = components['schemas']['BusinessProfileResponse'];
+export type UpdateBusinessProfileRequest = components['schemas']['UpdateBusinessProfileRequest'];
 export type ProductList = components['schemas']['ProductListResponse'];
 export type ProductKind = components['schemas']['ProductKind'];
 export type ProductGroup = components['schemas']['ProductGroupResponse'];
@@ -214,6 +216,14 @@ export const api = {
 
 	updateSettings: (body: UpdateSettingsRequest) =>
 		request<AppSettings>('/api/v1/settings', {
+			method: 'PATCH',
+			body
+		}),
+
+	getBusinessProfile: () => request<BusinessProfile>('/api/v1/business-profile'),
+
+	updateBusinessProfile: (body: UpdateBusinessProfileRequest) =>
+		request<BusinessProfile>('/api/v1/business-profile', {
 			method: 'PATCH',
 			body
 		}),

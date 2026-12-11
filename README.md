@@ -18,6 +18,8 @@ make dev                      # Postgres + migrations + backend (:3000) + Vite H
 
 Open **http://localhost:5173** (Vite proxies `/api` to `:3000` so `SameSite=Strict` cookies work on one origin). On an empty database, the app redirects to `/setup` to create the initial `owner` account. For a repeatable local account, set `DEV_PASSWORD` (12+ chars) in `.env` and run `make dev-user` (see [docs/auth.md](docs/auth.md)).
 
+The business profile (trade name, legal name, address, phone, contact email, tax ID, and bank name, account/CBU or alias, account holder and note) is collected optionally at first-run `/setup` and can be edited later in **System → Business**. It is owner-only: bank data is never shown to managers.
+
 To test the single-server production build locally:
 
 ```bash

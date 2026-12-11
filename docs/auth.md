@@ -142,6 +142,13 @@ the app redirects to `/setup`, which calls `GET /api/v1/setup/status` and
 `POST /api/v1/setup` to create the initial `owner` account and start its session
 in one step.
 
+`POST /api/v1/setup` also optionally accepts the business profile fields
+(trade name, legal name, address, phone, contact email as `business_email`,
+tax ID, and bank name, account/CBU or alias, account holder and note), stored
+atomically with the first owner. The profile is owner-only — including the
+bank data, which is never shown to managers — and can be edited later in
+**System → Business** (`GET`/`PATCH /api/v1/business-profile`).
+
 **There is still no automatic seed at startup**, deliberately:
 
 | Seed via `.env` at boot | First-run `/setup` |

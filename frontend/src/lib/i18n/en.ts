@@ -115,7 +115,8 @@ export const en = {
 			payments: 'Payments',
 			salesSettings: 'Sales and stock',
 			users: 'Users',
-			system: 'System'
+			system: 'System',
+			business: 'Business'
 		}
 	},
 	theme: {
@@ -169,10 +170,11 @@ export const en = {
 	},
 	system: {
 		title: 'System',
-		subtitle: 'Manage general store configuration and user accounts.',
+		subtitle: 'Manage general store configuration, the business profile and user accounts.',
 		ownerOnly: 'Only the owner role can manage system settings.',
 		tabs: {
 			general: 'General',
+			business: 'Business',
 			users: 'Users'
 		},
 		general: {
@@ -199,6 +201,28 @@ export const en = {
 			saving: 'Saving…',
 			saved: 'General settings saved.',
 			saveFailed: 'Could not save general settings. Check your connection and try again.'
+		},
+		business: {
+			title: 'Business profile',
+			description:
+				'Store identity, contact and bank details. Only the owner can see or edit this profile; bank data is never shown to managers.',
+			identity: 'Identity',
+			contact: 'Contact',
+			bank: 'Bank',
+			tradeName: 'Trade name',
+			legalName: 'Legal name',
+			address: 'Address',
+			phone: 'Phone',
+			email: 'Email',
+			taxId: 'Tax ID',
+			bankName: 'Bank',
+			bankAccount: 'Bank account',
+			bankAccountHolder: 'Bank account holder',
+			bankNote: 'Bank note',
+			save: 'Save changes',
+			saving: 'Saving…',
+			saved: 'Business profile saved.',
+			saveFailed: 'Could not save the business profile. Check your connection and try again.'
 		}
 	},
 	enums: {
