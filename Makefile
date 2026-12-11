@@ -63,6 +63,12 @@ dev-user: ## Create or reset the dev user from .env: DEV_PASSWORD, DEV_USERNAME,
 		--password-stdin --upsert
 
 prepare: ## Regenerate the sqlx query cache (commit .sqlx/)
+	# Migrate the dev database first (sqlx-cli, no app compile needed): a new
+	# migration must land and register in _sqlx_migrations before the macros
+	# can prepare against its schema. Applying the SQL by hand instead leaves
+	# the table created but unregistered, and the next migrate run fails with
+	# "relation already exists".
+	cargo sqlx migrate run
 	# --all-targets matters: CI compiles with SQLX_OFFLINE=true and builds the
 	# test targets too, so a query macro that lives only in tests/ must be cached.
 	cargo sqlx prepare --workspace -- --all-targets
