@@ -5165,11 +5165,11 @@ async fn concurrent_sibling_cost_edits_serialize_on_the_group_lock(pool: PgPool)
     };
 
     let a = tokio::spawn(edit(p1, dec!(200)));
-    wait_pending(&mut blocker, 1, dummy_pid)
+    wait_pending(&mut blocker, 1, dummy_pid, &a)
         .await
         .expect("edit A queued");
     let b = tokio::spawn(edit(p2, dec!(300)));
-    wait_pending(&mut blocker, 2, dummy_pid)
+    wait_pending(&mut blocker, 2, dummy_pid, &b)
         .await
         .expect("edit B queued");
 
@@ -5188,8 +5188,21 @@ async fn concurrent_sibling_cost_edits_serialize_on_the_group_lock(pool: PgPool)
 }
 
 /// Wait until `want` foreign backends besides `skip` wait on the group row.
-async fn wait_pending(blocker: &mut sqlx::PgConnection, want: usize, skip: i32) -> Option<i32> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+///
+/// The deadline is a guard against a queue that never forms, not part of
+/// what is asserted: the ordering these tests pin is the `pg_locks` state
+/// itself, and under a full-suite run a spawned edit can take far longer
+/// than a few seconds just to be scheduled, open its transaction and reach
+/// the group lock, so a short deadline flaked on loaded machines. A task
+/// that finishes (with an error) before queueing ends the wait at once
+/// instead of burning the whole deadline.
+async fn wait_pending<T>(
+    blocker: &mut sqlx::PgConnection,
+    want: usize,
+    skip: i32,
+    task: &tokio::task::JoinHandle<T>,
+) -> Option<i32> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while std::time::Instant::now() < deadline {
         let rows: Vec<i32> = sqlx::query_scalar(
             "SELECT DISTINCT pid FROM pg_locks \
@@ -5203,6 +5216,9 @@ async fn wait_pending(blocker: &mut sqlx::PgConnection, want: usize, skip: i32) 
         .unwrap();
         if rows.len() >= want {
             return rows.last().copied();
+        }
+        if task.is_finished() {
+            return None;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
@@ -5584,11 +5600,11 @@ async fn concurrent_sibling_category_edits_leave_one_category(pool: PgPool) {
     };
 
     let a = tokio::spawn(edit(p1, snacks));
-    wait_pending(&mut blocker, 1, dummy_pid)
+    wait_pending(&mut blocker, 1, dummy_pid, &a)
         .await
         .expect("edit A queued");
     let b = tokio::spawn(edit(p2, drinks));
-    wait_pending(&mut blocker, 2, dummy_pid)
+    wait_pending(&mut blocker, 2, dummy_pid, &b)
         .await
         .expect("edit B queued");
 
