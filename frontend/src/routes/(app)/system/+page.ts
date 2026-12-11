@@ -1,4 +1,5 @@
 import { api, type AppSettings, type Role } from '$lib/api/client';
+import { systemTabFromParam } from '$lib/system-tabs.ts';
 
 /**
  * System configuration (General settings, Business profile + Users). Owner-only:
@@ -14,9 +15,7 @@ export async function load({
 }) {
 	const { user, settings } = await parent();
 	const canManage = user.role === 'owner';
-	const tabParam = url.searchParams.get('tab');
-	const initialTab =
-		tabParam === 'business' ? 'business' : tabParam === 'users' ? 'users' : 'general';
+	const initialTab = systemTabFromParam(url.searchParams.get('tab'));
 
 	return {
 		canManage,

@@ -6,6 +6,7 @@
 	import { t } from '$lib/i18n/index.svelte.ts';
 	import { ROLE_LABEL, labelKey } from '$lib/i18n/enums.ts';
 	import type { MessagesKey } from '$lib/i18n/en.ts';
+	import { systemTabFromParam, type SystemTab } from '$lib/system-tabs.ts';
 	import { Button } from '$lib/components/ui/button';
 	import {
 		DropdownMenu,
@@ -49,7 +50,7 @@
 		// change, so translation happens at render time in one place.
 		labelKey: MessagesKey;
 		icon: typeof CartIcon;
-		current?: (path: string, tab: string | null) => boolean;
+		current?: (path: string, tab: SystemTab) => boolean;
 		// Only `owner` sees Users. Hiding the link is cosmetic; the backend enforces
 		// the 403. See docs/auth.md and S11 in odd/tasks/ui-admin.md.
 		ownerOnly?: boolean;
@@ -168,6 +169,7 @@
 
 	const path = $derived(page.url.pathname);
 	const tab = $derived(page.url.searchParams.get('tab'));
+	const systemTab = $derived(systemTabFromParam(tab));
 
 	const visibleGroups = $derived(
 		groups
@@ -178,7 +180,8 @@
 			.filter((group) => group.items.length > 0)
 	);
 
-	const isCurrent = (item: Item) => (item.current ? item.current(path, tab) : path === item.href);
+	const isCurrent = (item: Item) =>
+		item.current ? item.current(path, systemTab) : path === item.href;
 
 	const initials = $derived.by(() => {
 		const source = (user.display_name || user.username).trim();
@@ -219,7 +222,7 @@
 		if (!topRail.current || !navEl) return;
 		// Re-run per navigation so the new current item is revealed in the reel.
 		void path;
-		void tab;
+		void systemTab;
 		const active = navEl.querySelector<HTMLElement>('a.on');
 		if (!active) return;
 		// Instant on purpose: navigation mounts a fresh page, so there is no

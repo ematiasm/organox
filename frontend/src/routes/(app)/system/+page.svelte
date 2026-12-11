@@ -5,28 +5,24 @@
 	import SystemUsersTab from '$lib/components/system-users-tab.svelte';
 	import { Tabs, TabsContent, TabsList, TabsTrigger } from '$lib/components/ui/tabs';
 	import { t } from '$lib/i18n/index.svelte.ts';
+	import {
+		SYSTEM_TAB_PATHS,
+		systemTabFromParam,
+		type SystemTab
+	} from '$lib/system-tabs.ts';
 
 	let { data } = $props();
 
-	let activeTab = $state<'general' | 'business' | 'users'>('general');
+	let activeTab = $state<SystemTab>('general');
 
 	$effect(() => {
-		activeTab =
-			data.initialTab === 'business' || data.initialTab === 'users'
-				? data.initialTab
-				: 'general';
+		activeTab = systemTabFromParam(data.initialTab);
 	});
 
 	function handleTabChange(next: string) {
-		const tab = next === 'business' ? 'business' : next === 'users' ? 'users' : 'general';
+		const tab = systemTabFromParam(next);
 		activeTab = tab;
-		const target =
-			tab === 'business'
-				? '/system?tab=business'
-				: tab === 'users'
-					? '/system?tab=users'
-					: '/system';
-		goto(target, { replaceState: true });
+		goto(SYSTEM_TAB_PATHS[tab], { replaceState: true });
 	}
 </script>
 

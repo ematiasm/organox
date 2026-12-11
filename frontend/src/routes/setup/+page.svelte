@@ -1,5 +1,11 @@
 <script lang="ts">
 	import { api, ApiError, type AppLocale } from '$lib/api/client';
+	import {
+		BUSINESS_FIELDS,
+		emptyBusinessValues,
+		type BusinessValues
+	} from '$lib/business-profile-fields.ts';
+	import BusinessProfileFields from '$lib/components/business-profile-fields.svelte';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
@@ -19,16 +25,7 @@
 	let selectedLocale = $state<AppLocale>(currentLocale());
 	// Optional business profile: blank fields are omitted from the setup request.
 	// The contact email travels as `business_email` because `email` is the owner's.
-	let businessTradeName = $state('');
-	let businessLegalName = $state('');
-	let businessAddress = $state('');
-	let businessPhone = $state('');
-	let businessEmail = $state('');
-	let businessTaxId = $state('');
-	let businessBankName = $state('');
-	let businessBankAccount = $state('');
-	let businessBankAccountHolder = $state('');
-	let businessBankNote = $state('');
+	let businessValues = $state<BusinessValues>(emptyBusinessValues());
 	let error = $state<string | null>(null);
 	let loading = $state(false);
 
@@ -52,6 +49,16 @@
 			return;
 		}
 
+		// Only non-blank business fields travel, trimmed; the contact email is
+		// named `business_email` on the wire because `email` is the owner's.
+		const businessExtras: Record<string, string> = {};
+		for (const field of BUSINESS_FIELDS) {
+			const trimmed = businessValues[field.key].trim();
+			if (trimmed) {
+				businessExtras[field.key === 'email' ? 'business_email' : field.key] = trimmed;
+			}
+		}
+
 		loading = true;
 		try {
 			await api.setup({
@@ -61,18 +68,7 @@
 				password,
 				timezone,
 				locale: selectedLocale,
-				...(businessTradeName.trim() ? { trade_name: businessTradeName.trim() } : {}),
-				...(businessLegalName.trim() ? { legal_name: businessLegalName.trim() } : {}),
-				...(businessAddress.trim() ? { address: businessAddress.trim() } : {}),
-				...(businessPhone.trim() ? { phone: businessPhone.trim() } : {}),
-				...(businessEmail.trim() ? { business_email: businessEmail.trim() } : {}),
-				...(businessTaxId.trim() ? { tax_id: businessTaxId.trim() } : {}),
-				...(businessBankName.trim() ? { bank_name: businessBankName.trim() } : {}),
-				...(businessBankAccount.trim() ? { bank_account: businessBankAccount.trim() } : {}),
-				...(businessBankAccountHolder.trim()
-					? { bank_account_holder: businessBankAccountHolder.trim() }
-					: {}),
-				...(businessBankNote.trim() ? { bank_note: businessBankNote.trim() } : {})
+				...businessExtras
 			});
 			setLocale(selectedLocale);
 			window.location.href = '/products';
@@ -201,107 +197,7 @@
 				{t('system.business.title')}
 			</p>
 
-			<div class="flex flex-col gap-1.5">
-				<Label for="setup-business-trade-name">{t('system.business.tradeName')}</Label>
-				<Input
-					id="setup-business-trade-name"
-					type="text"
-					bind:value={businessTradeName}
-					maxlength={200}
-				/>
-			</div>
-
-			<div class="flex flex-col gap-1.5">
-				<Label for="setup-business-legal-name">{t('system.business.legalName')}</Label>
-				<Input
-					id="setup-business-legal-name"
-					type="text"
-					bind:value={businessLegalName}
-					maxlength={200}
-				/>
-			</div>
-
-			<div class="flex flex-col gap-1.5">
-				<Label for="setup-business-address">{t('system.business.address')}</Label>
-				<Input
-					id="setup-business-address"
-					type="text"
-					bind:value={businessAddress}
-					maxlength={500}
-				/>
-			</div>
-
-			<div class="flex flex-col gap-1.5">
-				<Label for="setup-business-phone">{t('system.business.phone')}</Label>
-				<Input
-					id="setup-business-phone"
-					type="tel"
-					bind:value={businessPhone}
-					maxlength={40}
-				/>
-			</div>
-
-			<div class="flex flex-col gap-1.5">
-				<Label for="setup-business-email">{t('system.business.email')}</Label>
-				<Input
-					id="setup-business-email"
-					type="email"
-					bind:value={businessEmail}
-					maxlength={254}
-				/>
-			</div>
-
-			<div class="flex flex-col gap-1.5">
-				<Label for="setup-business-tax-id">{t('system.business.taxId')}</Label>
-				<Input
-					id="setup-business-tax-id"
-					type="text"
-					bind:value={businessTaxId}
-					maxlength={32}
-				/>
-			</div>
-
-			<div class="flex flex-col gap-1.5">
-				<Label for="setup-business-bank-name">{t('system.business.bankName')}</Label>
-				<Input
-					id="setup-business-bank-name"
-					type="text"
-					bind:value={businessBankName}
-					maxlength={120}
-				/>
-			</div>
-
-			<div class="flex flex-col gap-1.5">
-				<Label for="setup-business-bank-account">{t('system.business.bankAccount')}</Label>
-				<Input
-					id="setup-business-bank-account"
-					type="text"
-					bind:value={businessBankAccount}
-					maxlength={64}
-				/>
-			</div>
-
-			<div class="flex flex-col gap-1.5">
-				<Label for="setup-business-bank-account-holder"
-					>{t('system.business.bankAccountHolder')}</Label
-				>
-				<Input
-					id="setup-business-bank-account-holder"
-					type="text"
-					bind:value={businessBankAccountHolder}
-					maxlength={200}
-				/>
-			</div>
-
-			<div class="flex flex-col gap-1.5">
-				<Label for="setup-business-bank-note">{t('system.business.bankNote')}</Label>
-				<Input
-					id="setup-business-bank-note"
-					type="text"
-					bind:value={businessBankNote}
-					maxlength={500}
-				/>
-			</div>
+			<BusinessProfileFields bind:values={businessValues} />
 
 			<Button type="submit" disabled={loading} class="mt-2">
 				{loading ? t('setup.submitting') : t('setup.submit')}
