@@ -70,6 +70,12 @@ impl Role {
     pub fn can_manage_settings(self) -> bool {
         matches!(self, Role::Owner)
     }
+
+    /// Business profile (identity, contact and bank data) is owner-only to
+    /// read and write: bank details never reach manager accounts.
+    pub fn can_manage_business_profile(self) -> bool {
+        matches!(self, Role::Owner)
+    }
 }
 
 impl fmt::Display for Role {
@@ -130,6 +136,10 @@ impl User {
 
     pub fn can_manage_settings(&self) -> bool {
         self.role.can_manage_settings()
+    }
+
+    pub fn can_manage_business_profile(&self) -> bool {
+        self.role.can_manage_business_profile()
     }
 }
 

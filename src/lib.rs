@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod auth;
+pub mod business_profile;
 pub mod catalog;
 pub mod config;
 pub mod credit_notes;

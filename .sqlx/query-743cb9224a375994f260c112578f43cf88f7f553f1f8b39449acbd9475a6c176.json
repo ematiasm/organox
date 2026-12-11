@@ -1,0 +1,157 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE business_profile\n        SET trade_name = $1,\n            legal_name = $2,\n            address = $3,\n            phone = $4,\n            email = $5,\n            tax_id = $6,\n            bank_name = $7,\n            bank_account = $8,\n            bank_account_holder = $9,\n            bank_note = $10\n        WHERE id = true\n        RETURNING trade_name, legal_name, address, phone, email, tax_id,\n                  bank_name, bank_account, bank_account_holder, bank_note, updated_at\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "trade_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "business_profile",
+            "name": "trade_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "legal_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "business_profile",
+            "name": "legal_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "address",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "business_profile",
+            "name": "address"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "phone",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "business_profile",
+            "name": "phone"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "email",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "business_profile",
+            "name": "email"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "tax_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "business_profile",
+            "name": "tax_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "bank_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "business_profile",
+            "name": "bank_name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "bank_account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "business_profile",
+            "name": "bank_account"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "bank_account_holder",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "business_profile",
+            "name": "bank_account_holder"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "bank_note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "business_profile",
+            "name": "bank_note"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "business_profile",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "743cb9224a375994f260c112578f43cf88f7f553f1f8b39449acbd9475a6c176"
+}

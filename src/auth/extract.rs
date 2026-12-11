@@ -101,6 +101,16 @@ impl AuthUser {
             Err(AppError::Forbidden)
         }
     }
+
+    /// Authorization: 403 if the role cannot read or change the business
+    /// profile (bank data is owner-only).
+    pub fn require_business_management(&self) -> Result<(), AppError> {
+        if self.0.can_manage_business_profile() {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden)
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for AuthUser {

@@ -1479,6 +1479,54 @@ async fn migration_0010_app_settings_invariants_and_round_trip(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn migration_0019_business_profile_invariants_and_round_trip(pool: PgPool) {
+    // Seeded singleton row exists with every profile field empty.
+    let (trade_name, bank_account): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT trade_name, bank_account FROM business_profile WHERE id = true")
+            .fetch_one(&pool)
+            .await
+            .expect("business_profile singleton row must be seeded");
+    assert_eq!((trade_name, bank_account), (None, None));
+
+    // Singleton CHECK (id) rejects a second row with id = false (23514 check_violation).
+    let err = sqlx::query("INSERT INTO business_profile (id) VALUES (false)")
+        .execute(&pool)
+        .await
+        .expect_err("singleton check must reject id = false");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
+
+    // Down + up + repeated down round-trip.
+    sqlx::raw_sql(include_str!(
+        "../migrations/0019_add_business_profile.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("0019 down migration must succeed");
+
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'business_profile')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("check table absence");
+    assert!(!exists, "0019 down must drop business_profile");
+
+    sqlx::raw_sql(include_str!(
+        "../migrations/0019_add_business_profile.up.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("0019 up migration must re-apply cleanly");
+
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM business_profile WHERE id = true)")
+            .fetch_one(&pool)
+            .await
+            .expect("check reseeded row");
+    assert!(exists, "0019 up must re-seed the singleton row");
+}
+
+#[sqlx::test]
 async fn migration_0012_time_format_invariants_and_round_trip(pool: PgPool) {
     // The seeded row carries the new column with `auto`, the locale convention.
     let time_format: String =
