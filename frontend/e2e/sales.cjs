@@ -3,8 +3,9 @@
  *
  * S1: a product with stock, a wallet and a payment method are seeded through
  *     the API, and a sale of three units is charged.
- * S2: the sales list shows that sale with its server total and a "Credit note"
- *     action leading to the return screen.
+ * S2: the sales list shows that sale with its server total, opens it in a
+ *     detail drawer when its row is selected, and a "Credit note" action
+ *     leading to the return screen.
  * S3: the return form shows the sale totals and the charged line with three
  *     units still returnable.
  * S4: the submit stays disabled until a reason and a quantity are entered, and
@@ -222,6 +223,22 @@ async function login(page) {
 			};
 		});
 		if (listed) {
+			await attempt('S2', 'selecting the row opens the sale drawer', async () => {
+				const row = page.locator('tbody tr', { hasText: shortId }).first();
+				// The identifier cell's button is the row's keyboard handle, so selecting
+				// through it survives a column being added or reordered; a cell index would
+				// silently retarget another column.
+				await row.getByRole('button', { name: shortId }).click();
+				const drawer = page.getByRole('dialog').filter({ hasText: shortId });
+				await drawer.waitFor({ state: 'visible', timeout: 10000 });
+				const text = await drawer.innerText();
+				await drawer.getByRole('button', { name: 'Done' }).click();
+				await drawer.waitFor({ state: 'hidden', timeout: 10000 });
+				return {
+					ok: text.includes(PRODUCT) && text.includes(total),
+					detail: text
+				};
+			});
 			await attempt('S2', 'the row links to the return screen', async () => {
 				const link = page
 					.locator('tbody tr', { hasText: shortId })

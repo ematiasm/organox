@@ -664,7 +664,18 @@ export const en = {
 		goToPage: 'Go to page {page}',
 		sale: 'Sale',
 		action: 'Action',
-		creditNote: 'Credit note'
+		creditNote: 'Credit note',
+		detailTitle: 'Sale #{id}',
+		saleDetails: 'Sale details',
+		chargedItems: 'Charged items',
+		unitPrice: 'Unit price',
+		chargedAt: 'Charged at',
+		noItems: 'No items.',
+		drawerHelper: 'The list stays where it was behind this panel.',
+		done: 'Done',
+		statusCompleted: 'Charged',
+		statusCancelled: 'Cancelled',
+		statusDraft: 'Draft'
 	},
 	creditNote: {
 		title: 'Credit note',
