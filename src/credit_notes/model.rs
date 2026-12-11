@@ -15,7 +15,8 @@ use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// Longest accepted reason, in characters after trimming.
+/// Longest accepted reason, in characters after trimming. The reason itself
+/// is optional: `None` is a note recorded without one.
 pub const MAX_REASON_LEN: usize = 200;
 
 /// Longest accepted idempotency key, in characters after trimming. Shared with
@@ -50,7 +51,8 @@ pub struct CreditNote {
     pub id: Uuid,
     pub sale_id: Uuid,
     pub surplus_mode: CreditNoteSurplusMode,
-    pub reason: String,
+    /// The operator's reason for the return, or `None` when none was given.
+    pub reason: Option<String>,
     pub total: Decimal,
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,

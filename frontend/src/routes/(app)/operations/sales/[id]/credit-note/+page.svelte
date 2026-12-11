@@ -93,7 +93,8 @@
 			preview.surplusCents > preview.walletCapCents
 	);
 
-	const canSubmit = $derived(!busy && reason.trim().length > 0 && selectedUnits > 0);
+	// The reason is optional: a return can be recorded with a quantity alone.
+	const canSubmit = $derived(!busy && selectedUnits > 0);
 
 	function failure(err: unknown, fallback: string): string {
 		if (err instanceof ApiError) {
@@ -157,7 +158,7 @@
 				.map(([productId, quantity]) => ({ product_id: productId, quantity: String(quantity) }));
 
 			note = await api.createCreditNote(data.saleId, {
-				reason: reason.trim(),
+				...(reason.trim() ? { reason: reason.trim() } : {}),
 				items,
 				surplus_mode: surplusMode,
 				idempotency_key: idempotencyKey
@@ -402,7 +403,9 @@
 		</fieldset>
 
 		<div class="mb-4 grid max-w-xl gap-1">
-			<Label for="return-reason">{t('common.reason')}</Label>
+			<Label for="return-reason"
+				>{t('common.reason')} ({t('common.optional')})</Label
+			>
 			<textarea
 				id="return-reason"
 				rows="3"
@@ -468,7 +471,9 @@
 								<TableCell class="text-muted-foreground"
 									>{note.operator?.display_name ?? t('common.none')}</TableCell
 								>
-								<TableCell class="whitespace-normal">{note.reason}</TableCell>
+								<TableCell class="whitespace-normal"
+									>{note.reason ?? t('common.none')}</TableCell
+								>
 								<TableCell class="text-right font-medium tabular-nums"
 									>{formatMoney(note.total)}</TableCell
 								>

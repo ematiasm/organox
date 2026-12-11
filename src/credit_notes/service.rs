@@ -2,7 +2,7 @@
 //!
 //! Rules that live here and nowhere else:
 //!  * only a completed sale can be credited;
-//!  * the reason is required and bounded;
+//!  * the reason is optional, and bounded when given;
 //!  * a line is positive, precise to the column, and unique per product;
 //!  * the total is calculated from the sale's own prices, never sent by the
 //!    client.
@@ -48,9 +48,6 @@ pub enum CreditNotesError {
 
     #[error("a product appears twice in the same credit note")]
     DuplicateProduct,
-
-    #[error("the reason is required")]
-    ReasonMissing,
 
     #[error("the reason is longer than {MAX_REASON_LEN} characters")]
     ReasonTooLong,
@@ -202,13 +199,17 @@ pub async fn create_with_options(
     surplus_mode: CreditNoteSurplusMode,
     idempotency_key: Option<&str>,
 ) -> Result<CreatedCreditNote, CreditNotesError> {
-    let reason = reason.trim();
+    // The reason is optional: blank after trimming means none was given and
+    // is stored as NULL, never as an empty string. Bounded when present.
+    let reason = match reason.trim() {
+        "" => None,
+        trimmed => Some(trimmed),
+    };
     let idempotency_key = idempotency_key.map(str::trim);
 
-    if reason.is_empty() {
-        return Err(CreditNotesError::ReasonMissing);
-    }
-    if reason.chars().count() > MAX_REASON_LEN {
+    if let Some(reason) = reason
+        && reason.chars().count() > MAX_REASON_LEN
+    {
         return Err(CreditNotesError::ReasonTooLong);
     }
     if let Some(key) = idempotency_key {

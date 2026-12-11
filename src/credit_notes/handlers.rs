@@ -44,8 +44,12 @@ pub struct CreditNoteLineRequest {
 /// A return. The total is not sent: the server calculates it.
 #[derive(Deserialize, ToSchema)]
 pub struct CreateCreditNoteRequest {
-    /// Why the goods came back. Required, and kept on the document.
-    pub reason: String,
+    /// Why the goods came back. Optional: omit it, send `null`, or leave it
+    /// blank when there is nothing to add; a given reason is kept on the
+    /// document, trimmed, at most 200 characters.
+    #[serde(default)]
+    #[schema(max_length = 200)]
+    pub reason: Option<String>,
     pub items: Vec<CreditNoteLineRequest>,
     /// How to handle any paid surplus above the sale's open debt
     /// (`wallet_refund` by default, or `customer_credit`).
@@ -83,7 +87,8 @@ pub struct CreditNoteResponse {
     pub sale_id: Uuid,
     /// Operator-chosen surplus handling for this credit note.
     pub surplus_mode: CreditNoteSurplusMode,
-    pub reason: String,
+    /// The operator's reason for the return, or `null` when none was given.
+    pub reason: Option<String>,
     /// Calculated by the server from the returned quantities.
     pub total: String,
     /// Open customer-account debt cancelled by this note.
@@ -184,7 +189,7 @@ async fn create_credit_note(
         &state.pool,
         sale_id,
         user.id(),
-        &body.reason,
+        body.reason.as_deref().unwrap_or_default(),
         &lines,
         body.surplus_mode,
         body.idempotency_key.as_deref(),
@@ -322,7 +327,6 @@ impl From<CreditNotesError> for AppError {
             | CreditNotesError::QuantityNotWhole { .. }
             | CreditNotesError::TotalTooLarge
             | CreditNotesError::DuplicateProduct
-            | CreditNotesError::ReasonMissing
             | CreditNotesError::ReasonTooLong
             | CreditNotesError::IdempotencyKeyMissing
             | CreditNotesError::IdempotencyKeyTooLong

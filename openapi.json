@@ -6665,7 +6665,6 @@
         "type": "object",
         "description": "A return. The total is not sent: the server calculates it.",
         "required": [
-          "reason",
           "items"
         ],
         "properties": {
@@ -6684,8 +6683,12 @@
             }
           },
           "reason": {
-            "type": "string",
-            "description": "Why the goods came back. Required, and kept on the document."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the goods came back. Optional: omit it, send `null`, or leave it\nblank when there is nothing to add; a given reason is kept on the\ndocument, trimmed, at most 200 characters.",
+            "maxLength": 200
           },
           "surplus_mode": {
             "$ref": "#/components/schemas/CreditNoteSurplusMode",
@@ -7104,7 +7107,6 @@
           "id",
           "sale_id",
           "surplus_mode",
-          "reason",
           "total",
           "debt_cancelled",
           "credit_granted",
@@ -7147,7 +7149,11 @@
             ]
           },
           "reason": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The operator's reason for the return, or `null` when none was given."
           },
           "refunds": {
             "type": "array",

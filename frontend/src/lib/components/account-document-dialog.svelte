@@ -413,7 +413,7 @@
 						{/if}
 						<div class="col-span-2 sm:col-span-3">
 							<dt class="text-[11px] text-muted-foreground">{t('common.reason')}</dt>
-							<dd>{loaded.note.reason}</dd>
+							<dd>{loaded.note.reason ?? t('common.none')}</dd>
 						</div>
 					</dl>
 

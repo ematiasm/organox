@@ -59,13 +59,13 @@ Why:
      refundable via `POST /api/v1/customers/{id}/credit-refunds`.
 4. **The total is the server's number.** The note copies the `unit_price`
    frozen on each `sale_items` line, computes the subtotals and the total, and
-   stores it. The client sends only a reason, `{product_id, quantity}` lines,
+   stores it. The client sends only an optional reason, `{product_id, quantity}` lines,
    and the optional `surplus_mode` and `idempotency_key`: no price, no total,
    no way to decide what the customer is owed.
 5. **Only a `completed` sale can be credited.** A draft or a cancelled sale is
    a `409` whose detail says the sale is not completed; an unknown sale is
    `404`. An empty line list, a product that is not on the sale, a
-   non-positive quantity, a blank or over-long reason is `422`; a quantity
+   non-positive quantity or an over-long reason is `422`; a quantity
    above what is still returnable is a `409` whose detail names what is left,
    and so is a note whose refunds would cross the sale total, naming the money
    allowance left.
@@ -82,7 +82,7 @@ the evidence of what came back and where the money went.
 
 | Method | Route | What it does |
 |---|---|---|
-| POST | `/api/v1/sales/{id}/credit-notes` | Creates the note from `{reason, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}`; `201` → `CreditNoteResponse`, or `200` with the same document when the key was already used |
+| POST | `/api/v1/sales/{id}/credit-notes` | Creates the note from `{reason?, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}` (`reason` may be omitted, `null` or blank); `201` → `CreditNoteResponse`, or `200` with the same document when the key was already used |
 | GET | `/api/v1/sales/{id}/credit-notes` | `200` → `SaleCreditNotesResponse`: sale status/customer, totals, `sale_outstanding`, `wallet_refundable_capacity`, returnable lines, and every note already issued in a `REPEATABLE READ, READ ONLY` snapshot |
 
 Both routes require a session. Decimals are strings in both directions; money
@@ -97,7 +97,7 @@ the first response was lost or the two requests arrive at the same time.
 
 `CreditNoteResponse` fields:
 
-- `id`, `sale_id`, `surplus_mode`, `reason`, `total`, `debt_cancelled`,
+- `id`, `sale_id`, `surplus_mode`, `reason` (`null` when the operator gave none), `total`, `debt_cancelled`,
   `credit_granted`, `operator` (`{ id, display_name } | null` — `ActorRef` of
   the issuing user, populated on both fresh `201` responses and `GET`/`200`
   replays, preserved even if the user is later deactivated), `created_at`.

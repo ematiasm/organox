@@ -1783,8 +1783,12 @@ export interface components {
              */
             idempotency_key?: string | null;
             items: components["schemas"]["CreditNoteLineRequest"][];
-            /** @description Why the goods came back. Required, and kept on the document. */
-            reason: string;
+            /**
+             * @description Why the goods came back. Optional: omit it, send `null`, or leave it
+             *     blank when there is nothing to add; a given reason is kept on the
+             *     document, trimmed, at most 200 characters.
+             */
+            reason?: string | null;
             /**
              * @description How to handle any paid surplus above the sale's open debt
              *     (`wallet_refund` by default, or `customer_credit`).
@@ -1964,7 +1968,8 @@ export interface components {
             id: string;
             items: components["schemas"]["CreditNoteItemResponse"][];
             operator?: components["schemas"]["ActorRef"] | null;
-            reason: string;
+            /** @description The operator's reason for the return, or `null` when none was given. */
+            reason?: string | null;
             refunds: components["schemas"]["CreditNoteRefundResponse"][];
             /**
              * Format: uuid
