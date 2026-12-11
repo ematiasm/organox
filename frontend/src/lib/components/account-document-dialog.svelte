@@ -681,7 +681,7 @@
 						{/if}
 						<div class="col-span-2 sm:col-span-3">
 							<dt class="text-[11px] text-muted-foreground">{t('common.reason')}</dt>
-							<dd>{loaded.ret.reason}</dd>
+							<dd>{loaded.ret.reason ?? t('common.none')}</dd>
 						</div>
 					</dl>
 

@@ -6895,7 +6895,6 @@
         "type": "object",
         "description": "Request body for `POST /api/v1/purchases/{id}/returns`.",
         "required": [
-          "reason",
           "items"
         ],
         "properties": {
@@ -6914,8 +6913,12 @@
             }
           },
           "reason": {
-            "type": "string",
-            "description": "Why the goods are being returned. Required and stored on the document."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the goods are being returned. Optional: omit it, send `null`, or\nleave it blank when there is nothing to add; a given reason is kept\non the document, trimmed, at most 500 characters.",
+            "maxLength": 500
           },
           "surplus_mode": {
             "$ref": "#/components/schemas/SurplusMode",
@@ -8525,7 +8528,6 @@
           "id",
           "purchase_id",
           "surplus_mode",
-          "reason",
           "total",
           "debt_cancelled",
           "credit_granted",
@@ -8572,7 +8574,11 @@
             "format": "uuid"
           },
           "reason": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The operator's reason for the return, or `null` when none was given."
           },
           "refunds": {
             "type": "array",

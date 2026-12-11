@@ -97,7 +97,7 @@ directions.
 | Method | Route | What it does |
 |---|---|---|
 | GET | `/api/v1/purchases/{id}/returns` | `200` `PurchaseReturnsSummaryResponse`: purchase totals, `purchase_outstanding`, `wallet_refundable_capacity`, returnable lines, and issued returns (each carrying `operator: { id, display_name } \| null` `ActorRef`, preserved even if the issuing user is later deactivated) in a `REPEATABLE READ, READ ONLY` snapshot (`404` unknown purchase) |
-| POST | `/api/v1/purchases/{id}/returns` | Creates a return from `{reason, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}`; `201` fresh / `200` replay `PurchaseReturnResponse` (including `operator: { id, display_name } \| null`) |
+| POST | `/api/v1/purchases/{id}/returns` | Creates a return from `{reason?, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}` (`reason` may be omitted, `null` or blank, and is `null` in the response when none was given); `201` fresh / `200` replay `PurchaseReturnResponse` (including `operator: { id, display_name } \| null`) |
 
 ## UI
 

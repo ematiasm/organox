@@ -40,8 +40,12 @@ pub struct PurchaseReturnLineRequest {
 /// Request body for `POST /api/v1/purchases/{id}/returns`.
 #[derive(Deserialize, ToSchema)]
 pub struct CreatePurchaseReturnRequest {
-    /// Why the goods are being returned. Required and stored on the document.
-    pub reason: String,
+    /// Why the goods are being returned. Optional: omit it, send `null`, or
+    /// leave it blank when there is nothing to add; a given reason is kept
+    /// on the document, trimmed, at most 500 characters.
+    #[serde(default)]
+    #[schema(max_length = 500)]
+    pub reason: Option<String>,
     pub items: Vec<PurchaseReturnLineRequest>,
     /// How any already-paid surplus above the purchase's open payable should
     /// be handled (`wallet_refund` or `supplier_credit`). Defaults to
@@ -79,7 +83,8 @@ pub struct PurchaseReturnResponse {
     pub id: Uuid,
     pub purchase_id: Uuid,
     pub surplus_mode: SurplusMode,
-    pub reason: String,
+    /// The operator's reason for the return, or `null` when none was given.
+    pub reason: Option<String>,
     /// Server-calculated total from the returned quantities and frozen unit costs.
     pub total: String,
     /// Portion of `total` that cancelled open payable debt on the purchase.
@@ -172,7 +177,7 @@ async fn create_purchase_return(
         CreatePurchaseReturnInput {
             purchase_id,
             actor: user.id(),
-            reason: &body.reason,
+            reason: body.reason.as_deref().unwrap_or_default(),
             lines: &lines,
             surplus_mode: body.surplus_mode,
             idempotency_key: body.idempotency_key.as_deref(),
@@ -317,7 +322,6 @@ impl From<PurchaseReturnsError> for AppError {
             | PurchaseReturnsError::QuantityNotWhole { .. }
             | PurchaseReturnsError::TotalTooLarge
             | PurchaseReturnsError::DuplicateProduct
-            | PurchaseReturnsError::ReasonMissing
             | PurchaseReturnsError::ReasonTooLong
             | PurchaseReturnsError::IdempotencyKeyMissing
             | PurchaseReturnsError::IdempotencyKeyTooLong
