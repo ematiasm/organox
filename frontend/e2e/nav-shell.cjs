@@ -5,6 +5,7 @@
  * R3: The expanded rail shows icons and labels and persists across navigation.
  * R4: Sign out lives in the user menu and ends the session.
  * R5: The rail never grows past the viewport and stays visible while the page scrolls.
+ * R6: Without horizontal room the rail moves to the top and its nav becomes a horizontal reel.
  * Usage: node e2e/nav-shell.cjs (requires `vite dev` on :3000 and E2E_USERNAME/E2E_PASSWORD)
  */
 const { chromium } = require('playwright');
@@ -188,6 +189,73 @@ async function login(page) {
 		await page.waitForTimeout(250);
 
 		await page.evaluate(() => document.getElementById('e2e-tall-listing')?.remove());
+		await page.setViewportSize({ width: 1440, height: 900 });
+
+		// R6: no horizontal room -> the rail loads on top as a horizontal reel.
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.goto(`${BASE}/operations/movements`, { waitUntil: 'networkidle' });
+		await page.waitForTimeout(500);
+		const reel = await page.locator('aside').first().evaluate((el) => {
+			const nav = el.querySelector('nav');
+			const active = nav.querySelector('a.on');
+			const navBox = nav.getBoundingClientRect();
+			const activeBox = active?.getBoundingClientRect();
+			const box = el.getBoundingClientRect();
+			const main = document.querySelector('main').getBoundingClientRect();
+			const toggle = el.querySelector('button[aria-controls]');
+			return {
+				top: Math.round(box.top),
+				width: Math.round(box.width),
+				height: Math.round(box.height),
+				viewport: window.innerWidth,
+				navDirection: getComputedStyle(nav).flexDirection,
+				navOverflows: nav.scrollWidth > nav.clientWidth + 40,
+				activeVisible: activeBox
+					? activeBox.left >= navBox.left - 1 && activeBox.right <= navBox.right + 1
+					: false,
+				activeWidth: activeBox ? Math.round(activeBox.width) : 0,
+				mainBelow: Math.round(main.top) >= Math.round(box.bottom) - 1,
+				toggleVisible: toggle ? getComputedStyle(toggle).display !== 'none' : false
+			};
+		});
+		check(
+			'R6',
+			'the rail spans the top on a narrow screen',
+			reel.top === 0 && reel.width >= reel.viewport - 1 && reel.height <= 110,
+			JSON.stringify(reel)
+		);
+		check('R6', 'the content starts below the top rail', reel.mainBelow, JSON.stringify(reel));
+		check(
+			'R6',
+			'the nav is a horizontal reel',
+			reel.navDirection === 'row' && reel.navOverflows,
+			JSON.stringify(reel)
+		);
+		check(
+			'R6',
+			'the current item is scrolled into view with its label',
+			reel.activeVisible && reel.activeWidth > 60,
+			JSON.stringify(reel)
+		);
+		check('R6', 'the expand toggle is hidden in the top rail', reel.toggleVisible === false, JSON.stringify(reel));
+
+		// The user menu hangs from the top rail, so it must open downward.
+		await page.locator('aside button[aria-haspopup="menu"]').first().click();
+		await page.waitForTimeout(300);
+		const menuBox = await page
+			.getByRole('menu')
+			.first()
+			.evaluate((el) => {
+				const b = el.getBoundingClientRect();
+				return { top: Math.round(b.top), bottom: Math.round(b.bottom), viewport: window.innerHeight };
+			});
+		check(
+			'R6',
+			'the user menu opens downward within the viewport',
+			menuBox.top > 0 && menuBox.bottom <= menuBox.viewport + 1,
+			JSON.stringify(menuBox)
+		);
+		await page.keyboard.press('Escape');
 		await page.setViewportSize({ width: 1440, height: 900 });
 
 		// R4 actual sign out

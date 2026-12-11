@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { page } from '$app/state';
+	import { MediaQuery } from 'svelte/reactivity';
 	import { api, type SessionUser } from '$lib/api/client';
 	import { t } from '$lib/i18n/index.svelte.ts';
 	import { ROLE_LABEL, labelKey } from '$lib/i18n/enums.ts';
@@ -196,6 +197,27 @@
 		}
 	});
 
+	// Without horizontal room the rail leaves the side and loads on top as a
+	// horizontal reel (see the 980px media query in the styles). Keep this
+	// breakpoint in sync with that query.
+	const topRail = new MediaQuery('(max-width: 980px)');
+	let navEl = $state<HTMLElement | null>(null);
+
+	$effect(() => {
+		if (!topRail.current || !navEl) return;
+		// Re-run per navigation so the new current item is revealed in the reel.
+		void path;
+		const active = navEl.querySelector<HTMLElement>('a.on');
+		if (!active) return;
+		// Instant on purpose: navigation mounts a fresh page, so there is no
+		// travel to animate — and a smooth chase can still be mid-flight (or
+		// snapped back) when the item should already be visible.
+		const navBox = navEl.getBoundingClientRect();
+		const itemBox = active.getBoundingClientRect();
+		const delta = itemBox.left - navBox.left - (navEl.clientWidth - itemBox.width) / 2;
+		navEl.scrollTo({ left: Math.max(0, navEl.scrollLeft + delta) });
+	});
+
 	function toggleRail() {
 		expanded = !expanded;
 		try {
@@ -235,7 +257,7 @@
 			<span class="label t-open">{t('nav.collapse')}</span>
 		</button>
 
-		<nav id="sidenav">
+		<nav id="sidenav" bind:this={navEl}>
 			{#each visibleGroups as group (group.labelKey)}
 				<div class="group"><span class="glabel">{t(group.labelKey)}</span></div>
 				{#each group.items as item (item.href)}
@@ -267,7 +289,11 @@
 						</button>
 					{/snippet}
 				</DropdownMenuTrigger>
-				<DropdownMenuContent side="top" align="start" class="w-60">
+				<DropdownMenuContent
+						side={topRail.current ? 'bottom' : 'top'}
+						align={topRail.current ? 'end' : 'start'}
+						class="w-60"
+					>
 					<DropdownMenuLabel class="flex flex-col gap-0.5 py-2">
 						<span class="truncate text-xs font-medium" title={user.display_name}
 							>{user.display_name}</span
@@ -617,9 +643,118 @@
 		min-height: 100vh;
 	}
 
+	/* ---------- top rail: horizontal reel when there is no room ----------
+	   Below 980px the side rail gives way: the shell stacks, the rail loads
+	   on top at full width (sticky, like the side rail), and the nav scrolls
+	   sideways as a reel. The rail-toggle and the group titles do not fit a
+	   reel: the toggle hides and the titles become plain separators. */
 	@media (max-width: 980px) {
-		.shell {
-			grid-template-columns: 56px 1fr;
+		.shell,
+		.shell.rail-expanded {
+			display: flex;
+			flex-direction: column;
+		}
+
+		.rail {
+			position: sticky;
+			top: 0;
+			z-index: 30;
+			flex-direction: row;
+			align-items: center;
+			width: 100%;
+			height: auto;
+			border-right: none;
+			border-bottom: 1px solid var(--sidebar-border);
+			padding: 0.5rem 0.6rem;
+			gap: 0.5rem;
+			overflow: visible;
+		}
+
+		.rail-head {
+			padding: 0;
+		}
+
+		.rail-toggle {
+			display: none;
+		}
+
+		.brand-text,
+		.user-text,
+		.caret {
+			display: none;
+		}
+
+		nav {
+			flex-direction: row;
+			flex: 1;
+			min-width: 0;
+			gap: 0.4rem;
+			overflow-x: auto;
+			overflow-y: hidden;
+			scroll-snap-type: x proximity;
+		}
+
+		nav a {
+			position: relative;
+			height: 36px;
+			padding: 0 0.75rem;
+			border-radius: 999px;
+			scroll-snap-align: start;
+		}
+
+		/* A whisper-quiet tick between consecutive items reads better than
+		   pills running into each other; group boundaries keep the stronger
+		   separator above, so the hierarchy stays legible. */
+		nav a + a::before {
+			content: '';
+			position: absolute;
+			left: -0.23rem;
+			top: 50%;
+			transform: translateY(-50%);
+			width: 1px;
+			height: 14px;
+			background: color-mix(in srgb, var(--sidebar-border) 70%, transparent);
+		}
+
+		.rail:not(.expanded) nav a {
+			justify-content: flex-start;
+			padding: 0 0.75rem;
+		}
+
+		/* Icon-only rails hide the labels; the reel shows every label. */
+		.rail:not(.expanded) .label {
+			position: static;
+			width: auto;
+			height: auto;
+			overflow: visible;
+			clip-path: none;
+		}
+
+		.group {
+			width: 1px;
+			height: 22px;
+			margin: 0 0.3rem;
+			padding: 0;
+			align-self: center;
+			background: var(--sidebar-border);
+		}
+
+		.group .glabel {
+			display: none;
+		}
+
+		.rail-foot {
+			margin-top: 0;
+			padding-top: 0;
+		}
+
+		.user {
+			width: auto;
+		}
+
+		.main {
+			flex: 1;
+			padding: 1rem 1rem 1.25rem;
 		}
 	}
 
