@@ -314,7 +314,7 @@ async fn reading_a_sale_after_a_partial_note_shows_the_note_its_refund_and_what_
     assert_eq!(summary.notes.len(), 1);
     let detail = &summary.notes[0];
     assert_eq!(detail.note.id, note.note.id);
-    assert_eq!(detail.note.reason, "One was damaged");
+    assert_eq!(detail.note.reason.as_deref(), Some("One was damaged"));
     assert_eq!(detail.note.total, dec!(1500.50));
     assert_eq!(detail.items.len(), 1);
     assert_eq!(detail.items[0].product_name, "Flour");
@@ -370,12 +370,12 @@ async fn notes_and_their_items_are_read_in_a_stable_order(pool: PgPool) {
     let summary = credit_notes::for_sale(&pool, sale)
         .await
         .expect("credit summary");
-    let reasons: Vec<&str> = summary
+    let reasons: Vec<Option<&str>> = summary
         .notes
         .iter()
-        .map(|detail| detail.note.reason.as_str())
+        .map(|detail| detail.note.reason.as_deref())
         .collect();
-    assert_eq!(reasons, vec!["First visit", "Second visit"]);
+    assert_eq!(reasons, vec![Some("First visit"), Some("Second visit")]);
     // `credit_note_items` has no timestamp: product name is the stable order.
     for detail in &summary.notes {
         let names: Vec<&str> = detail
@@ -557,7 +557,7 @@ async fn a_product_that_is_not_in_the_sale_is_rejected(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn a_note_needs_a_reason_a_line_and_a_clean_quantity(pool: PgPool) {
+async fn a_note_needs_a_line_and_a_clean_quantity(pool: PgPool) {
     let actor = seed_user(&pool).await;
     let product = seed_product(&pool, "Flour", dec!(100)).await;
     stock(&pool, actor, product, dec!(10)).await;
@@ -571,7 +571,6 @@ async fn a_note_needs_a_reason_a_line_and_a_clean_quantity(pool: PgPool) {
 
     // Each case names the rule it breaks; every one must cost no write.
     let cases: Vec<(&str, Vec<ReturnLine>, CreditNotesError)> = vec![
-        ("   ", vec![one], CreditNotesError::ReasonMissing),
         (
             long_reason.as_str(),
             vec![one],
@@ -602,10 +601,34 @@ async fn a_note_needs_a_reason_a_line_and_a_clean_quantity(pool: PgPool) {
         );
     }
 
-    // Nothing was written by any of the six rejections.
+    // Nothing was written by any of the five rejections.
     assert_eq!(note_count(&pool, sale).await, 0);
     assert_eq!(return_movement_count(&pool, product).await, 0);
     assert_eq!(current_stock(&pool, product).await, dec!(8));
+}
+
+#[sqlx::test]
+async fn a_note_without_a_reason_is_issued(pool: PgPool) {
+    let actor = seed_user(&pool).await;
+    let product = seed_product(&pool, "Flour", dec!(100)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+
+    let (sale, _, _) = charged_sale(&pool, actor, product, dec!(2)).await;
+
+    // The reason is optional: a blank one (and, at the HTTP boundary, an
+    // omitted one) issues the note exactly like a written one.
+    let created = credit_notes::create(&pool, sale, actor, "   ", &[line(product, dec!(1))])
+        .await
+        .expect("a note needs no reason");
+    assert!(created.detail.note.reason.is_none());
+    assert_eq!(created.detail.note.total, dec!(100.00));
+    assert_eq!(note_count(&pool, sale).await, 1);
+    assert_eq!(current_stock(&pool, product).await, dec!(9));
+
+    // Read back: the stored note carries no reason, not an empty string.
+    let summary = credit_notes::for_sale(&pool, sale).await.expect("summary");
+    assert_eq!(summary.notes.len(), 1);
+    assert!(summary.notes[0].note.reason.is_none());
 }
 
 // --- The money goes back the way it came ---------------------------------
@@ -1147,11 +1170,6 @@ async fn http_credit_note_reports_not_found_and_unprocessable(pool: PgPool) {
         ),
         (
             format!("/api/v1/sales/{sale}/credit-notes"),
-            serde_json::json!({ "reason": "   ", "items": [valid_line] }),
-            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        (
-            format!("/api/v1/sales/{sale}/credit-notes"),
             serde_json::json!({
                 "reason": "Broken",
                 "items": [{ "product_id": product, "quantity": "0" }]
@@ -1173,6 +1191,34 @@ async fn http_credit_note_reports_not_found_and_unprocessable(pool: PgPool) {
         assert_eq!(response.status(), expected, "{uri} -> {body}");
     }
     assert_eq!(note_count(&pool, sale).await, 0);
+
+    // The reason is optional over HTTP too: omitted or blank both issue the
+    // note, and the document reports no reason.
+    for body in [
+        serde_json::json!({ "items": [valid_line.clone()] }),
+        serde_json::json!({ "reason": "   ", "items": [valid_line.clone()] }),
+    ] {
+        let response = app(pool.clone())
+            .oneshot(
+                with_session(
+                    "POST",
+                    &format!("/api/v1/sales/{sale}/credit-notes"),
+                    &cookie,
+                )
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::CREATED, "{body}");
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let created: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(created["reason"].is_null(), "{created}");
+    }
+    assert_eq!(note_count(&pool, sale).await, 2);
 }
 
 #[sqlx::test]

@@ -42,9 +42,6 @@ pub enum PurchaseReturnsError {
     #[error("a product appears twice in the same purchase return")]
     DuplicateProduct,
 
-    #[error("the reason is required")]
-    ReasonMissing,
-
     #[error("the reason is longer than {MAX_REASON_LEN} characters")]
     ReasonTooLong,
 
@@ -177,13 +174,17 @@ pub async fn create(
     pool: &PgPool,
     input: CreatePurchaseReturnInput<'_>,
 ) -> Result<CreatedPurchaseReturn, PurchaseReturnsError> {
-    let reason = input.reason.trim();
+    // The reason is optional: blank after trimming means none was given and
+    // is stored as NULL, never as an empty string. Bounded when present.
+    let reason = match input.reason.trim() {
+        "" => None,
+        trimmed => Some(trimmed),
+    };
     let idempotency_key = input.idempotency_key.map(str::trim);
 
-    if reason.is_empty() {
-        return Err(PurchaseReturnsError::ReasonMissing);
-    }
-    if reason.chars().count() > MAX_REASON_LEN {
+    if let Some(reason) = reason
+        && reason.chars().count() > MAX_REASON_LEN
+    {
         return Err(PurchaseReturnsError::ReasonTooLong);
     }
     if let Some(key) = idempotency_key {

@@ -666,10 +666,9 @@ async fn stock_check_zero_cost_lines_inactive_supplier_and_validation_guards_hol
     )
     .await;
 
-    // Validation 422 cases: empty items, blank reason, duplicate product, unknown product, bad precision.
+    // Validation 422 cases: empty items, duplicate product, unknown product, bad precision.
     for payload in [
         json!({ "reason": "Empty", "items": [] }),
-        json!({ "reason": "   ", "items": [{ "product_id": p_regular, "quantity": "1" }] }),
         json!({ "reason": "Dup", "items": [
             { "product_id": p_regular, "quantity": "1" },
             { "product_id": p_regular, "quantity": "1" }
@@ -788,6 +787,25 @@ async fn stock_check_zero_cost_lines_inactive_supplier_and_validation_guards_hol
     )
     .await;
     assert_eq!(st_wal, StatusCode::CREATED);
+
+    // The reason is optional: omitted or blank both issue the return, and
+    // the document reports no reason. (The promo line still has units and
+    // stock left; the regular line is exhausted by the cases above.)
+    for payload in [
+        json!({ "items": [{ "product_id": p_promo, "quantity": "1" }] }),
+        json!({ "reason": "   ", "items": [{ "product_id": p_promo, "quantity": "1" }] }),
+    ] {
+        let (st, ret) = call_json(
+            &app,
+            Some(&cookie),
+            "POST",
+            &format!("/api/v1/purchases/{purchase_id}/returns"),
+            Some(payload),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{ret}");
+        assert!(ret["reason"].is_null(), "{ret}");
+    }
 }
 
 #[sqlx::test]

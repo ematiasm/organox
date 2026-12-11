@@ -5,7 +5,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// Longest accepted reason, in characters after trimming.
+/// Longest accepted reason, in characters after trimming. The reason itself
+/// is optional: `None` is a return recorded without one.
 pub const MAX_REASON_LEN: usize = 500;
 
 /// Longest accepted idempotency key, in characters after trimming — one
@@ -37,7 +38,8 @@ pub struct PurchaseReturn {
     pub purchase_id: Uuid,
     pub total: Decimal,
     pub surplus_mode: SurplusMode,
-    pub reason: String,
+    /// The operator's reason for the return, or `None` when none was given.
+    pub reason: Option<String>,
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,
     /// Public operator attribution for the user who registered the return.

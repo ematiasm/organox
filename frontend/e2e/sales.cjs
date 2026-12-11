@@ -291,20 +291,26 @@ async function login(page) {
 					(await quantity.inputValue()) === '0',
 				detail: `disabled=${await submit.isDisabled()}`
 			}));
-			await attempt('S4', 'reason and quantity enable submit and the summary prices it', async () => {
+			await attempt('S4', 'quantity alone enables submit: the reason is optional', async () => {
 				await quantity.fill('1');
-				await reason.fill(REASON);
 				const summary = await page.locator('#return-summary').innerText();
-				const counter = await page.locator('#reason-counter').innerText();
 				return {
 					ok:
 						(await submit.isEnabled()) &&
+						(await reason.inputValue()) === '' &&
 						summary.includes('You are returning 1 unit') &&
 						summary.includes('estimated total') &&
 						summary.includes(UNIT_PRICE) &&
-						summary.includes('to wallets') &&
-						counter.includes(`${REASON.length}/200`),
-					detail: `summary=${summary} counter=${counter}`
+						summary.includes('to wallets'),
+					detail: `summary=${summary}`
+				};
+			});
+			await attempt('S4', 'writing a reason keeps submit enabled and the counter tracks it', async () => {
+				await reason.fill(REASON);
+				const counter = await page.locator('#reason-counter').innerText();
+				return {
+					ok: (await submit.isEnabled()) && counter.includes(`${REASON.length}/200`),
+					detail: `counter=${counter}`
 				};
 			});
 

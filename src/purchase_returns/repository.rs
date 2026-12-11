@@ -124,7 +124,8 @@ pub enum RepoError {
 
 pub struct NewPurchaseReturn<'a> {
     pub purchase_id: Uuid,
-    pub reason: &'a str,
+    /// Trimmed and non-empty when present; `None` records no reason.
+    pub reason: Option<&'a str>,
     pub lines: &'a [ReturnLine],
     pub surplus_mode: SurplusMode,
     pub created_by: Uuid,
@@ -160,7 +161,7 @@ struct StoredReturn {
     purchase_id: Uuid,
     total: Decimal,
     surplus_mode: SurplusMode,
-    reason: String,
+    reason: Option<String>,
     created_by: Uuid,
     created_at: DateTime<Utc>,
     operator: Option<crate::auth::ActorRef>,
@@ -1191,7 +1192,10 @@ pub async fn create(
         Err(err) => return Err(err.into()),
     };
 
-    let label = format!("purchase return {return_id}: {}", new.reason);
+    let label = match new.reason {
+        Some(reason) => format!("purchase return {return_id}: {reason}"),
+        None => format!("purchase return {return_id}"),
+    };
 
     // Pass 3: insert return lines and stock outflows (with frozen unit_cost).
     let items = insert_return_items_and_stock(&mut tx, return_id, accepted, &label, &new).await?;
@@ -1218,7 +1222,7 @@ pub async fn create(
                 purchase_id: new.purchase_id,
                 total,
                 surplus_mode: new.surplus_mode,
-                reason: new.reason.to_string(),
+                reason: new.reason.map(str::to_string),
                 created_by: new.created_by,
                 created_at,
                 operator,
@@ -1247,7 +1251,7 @@ mod settlement_lock_tests {
         let mut tx = pool.begin().await.unwrap();
         let new = NewPurchaseReturn {
             purchase_id: Uuid::now_v7(),
-            reason: "invariant probe",
+            reason: Some("invariant probe"),
             lines: &[],
             surplus_mode: SurplusMode::SupplierCredit,
             created_by: Uuid::now_v7(),

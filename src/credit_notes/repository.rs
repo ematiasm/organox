@@ -111,7 +111,8 @@ pub enum RepoError {
 pub struct NewCreditNote<'a> {
     pub sale_id: Uuid,
     pub surplus_mode: CreditNoteSurplusMode,
-    pub reason: &'a str,
+    /// Trimmed and non-empty when present; `None` records no reason.
+    pub reason: Option<&'a str>,
     pub lines: &'a [ReturnLine],
     pub created_by: Uuid,
     /// Trimmed by the service. A replay with the same key returns the first
@@ -391,7 +392,7 @@ struct StoredNote {
     id: Uuid,
     sale_id: Uuid,
     surplus_mode: CreditNoteSurplusMode,
-    reason: String,
+    reason: Option<String>,
     total: Decimal,
     created_by: Uuid,
     created_at: DateTime<Utc>,
@@ -1181,7 +1182,10 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
 
     // The ledger rows point at the document by id, so a reader can always tell
     // why the stock or the money moved.
-    let label = format!("credit note {note_id}: {}", new.reason);
+    let label = match new.reason {
+        Some(reason) => format!("credit note {note_id}: {reason}"),
+        None => format!("credit note {note_id}"),
+    };
 
     let items = insert_note_items_and_stock(&mut tx, note_id, accepted, &label, &new).await?;
     let lock = plan.lock;
@@ -1203,7 +1207,7 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
                 id: note_id,
                 sale_id: new.sale_id,
                 surplus_mode: new.surplus_mode,
-                reason: new.reason.to_string(),
+                reason: new.reason.map(str::to_string),
                 total,
                 created_by: new.created_by,
                 created_at,
@@ -1234,7 +1238,7 @@ mod settlement_lock_tests {
         let new = NewCreditNote {
             sale_id: Uuid::now_v7(),
             surplus_mode: CreditNoteSurplusMode::CustomerCredit,
-            reason: "invariant probe",
+            reason: Some("invariant probe"),
             lines: &[],
             created_by: Uuid::now_v7(),
             idempotency_key: None,

@@ -1783,8 +1783,12 @@ export interface components {
              */
             idempotency_key?: string | null;
             items: components["schemas"]["CreditNoteLineRequest"][];
-            /** @description Why the goods came back. Required, and kept on the document. */
-            reason: string;
+            /**
+             * @description Why the goods came back. Optional: omit it, send `null`, or leave it
+             *     blank when there is nothing to add; a given reason is kept on the
+             *     document, trimmed, at most 200 characters.
+             */
+            reason?: string | null;
             /**
              * @description How to handle any paid surplus above the sale's open debt
              *     (`wallet_refund` by default, or `customer_credit`).
@@ -1883,8 +1887,12 @@ export interface components {
              */
             idempotency_key?: string | null;
             items: components["schemas"]["PurchaseReturnLineRequest"][];
-            /** @description Why the goods are being returned. Required and stored on the document. */
-            reason: string;
+            /**
+             * @description Why the goods are being returned. Optional: omit it, send `null`, or
+             *     leave it blank when there is nothing to add; a given reason is kept
+             *     on the document, trimmed, at most 500 characters.
+             */
+            reason?: string | null;
             /**
              * @description How any already-paid surplus above the purchase's open payable should
              *     be handled (`wallet_refund` or `supplier_credit`). Defaults to
@@ -1964,7 +1972,8 @@ export interface components {
             id: string;
             items: components["schemas"]["CreditNoteItemResponse"][];
             operator?: components["schemas"]["ActorRef"] | null;
-            reason: string;
+            /** @description The operator's reason for the return, or `null` when none was given. */
+            reason?: string | null;
             refunds: components["schemas"]["CreditNoteRefundResponse"][];
             /**
              * Format: uuid
@@ -2611,7 +2620,8 @@ export interface components {
             operator?: components["schemas"]["ActorRef"] | null;
             /** Format: uuid */
             purchase_id: string;
-            reason: string;
+            /** @description The operator's reason for the return, or `null` when none was given. */
+            reason?: string | null;
             refunds: components["schemas"]["PurchaseReturnRefundResponse"][];
             surplus_mode: components["schemas"]["SurplusMode"];
             /** @description Server-calculated total from the returned quantities and frozen unit costs. */
