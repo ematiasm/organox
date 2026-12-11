@@ -95,6 +95,28 @@ async function selectOption(page, triggerId, name) {
 	await page.getByRole('option', { name: new RegExp(name) }).first().click();
 }
 
+/**
+ * The completed row of one sale in the sales history. The return link's href
+ * carries the full identifier, so the row is found by what it does, never by
+ * an identifier the ledger does not render.
+ */
+function saleRow(page, saleId) {
+	return page
+		.locator(`tbody tr:has(a[href="/operations/sales/${saleId}/credit-note"])`)
+		.first();
+}
+
+/**
+ * The text of the cell under a named column, so a column being added or removed
+ * moves the read with the header instead of silently retargeting another one.
+ */
+async function cellByHeader(page, row, label) {
+	const heads = (await page.locator('thead th').allInnerTexts()).map((text) => text.trim());
+	const index = heads.indexOf(label);
+	if (index < 0) throw new Error(`no ${label} column in ${heads.join(' | ')}`);
+	return (await row.locator('td').nth(index).innerText()).trim();
+}
+
 /** Wait until the customer trigger shows exactly `name`. */
 async function customerShows(page, name) {
 	await page.waitForFunction(
@@ -362,12 +384,11 @@ function customerOption(page, name) {
 			return { ok: true, detail: '' };
 		});
 
-		const shortId = saleId.slice(0, 8);
 		await attempt('S10', 'the history shows the customer of the charged sale', async () => {
 			await page.goto(`${BASE}/operations/sales`, { waitUntil: 'networkidle' });
-			const row = page.locator('tbody tr', { hasText: shortId }).first();
+			const row = saleRow(page, saleId);
 			await row.waitFor({ state: 'visible', timeout: 15000 });
-			const cell = (await row.locator('td').nth(2).innerText()).trim();
+			const cell = await cellByHeader(page, row, 'Customer');
 			return { ok: cell === BOB, detail: cell };
 		});
 
@@ -377,13 +398,13 @@ function customerOption(page, name) {
 			const heads = (await page.locator('thead th').allInnerTexts()).map((t) => t.trim());
 			const cells = await page.locator('tbody tr').first().locator('td').count();
 			return {
-				ok: heads.length === cells && heads[2] === 'Customer',
+				ok: heads.length === cells && heads.includes('Customer'),
 				detail: `${heads.join('|')} vs ${cells} cells`
 			};
 		});
 
 		await attempt('S10', 'the completed row keeps its Credit note action', async () => {
-			const row = page.locator('tbody tr', { hasText: shortId }).first();
+			const row = saleRow(page, saleId);
 			const href = await row
 				.getByRole('link', { name: 'Credit note' })
 				.getAttribute('href');
@@ -400,8 +421,8 @@ function customerOption(page, name) {
 			});
 			if (renamed.status !== 204) return { ok: false, detail: JSON.stringify(renamed) };
 			await page.reload({ waitUntil: 'networkidle' });
-			const row = page.locator('tbody tr', { hasText: shortId }).first();
-			const cell = (await row.locator('td').nth(2).innerText()).trim();
+			const row = saleRow(page, saleId);
+			const cell = await cellByHeader(page, row, 'Customer');
 			return { ok: cell === BOB, detail: cell };
 		});
 
@@ -417,11 +438,9 @@ function customerOption(page, name) {
 			await page.getByRole('button', { name: /^Charge$/ }).click();
 			await page.locator('.done').waitFor({ state: 'visible', timeout: 15000 });
 			await page.goto(`${BASE}/operations/sales`, { waitUntil: 'networkidle' });
-			const row = page
-				.locator('tbody tr', { hasText: anonymousId.slice(0, 8) })
-				.first();
+			const row = saleRow(page, anonymousId);
 			await row.waitFor({ state: 'visible', timeout: 15000 });
-			const cell = (await row.locator('td').nth(2).innerText()).trim();
+			const cell = await cellByHeader(page, row, 'Customer');
 			return { ok: cell === '—', detail: cell };
 		});
 
