@@ -136,6 +136,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/business-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the store business profile (identity, contact and bank data).
+         * @description Owner-only: managers receive `403` instead of the bank fields.
+         */
+        get: operations["get_business_profile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update the store business profile (`owner`-only).
+         * @description Tri-state per field: omitted keeps the current value, explicit `null` or
+         *     a blank string clears it, a non-blank string trims and sets it.
+         */
+        patch: operations["update_business_profile"];
+        trace?: never;
+    };
     "/api/v1/categories": {
         parameters: {
             query?: never;
@@ -1567,6 +1592,54 @@ export interface components {
          * @enum {string}
          */
         AppTimeFormat: "auto" | "h12" | "h23";
+        BusinessProfileResponse: {
+            /**
+             * @description Store address as free text.
+             * @example Av. Siempre Viva 742
+             */
+            address?: string | null;
+            /** @description Bank account identifier (CBU or alias). Owner-only. */
+            bank_account?: string | null;
+            /**
+             * @description Holder name of the bank account. Owner-only.
+             * @example Don Jose SRL
+             */
+            bank_account_holder?: string | null;
+            /**
+             * @description Bank holding the store account. Owner-only.
+             * @example Banco Ejemplo
+             */
+            bank_name?: string | null;
+            /** @description Optional free-text note about the bank data. Owner-only. */
+            bank_note?: string | null;
+            /**
+             * @description Store contact email, normalized to lowercase.
+             * @example contacto@ejemplo.com
+             */
+            email?: string | null;
+            /**
+             * @description Registered legal name when different from the trade name.
+             * @example Don Jose SRL
+             */
+            legal_name?: string | null;
+            /**
+             * @description Store contact phone as free text.
+             * @example +54 11 5555 0100
+             */
+            phone?: string | null;
+            /**
+             * @description Tax identification number (CUIT-like).
+             * @example 30-70999888-1
+             */
+            tax_id?: string | null;
+            /**
+             * @description Public store name (`null` until the owner fills the profile).
+             * @example Almacen Don Jose
+             */
+            trade_name?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+        };
         /**
          * @description What a catalog search hit is.
          *
@@ -3031,17 +3104,39 @@ export interface components {
             updated_at: string;
         };
         SetupRequest: {
+            /** @example Av. Siempre Viva 742 */
+            address?: string | null;
+            bank_account?: string | null;
+            /** @example Don Jose SRL */
+            bank_account_holder?: string | null;
+            /** @example Banco Ejemplo */
+            bank_name?: string | null;
+            bank_note?: string | null;
+            /** @example contacto@ejemplo.com */
+            business_email?: string | null;
             /** @example Store Owner */
             display_name: string;
             /** @example owner@example.com */
             email?: string | null;
+            /** @example Don Jose SRL */
+            legal_name?: string | null;
             locale?: components["schemas"]["AppLocale"] | null;
             password: string;
+            /** @example +54 11 5555 0100 */
+            phone?: string | null;
+            /** @example 30-70999888-1 */
+            tax_id?: string | null;
             /**
              * @description Optional initial IANA business timezone (defaults to `UTC` when omitted).
              * @example America/Argentina/Buenos_Aires
              */
             timezone?: string | null;
+            /**
+             * @description Optional initial business profile fields, stored atomically with the
+             *     first owner. Every field is optional and blank means absent.
+             * @example Almacen Don Jose
+             */
+            trade_name?: string | null;
             /** @example owner */
             username: string;
         };
@@ -3292,6 +3387,31 @@ export interface components {
          * @enum {string}
          */
         SurplusMode: "wallet_refund" | "supplier_credit";
+        /**
+         * @description Tri-state partial update for the business profile (`owner`-only):
+         *     omitted keeps the current value, explicit `null` or a blank string
+         *     clears it, a non-blank string trims and sets it.
+         */
+        UpdateBusinessProfileRequest: {
+            /** @example Av. Siempre Viva 742 */
+            address?: string | null;
+            bank_account?: string | null;
+            /** @example Don Jose SRL */
+            bank_account_holder?: string | null;
+            /** @example Banco Ejemplo */
+            bank_name?: string | null;
+            bank_note?: string | null;
+            /** @example contacto@ejemplo.com */
+            email?: string | null;
+            /** @example Don Jose SRL */
+            legal_name?: string | null;
+            /** @example +54 11 5555 0100 */
+            phone?: string | null;
+            /** @example 30-70999888-1 */
+            tax_id?: string | null;
+            /** @example Almacen Don Jose */
+            trade_name?: string | null;
+        };
         UpdateCategoryRequest: {
             /** @description Absent leaves the description unchanged; `null` or blank clears it. */
             description?: string | null;
@@ -3765,6 +3885,104 @@ export interface operations {
                 headers: {
                     /** @description Seconds until retry */
                     "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_business_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current business profile */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BusinessProfileResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can read the business profile */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_business_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateBusinessProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated business profile */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BusinessProfileResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can update the business profile */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Another business profile update is in progress (lock wait timed out); retry */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid email or overlong field */
+            422: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content: {
@@ -7008,7 +7226,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Invalid email, password, timezone, or locale */
+            /** @description Invalid email, password, timezone, locale, or business profile */
             422: {
                 headers: {
                     [name: string]: unknown;

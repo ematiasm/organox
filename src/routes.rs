@@ -210,6 +210,7 @@ fn api_v1(state: AppState, limits: HttpLimits) -> Router<AppState> {
             limits.auth_body_limit_bytes,
         ))
         .merge(crate::settings::handlers::router())
+        .merge(crate::business_profile::handlers::router())
         .merge(crate::catalog::handlers::router())
         .merge(crate::customers::handlers::router())
         .merge(crate::customer_accounts::handlers::router())

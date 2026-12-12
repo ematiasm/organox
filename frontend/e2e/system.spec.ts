@@ -50,7 +50,13 @@ test('manages general settings and users tabs under /system', async ({ page }) =
 	const savePatch = page.waitForResponse(
 		(res) => res.url().endsWith('/api/v1/settings') && res.request().method() === 'PATCH'
 	);
-	await page.locator('button[type="submit"]').click();
+	// Scope to the General tab's form: every System tab mounts its own submit
+	// button in the DOM, so a bare submit locator is ambiguous.
+	await page
+		.locator('form')
+		.filter({ has: page.locator('#system-timezone') })
+		.locator('button[type="submit"]')
+		.click();
 	expect((await savePatch).status()).toBe(200);
 
 	await page.reload();

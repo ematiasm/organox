@@ -82,6 +82,36 @@ pub struct SetupRequest {
     #[serde(default)]
     #[schema(value_type = Option<crate::settings::model::AppLocale>, example = "es")]
     pub locale: Option<String>,
+    /// Optional initial business profile fields, stored atomically with the
+    /// first owner. Every field is optional and blank means absent.
+    #[serde(default)]
+    #[schema(example = "Almacen Don Jose")]
+    pub trade_name: Option<String>,
+    #[serde(default)]
+    #[schema(example = "Don Jose SRL")]
+    pub legal_name: Option<String>,
+    #[serde(default)]
+    #[schema(example = "Av. Siempre Viva 742")]
+    pub address: Option<String>,
+    #[serde(default)]
+    #[schema(example = "+54 11 5555 0100")]
+    pub phone: Option<String>,
+    #[serde(default)]
+    #[schema(example = "contacto@ejemplo.com")]
+    pub business_email: Option<String>,
+    #[serde(default)]
+    #[schema(example = "30-70999888-1")]
+    pub tax_id: Option<String>,
+    #[serde(default)]
+    #[schema(example = "Banco Ejemplo")]
+    pub bank_name: Option<String>,
+    #[serde(default)]
+    pub bank_account: Option<String>,
+    #[serde(default)]
+    #[schema(example = "Don Jose SRL")]
+    pub bank_account_holder: Option<String>,
+    #[serde(default)]
+    pub bank_note: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -192,7 +222,7 @@ async fn setup_status(
          headers(("Set-Cookie", description = "session=<token>; HttpOnly; SameSite=Strict"))),
         (status = 409, description = "Initial setup has already been completed", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 422, description = "Invalid email, password, timezone, or locale", body = crate::openapi::Problem,
+        (status = 422, description = "Invalid email, password, timezone, locale, or business profile", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 429, description = "Too many requests from this IP", body = crate::openapi::Problem,
          content_type = "application/problem+json",
@@ -215,6 +245,18 @@ async fn setup(
         user_agent,
         body.timezone.as_deref(),
         body.locale.as_deref(),
+        crate::business_profile::service::BusinessProfileInput {
+            trade_name: body.trade_name.as_deref(),
+            legal_name: body.legal_name.as_deref(),
+            address: body.address.as_deref(),
+            phone: body.phone.as_deref(),
+            email: body.business_email.as_deref(),
+            tax_id: body.tax_id.as_deref(),
+            bank_name: body.bank_name.as_deref(),
+            bank_account: body.bank_account.as_deref(),
+            bank_account_holder: body.bank_account_holder.as_deref(),
+            bank_note: body.bank_note.as_deref(),
+        },
     )
     .await?;
 
@@ -621,6 +663,7 @@ impl From<AuthError> for AppError {
             },
             AuthError::Validation(v) => AppError::Validation(v.to_string()),
             AuthError::InvalidSettings(msg) => AppError::Validation(msg),
+            AuthError::InvalidBusinessProfile(msg) => AppError::Validation(msg),
             AuthError::UsernameTaken => {
                 AppError::Conflict("the username is already registered".to_string())
             }

@@ -6,6 +6,7 @@
 	import { t } from '$lib/i18n/index.svelte.ts';
 	import { ROLE_LABEL, labelKey } from '$lib/i18n/enums.ts';
 	import type { MessagesKey } from '$lib/i18n/en.ts';
+	import { systemTabFromParam, type SystemTab } from '$lib/system-tabs.ts';
 	import { Button } from '$lib/components/ui/button';
 	import {
 		DropdownMenu,
@@ -28,6 +29,7 @@
 	import BanknoteArrowUpIcon from '@lucide/svelte/icons/banknote-arrow-up';
 	import ArrowLeftRightIcon from '@lucide/svelte/icons/arrow-left-right';
 	import SettingsIcon from '@lucide/svelte/icons/settings';
+	import StoreIcon from '@lucide/svelte/icons/store';
 	import WalletIcon from '@lucide/svelte/icons/wallet';
 	import BoxesIcon from '@lucide/svelte/icons/boxes';
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
@@ -48,7 +50,7 @@
 		// change, so translation happens at render time in one place.
 		labelKey: MessagesKey;
 		icon: typeof CartIcon;
-		current?: (path: string) => boolean;
+		current?: (path: string, tab: SystemTab) => boolean;
 		// Only `owner` sees Users. Hiding the link is cosmetic; the backend enforces
 		// the 403. See docs/auth.md and S11 in odd/tasks/ui-admin.md.
 		ownerOnly?: boolean;
@@ -149,13 +151,25 @@
 					labelKey: 'nav.items.system',
 					icon: SettingsIcon,
 					ownerOnly: true,
-					current: (path) => path.startsWith('/system') || path.startsWith('/users')
+					current: (path, tab) =>
+						(path.startsWith('/system') || path.startsWith('/users')) && tab !== 'business'
+				},
+				{
+					// The business profile is owner-only, bank data included; the backend
+					// enforces it and this link is only hidden from managers.
+					href: '/system?tab=business',
+					labelKey: 'nav.items.business',
+					icon: StoreIcon,
+					ownerOnly: true,
+					current: (path, tab) => path.startsWith('/system') && tab === 'business'
 				}
 			]
 		}
 	];
 
 	const path = $derived(page.url.pathname);
+	const tab = $derived(page.url.searchParams.get('tab'));
+	const systemTab = $derived(systemTabFromParam(tab));
 
 	const visibleGroups = $derived(
 		groups
@@ -166,7 +180,8 @@
 			.filter((group) => group.items.length > 0)
 	);
 
-	const isCurrent = (item: Item) => (item.current ? item.current(path) : path === item.href);
+	const isCurrent = (item: Item) =>
+		item.current ? item.current(path, systemTab) : path === item.href;
 
 	const initials = $derived.by(() => {
 		const source = (user.display_name || user.username).trim();
@@ -207,6 +222,7 @@
 		if (!topRail.current || !navEl) return;
 		// Re-run per navigation so the new current item is revealed in the reel.
 		void path;
+		void systemTab;
 		const active = navEl.querySelector<HTMLElement>('a.on');
 		if (!active) return;
 		// Instant on purpose: navigation mounts a fresh page, so there is no

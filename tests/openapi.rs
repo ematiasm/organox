@@ -250,6 +250,73 @@ fn settings_paths_tag_and_setup_fields_are_documented() {
 }
 
 #[test]
+fn business_profile_path_tag_and_setup_fields_are_documented() {
+    let doc = spec_json();
+    let paths = doc["paths"].as_object().expect("paths object");
+
+    let profile_path = paths
+        .get("/api/v1/business-profile")
+        .expect("missing /api/v1/business-profile path");
+    assert!(
+        profile_path.get("get").is_some(),
+        "missing GET /api/v1/business-profile"
+    );
+    assert!(
+        profile_path.get("patch").is_some(),
+        "missing PATCH /api/v1/business-profile"
+    );
+
+    let tags = doc["tags"].as_array().expect("tags array");
+    assert!(
+        tags.iter().any(|t| t["name"] == "business_profile"),
+        "missing business_profile tag"
+    );
+
+    let schemas = &doc["components"]["schemas"];
+    for name in ["BusinessProfileResponse", "UpdateBusinessProfileRequest"] {
+        assert!(!schemas[name].is_null(), "missing OpenAPI schema {name}");
+    }
+
+    // The bank fields are part of both the read contract and the update.
+    for field in [
+        "bank_name",
+        "bank_account",
+        "bank_account_holder",
+        "bank_note",
+    ] {
+        assert!(
+            !schemas["BusinessProfileResponse"]["properties"][field].is_null(),
+            "BusinessProfileResponse.{field} missing from OpenAPI schemas"
+        );
+        assert!(
+            !schemas["UpdateBusinessProfileRequest"]["properties"][field].is_null(),
+            "UpdateBusinessProfileRequest.{field} missing from OpenAPI schemas"
+        );
+    }
+
+    // The setup contract carries the optional business fields, with the
+    // contact email under its own name (SetupRequest.email is the owner user).
+    let setup_props = &schemas["SetupRequest"]["properties"];
+    for field in [
+        "trade_name",
+        "legal_name",
+        "address",
+        "phone",
+        "business_email",
+        "tax_id",
+        "bank_name",
+        "bank_account",
+        "bank_account_holder",
+        "bank_note",
+    ] {
+        assert!(
+            !setup_props[field].is_null(),
+            "SetupRequest.{field} missing"
+        );
+    }
+}
+
+#[test]
 fn party_payment_term_days_fields_are_documented() {
     let doc = spec_json();
     let schemas = &doc["components"]["schemas"];

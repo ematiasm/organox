@@ -69,6 +69,9 @@ pub enum AuthError {
     #[error("{0}")]
     InvalidSettings(String),
 
+    #[error("{0}")]
+    InvalidBusinessProfile(String),
+
     #[error("internal authentication error")]
     Internal(#[from] RepoError),
 }
@@ -138,6 +141,7 @@ pub async fn setup_initial_owner(
     user_agent: Option<&str>,
     timezone: Option<&str>,
     locale: Option<&str>,
+    business: crate::business_profile::service::BusinessProfileInput<'_>,
 ) -> Result<(User, IssuedSession), AuthError> {
     if repository::has_any_user(pool).await? {
         return Err(AuthError::AlreadyInitialized);
@@ -168,6 +172,11 @@ pub async fn setup_initial_owner(
         ),
         None => None,
     };
+
+    // Validate the optional business profile on the same fail-fast pass, so
+    // bad business input also rejects setup with 422 before any hashing.
+    let validated_business = crate::business_profile::service::validate_business_fields(&business)
+        .map_err(|err| AuthError::InvalidBusinessProfile(err.to_string()))?;
 
     let password_hash = hash_off_thread(password_plain.to_string()).await?;
 
@@ -203,6 +212,10 @@ pub async fn setup_initial_owner(
             None,
         )
         .await?;
+    }
+
+    if !validated_business.is_empty() {
+        crate::business_profile::repository::replace(&mut *tx, &validated_business).await?;
     }
 
     let token = SessionToken::generate();
@@ -775,6 +788,10 @@ impl AuthenticatedUser {
 
     pub fn can_manage_settings(&self) -> bool {
         self.role.can_manage_settings()
+    }
+
+    pub fn can_manage_business_profile(&self) -> bool {
+        self.role.can_manage_business_profile()
     }
 }
 

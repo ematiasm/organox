@@ -329,6 +329,118 @@
         }
       }
     },
+    "/api/v1/business-profile": {
+      "get": {
+        "tags": [
+          "business_profile"
+        ],
+        "summary": "Read the store business profile (identity, contact and bank data).",
+        "description": "Owner-only: managers receive `403` instead of the bank fields.",
+        "operationId": "get_business_profile",
+        "responses": {
+          "200": {
+            "description": "Current business profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessProfileResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can read the business profile",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "business_profile"
+        ],
+        "summary": "Update the store business profile (`owner`-only).",
+        "description": "Tri-state per field: omitted keeps the current value, explicit `null` or\na blank string clears it, a non-blank string trims and sets it.",
+        "operationId": "update_business_profile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBusinessProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated business profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessProfileResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can update the business profile",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another business profile update is in progress (lock wait timed out); retry",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid email or overlong field",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/categories": {
       "get": {
         "tags": [
@@ -4647,7 +4759,7 @@
             }
           },
           "422": {
-            "description": "Invalid email, password, timezone, or locale",
+            "description": "Invalid email, password, timezone, locale, or business profile",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6259,6 +6371,96 @@
           "h12",
           "h23"
         ]
+      },
+      "BusinessProfileResponse": {
+        "type": "object",
+        "required": [
+          "updated_at"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Store address as free text.",
+            "example": "Av. Siempre Viva 742"
+          },
+          "bank_account": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bank account identifier (CBU or alias). Owner-only."
+          },
+          "bank_account_holder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Holder name of the bank account. Owner-only.",
+            "example": "Don Jose SRL"
+          },
+          "bank_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bank holding the store account. Owner-only.",
+            "example": "Banco Ejemplo"
+          },
+          "bank_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional free-text note about the bank data. Owner-only."
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Store contact email, normalized to lowercase.",
+            "example": "contacto@ejemplo.com"
+          },
+          "legal_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Registered legal name when different from the trade name.",
+            "example": "Don Jose SRL"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Store contact phone as free text.",
+            "example": "+54 11 5555 0100"
+          },
+          "tax_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Tax identification number (CUIT-like).",
+            "example": "30-70999888-1"
+          },
+          "trade_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Public store name (`null` until the owner fills the profile).",
+            "example": "Almacen Don Jose"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       },
       "CatalogItemKind": {
         "type": "string",
@@ -9495,6 +9697,46 @@
           "password"
         ],
         "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Av. Siempre Viva 742"
+          },
+          "bank_account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bank_account_holder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Don Jose SRL"
+          },
+          "bank_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Banco Ejemplo"
+          },
+          "bank_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "business_email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "contacto@ejemplo.com"
+          },
           "display_name": {
             "type": "string",
             "example": "Store Owner"
@@ -9505,6 +9747,13 @@
               "null"
             ],
             "example": "owner@example.com"
+          },
+          "legal_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Don Jose SRL"
           },
           "locale": {
             "oneOf": [
@@ -9520,6 +9769,20 @@
           "password": {
             "type": "string"
           },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "+54 11 5555 0100"
+          },
+          "tax_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "30-70999888-1"
+          },
           "timezone": {
             "type": [
               "string",
@@ -9527,6 +9790,14 @@
             ],
             "description": "Optional initial IANA business timezone (defaults to `UTC` when omitted).",
             "example": "America/Argentina/Buenos_Aires"
+          },
+          "trade_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional initial business profile fields, stored atomically with the\nfirst owner. Every field is optional and blank means absent.",
+            "example": "Almacen Don Jose"
           },
           "username": {
             "type": "string",
@@ -10017,6 +10288,80 @@
           "wallet_refund",
           "supplier_credit"
         ]
+      },
+      "UpdateBusinessProfileRequest": {
+        "type": "object",
+        "description": "Tri-state partial update for the business profile (`owner`-only):\nomitted keeps the current value, explicit `null` or a blank string\nclears it, a non-blank string trims and sets it.",
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Av. Siempre Viva 742"
+          },
+          "bank_account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bank_account_holder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Don Jose SRL"
+          },
+          "bank_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Banco Ejemplo"
+          },
+          "bank_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "contacto@ejemplo.com"
+          },
+          "legal_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Don Jose SRL"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "+54 11 5555 0100"
+          },
+          "tax_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "30-70999888-1"
+          },
+          "trade_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Almacen Don Jose"
+          }
+        }
       },
       "UpdateCategoryRequest": {
         "type": "object",
@@ -10606,6 +10951,10 @@
     {
       "name": "settings",
       "description": "General store configuration (timezone, default locale and hour format)"
+    },
+    {
+      "name": "business_profile",
+      "description": "Store business profile: identity, contact and owner-only bank data"
     },
     {
       "name": "catalog",
