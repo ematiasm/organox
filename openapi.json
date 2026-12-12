@@ -447,7 +447,7 @@
           "business_profile"
         ],
         "summary": "Read the stored business logo image bytes.",
-        "description": "Any authenticated user may read it (the extractor answers `401` without\na session): managers need it for the app shell, and unlike the profile\nit carries no bank data. Answers `204` (empty) when no logo is stored\n— a silent answer the shell's probe can poll without a 404 resource\nerror in the console — and `304`\nwhen the client's `If-None-Match` already matches the current image.",
+        "description": "Any authenticated user may read it (the extractor answers `401` without\na session): managers need it for the app shell, and unlike the profile\nit carries no bank data. Answers `204` (empty) when no logo is stored\n— a silent answer the shell's probe can poll without a 404 resource\nerror in the console — and `304`\nwhen the client's `If-None-Match` already matches the current image.\nThe served type is re-derived from the stored bytes on every read and\nevery response carries `X-Content-Type-Options: nosniff`, so a row\nwritten outside the upload gate still cannot make this endpoint serve\na wrong or script-bearing type.",
         "operationId": "get_business_logo",
         "responses": {
           "200": {

@@ -176,6 +176,10 @@ export interface paths {
          *     — a silent answer the shell's probe can poll without a 404 resource
          *     error in the console — and `304`
          *     when the client's `If-None-Match` already matches the current image.
+         *     The served type is re-derived from the stored bytes on every read and
+         *     every response carries `X-Content-Type-Options: nosniff`, so a row
+         *     written outside the upload gate still cannot make this endpoint serve
+         *     a wrong or script-bearing type.
          */
         get: operations["get_business_logo"];
         /**
