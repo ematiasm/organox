@@ -19,9 +19,9 @@ use crate::auth::AuthUser;
 use crate::catalog::model::{self, MovementReason, ProductKind};
 use crate::catalog::repository::MovementRow;
 use crate::catalog::service::{
-    self, CatalogError, CreateCategoryInput, CreateGroupInput, CreateProductInput, CreateUnitInput,
-    RecordMovementInput, UpdateCategoryInput, UpdateGroupInput, UpdateProductInput,
-    UpdateUnitInput,
+    self, BulkPricingItemInput, CatalogError, CreateCategoryInput, CreateGroupInput,
+    CreateProductInput, CreateUnitInput, RecordMovementInput, UpdateCategoryInput,
+    UpdateGroupInput, UpdateProductInput, UpdateUnitInput,
 };
 use crate::catalog::validation::ValidationError;
 use crate::error::AppError;
@@ -30,9 +30,10 @@ use crate::extract::{AppJson, AppPath, AppQuery};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/products", get(list_products).post(create_product))
-        // Static segment, so it wins over `/products/{id}`: the two routes
-        // coexist and neither shadows the other.
+        // Static segments, so they win over `/products/{id}`: the routes
+        // coexist and none shadows the other.
         .route("/products/search", get(search_products))
+        .route("/products/bulk-pricing", post(bulk_update_pricing))
         .route("/products/{id}", get(get_product).patch(update_product))
         .route("/products/{id}/deactivate", post(deactivate_product))
         .route(
@@ -309,6 +310,36 @@ pub struct RecordMovementRequest {
     #[schema(value_type = Option<String>, example = "1200.00")]
     pub unit_cost: Option<Decimal>,
     pub note: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct BulkPricingItemRequest {
+    pub product_id: Uuid,
+    /// New catalog unit cost (non-negative, at most 2 decimal places).
+    #[schema(value_type = String, example = "1200.00")]
+    pub cost: Decimal,
+    /// Optional explicit sale price. Omitted recomputes `price` from the
+    /// product's previous margin ratio (or leaves it unchanged if the product
+    /// had no prior cost). Pass the current sale price to update only `cost`.
+    #[schema(value_type = Option<String>, example = "1800.00")]
+    pub price: Option<Decimal>,
+    /// Consent to propagate the new cost to siblings in a `share_cost = true`
+    /// group. Defaults to `false`.
+    #[serde(default)]
+    pub confirm_group_sync: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct BulkUpdatePricingRequest {
+    pub items: Vec<BulkPricingItemRequest>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct BulkUpdatePricingResponse {
+    /// Number of requested products updated.
+    pub updated_count: usize,
+    /// Number of additional `share_cost` group siblings synchronized.
+    pub synced_sibling_count: usize,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -809,6 +840,52 @@ async fn record_movement(
     .await?;
 
     Ok((StatusCode::CREATED, Json(IdResponse { id })))
+}
+
+/// Update cost and optionally sale price for multiple products in one atomic
+/// transaction.
+///
+/// Reuses the same margin-ratio and `share_cost` group synchronization rules as
+/// single-product updates. Rejects conflicting costs within the same
+/// `share_cost` group (`422`) and unconfirmed sibling rewrites (`409`).
+#[utoipa::path(
+    post,
+    operation_id = "catalog_bulk_update_pricing",
+    path = "/api/v1/products/bulk-pricing",
+    tag = "catalog",
+    request_body = BulkUpdatePricingRequest,
+    responses(
+        (status = 200, description = "Pricing updated atomically", body = BulkUpdatePricingResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "One or more products were not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Unconfirmed share_cost group sync or concurrent group change", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Empty batch, duplicate product, invalid money value, or conflicting group costs", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn bulk_update_pricing(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppJson(body): AppJson<BulkUpdatePricingRequest>,
+) -> Result<Json<BulkUpdatePricingResponse>, AppError> {
+    let items = body
+        .items
+        .into_iter()
+        .map(|item| BulkPricingItemInput {
+            product_id: item.product_id,
+            cost: item.cost,
+            price: item.price,
+            confirm_group_sync: item.confirm_group_sync,
+        })
+        .collect();
+    let result = service::bulk_update_pricing(&state.pool, items).await?;
+    Ok(Json(BulkUpdatePricingResponse {
+        updated_count: result.updated_count,
+        synced_sibling_count: result.synced_sibling_count,
+    }))
 }
 
 /// List recorded per-supplier cost history (previous and current positive unit

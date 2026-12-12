@@ -162,6 +162,18 @@ pub enum ValidationError {
     )]
     GroupSharedCategory { category: String },
 
+    #[error("bulk pricing requires at least one product")]
+    BulkPricingEmpty,
+
+    #[error("bulk pricing cannot update more than {max} products at once")]
+    BulkPricingTooMany { max: usize },
+
+    #[error("duplicate product in bulk pricing request")]
+    BulkPricingDuplicateProduct,
+
+    #[error("conflicting costs for products in shared-cost group \"{group_name}\"")]
+    BulkPricingGroupCostConflict { group_name: String },
+
     /// The group's members all carry no category, so the group shares none: a
     /// product that carries one diverges from it, and only a confirmed write can
     /// unify the group (S9). Same shape as [`ValidationError::GroupSharedCategory`].

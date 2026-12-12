@@ -2537,6 +2537,78 @@
         }
       }
     },
+    "/api/v1/products/bulk-pricing": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Update cost and optionally sale price for multiple products in one atomic\ntransaction.",
+        "description": "Reuses the same margin-ratio and `share_cost` group synchronization rules as\nsingle-product updates. Rejects conflicting costs within the same\n`share_cost` group (`422`) and unconfirmed sibling rewrites (`409`).",
+        "operationId": "catalog_bulk_update_pricing",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkUpdatePricingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Pricing updated atomically",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkUpdatePricingResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "One or more products were not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unconfirmed share_cost group sync or concurrent group change",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Empty batch, duplicate product, invalid money value, or conflicting group costs",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/products/search": {
       "get": {
         "tags": [
@@ -2928,6 +3000,62 @@
           },
           "422": {
             "description": "Invalid input or service without stock",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/products/{id}/supplier-costs": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "List recorded per-supplier cost history (previous and current positive unit\ncost) for this product from completed purchases.",
+        "operationId": "catalog_list_product_supplier_costs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Per-supplier cost history for this product",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProductSupplierCostResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5680,6 +5808,62 @@
         }
       }
     },
+    "/api/v1/suppliers/{id}/product-costs": {
+      "get": {
+        "tags": [
+          "suppliers"
+        ],
+        "summary": "List recorded per-product cost history (previous and current positive unit\ncost) from this supplier's completed purchases.",
+        "operationId": "suppliers_list_product_costs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Supplier ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Per-product cost history for this supplier",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SupplierProductCostResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Supplier not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/users": {
       "get": {
         "tags": [
@@ -6520,6 +6704,69 @@
           "h23"
         ]
       },
+      "BulkPricingItemRequest": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "cost"
+        ],
+        "properties": {
+          "confirm_group_sync": {
+            "type": "boolean",
+            "description": "Consent to propagate the new cost to siblings in a `share_cost = true`\ngroup. Defaults to `false`."
+          },
+          "cost": {
+            "type": "string",
+            "description": "New catalog unit cost (non-negative, at most 2 decimal places).",
+            "example": "1200.00"
+          },
+          "price": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional explicit sale price. Omitted recomputes `price` from the\nproduct's previous margin ratio (or leaves it unchanged if the product\nhad no prior cost). Pass the current sale price to update only `cost`.",
+            "example": "1800.00"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "BulkUpdatePricingRequest": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkPricingItemRequest"
+            }
+          }
+        }
+      },
+      "BulkUpdatePricingResponse": {
+        "type": "object",
+        "required": [
+          "updated_count",
+          "synced_sibling_count"
+        ],
+        "properties": {
+          "synced_sibling_count": {
+            "type": "integer",
+            "description": "Number of additional `share_cost` group siblings synchronized.",
+            "minimum": 0
+          },
+          "updated_count": {
+            "type": "integer",
+            "description": "Number of requested products updated.",
+            "minimum": 0
+          }
+        }
+      },
       "BusinessProfileResponse": {
         "type": "object",
         "required": [
@@ -6920,12 +7167,20 @@
           "movement_ids",
           "payment_movement_ids",
           "credit_applied",
-          "completed_at"
+          "completed_at",
+          "cost_changes"
         ],
         "properties": {
           "completed_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "cost_changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PurchaseCostChangeResponse"
+            },
+            "description": "Completed lines with positive `unit_cost` whose cost differs from the\nproduct's current catalog cost (`products.cost`)."
           },
           "credit_applied": {
             "type": "string",
@@ -6998,6 +7253,15 @@
             "type": "string"
           }
         }
+      },
+      "CostChangeDirection": {
+        "type": "string",
+        "description": "Direction of a detected cost change between catalog cost and purchase unit cost.",
+        "enum": [
+          "initial",
+          "increase",
+          "decrease"
+        ]
       },
       "CreateCategoryRequest": {
         "type": "object",
@@ -8545,6 +8809,58 @@
           }
         }
       },
+      "ProductSupplierCostResponse": {
+        "type": "object",
+        "required": [
+          "supplier_id",
+          "supplier_name",
+          "supplier_is_active",
+          "current_cost",
+          "current_cost_updated_at",
+          "last_purchase_id"
+        ],
+        "properties": {
+          "change_percent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Percentage change from `previous_cost` to `current_cost`, derived on read.",
+            "example": "20.00"
+          },
+          "current_cost": {
+            "type": "string",
+            "description": "Most recent positive unit cost paid to this supplier for this product.",
+            "example": "1200.00"
+          },
+          "current_cost_updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_purchase_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "previous_cost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Immediately preceding distinct positive unit cost, or `null` if only one cost has been recorded.",
+            "example": "1000.00"
+          },
+          "supplier_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "supplier_is_active": {
+            "type": "boolean"
+          },
+          "supplier_name": {
+            "type": "string"
+          }
+        }
+      },
       "ProductUnitResponse": {
         "type": "object",
         "required": [
@@ -8604,6 +8920,111 @@
           }
         }
       },
+      "PurchaseCostChangeGroupSync": {
+        "type": "object",
+        "description": "Group synchronization metadata when a product with a cost change belongs to\na `share_cost = true` group with at least one sibling.",
+        "required": [
+          "group_id",
+          "group_name",
+          "sibling_count"
+        ],
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "group_name": {
+            "type": "string"
+          },
+          "sibling_count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PurchaseCostChangeResponse": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "product_name",
+          "new_cost",
+          "direction"
+        ],
+        "properties": {
+          "change_percent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Percentage difference between `current_cost` and `new_cost`, or `null` when `current_cost` was absent or zero.",
+            "example": "20.00"
+          },
+          "current_cost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Catalog cost before this purchase, or `null` when the product had no cost.",
+            "example": "100.00"
+          },
+          "current_price": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Current catalog sale price before any operator update.",
+            "example": "150.00"
+          },
+          "direction": {
+            "$ref": "#/components/schemas/CostChangeDirection"
+          },
+          "group_sync": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PurchaseCostChangeGroupSync",
+                "description": "Present when updating this product's cost synchronizes siblings in a `share_cost` group."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "new_cost": {
+            "type": "string",
+            "description": "Positive unit cost recorded on the completed purchase line.",
+            "example": "120.00"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "product_sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "suggested_price": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Suggested sale price preserving the product's existing margin ratio (unchanged for initial/zero catalog cost).",
+            "example": "180.00"
+          },
+          "supplier_previous_cost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Immediately preceding distinct cost recorded for this product with this supplier, if any.",
+            "example": "95.00"
+          }
+        }
+      },
       "PurchaseDraftResponse": {
         "type": "object",
         "required": [
@@ -8631,6 +9052,14 @@
           "subtotal"
         ],
         "properties": {
+          "catalog_cost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Current catalog unit cost (`products.cost`), or `null` when unset.",
+            "example": "100.00"
+          },
           "product_id": {
             "type": "string",
             "format": "uuid"
@@ -10354,6 +10783,64 @@
             "type": "string",
             "format": "uuid",
             "description": "The `supplier_account_payment` movement that carried the money out of\nthe wallet."
+          }
+        }
+      },
+      "SupplierProductCostResponse": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "product_name",
+          "product_is_active",
+          "current_cost",
+          "current_cost_updated_at",
+          "last_purchase_id"
+        ],
+        "properties": {
+          "change_percent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Percentage change from `previous_cost` to `current_cost`, derived on read.",
+            "example": "20.00"
+          },
+          "current_cost": {
+            "type": "string",
+            "description": "Most recent positive unit cost paid to this supplier for this product.",
+            "example": "1200.00"
+          },
+          "current_cost_updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_purchase_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "previous_cost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Immediately preceding distinct positive unit cost, or `null` if only one cost has been recorded.",
+            "example": "1000.00"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_is_active": {
+            "type": "boolean"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "product_sku": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

@@ -11,7 +11,10 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-use super::model::{Purchase, PurchaseItem, PurchasePaymentInput, PurchaseStatus};
+use super::model::{
+    CostChangeDirection, Purchase, PurchaseCostChange, PurchaseCostChangeGroupSync, PurchaseItem,
+    PurchasePaymentInput, PurchaseStatus,
+};
 use crate::catalog::model::ProductKind;
 use crate::payments::model::WalletMovementKind;
 use crate::payments::repository as payments;
@@ -696,6 +699,7 @@ pub async fn find_purchase(
             pi.product_id,
             pr.name AS product_name,
             pr.sku AS product_sku,
+            pr.cost AS catalog_cost,
             pi.quantity,
             pi.unit_cost
         FROM purchase_items pi
@@ -713,6 +717,7 @@ pub async fn find_purchase(
         product_id: item.product_id,
         product_name: item.product_name,
         product_sku: item.product_sku,
+        catalog_cost: item.catalog_cost,
         quantity: item.quantity,
         unit_cost: item.unit_cost,
     })
@@ -821,6 +826,7 @@ pub async fn list_purchases(
             pi.product_id,
             pr.name AS product_name,
             pr.sku AS product_sku,
+            pr.cost AS catalog_cost,
             pi.quantity,
             pi.unit_cost
         FROM purchase_items pi
@@ -843,6 +849,7 @@ pub async fn list_purchases(
                 product_id: item.product_id,
                 product_name: item.product_name,
                 product_sku: item.product_sku,
+                catalog_cost: item.catalog_cost,
                 quantity: item.quantity,
                 unit_cost: item.unit_cost,
             });
@@ -931,6 +938,7 @@ pub struct CompletedPurchase {
     pub payment_movement_ids: Vec<Uuid>,
     pub credit_applied: Decimal,
     pub completed_at: DateTime<Utc>,
+    pub cost_changes: Vec<PurchaseCostChange>,
 }
 
 struct ResolvedPayment {
@@ -1098,19 +1106,48 @@ async fn load_draft_lines(
         .collect())
 }
 
-/// Pass 1: lock each product, confirm still active and stock-tracked, compute total.
+/// Locked product pricing snapshot captured during pass 1 of completion.
+struct LockedLineProduct {
+    product_id: Uuid,
+    name: String,
+    sku: Option<String>,
+    cost: Option<Decimal>,
+    price: Option<Decimal>,
+    unit_cost: Decimal,
+    group_sync: Option<PurchaseCostChangeGroupSync>,
+}
+
+/// Pass 1: lock each product, confirm still active and stock-tracked, compute total,
+/// and capture the locked pricing/group snapshot for post-completion cost-change detection.
 async fn lock_products_and_compute_total(
     conn: &mut sqlx::PgConnection,
     items: &[DraftLine],
-) -> Result<Decimal, RepoError> {
+) -> Result<(Decimal, Vec<LockedLineProduct>), RepoError> {
     let mut total = Decimal::ZERO;
+    let mut snapshots = Vec::with_capacity(items.len());
     for item in items {
         let product = sqlx::query!(
             r#"
-            SELECT kind AS "kind: ProductKind", is_active
-            FROM products
-            WHERE id = $1
-            FOR UPDATE
+            SELECT
+                p.kind AS "kind: ProductKind",
+                p.is_active,
+                p.name,
+                p.sku,
+                p.cost,
+                p.price,
+                p.group_id,
+                g.name AS "group_name?",
+                g.share_cost AS "group_share_cost?",
+                (
+                    SELECT COUNT(*)
+                    FROM products s
+                    WHERE s.group_id = p.group_id
+                      AND s.id <> p.id
+                ) AS "sibling_count!"
+            FROM products p
+            LEFT JOIN product_groups g ON g.id = p.group_id
+            WHERE p.id = $1
+            FOR UPDATE OF p
             "#,
             item.product_id
         )
@@ -1129,9 +1166,34 @@ async fn lock_products_and_compute_total(
             .ok_or(RepoError::TotalTooLarge)?;
         total =
             crate::money::checked_add_amount(total, subtotal).ok_or(RepoError::TotalTooLarge)?;
+
+        let group_sync = match (
+            product.group_id,
+            product.group_name,
+            product.group_share_cost,
+        ) {
+            (Some(group_id), Some(group_name), Some(true)) if product.sibling_count > 0 => {
+                Some(PurchaseCostChangeGroupSync {
+                    group_id,
+                    group_name,
+                    sibling_count: product.sibling_count,
+                })
+            }
+            _ => None,
+        };
+
+        snapshots.push(LockedLineProduct {
+            product_id: item.product_id,
+            name: product.name,
+            sku: product.sku,
+            cost: product.cost,
+            price: product.price,
+            unit_cost: item.unit_cost,
+            group_sync,
+        });
     }
 
-    Ok(total)
+    Ok((total, snapshots))
 }
 
 /// What the credit gate hands the charge it authorized: the lock it took,
@@ -1399,7 +1461,8 @@ async fn charge_supplier_account(
 }
 
 /// Upsert per-supplier cost history for every completed line with positive
-/// `unit_cost`.
+/// `unit_cost` and return each product's resulting `previous_cost` from this
+/// supplier so cost-change proposals can surface it without extra reads.
 ///
 /// Zero-cost lines (bonuses or free samples) are ignored. When a repeat
 /// purchase carries the same `unit_cost` as `current_cost`, `previous_cost`
@@ -1411,12 +1474,13 @@ async fn upsert_product_supplier_costs(
     purchase_id: Uuid,
     completed_at: DateTime<Utc>,
     items: &[DraftLine],
-) -> Result<(), RepoError> {
+) -> Result<HashMap<Uuid, Option<Decimal>>, RepoError> {
+    let mut supplier_prev = HashMap::with_capacity(items.len());
     for item in items {
         if item.unit_cost <= Decimal::ZERO {
             continue;
         }
-        sqlx::query!(
+        let previous_cost = sqlx::query_scalar!(
             r#"
             INSERT INTO product_supplier_costs (
                 product_id,
@@ -1441,6 +1505,7 @@ async fn upsert_product_supplier_costs(
                 END,
                 current_cost = EXCLUDED.current_cost,
                 last_purchase_id = EXCLUDED.last_purchase_id
+            RETURNING previous_cost
             "#,
             item.product_id,
             supplier_id,
@@ -1448,10 +1513,68 @@ async fn upsert_product_supplier_costs(
             completed_at,
             purchase_id,
         )
-        .execute(&mut *conn)
+        .fetch_one(&mut *conn)
         .await?;
+        supplier_prev.insert(item.product_id, previous_cost);
     }
-    Ok(())
+    Ok(supplier_prev)
+}
+
+/// Build the list of detected catalog cost changes for lines with `unit_cost > 0`
+/// whose cost differs from `products.cost`.
+fn detect_cost_changes(
+    snapshots: Vec<LockedLineProduct>,
+    supplier_prev: &HashMap<Uuid, Option<Decimal>>,
+) -> Vec<PurchaseCostChange> {
+    let mut changes = Vec::new();
+    for snap in snapshots {
+        if snap.unit_cost <= Decimal::ZERO {
+            continue;
+        }
+        if snap.cost == Some(snap.unit_cost) {
+            continue;
+        }
+
+        let (direction, change_percent) = match snap.cost {
+            None => (CostChangeDirection::Initial, None),
+            Some(old) if snap.unit_cost > old => (
+                CostChangeDirection::Increase,
+                crate::money::cost_change_percent(old, snap.unit_cost),
+            ),
+            Some(old) => (
+                CostChangeDirection::Decrease,
+                crate::money::cost_change_percent(old, snap.unit_cost),
+            ),
+        };
+
+        let suggested_price = crate::catalog::service::suggest_price_for_cost_change(
+            snap.cost,
+            snap.price,
+            snap.unit_cost,
+        );
+
+        changes.push(PurchaseCostChange {
+            product_id: snap.product_id,
+            product_name: snap.name,
+            product_sku: snap.sku,
+            current_cost: snap.cost,
+            new_cost: snap.unit_cost,
+            change_percent,
+            direction,
+            current_price: snap.price,
+            suggested_price,
+            supplier_previous_cost: supplier_prev.get(&snap.product_id).copied().flatten(),
+            group_sync: snap.group_sync,
+        });
+    }
+
+    changes.sort_by(|a, b| {
+        a.product_name
+            .to_lowercase()
+            .cmp(&b.product_name.to_lowercase())
+            .then_with(|| a.product_id.cmp(&b.product_id))
+    });
+    changes
 }
 
 /// Complete a draft purchase in one atomic transaction.
@@ -1473,7 +1596,7 @@ pub async fn complete(
         .await?
         .ok_or(RepoError::SupplierRequired)?;
     let items = load_draft_lines(&mut tx, purchase_id).await?;
-    let total = lock_products_and_compute_total(&mut tx, &items).await?;
+    let (total, snapshots) = lock_products_and_compute_total(&mut tx, &items).await?;
     let (charges, supplier_name, supplier_authorization) =
         resolve_supplier_and_payments(&mut tx, supplier_id, payments_input, on_account, total)
             .await?;
@@ -1495,7 +1618,9 @@ pub async fn complete(
         due_date,
     )
     .await?;
-    upsert_product_supplier_costs(&mut tx, supplier_id, purchase_id, completed_at, &items).await?;
+    let supplier_prev =
+        upsert_product_supplier_costs(&mut tx, supplier_id, purchase_id, completed_at, &items)
+            .await?;
     let credit_applied = charge_supplier_account(
         &mut tx,
         supplier_authorization.as_ref(),
@@ -1507,6 +1632,8 @@ pub async fn complete(
 
     tx.commit().await?;
 
+    let cost_changes = detect_cost_changes(snapshots, &supplier_prev);
+
     Ok(CompletedPurchase {
         purchase_id,
         total,
@@ -1514,6 +1641,7 @@ pub async fn complete(
         payment_movement_ids,
         credit_applied,
         completed_at,
+        cost_changes,
     })
 }
 

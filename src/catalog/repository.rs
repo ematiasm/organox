@@ -2380,6 +2380,129 @@ pub async fn list_group_members(
         .collect())
 }
 
+/// Unlocked preview of `(product_id, group_id)` used to lock involved
+/// `product_groups` rows in ascending order before any `products` row.
+pub struct ProductGroupPreview {
+    pub id: Uuid,
+    pub group_id: Option<Uuid>,
+}
+
+/// Locked group header for bulk pricing (`name` + `share_cost`).
+pub struct BulkLockedGroup {
+    pub id: Uuid,
+    pub name: String,
+    pub share_cost: bool,
+}
+
+/// Locked product pricing row for bulk pricing.
+pub struct BulkLockedProduct {
+    pub id: Uuid,
+    pub cost: Option<Decimal>,
+    pub price: Option<Decimal>,
+    pub group_id: Option<Uuid>,
+}
+
+/// Preview the current `group_id` of every product in `product_ids` without
+/// taking locks.
+pub async fn preview_product_groups<'e, E>(
+    executor: E,
+    product_ids: &[Uuid],
+) -> Result<Vec<ProductGroupPreview>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let rows = sqlx::query!(
+        r#"
+        SELECT id, group_id
+        FROM products
+        WHERE id = ANY($1::uuid[])
+        "#,
+        product_ids
+    )
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| ProductGroupPreview {
+            id: r.id,
+            group_id: r.group_id,
+        })
+        .collect())
+}
+
+/// Lock every listed group in ascending `id` order before any `products` row.
+pub async fn lock_groups_ordered<'e, E>(
+    executor: E,
+    group_ids: &[Uuid],
+) -> Result<Vec<BulkLockedGroup>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    if group_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let rows = sqlx::query!(
+        r#"
+        SELECT id, name, share_cost
+        FROM product_groups
+        WHERE id = ANY($1::uuid[])
+        ORDER BY id ASC
+        FOR UPDATE
+        "#,
+        group_ids
+    )
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| BulkLockedGroup {
+            id: r.id,
+            name: r.name,
+            share_cost: r.share_cost,
+        })
+        .collect())
+}
+
+/// Lock all requested products plus every member of any `share_cost` group
+/// being updated, in a single ascending-`id` statement to preserve global lock
+/// order.
+pub async fn lock_products_for_bulk_pricing<'e, E>(
+    executor: E,
+    product_ids: &[Uuid],
+    share_cost_group_ids: &[Uuid],
+) -> Result<Vec<BulkLockedProduct>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let rows = sqlx::query!(
+        r#"
+        SELECT id, cost, price, group_id
+        FROM products
+        WHERE id = ANY($1::uuid[])
+           OR group_id = ANY($2::uuid[])
+        ORDER BY id ASC
+        FOR UPDATE
+        "#,
+        product_ids,
+        share_cost_group_ids
+    )
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| BulkLockedProduct {
+            id: r.id,
+            cost: r.cost,
+            price: r.price,
+            group_id: r.group_id,
+        })
+        .collect())
+}
+
 /// Per-supplier cost history row recorded for a product from completed purchases.
 pub struct ProductSupplierCostRow {
     pub supplier_id: Uuid,

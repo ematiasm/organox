@@ -1175,6 +1175,263 @@ pub async fn list_product_supplier_costs(
         .map_err(map_repo_error)
 }
 
+/// Maximum number of products allowed in one bulk pricing update request.
+pub const MAX_BULK_PRICING_ITEMS: usize = 500;
+
+/// One item in a bulk pricing update request.
+pub struct BulkPricingItemInput {
+    pub product_id: Uuid,
+    pub cost: Decimal,
+    pub price: Option<Decimal>,
+    pub confirm_group_sync: bool,
+}
+
+/// Summary returned after an atomic bulk pricing update.
+pub struct BulkPricingResult {
+    pub updated_count: usize,
+    pub synced_sibling_count: usize,
+}
+
+/// Compute the suggested sale price for a catalog cost change using the exact
+/// same [`resolve_cost_and_price`] ratio rule as product updates.
+///
+/// Returns `stored_price` unchanged when the product has no positive prior cost
+/// (first-ever cost is data entry, not repricing), and `None` if `stored_price`
+/// is missing or if the derived price would exceed `numeric(12,2)`.
+pub fn suggest_price_for_cost_change(
+    stored_cost: Option<Decimal>,
+    stored_price: Option<Decimal>,
+    new_cost: Decimal,
+) -> Option<Decimal> {
+    match resolve_cost_and_price(stored_cost, stored_price, Some(new_cost), None, None) {
+        Ok((_, Some(derived))) => Some(derived),
+        Ok((_, None)) => stored_price,
+        Err(_) => None,
+    }
+}
+
+/// Apply multiple product cost/price updates in a single atomic transaction.
+///
+/// Reuses [`resolve_cost_and_price`] and `share_cost` group propagation while
+/// preserving global lock order (`product_groups` ASC -> `products` ASC).
+/// Rejects conflicting costs within the same `share_cost` group (`422`) and
+/// unconfirmed `share_cost` sibling rewrites (`409`).
+pub async fn bulk_update_pricing(
+    pool: &PgPool,
+    items: Vec<BulkPricingItemInput>,
+) -> Result<BulkPricingResult, CatalogError> {
+    use std::collections::{BTreeSet, HashMap, HashSet};
+
+    if items.is_empty() {
+        return Err(ValidationError::BulkPricingEmpty.into());
+    }
+    if items.len() > MAX_BULK_PRICING_ITEMS {
+        return Err(ValidationError::BulkPricingTooMany {
+            max: MAX_BULK_PRICING_ITEMS,
+        }
+        .into());
+    }
+
+    let mut seen = HashSet::with_capacity(items.len());
+    for item in &items {
+        if !seen.insert(item.product_id) {
+            return Err(ValidationError::BulkPricingDuplicateProduct.into());
+        }
+        validation::validate_cost(Some(item.cost))?;
+        if let Some(price) = item.price {
+            validation::validate_price(Some(price))?;
+        }
+    }
+
+    let product_ids: Vec<Uuid> = items.iter().map(|i| i.product_id).collect();
+    let item_by_id: HashMap<Uuid, &BulkPricingItemInput> =
+        items.iter().map(|i| (i.product_id, i)).collect();
+
+    let mut tx = pool.begin().await.map_err(RepoError::Database)?;
+
+    // (1) Unlocked preview to discover involved groups.
+    let previews = repository::preview_product_groups(&mut *tx, &product_ids)
+        .await
+        .map_err(map_repo_error)?;
+    if previews.len() != items.len() {
+        return Err(CatalogError::NotFound);
+    }
+    let preview_group_by_product: HashMap<Uuid, Option<Uuid>> =
+        previews.iter().map(|p| (p.id, p.group_id)).collect();
+
+    // (2) Lock involved groups in ascending id order before any products row.
+    let ordered_group_ids: Vec<Uuid> = previews
+        .iter()
+        .filter_map(|p| p.group_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let locked_groups = repository::lock_groups_ordered(&mut *tx, &ordered_group_ids)
+        .await
+        .map_err(map_repo_error)?;
+    let locked_group_map: HashMap<Uuid, repository::BulkLockedGroup> =
+        locked_groups.into_iter().map(|g| (g.id, g)).collect();
+    let share_cost_group_ids: Vec<Uuid> = locked_group_map
+        .values()
+        .filter(|g| g.share_cost)
+        .map(|g| g.id)
+        .collect();
+
+    // (3) Lock every requested product and every member of any share_cost group
+    // in one ascending-id statement.
+    let locked_products =
+        repository::lock_products_for_bulk_pricing(&mut *tx, &product_ids, &share_cost_group_ids)
+            .await
+            .map_err(map_repo_error)?;
+    let locked_by_id: HashMap<Uuid, &repository::BulkLockedProduct> =
+        locked_products.iter().map(|p| (p.id, p)).collect();
+
+    // Re-verify existence and unchanged group membership under the lock.
+    for item in &items {
+        let locked = locked_by_id
+            .get(&item.product_id)
+            .ok_or(CatalogError::NotFound)?;
+        let expected_group = preview_group_by_product
+            .get(&item.product_id)
+            .copied()
+            .flatten();
+        if locked.group_id != expected_group {
+            return Err(CatalogError::GroupChangedConcurrently);
+        }
+    }
+
+    // Group members by share_cost group id for conflict & confirmation checks.
+    let mut members_by_group: HashMap<Uuid, Vec<&repository::BulkLockedProduct>> = HashMap::new();
+    for product in &locked_products {
+        if let Some(gid) = product.group_id
+            && locked_group_map.get(&gid).is_some_and(|g| g.share_cost)
+        {
+            members_by_group.entry(gid).or_default().push(product);
+        }
+    }
+
+    // (4) Validate share_cost group consistency and confirmation.
+    let mut group_target_cost: HashMap<Uuid, Decimal> = HashMap::new();
+    for (&gid, members) in &members_by_group {
+        let group = &locked_group_map[&gid];
+        let mut chosen_cost: Option<Decimal> = None;
+        let mut any_cost_changed = false;
+        let mut all_confirmed = true;
+
+        for member in members {
+            if let Some(req) = item_by_id.get(&member.id) {
+                match chosen_cost {
+                    None => chosen_cost = Some(req.cost),
+                    Some(prev) if prev != req.cost => {
+                        return Err(ValidationError::BulkPricingGroupCostConflict {
+                            group_name: group.name.clone(),
+                        }
+                        .into());
+                    }
+                    Some(_) => {}
+                }
+                if Some(req.cost) != member.cost {
+                    any_cost_changed = true;
+                    if !req.confirm_group_sync {
+                        all_confirmed = false;
+                    }
+                }
+            }
+        }
+
+        if any_cost_changed {
+            let siblings = (members.len().saturating_sub(1)) as i64;
+            if siblings > 0 && !all_confirmed {
+                return Err(CatalogError::GroupSyncNotConfirmed { siblings });
+            }
+            if let Some(target) = chosen_cost {
+                group_target_cost.insert(gid, target);
+            }
+        }
+    }
+
+    // (5) Apply requested updates in locked ascending-id order.
+    let mut updated_count = 0usize;
+    for product in &locked_products {
+        let Some(req) = item_by_id.get(&product.id) else {
+            continue;
+        };
+        let (cost, price) =
+            resolve_cost_and_price(product.cost, product.price, Some(req.cost), req.price, None)?;
+        repository::update_product(
+            &mut *tx,
+            product.id,
+            ProductUpdate {
+                sku: None,
+                barcode_changed: false,
+                barcode_value: None,
+                name: None,
+                description: None,
+                cost,
+                price,
+                min_stock: None,
+                is_active: None,
+                group_id_changed: false,
+                group_id_value: None,
+                category_id_changed: false,
+                category_id_value: None,
+                unit_id_changed: false,
+                unit_id_value: None,
+            },
+        )
+        .await
+        .map_err(map_repo_error)?;
+        updated_count += 1;
+    }
+
+    // (6) Sync remaining siblings in any affected share_cost group.
+    let mut synced_sibling_count = 0usize;
+    for product in &locked_products {
+        if item_by_id.contains_key(&product.id) {
+            continue;
+        }
+        let Some(gid) = product.group_id else {
+            continue;
+        };
+        let Some(&target_cost) = group_target_cost.get(&gid) else {
+            continue;
+        };
+        let (_, price) =
+            resolve_cost_and_price(product.cost, product.price, Some(target_cost), None, None)?;
+        repository::update_product(
+            &mut *tx,
+            product.id,
+            ProductUpdate {
+                sku: None,
+                barcode_changed: false,
+                barcode_value: None,
+                name: None,
+                description: None,
+                cost: Some(target_cost),
+                price,
+                min_stock: None,
+                is_active: None,
+                group_id_changed: false,
+                group_id_value: None,
+                category_id_changed: false,
+                category_id_value: None,
+                unit_id_changed: false,
+                unit_id_value: None,
+            },
+        )
+        .await
+        .map_err(map_repo_error)?;
+        synced_sibling_count += 1;
+    }
+
+    tx.commit().await.map_err(RepoError::Database)?;
+
+    Ok(BulkPricingResult {
+        updated_count,
+        synced_sibling_count,
+    })
+}
+
 pub async fn get_group(
     pool: &PgPool,
     id: Uuid,

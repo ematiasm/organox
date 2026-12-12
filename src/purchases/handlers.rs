@@ -20,7 +20,10 @@ use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::extract::{AppJson, AppPath, AppQuery};
 use crate::http::present_option;
-use crate::purchases::model::{Purchase, PurchasePaymentInput, PurchaseStatus};
+use crate::purchases::model::{
+    CostChangeDirection, Purchase, PurchaseCostChangeGroupSync, PurchasePaymentInput,
+    PurchaseStatus,
+};
 use crate::purchases::service::{self, PurchaseError};
 
 pub fn router() -> Router<AppState> {
@@ -51,6 +54,9 @@ pub struct PurchaseItemResponse {
     pub product_id: Uuid,
     pub product_name: String,
     pub product_sku: Option<String>,
+    /// Current catalog unit cost (`products.cost`), or `null` when unset.
+    #[schema(value_type = Option<String>, example = "100.00")]
+    pub catalog_cost: Option<String>,
     #[schema(value_type = String, example = "10")]
     pub quantity: String,
     #[schema(value_type = String, example = "125.50")]
@@ -101,6 +107,34 @@ pub struct PurchaseDraftResponse {
 }
 
 #[derive(Serialize, ToSchema)]
+pub struct PurchaseCostChangeResponse {
+    pub product_id: Uuid,
+    pub product_name: String,
+    pub product_sku: Option<String>,
+    /// Catalog cost before this purchase, or `null` when the product had no cost.
+    #[schema(example = "100.00")]
+    pub current_cost: Option<String>,
+    /// Positive unit cost recorded on the completed purchase line.
+    #[schema(example = "120.00")]
+    pub new_cost: String,
+    /// Percentage difference between `current_cost` and `new_cost`, or `null` when `current_cost` was absent or zero.
+    #[schema(example = "20.00")]
+    pub change_percent: Option<String>,
+    pub direction: CostChangeDirection,
+    /// Current catalog sale price before any operator update.
+    #[schema(example = "150.00")]
+    pub current_price: Option<String>,
+    /// Suggested sale price preserving the product's existing margin ratio (unchanged for initial/zero catalog cost).
+    #[schema(example = "180.00")]
+    pub suggested_price: Option<String>,
+    /// Immediately preceding distinct cost recorded for this product with this supplier, if any.
+    #[schema(example = "95.00")]
+    pub supplier_previous_cost: Option<String>,
+    /// Present when updating this product's cost synchronizes siblings in a `share_cost` group.
+    pub group_sync: Option<PurchaseCostChangeGroupSync>,
+}
+
+#[derive(Serialize, ToSchema)]
 pub struct CompletedPurchaseResponse {
     pub purchase_id: Uuid,
     #[schema(value_type = String, example = "1255.00")]
@@ -112,6 +146,9 @@ pub struct CompletedPurchaseResponse {
     #[schema(value_type = String, example = "0.00")]
     pub credit_applied: String,
     pub completed_at: DateTime<Utc>,
+    /// Completed lines with positive `unit_cost` whose cost differs from the
+    /// product's current catalog cost (`products.cost`).
+    pub cost_changes: Vec<PurchaseCostChangeResponse>,
 }
 
 /// Attaches a supplier to the draft, or clears it.
@@ -580,6 +617,23 @@ async fn complete_purchase(
         payment_movement_ids: completed.payment_movement_ids,
         credit_applied: format_money(completed.credit_applied),
         completed_at: completed.completed_at,
+        cost_changes: completed
+            .cost_changes
+            .into_iter()
+            .map(|c| PurchaseCostChangeResponse {
+                product_id: c.product_id,
+                product_name: c.product_name,
+                product_sku: c.product_sku,
+                current_cost: c.current_cost.map(format_money),
+                new_cost: format_money(c.new_cost),
+                change_percent: c.change_percent.map(format_percent),
+                direction: c.direction,
+                current_price: c.current_price.map(format_money),
+                suggested_price: c.suggested_price.map(format_money),
+                supplier_previous_cost: c.supplier_previous_cost.map(format_money),
+                group_sync: c.group_sync,
+            })
+            .collect(),
     }))
 }
 
@@ -611,7 +665,7 @@ async fn cancel_purchase(
 
 // --- Conversions --------------------------------------------------------
 
-use crate::money::format_money;
+use crate::money::{format_money, format_percent};
 
 fn to_response(purchase: Purchase) -> PurchaseResponse {
     let total = purchase.total();
@@ -627,6 +681,7 @@ fn to_response(purchase: Purchase) -> PurchaseResponse {
                 product_id: item.product_id,
                 product_name: item.product_name,
                 product_sku: item.product_sku,
+                catalog_cost: item.catalog_cost.map(format_money),
                 quantity: item.quantity.normalize().to_string(),
                 unit_cost: format_money(item.unit_cost),
             })
