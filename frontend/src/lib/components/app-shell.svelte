@@ -17,6 +17,7 @@
 		DropdownMenuSeparator,
 		DropdownMenuTrigger
 	} from '$lib/components/ui/dropdown-menu';
+	import LogoMark from '$lib/components/logo-mark.svelte';
 	import ThemeToggle from '$lib/components/theme-toggle.svelte';
 	import LocaleToggle from '$lib/components/locale-toggle.svelte';
 	import ChangePasswordDialog from './change-password-dialog.svelte';
@@ -298,11 +299,10 @@
 					onerror={() => (logoReady = false)}
 				/>
 			{:else}
-				<div class="logo" aria-hidden="true">A</div>
+				<span class="logo-mark" aria-hidden="true"><LogoMark /></span>
 			{/if}
 			<div class="brand-text">
-				<span class="brand">{t('nav.brand')}</span>
-				<small>{t('nav.brandSubtitle')}</small>
+				<span class="brand">organox</span>
 			</div>
 		</div>
 
@@ -439,16 +439,19 @@
 		padding: 0 0.35rem 0.15rem;
 	}
 
-	.logo {
+	.logo-mark {
 		flex: none;
 		width: 34px;
 		height: 34px;
-		border-radius: 9px;
-		background: var(--primary);
-		color: var(--primary-foreground);
 		display: grid;
 		place-items: center;
-		font-weight: 700;
+		color: var(--sidebar-foreground);
+	}
+
+	.logo-mark :global(svg) {
+		width: 100%;
+		height: 100%;
+		display: block;
 	}
 
 	.logo-img {
@@ -468,17 +471,11 @@
 
 	.brand-text .brand {
 		font-size: 0.92rem;
-		font-weight: 600;
+		font-weight: 700;
+		letter-spacing: -0.01em;
 		white-space: nowrap;
 	}
 
-	.brand-text small {
-		font-size: 0.68rem;
-		text-transform: uppercase;
-		letter-spacing: 0.07em;
-		color: var(--muted-foreground);
-		white-space: nowrap;
-	}
 
 	.rail-toggle {
 		display: flex;

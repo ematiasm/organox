@@ -1,0 +1,11 @@
+{
+  "title": "Organox logo — modernist directions",
+  "brief": "Logo for organox (single-tenant SMB management: catalog, stock, POS, purchases, accounts, wallets), after Jens Müller's Logo Modernism: geometric reduction, a construction you can measure, one ink plus one accent, a grotesque wordmark, black and white first. Palette restricted to the project tokens in design/system.md (--foreground, --background, --warn); the wordmark is set in Inter Variable, the typeface the app already self-hosts.",
+  "artboards": [
+    { "file": "00-overview.html", "title": "00 — the three side by side", "tradeoff": "Contact sheet for the choice: all locks and reductions in one look, no construction detail per direction", "width": 1440, "height": 900 },
+    { "file": "01-o-cross.html", "title": "01 — o×, the ring and the cross", "tradeoff": "Literal o× monogram on a measured grid — fastest name recall; the least designed silhouette, and it lives or dies by the amber centre square", "width": 1440, "height": 1400 },
+    { "file": "02-ox-square.html", "title": "02 — OX in the block, cut in negative", "tradeoff": "Real negative-space knockout in a solid block — strongest favicon and app icon; the heaviest silhouette, and the ox is abstract below 32 px", "width": 1440, "height": 1510 },
+    { "file": "03-ledger-stack.html", "title": "03 — The ledger, one entry still open", "tradeoff": "Abstract ledger on an 8-unit module — carries the append-only product idea and is the most ownable; it cannot stand alone without the wordmark", "width": 1440, "height": 1470 },
+    { "file": "04-your-mark-vectorized.html", "title": "04 — Your mark, vectorized and adopted", "tradeoff": "User-supplied interlaced OX adopted as primary — most ownable; needs the simplified favicon cut below 32px and the lightened olive on dark", "width": 1440, "height": 1200 }
+  ]
+}

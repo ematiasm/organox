@@ -87,8 +87,6 @@ export const en = {
 	},
 	nav: {
 		main: 'Main navigation',
-		brand: 'Store',
-		brandSubtitle: 'Administration',
 		expand: 'Expand',
 		collapse: 'Collapse',
 		expandMenu: 'Expand menu',

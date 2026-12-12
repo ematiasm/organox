@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>organox — 01 o×, the ring and the cross</title>
+<style>
+  :root{
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.153 0.006 107.1);
+    --muted: oklch(0.966 0.005 106.5);
+    --muted-foreground: oklch(0.58 0.031 107.3);
+    --border: oklch(0.93 0.007 106.5);
+    --warn: oklch(0.68 0.15 70);
+    --dark-bg: oklch(0.153 0.006 107.1);
+    --dark-fg: oklch(0.988 0.003 106.5);
+    --dark-warn: oklch(0.78 0.14 75);
+    --radius-xl: calc(0.625rem + 4px);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--muted);color:var(--foreground);
+    font-family:'Inter Variable',ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;
+    font-size:15px;line-height:1.5}
+  .sheet{max-width:1360px;margin:0 auto;padding:36px 40px 52px}
+  .eyebrow{font-size:.72rem;font-weight:700;letter-spacing:.18em;text-transform:uppercase;margin:0 0 10px}
+  h1{font-family:'Inter Variable',ui-sans-serif,system-ui,sans-serif;font-size:2.5rem;line-height:1.05;
+    letter-spacing:-.03em;font-weight:700;margin:0 0 12px}
+  .lede{max-width:72ch;margin:0 0 28px;font-size:1.02rem}
+  .lede strong{font-weight:700}
+  .card{background:var(--background);border:1px solid var(--border);border-radius:var(--radius-xl);padding:22px}
+  .card h2{font-size:.72rem;font-weight:700;letter-spacing:.16em;text-transform:uppercase;margin:0 0 16px}
+  .hero{display:grid;grid-template-columns:1.15fr .85fr;gap:20px;margin-bottom:20px}
+  .plate{display:flex;flex-direction:column;align-items:center;gap:14px;padding:36px 22px 26px}
+  .plate svg{width:min(320px,70vw);height:auto;display:block}
+  .caption{font-size:.8rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;margin:0}
+  .caption span{font-weight:400;text-transform:none;letter-spacing:0;opacity:.75}
+  .spec{font-size:.78rem;opacity:.7;text-align:center;margin:2px 0 0;max-width:38ch}
+  .stack{display:grid;gap:20px;align-content:start}
+  .stage{--ink:var(--foreground);--accent:var(--warn)}
+  .stage.dark{--ink:var(--dark-fg);--accent:var(--dark-warn);
+    background:var(--dark-bg);color:var(--dark-fg);border-color:var(--dark-bg)}
+  .ink-stroke{stroke:var(--ink)} .ink-fill{fill:var(--ink)}
+  .accent-fill{fill:var(--accent)}
+  .guide{stroke:var(--muted-foreground);fill:none;stroke-width:.8;stroke-dasharray:3 3;opacity:.55}
+  .lockup{display:flex;align-items:center;gap:16px}
+  .lockup svg{height:54px;width:auto;display:block;flex:none}
+  .word{font-family:'Inter Variable',ui-sans-serif,system-ui,sans-serif;font-weight:700;
+    font-size:2.1rem;letter-spacing:-.04em;line-height:1;color:var(--ink)}
+  .word .dot{display:inline-block;width:.22em;height:.22em;background:var(--accent);margin-left:.13em}
+  .below{display:grid;grid-template-columns:1fr 1fr 1.1fr;gap:20px;align-items:start}
+  .below svg.mark{width:190px;max-width:100%;height:auto;display:block;margin:4px auto 10px}
+  .note{font-size:.82rem;margin:0;text-align:center}
+  .sizes{display:flex;align-items:flex-end;gap:24px;justify-content:center;padding:10px 0 4px}
+  .sizes figure{margin:0;text-align:center}
+  .sizes figcaption{font-size:.72rem;font-weight:600;margin-top:8px}
+  .sizes figcaption small{display:block;font-weight:400;opacity:.7;font-size:.68rem;margin-top:2px}
+  .sizes svg{display:block;margin:0 auto}
+  .rules{margin:16px 0 0;padding-top:14px;border-top:1px solid var(--border);display:grid;gap:6px;
+    font-size:.79rem;color:var(--muted-foreground)}
+  .rules b{color:var(--foreground);font-weight:600}
+  ul{margin:0;padding-left:1.1rem;display:grid;gap:8px;font-size:.92rem}
+  .watch{margin-top:14px;border-top:1px solid var(--border);padding-top:12px}
+  .palette{display:grid;gap:8px;margin-top:16px;border-top:1px solid var(--border);padding-top:14px}
+  .palette h3{font-size:.72rem;font-weight:700;letter-spacing:.16em;text-transform:uppercase;margin:0 0 4px}
+  .chip{display:flex;align-items:center;gap:10px;font-size:.8rem}
+  .swatch{width:18px;height:18px;border:1px solid var(--border);border-radius:4px;flex:none}
+  .chip code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.72rem;opacity:.75}
+  footer{margin-top:22px;font-size:.8rem}
+  @media (max-width:900px){.hero,.below{grid-template-columns:1fr}.sheet{padding:24px 18px 36px}}
+</style>
+</head>
+<body>
+<main class="sheet">
+  <header>
+    <p class="eyebrow">organox · Logo directions · after <cite>Logo Modernism</cite> — Jens Müller</p>
+    <h1>01 — o×, the ring and the cross</h1>
+    <p class="lede">The name drawn as pure geometry: a ring for the <strong>o</strong>, two crossing
+      diagonals for the <strong>x</strong>, one stroke family throughout — the Swiss reduction
+      Müller documents across the 1940s–70s plates. The cross spans half the counter, so the ring
+      keeps its air and the mark never closes into a wheel. The amber square sits at the crossing
+      as the proprietary interruption: the ledger point where the entries meet.</p>
+  </header>
+
+  <section class="hero" aria-label="Primary mark and lockups">
+    <div class="card plate stage">
+      <svg viewBox="0 0 120 120" role="img" aria-label="organox mark: a ring crossed by an X with an amber square at the centre">
+        <circle class="ink-stroke" cx="60" cy="60" r="44" fill="none" stroke-width="16"/>
+        <path class="ink-stroke" d="M45 45 L75 75 M75 45 L45 75" stroke-width="12" stroke-linecap="butt" fill="none"/>
+        <rect class="accent-fill" x="53" y="53" width="14" height="14"/>
+      </svg>
+      <p class="caption">Primary mark <span>— ring + cross, 120-unit box</span></p>
+      <p class="spec">Ring Ø 88, stroke 16 · cross 30 wide, stroke 12 · accent 14² · clear space 12 on every side</p>
+    </div>
+    <div class="stack">
+      <div class="card stage">
+        <h2>Horizontal lockup</h2>
+        <div class="lockup">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ink-stroke" cx="60" cy="60" r="44" fill="none" stroke-width="16"/>
+            <path class="ink-stroke" d="M45 45 L75 75 M75 45 L45 75" stroke-width="12" stroke-linecap="butt" fill="none"/>
+            <rect class="accent-fill" x="53" y="53" width="14" height="14"/>
+          </svg>
+          <span class="word">organox<span class="dot" aria-hidden="true"></span></span>
+        </div>
+      </div>
+      <div class="card stage dark">
+        <h2>Reversed — dark</h2>
+        <div class="lockup">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ink-stroke" cx="60" cy="60" r="44" fill="none" stroke-width="16"/>
+            <path class="ink-stroke" d="M45 45 L75 75 M75 45 L45 75" stroke-width="12" stroke-linecap="butt" fill="none"/>
+            <rect class="accent-fill" x="53" y="53" width="14" height="14"/>
+          </svg>
+          <span class="word">organox<span class="dot" aria-hidden="true"></span></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="below" aria-label="Construction, sizes and rationale">
+    <div class="card stage">
+      <h2>Construction — the grid</h2>
+      <svg class="mark" viewBox="0 0 120 120" role="img" aria-label="Construction grid for the mark: concentric circles and row guides over the ring and the cross">
+        <path class="guide" d="M8 4 V116 M60 4 V116 M112 4 V116 M4 8 H116 M4 60 H116 M4 112 H116"/>
+        <circle class="guide" cx="60" cy="60" r="44"/>
+        <circle class="guide" cx="60" cy="60" r="36"/>
+        <path class="guide" d="M45 45 L75 45 L75 75 L45 75 Z"/>
+        <circle class="ink-stroke" cx="60" cy="60" r="44" fill="none" stroke-width="16"/>
+        <path class="ink-stroke" d="M45 45 L75 75 M75 45 L45 75" stroke-width="12" stroke-linecap="butt" fill="none"/>
+        <rect class="accent-fill" x="53" y="53" width="14" height="14"/>
+      </svg>
+      <p class="note">Ring Ø 88 · counter Ø 72 · ring stroke 16<br>Cross inscribed in a 30² square: 10 of air to the ring<br>Accent 14², 1 over each arm of the crossing</p>
+    </div>
+
+    <div class="card stage">
+      <h2>Reduction &amp; sizes</h2>
+      <div class="sizes">
+        <figure>
+          <svg width="64" height="64" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ink-stroke" cx="60" cy="60" r="44" fill="none" stroke-width="16"/>
+            <path class="ink-stroke" d="M45 45 L75 75 M75 45 L45 75" stroke-width="12" stroke-linecap="butt" fill="none"/>
+            <rect class="accent-fill" x="53" y="53" width="14" height="14"/>
+          </svg>
+          <figcaption>64<small>full mark</small></figcaption>
+        </figure>
+        <figure>
+          <svg width="32" height="32" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ink-stroke" cx="60" cy="60" r="44" fill="none" stroke-width="16"/>
+            <path class="ink-stroke" d="M45 45 L75 75 M75 45 L45 75" stroke-width="12" stroke-linecap="butt" fill="none"/>
+            <rect class="accent-fill" x="53" y="53" width="14" height="14"/>
+          </svg>
+          <figcaption>32<small>full mark</small></figcaption>
+        </figure>
+        <figure>
+          <svg width="24" height="24" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ink-stroke" cx="60" cy="60" r="46" fill="none" stroke-width="20"/>
+            <rect class="accent-fill" x="54" y="54" width="12" height="12"/>
+          </svg>
+          <figcaption>24<small>reduction</small></figcaption>
+        </figure>
+        <figure>
+          <svg width="16" height="16" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ink-stroke" cx="60" cy="60" r="46" fill="none" stroke-width="20"/>
+            <rect class="accent-fill" x="54" y="54" width="12" height="12"/>
+          </svg>
+          <figcaption>16<small>reduction</small></figcaption>
+        </figure>
+      </div>
+      <div class="rules">
+        <span><b>Reduction:</b> the cross drops below 32 px; a heavier ring and the amber square carry the mark alone.</span>
+        <span><b>Minimum:</b> 32 px for the full mark, 16 px for the reduction, 96 px for the lockup.</span>
+        <span><b>Clear space:</b> 12 units — half the ring stroke — on every side, margins included.</span>
+      </div>
+    </div>
+
+    <div class="card stage">
+      <h2>Why it works</h2>
+      <ul>
+        <li><strong>Literal, then proprietary.</strong> o× is read in one second; the amber square at
+          the crossing is what no generic “o + x” has.</li>
+        <li><strong>Optically built.</strong> The cross stops at half the counter instead of filling
+          it, so the ring reads as a letter and not as a gear.</li>
+        <li><strong>One ink, one accent.</strong> Prints in a single ink; the amber square is the only
+          spot colour, exactly as in the book’s plates.</li>
+        <li><strong>Symmetric under rotation.</strong> Works as avatar, sidebar rail icon and rubber stamp.</li>
+      </ul>
+      <div class="watch">
+        <p class="note" style="text-align:left"><strong>Watch out:</strong> the most literal of the three
+          directions, and the least “designed” silhouette — it lives or dies by the centre square.</p>
+      </div>
+      <div class="palette">
+        <h3>Palette — design tokens</h3>
+        <div class="chip"><span class="swatch" style="background:var(--foreground);border-color:var(--foreground)"></span>--foreground <code>oklch(0.153 0.006 107.1)</code></div>
+        <div class="chip"><span class="swatch" style="background:var(--warn);border-color:var(--warn)"></span>--warn (accent) <code>oklch(0.68 0.15 70)</code></div>
+        <div class="chip"><span class="swatch" style="background:var(--background)"></span>--background <code>oklch(1 0 0)</code></div>
+      </div>
+    </div>
+  </section>
+
+  <footer>Tradeoff: fastest name recall of the three directions; the least “designed” silhouette — it lives or dies by the centre square.</footer>
+</main>
+</body>
+</html>

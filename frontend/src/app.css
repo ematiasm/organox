@@ -40,6 +40,8 @@
 	/* Project-specific low-stock warning token: the preset has no warning color,
 	   and vega's `--chart-*` colors are grayscale. */
 	--warn: oklch(0.68 0.15 70);
+	/* Brand olive sampled from the organox logo artwork (the olive X). */
+	--brand: oklch(0.53 0.065 132);
 	--sidebar: oklch(0.988 0.003 106.5);
 	--sidebar-foreground: oklch(0.153 0.006 107.1);
 	--sidebar-primary: oklch(0.228 0.013 107.4);
@@ -75,6 +77,7 @@
 	--chart-4: oklch(0.371 0 0);
 	--chart-5: oklch(0.269 0 0);
 	--warn: oklch(0.78 0.14 75);
+	--brand: oklch(0.63 0.07 132);
 	--sidebar: oklch(0.228 0.013 107.4);
 	--sidebar-foreground: oklch(0.988 0.003 106.5);
 	--sidebar-primary: oklch(0.488 0.243 264.376);
@@ -110,6 +113,7 @@
 	--color-chart-4: var(--chart-4);
 	--color-chart-5: var(--chart-5);
 	--color-warn: var(--warn);
+	--color-brand: var(--brand);
 	--color-sidebar: var(--sidebar);
 	--color-sidebar-foreground: var(--sidebar-foreground);
 	--color-sidebar-primary: var(--sidebar-primary);

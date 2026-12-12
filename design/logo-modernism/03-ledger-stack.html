@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>organox — 03 the ledger, one entry still open</title>
+<style>
+  :root{
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.153 0.006 107.1);
+    --muted: oklch(0.966 0.005 106.5);
+    --muted-foreground: oklch(0.58 0.031 107.3);
+    --border: oklch(0.93 0.007 106.5);
+    --warn: oklch(0.68 0.15 70);
+    --dark-bg: oklch(0.153 0.006 107.1);
+    --dark-fg: oklch(0.988 0.003 106.5);
+    --dark-warn: oklch(0.78 0.14 75);
+    --radius-xl: calc(0.625rem + 4px);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--muted);color:var(--foreground);
+    font-family:'Inter Variable',ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;
+    font-size:15px;line-height:1.5}
+  .sheet{max-width:1360px;margin:0 auto;padding:36px 40px 52px}
+  .eyebrow{font-size:.72rem;font-weight:700;letter-spacing:.18em;text-transform:uppercase;margin:0 0 10px}
+  h1{font-family:'Inter Variable',ui-sans-serif,system-ui,sans-serif;font-size:2.5rem;line-height:1.05;
+    letter-spacing:-.03em;font-weight:700;margin:0 0 12px}
+  .lede{max-width:72ch;margin:0 0 28px;font-size:1.02rem}
+  .lede strong{font-weight:700}
+  .card{background:var(--background);border:1px solid var(--border);border-radius:var(--radius-xl);padding:22px}
+  .card h2{font-size:.72rem;font-weight:700;letter-spacing:.16em;text-transform:uppercase;margin:0 0 16px}
+  .hero{display:grid;grid-template-columns:1.15fr .85fr;gap:20px;margin-bottom:20px}
+  .plate{display:flex;flex-direction:column;align-items:center;gap:14px;padding:36px 22px 26px}
+  .plate svg{width:min(320px,70vw);height:auto;display:block}
+  .caption{font-size:.8rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;margin:0}
+  .caption span{font-weight:400;text-transform:none;letter-spacing:0;opacity:.75}
+  .spec{font-size:.78rem;opacity:.7;text-align:center;margin:2px 0 0;max-width:40ch}
+  .stack{display:grid;gap:20px;align-content:start}
+  .stage{--ink:var(--foreground);--accent:var(--warn)}
+  .stage.dark{--ink:var(--dark-fg);--accent:var(--dark-warn);
+    background:var(--dark-bg);color:var(--dark-fg);border-color:var(--dark-bg)}
+  .ink-fill{fill:var(--ink)} .ink-stroke{stroke:var(--ink)}
+  .accent-fill{fill:var(--accent)}
+  .guide{stroke:var(--muted-foreground);fill:none;stroke-width:.8;stroke-dasharray:3 3;opacity:.55}
+  .lockup{display:flex;align-items:center;gap:16px}
+  .lockup svg{height:52px;width:auto;display:flex;flex:none}
+  .word{font-family:'Inter Variable',ui-sans-serif,system-ui,sans-serif;font-weight:700;
+    font-size:2.1rem;letter-spacing:-.04em;line-height:1;color:var(--ink)}
+  .word .dot{display:inline-block;width:.22em;height:.22em;background:var(--accent);margin-left:.13em}
+  .below{display:grid;grid-template-columns:1fr 1fr 1.1fr;gap:20px;align-items:start}
+  .below svg.mark{width:190px;max-width:100%;height:auto;display:block;margin:4px auto 10px}
+  .note{font-size:.82rem;margin:0;text-align:center}
+  .sizes{display:flex;align-items:flex-end;gap:24px;justify-content:center;padding:10px 0 4px}
+  .sizes figure{margin:0;text-align:center}
+  .sizes figcaption{font-size:.72rem;font-weight:600;margin-top:8px}
+  .sizes figcaption small{display:block;font-weight:400;opacity:.7;font-size:.68rem;margin-top:2px}
+  .sizes svg{display:block;margin:0 auto}
+  .rules{margin:16px 0 0;padding-top:14px;border-top:1px solid var(--border);display:grid;gap:6px;
+    font-size:.79rem;color:var(--muted-foreground)}
+  .rules b{color:var(--foreground);font-weight:600}
+  ul{margin:0;padding-left:1.1rem;display:grid;gap:8px;font-size:.92rem}
+  .watch{margin-top:14px;border-top:1px solid var(--border);padding-top:12px}
+  .palette{display:grid;gap:8px;margin-top:16px;border-top:1px solid var(--border);padding-top:14px}
+  .palette h3{font-size:.72rem;font-weight:700;letter-spacing:.16em;text-transform:uppercase;margin:0 0 4px}
+  .chip{display:flex;align-items:center;gap:10px;font-size:.8rem}
+  .swatch{width:18px;height:18px;border:1px solid var(--border);border-radius:4px;flex:none}
+  .chip code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.72rem;opacity:.75}
+  footer{margin-top:22px;font-size:.8rem}
+  @media (max-width:900px){.hero,.below{grid-template-columns:1fr}.sheet{padding:24px 18px 36px}}
+</style>
+</head>
+<body>
+<main class="sheet">
+  <header>
+    <p class="eyebrow">organox · Logo directions · after <cite>Logo Modernism</cite> — Jens Müller</p>
+    <h1>03 — The ledger, one entry still open</h1>
+    <p class="lede">No letterforms at all — the Stankowski route in Müller’s book. Four bars are the
+      append-only ledger: stock, money and accounts are <strong>derived from entries that are added,
+      never edited</strong>. Every bar length is a count of the eight-unit module, so the stack reads
+      as a rhythm and not as a list; the newest entry is the amber bar, and the ring sits flush with
+      the longest row, on the same baseline — the <strong>o</strong> of the name waiting at the end
+      of the page.</p>
+  </header>
+
+  <section class="hero" aria-label="Primary mark and lockups">
+    <div class="card plate stage">
+      <svg viewBox="0 0 120 120" role="img" aria-label="organox mark: four ledger bars of modular lengths, the last one amber, with a ring on its baseline">
+        <rect class="ink-fill" x="16" y="12" width="88" height="12"/>
+        <rect class="ink-fill" x="16" y="36" width="64" height="12"/>
+        <rect class="ink-fill" x="16" y="60" width="72" height="12"/>
+        <rect class="accent-fill" x="16" y="84" width="56" height="12"/>
+        <circle class="ink-stroke" cx="92" cy="90" r="8" fill="none" stroke-width="6"/>
+      </svg>
+      <p class="caption">Primary mark <span>— four entries, one open</span></p>
+      <p class="spec">Bar 12 high on a 24 pitch · lengths 88 / 64 / 72 / 56, all on the 8-unit module · ring Ø 24, flush with the top row · clear space 12</p>
+    </div>
+    <div class="stack">
+      <div class="card stage">
+        <h2>Horizontal lockup</h2>
+        <div class="lockup">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <rect class="ink-fill" x="16" y="12" width="88" height="12"/>
+            <rect class="ink-fill" x="16" y="36" width="64" height="12"/>
+            <rect class="ink-fill" x="16" y="60" width="72" height="12"/>
+            <rect class="accent-fill" x="16" y="84" width="56" height="12"/>
+            <circle class="ink-stroke" cx="92" cy="90" r="8" fill="none" stroke-width="6"/>
+          </svg>
+          <span class="word">organox<span class="dot" aria-hidden="true"></span></span>
+        </div>
+      </div>
+      <div class="card stage dark">
+        <h2>Reversed — dark</h2>
+        <div class="lockup">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <rect class="ink-fill" x="16" y="12" width="88" height="12"/>
+            <rect class="ink-fill" x="16" y="36" width="64" height="12"/>
+            <rect class="ink-fill" x="16" y="60" width="72" height="12"/>
+            <rect class="accent-fill" x="16" y="84" width="56" height="12"/>
+            <circle class="ink-stroke" cx="92" cy="90" r="8" fill="none" stroke-width="6"/>
+          </svg>
+          <span class="word">organox<span class="dot" aria-hidden="true"></span></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="below" aria-label="Construction, sizes and rationale">
+    <div class="card stage">
+      <h2>Construction — the grid</h2>
+      <svg class="mark" viewBox="0 0 120 120" role="img" aria-label="Construction grid for the ledger mark: module columns and row guides over the bars and the ring">
+        <path class="guide" d="M16 8 V112 M104 8 V112 M8 18 H112 M8 42 H112 M8 66 H112 M8 90 H112"/>
+        <path class="guide" d="M88 8 V112 M80 8 V112 M72 8 V112 M64 8 V112 M56 8 V112"/>
+        <circle class="guide" cx="92" cy="90" r="12"/>
+        <rect class="ink-fill" x="16" y="12" width="88" height="12"/>
+        <rect class="ink-fill" x="16" y="36" width="64" height="12"/>
+        <rect class="ink-fill" x="16" y="60" width="72" height="12"/>
+        <rect class="accent-fill" x="16" y="84" width="56" height="12"/>
+        <circle class="ink-stroke" cx="92" cy="90" r="8" fill="none" stroke-width="6"/>
+      </svg>
+      <p class="note">Bars start at 16, height 12, pitch 24<br>Lengths are 11 / 8 / 9 / 7 modules of 8<br>Ring outer Ø 24, its right edge on 104</p>
+    </div>
+
+    <div class="card stage">
+      <h2>Reduction &amp; sizes</h2>
+      <div class="sizes">
+        <figure>
+          <svg width="64" height="64" viewBox="0 0 120 120" aria-hidden="true">
+            <rect class="ink-fill" x="16" y="12" width="88" height="12"/>
+            <rect class="ink-fill" x="16" y="36" width="64" height="12"/>
+            <rect class="ink-fill" x="16" y="60" width="72" height="12"/>
+            <rect class="accent-fill" x="16" y="84" width="56" height="12"/>
+            <circle class="ink-stroke" cx="92" cy="90" r="8" fill="none" stroke-width="6"/>
+          </svg>
+          <figcaption>64<small>full mark</small></figcaption>
+        </figure>
+        <figure>
+          <svg width="32" height="32" viewBox="0 0 120 120" aria-hidden="true">
+            <rect class="ink-fill" x="16" y="12" width="88" height="12"/>
+            <rect class="ink-fill" x="16" y="36" width="64" height="12"/>
+            <rect class="ink-fill" x="16" y="60" width="72" height="12"/>
+            <rect class="accent-fill" x="16" y="84" width="56" height="12"/>
+            <circle class="ink-stroke" cx="92" cy="90" r="8" fill="none" stroke-width="6"/>
+          </svg>
+          <figcaption>32<small>last clear</small></figcaption>
+        </figure>
+        <figure>
+          <svg width="24" height="24" viewBox="0 0 120 120" aria-hidden="true">
+            <rect class="ink-fill" x="12" y="14" width="90" height="22"/>
+            <rect class="ink-fill" x="12" y="52" width="62" height="22"/>
+            <rect class="accent-fill" x="26" y="90" width="82" height="22"/>
+          </svg>
+          <figcaption>24<small>reduction</small></figcaption>
+        </figure>
+        <figure>
+          <svg width="16" height="16" viewBox="0 0 120 120" aria-hidden="true">
+            <rect class="ink-fill" x="12" y="14" width="90" height="22"/>
+            <rect class="ink-fill" x="12" y="52" width="62" height="22"/>
+            <rect class="accent-fill" x="26" y="90" width="82" height="22"/>
+          </svg>
+          <figcaption>16<small>compromise</small></figcaption>
+        </figure>
+      </div>
+      <div class="rules">
+        <span><b>Reduction:</b> the ring leaves and the bars thicken; the indented amber entry keeps the
+          third row from reading as a menu icon.</span>
+        <span><b>Minimum:</b> 32 px for the full mark, 24 px for the reduction, 96 px for the lockup.
+          This is the direction that needs the wordmark most.</span>
+        <span><b>Clear space:</b> 12 units — one bar pitch — on every side.</span>
+      </div>
+    </div>
+
+    <div class="card stage">
+      <h2>Why it works</h2>
+      <ul>
+        <li><strong>It draws the product, not the name.</strong> Entries accumulate downward and the
+          last one stays open — organox’s core invariant, and nothing a competitor’s “ox” states.</li>
+        <li><strong>A rule, not a drawing.</strong> Four lengths on one module and one pitch: the mark can
+          grow a fifth row for a new module without breaking.</li>
+        <li><strong>Pure Stankowski discipline.</strong> Rectangles and one ring, one accent, nothing
+          else to date it.</li>
+        <li><strong>The o is latent.</strong> The ring ends the page where the name starts: mark and
+          wordmark share a letter.</li>
+      </ul>
+      <div class="watch">
+        <p class="note" style="text-align:left"><strong>Watch out:</strong> abstract at favicon size and
+          the easiest to misread as a generic “list” icon — it depends on the wordmark beside it, always.</p>
+      </div>
+      <div class="palette">
+        <h3>Palette — design tokens</h3>
+        <div class="chip"><span class="swatch" style="background:var(--foreground);border-color:var(--foreground)"></span>--foreground <code>oklch(0.153 0.006 107.1)</code></div>
+        <div class="chip"><span class="swatch" style="background:var(--warn);border-color:var(--warn)"></span>--warn (accent) <code>oklch(0.68 0.15 70)</code></div>
+        <div class="chip"><span class="swatch" style="background:var(--background)"></span>--background <code>oklch(1 0 0)</code></div>
+      </div>
+    </div>
+  </section>
+
+  <footer>Tradeoff: the most ownable of the three — ledger entries accumulating, the last one open — but it cannot stand alone without the wordmark.</footer>
+</main>
+</body>
+</html>

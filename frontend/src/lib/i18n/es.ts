@@ -83,8 +83,6 @@ export const es = {
 	},
 	nav: {
 		main: 'Navegación principal',
-		brand: 'Tienda',
-		brandSubtitle: 'Administración',
 		expand: 'Expandir',
 		collapse: 'Contraer',
 		expandMenu: 'Expandir menú',

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" role="img">
+  <title>organox mark — simplified small-size cut (use below 32 px)</title>
+  <desc>Simplified organox mark: thicker ring and X, no olive layer, diamond cut out at the centre.</desc>
+  <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="240" height="240">
+    <rect width="240" height="240" fill="#fff"/>
+    <polygon points="120,106 134,120 120,134 106,120" fill="#000"/>
+  </mask>
+  <g mask="url(#m)">
+    <circle cx="120" cy="120" r="88" fill="none" stroke="#24261F" stroke-width="24"/>
+    <path d="M56 56 L184 184 M184 56 L56 184" stroke="#24261F" stroke-width="30" stroke-linecap="butt" fill="none"/>
+  </g>
+</svg>

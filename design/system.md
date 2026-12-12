@@ -37,6 +37,7 @@ variables. The only project-specific color token is `--warn`.
 | `--input` | `oklch(0.93 0.007 106.5)` | `oklch(1 0 0 / 15%)` | Input borders and dark input fill (`border-input`, `dark:bg-input/30`) | `frontend/src/app.css` |
 | `--ring` | `oklch(0.737 0.021 106.9)` | `oklch(0.58 0.031 107.3)` | Keyboard focus ring (`ring-ring`) | `frontend/src/app.css` |
 | `--warn` | `oklch(0.68 0.15 70)` | `oklch(0.78 0.14 75)` | Project-specific warning token (`text-warn`) | `frontend/src/app.css` |
+| `--brand` | `oklch(0.53 0.065 132)` | `oklch(0.63 0.07 132)` | Brand olive sampled from the organox logo artwork (the olive X in `LogoMark`); lightened on dark (`text-brand`, `bg-brand`) | `frontend/src/app.css` |
 | `--sidebar` | `oklch(0.988 0.003 106.5)` | `oklch(0.228 0.013 107.4)` | Navigation rail surface (`bg-sidebar`) | `frontend/src/app.css` |
 | `--sidebar-foreground` | `oklch(0.153 0.006 107.1)` | `oklch(0.988 0.003 106.5)` | Navigation rail text (`text-sidebar-foreground`) | `frontend/src/app.css` |
 | `--sidebar-primary` | `oklch(0.228 0.013 107.4)` | `oklch(0.488 0.243 264.376)` | Sidebar primary accent (`bg-sidebar-primary`) | `frontend/src/app.css` |
