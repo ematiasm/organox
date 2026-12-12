@@ -225,7 +225,19 @@ export const es = {
 			saving: 'Guardando…',
 			saved: 'Perfil del negocio guardado.',
 			saveFailed:
-				'No se pudo guardar el perfil del negocio. Revisa la conexión e intenta de nuevo.'
+				'No se pudo guardar el perfil del negocio. Revisa la conexión e intenta de nuevo.',
+			logoTitle: 'Logo del negocio',
+			logoHint:
+				'PNG, JPEG o WebP, redimensionado a un máximo de 512 × 512 antes de subirlo. Se muestra en el menú lateral para todos los usuarios.',
+			logoChoose: 'Elegir imagen',
+			logoUploading: 'Subiendo…',
+			logoRemove: 'Quitar logo',
+			logoNone: 'Todavía no se subió un logo.',
+			logoAlt: 'Logo del negocio',
+			logoSaved: 'Logo del negocio guardado.',
+			logoRemoved: 'Logo del negocio eliminado.',
+			logoSaveFailed: 'No se pudo guardar el logo del negocio. Revisa la conexión e intenta de nuevo.',
+			logoInvalidType: 'Elige una imagen PNG, JPEG o WebP.'
 		}
 	},
 	enums: {

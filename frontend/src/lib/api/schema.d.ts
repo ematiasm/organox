@@ -172,7 +172,9 @@ export interface paths {
          * Read the stored business logo image bytes.
          * @description Any authenticated user may read it (the extractor answers `401` without
          *     a session): managers need it for the app shell, and unlike the profile
-         *     it carries no bank data. Answers `404` when no logo is stored and `304`
+         *     it carries no bank data. Answers `204` (empty) when no logo is stored
+         *     — a silent answer the shell's probe can poll without a 404 resource
+         *     error in the console — and `304`
          *     when the client's `If-None-Match` already matches the current image.
          */
         get: operations["get_business_logo"];
@@ -4056,6 +4058,13 @@ export interface operations {
                     "image/png": number[];
                 };
             };
+            /** @description No business logo is stored */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Not modified: the client's copy is current */
             304: {
                 headers: {
@@ -4065,15 +4074,6 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description No business logo is stored */
-            404: {
                 headers: {
                     [name: string]: unknown;
                 };

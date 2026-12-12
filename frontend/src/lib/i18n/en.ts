@@ -226,7 +226,19 @@ export const en = {
 			save: 'Save changes',
 			saving: 'Saving…',
 			saved: 'Business profile saved.',
-			saveFailed: 'Could not save the business profile. Check your connection and try again.'
+			saveFailed: 'Could not save the business profile. Check your connection and try again.',
+			logoTitle: 'Business logo',
+			logoHint:
+				'PNG, JPEG or WebP, resized to at most 512 × 512 before upload. Shown in the sidebar for every user.',
+			logoChoose: 'Choose image',
+			logoUploading: 'Uploading…',
+			logoRemove: 'Remove logo',
+			logoNone: 'No logo uploaded yet.',
+			logoAlt: 'Business logo',
+			logoSaved: 'Business logo saved.',
+			logoRemoved: 'Business logo removed.',
+			logoSaveFailed: 'Could not save the business logo. Check your connection and try again.',
+			logoInvalidType: 'Choose a PNG, JPEG or WebP image.'
 		}
 	},
 	enums: {

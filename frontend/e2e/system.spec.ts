@@ -80,3 +80,60 @@ test('manages general settings and users tabs under /system', async ({ page }) =
 	expect(pageErrors).toEqual([]);
 	expect(consoleErrors).toEqual([]);
 });
+
+test('uploads and removes the business logo from the Business tab', async ({ page }) => {
+	const username = requiredEnv('E2E_USERNAME');
+	const password = requiredEnv('E2E_PASSWORD');
+
+	const pageErrors: string[] = [];
+	const consoleErrors: string[] = [];
+	page.on('pageerror', (err) => pageErrors.push(`pageerror: ${err.message}`));
+	page.on('console', (msg) => {
+		if (msg.type() === 'error') {
+			consoleErrors.push(`console.error: ${msg.text()}`);
+		}
+	});
+
+	await page.goto('/login');
+	await page.locator('#username').fill(username);
+	await page.locator('#password').fill(password);
+	await page.locator('button[type="submit"]').click();
+	await expect(page).toHaveURL(/\/(products|operations)(\/|$)/);
+
+	await page.goto('/system?tab=business');
+	await expect(page.getByRole('heading', { name: /Business logo|Logo del negocio/i })).toBeVisible();
+
+	// A 1×1 PNG goes through the real downscale + multipart upload path.
+	const png = Buffer.from(
+		'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+		'base64'
+	);
+	const upload = page.waitForResponse(
+		(res) =>
+			res.url().includes('/api/v1/business-profile/logo') && res.request().method() === 'PUT'
+	);
+	await page.locator('input[type="file"]').setInputFiles({
+		name: 'logo.png',
+		mimeType: 'image/png',
+		buffer: png
+	});
+	expect((await upload).status()).toBe(204);
+
+	// Preview in the tab and the same image in the shell rail head.
+	await expect(page.getByRole('img', { name: /Business logo|Logo del negocio/i })).toBeVisible();
+	await expect(page.locator('aside .logo-img')).toBeVisible();
+
+	const removal = page.waitForResponse(
+		(res) =>
+			res.url().includes('/api/v1/business-profile/logo') && res.request().method() === 'DELETE'
+	);
+	await page.getByRole('button', { name: /Remove logo|Quitar logo/i }).click();
+	expect((await removal).status()).toBe(204);
+
+	// After removal the shell falls back to the letter tile again.
+	await expect(page.locator('aside .logo-img')).toHaveCount(0);
+	await expect(page.locator('aside .logo')).toBeVisible();
+
+	expect(pageErrors).toEqual([]);
+	expect(consoleErrors).toEqual([]);
+});

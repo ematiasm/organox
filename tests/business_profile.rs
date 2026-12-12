@@ -744,7 +744,11 @@ async fn business_logo_auth_matrix(pool: PgPool) {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "manager GET empty: {status}");
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "manager GET empty (no logo stored): {status}"
+    );
     let (status, _, _) = upload(pool.clone(), Some(&manager_cookie), "image/png", &png).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "manager PUT: {status}");
     let (status, _, _) = send_raw(
@@ -1033,7 +1037,11 @@ async fn business_logo_delete_clears(pool: PgPool) {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "GET after delete: {status}");
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "GET after delete (no logo stored): {status}"
+    );
 
     // Idempotent: deleting again still answers 204.
     let (status, _, _) = send_raw(

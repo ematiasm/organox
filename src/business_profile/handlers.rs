@@ -219,7 +219,9 @@ pub async fn update_business_profile(
 ///
 /// Any authenticated user may read it (the extractor answers `401` without
 /// a session): managers need it for the app shell, and unlike the profile
-/// it carries no bank data. Answers `404` when no logo is stored and `304`
+/// it carries no bank data. Answers `204` (empty) when no logo is stored
+/// — a silent answer the shell's probe can poll without a 404 resource
+/// error in the console — and `304`
 /// when the client's `If-None-Match` already matches the current image.
 #[utoipa::path(
     get,
@@ -231,8 +233,7 @@ pub async fn update_business_profile(
         (status = 304, description = "Not modified: the client's copy is current"),
         (status = 401, description = "Not authenticated", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 404, description = "No business logo is stored", body = crate::openapi::Problem,
-         content_type = "application/problem+json"),
+        (status = 204, description = "No business logo is stored"),
     )
 )]
 pub async fn get_business_logo(
@@ -241,7 +242,9 @@ pub async fn get_business_logo(
     State(state): State<AppState>,
 ) -> Result<Response, AppError> {
     let Some(logo) = service::get_logo(&state.pool).await? else {
-        return Err(AppError::NotFound);
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::NO_CONTENT;
+        return Ok(response);
     };
     let etag = service::logo_etag(&logo.data);
     let not_modified = headers

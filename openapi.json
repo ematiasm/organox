@@ -447,7 +447,7 @@
           "business_profile"
         ],
         "summary": "Read the stored business logo image bytes.",
-        "description": "Any authenticated user may read it (the extractor answers `401` without\na session): managers need it for the app shell, and unlike the profile\nit carries no bank data. Answers `404` when no logo is stored and `304`\nwhen the client's `If-None-Match` already matches the current image.",
+        "description": "Any authenticated user may read it (the extractor answers `401` without\na session): managers need it for the app shell, and unlike the profile\nit carries no bank data. Answers `204` (empty) when no logo is stored\n— a silent answer the shell's probe can poll without a 404 resource\nerror in the console — and `304`\nwhen the client's `If-None-Match` already matches the current image.",
         "operationId": "get_business_logo",
         "responses": {
           "200": {
@@ -465,21 +465,14 @@
               }
             }
           },
+          "204": {
+            "description": "No business logo is stored"
+          },
           "304": {
             "description": "Not modified: the client's copy is current"
           },
           "401": {
             "description": "Not authenticated",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No business logo is stored",
             "content": {
               "application/problem+json": {
                 "schema": {
