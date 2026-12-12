@@ -162,7 +162,12 @@ export const es = {
 		submit: 'Crear cuenta de propietario',
 		submitting: 'Creando cuenta…',
 		mismatch: 'Las contraseñas no coinciden.',
-		failed: 'No se pudo completar la configuración inicial.'
+		failed: 'No se pudo completar la configuración inicial.',
+		next: 'Siguiente',
+		back: 'Atrás',
+		skipBusiness: 'Omitir',
+		businessHint:
+			'Opcional: agregá ahora los datos del negocio, u omitilos y completalos más tarde en Sistema → Negocio.'
 	},
 	system: {
 		title: 'Sistema',

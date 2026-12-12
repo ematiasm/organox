@@ -43,6 +43,12 @@ test('completes initial /setup with timezone combobox and default locale', async
 	await expect(tzTrigger).toContainText('America/Argentina/Buenos_Aires');
 
 	await page.locator('#setup-locale').selectOption('es');
+	// Card 1 submit is "Next": it advances to the optional business card.
+	await page.locator('button[type="submit"]').click();
+
+	// Card 2: the optional business profile, editable later in System → Business.
+	await expect(page.locator('#business-field-trade_name')).toBeVisible();
+	await page.locator('#business-field-trade_name').fill('E2E Store');
 	await page.locator('button[type="submit"]').click();
 
 	await expect(page).toHaveURL(/\/products$/);
@@ -58,6 +64,12 @@ test('completes initial /setup with timezone combobox and default locale', async
 	expect(statusRes.status()).toBe(200);
 	const status = (await statusRes.json()) as { needs_setup?: boolean };
 	expect(status.needs_setup).toBe(false);
+
+	// The business field typed on card 2 persisted atomically with the owner.
+	const profileRes = await page.request.get('/api/v1/business-profile');
+	expect(profileRes.status()).toBe(200);
+	const profile = (await profileRes.json()) as { trade_name?: string };
+	expect(profile.trade_name).toBe('E2E Store');
 
 	// Reset defaults so subsequent specs/probes sharing this ephemeral DB see UTC/en.
 	const resetRes = await page.request.patch('/api/v1/settings', {
