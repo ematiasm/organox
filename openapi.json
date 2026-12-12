@@ -418,6 +418,16 @@
               }
             }
           },
+          "409": {
+            "description": "Another business profile update is in progress (lock wait timed out); retry",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Invalid email or overlong field",
             "content": {

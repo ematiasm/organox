@@ -8,6 +8,9 @@ use axum::http::{Request, StatusCode, header};
 use organox::auth::model::Role;
 use organox::business_profile::model::BusinessProfileData;
 use organox::business_profile::repository;
+use organox::business_profile::service::{
+    BusinessProfileError, BusinessProfilePatch, update_business_profile,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -513,4 +516,107 @@ async fn overlapping_locked_merges_keep_both_patches(pool: PgPool) {
     let row = repository::get(&pool).await.expect("read");
     assert_eq!(row.trade_name.as_deref(), Some("Almacen Nuevo"));
     assert_eq!(row.bank_account.as_deref(), Some("0170099820000007654321"));
+}
+
+/// The merge's row-lock wait is bounded by `lock_timeout`: while another
+/// transaction holds the singleton row lock, a PATCH gives up with SQLSTATE
+/// 55P03 after PROFILE_LOCK_TIMEOUT instead of waiting unboundedly (the
+/// HTTP layer maps that to 409). Once the holder commits, the same PATCH
+/// goes through.
+#[sqlx::test]
+async fn patch_lock_wait_is_bounded_by_lock_timeout(pool: PgPool) {
+    // Hold the row lock from a transaction that stays open across the patch.
+    let mut holder = pool.begin().await.expect("begin holder");
+    repository::get_for_update(&mut *holder)
+        .await
+        .expect("locked read");
+
+    let patch = || BusinessProfilePatch {
+        trade_name: Some(Some("Almacen Nuevo")),
+        ..Default::default()
+    };
+
+    let started = std::time::Instant::now();
+    let timed_out = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        update_business_profile(&pool, Role::Owner, patch()),
+    )
+    .await
+    .expect("the lock wait must be bounded, not hang");
+    let elapsed = started.elapsed();
+
+    match timed_out {
+        Err(BusinessProfileError::Internal(sqlx::Error::Database(db)))
+            if db.code().as_deref() == Some("55P03") => {}
+        other => panic!("expected a 55P03 lock-timeout error, got {other:?}"),
+    }
+    assert!(
+        elapsed >= std::time::Duration::from_secs(4),
+        "the wait must run to the 5s lock_timeout bound, gave up after {elapsed:?}"
+    );
+
+    // The rejected patch left the profile untouched.
+    let row = repository::get(&pool).await.expect("read");
+    assert_eq!(row.trade_name, None);
+
+    holder.commit().await.expect("commit holder");
+
+    let updated = update_business_profile(&pool, Role::Owner, patch())
+        .await
+        .expect("the same patch succeeds once the lock is released");
+    assert_eq!(updated.trade_name.as_deref(), Some("Almacen Nuevo"));
+}
+
+/// While another transaction holds the singleton row lock, an owner PATCH
+/// answers 409 after the lock_timeout bound, leaves the stored row
+/// untouched, and succeeds once the lock is released.
+#[sqlx::test]
+async fn http_patch_returns_409_while_the_row_lock_is_held(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let owner_cookie = login_cookie(&pool, "owner", &owner_pw).await;
+
+    let mut holder = pool.begin().await.expect("begin holder");
+    repository::get_for_update(&mut *holder)
+        .await
+        .expect("locked read");
+
+    let started = std::time::Instant::now();
+    let (status, content_type, body) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        Some(json!({ "trade_name": "Almacen Nuevo" })),
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(status, StatusCode::CONFLICT, "got {status} with {body}");
+    assert!(content_type.starts_with("application/problem+json"));
+    assert_eq!(body["title"], "Conflict");
+    assert_eq!(body["status"], 409);
+    assert_eq!(
+        body["detail"], "the business profile is being updated, try again",
+        "unexpected problem detail: {body}"
+    );
+    assert!(
+        elapsed >= std::time::Duration::from_secs(4),
+        "the HTTP wait must run to the 5s lock_timeout bound, gave up after {elapsed:?}"
+    );
+
+    let row = repository::get(&pool).await.expect("read");
+    assert_eq!(row.trade_name, None, "the rejected PATCH must not write");
+
+    holder.commit().await.expect("commit holder");
+
+    let (status, _, body) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        Some(json!({ "trade_name": "Almacen Nuevo" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["trade_name"], "Almacen Nuevo");
 }

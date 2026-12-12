@@ -22,6 +22,16 @@ pub const MAX_BANK_ACCOUNT_LEN: usize = 64;
 pub const MAX_BANK_ACCOUNT_HOLDER_LEN: usize = 200;
 pub const MAX_BANK_NOTE_LEN: usize = MAX_NOTE_LEN;
 
+/// How long a PATCH merge may wait for the singleton row lock before the
+/// database gives up (`lock_timeout`, SQLSTATE 55P03). The merge itself is a
+/// read-merge-rewrite-commit of milliseconds and the endpoint is owner-only,
+/// so this bound is never expected to fire in practice; it exists so a
+/// stalled holder transaction cannot park queued PATCHes (and their pool
+/// connections) in an unbounded wait. A plain timeout instead of a
+/// NOWAIT-plus-retry loop: this profile is edited rarely, if ever, under
+/// concurrency, and the loop's backoff bookkeeping would be dead complexity.
+pub const PROFILE_LOCK_TIMEOUT: &str = "5s";
+
 #[derive(Debug, thiserror::Error)]
 pub enum BusinessProfileError {
     #[error("{0}")]
@@ -204,6 +214,13 @@ pub async fn update_business_profile(
     }
 
     let mut tx = pool.begin().await?;
+    // Bound the row-lock wait below: if another merge holds the lock past
+    // PROFILE_LOCK_TIMEOUT, Postgres cancels this statement with 55P03
+    // instead of parking the transaction (mapped to 409 at the HTTP layer).
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(PROFILE_LOCK_TIMEOUT)
+        .execute(&mut *tx)
+        .await?;
     // Lock the row for the whole merge: the rewrite below replaces every
     // column, so an unlocked read could revert a concurrent owner's patch.
     let current = repository::get_for_update(&mut *tx).await?;

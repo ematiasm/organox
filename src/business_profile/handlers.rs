@@ -157,6 +157,8 @@ pub async fn get_business_profile(
          content_type = "application/problem+json"),
         (status = 403, description = "Only owners can update the business profile", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
+        (status = 409, description = "Another business profile update is in progress (lock wait timed out); retry", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
         (status = 422, description = "Invalid email or overlong field", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
     )
@@ -189,11 +191,24 @@ pub async fn update_business_profile(
 
 // --- Error mapping ------------------------------------------------------
 
+/// Whether a database error is a `lock_timeout` cancellation (SQLSTATE
+/// 55P03, also raised by `NOWAIT`): the bounded wait from
+/// `PROFILE_LOCK_TIMEOUT` firing while another merge holds the row.
+fn is_lock_timeout(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db) if db.code().as_deref() == Some("55P03"))
+}
+
 impl From<BusinessProfileError> for AppError {
     fn from(err: BusinessProfileError) -> Self {
         match err {
             BusinessProfileError::InvalidField(msg) => AppError::Validation(msg),
             BusinessProfileError::Forbidden => AppError::Forbidden,
+            BusinessProfileError::Internal(db_err) if is_lock_timeout(&db_err) => {
+                // Another owner's merge held the row past PROFILE_LOCK_TIMEOUT:
+                // a transient contention answer, not a server fault.
+                tracing::warn!(error = %db_err, "business profile lock wait timed out");
+                AppError::Conflict("the business profile is being updated, try again".to_string())
+            }
             BusinessProfileError::Internal(db_err) => {
                 tracing::error!(error = %db_err, "business profile database error");
                 AppError::Internal(db_err.to_string())
