@@ -581,14 +581,18 @@ async fn http_patch_returns_409_while_the_row_lock_is_held(pool: PgPool) {
         .expect("locked read");
 
     let started = std::time::Instant::now();
-    let (status, content_type, body) = send(
-        app(pool.clone()),
-        "PATCH",
-        "/api/v1/business-profile",
-        Some(&owner_cookie),
-        Some(json!({ "trade_name": "Almacen Nuevo" })),
+    let (status, content_type, body) = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        send(
+            app(pool.clone()),
+            "PATCH",
+            "/api/v1/business-profile",
+            Some(&owner_cookie),
+            Some(json!({ "trade_name": "Almacen Nuevo" })),
+        ),
     )
-    .await;
+    .await
+    .expect("the lock wait must be bounded, not hang");
     let elapsed = started.elapsed();
 
     assert_eq!(status, StatusCode::CONFLICT, "got {status} with {body}");
