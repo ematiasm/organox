@@ -149,6 +149,8 @@ export class ApiError extends Error {
 type RequestOptions = {
 	method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 	body?: unknown;
+	/** Multipart payload (logo upload). The browser sets the boundary content type; never set it by hand. */
+	formData?: FormData;
 	/** Query parameters; `undefined` values are omitted. */
 	query?: Record<string, string | number | boolean | undefined | null>;
 	/** Skip automatic redirect to /login (used by the layout guard). */
@@ -167,15 +169,18 @@ function buildUrl(path: string, query?: RequestOptions['query']): string {
 }
 
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-	const { method = 'GET', body, query, skipAuthRedirect = false } = options;
+	const { method = 'GET', body, formData, query, skipAuthRedirect = false } = options;
 
 	const response = await fetch(buildUrl(path, query), {
 		method,
 		// Same origin sends the HttpOnly cookie. Keep `same-origin` explicit so
 		// it is not casually changed to `include`.
 		credentials: 'same-origin',
-		headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-		body: body === undefined ? undefined : JSON.stringify(body)
+		headers:
+			formData !== undefined || body === undefined
+				? undefined
+				: { 'content-type': 'application/json' },
+		body: formData ?? (body === undefined ? undefined : JSON.stringify(body))
 	});
 
 	if (response.ok) {
@@ -227,6 +232,15 @@ export const api = {
 			method: 'PATCH',
 			body
 		}),
+
+	uploadBusinessLogo: (file: Blob) => {
+		const formData = new FormData();
+		formData.append('logo', file);
+		return request<void>('/api/v1/business-profile/logo', { method: 'PUT', formData });
+	},
+
+	deleteBusinessLogo: () =>
+		request<void>('/api/v1/business-profile/logo', { method: 'DELETE' }),
 
 	listUsers: () => request<User[]>('/api/v1/users'),
 

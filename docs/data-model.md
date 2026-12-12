@@ -18,6 +18,8 @@ sources:
   - migrations/0013_user_identity_and_status.up.sql
   - migrations/0014_add_product_group_share_category.up.sql
   - migrations/0016_add_product_units.up.sql
+  - migrations/0019_add_business_profile.up.sql
+  - migrations/0020_add_business_profile_logo.up.sql
   - src/money.rs
   - src/catalog/service.rs
   - src/sales/service.rs
@@ -403,6 +405,14 @@ erDiagram
 
 `app_settings` is a singleton: `id boolean PRIMARY KEY CHECK (id)` plus a seed
 insert, so there is always exactly one row (`0010:12-20`, `0010:52-54`).
+`business_profile` is likewise a singleton (one seeded row, `0019`): store
+identity, contact and owner-only bank data. Migration `0020` adds its logo
+as nullable `logo_data bytea` and `logo_content_type text`, set together or
+both `NULL`, with a `CHECK` capping `logo_data` at 512 KiB
+(`octet_length(logo_data) <= 524288`); the content type stored is the
+canonical PNG/JPEG/WebP type detected from the magic bytes, never a client
+declaration. The bytes live in Postgres, so they ride the existing
+`pg_dump` backup with no filesystem volume.
 `login_attempts` has no foreign key to `users` on purpose — a key that points at
 a user would let an attacker enumerate accounts (`0013:118`).
 

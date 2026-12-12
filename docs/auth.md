@@ -149,6 +149,20 @@ atomically with the first owner. The profile is owner-only — including the
 bank data, which is never shown to managers — and can be edited later in
 **System → Business** (`GET`/`PATCH /api/v1/business-profile`).
 
+The business logo has the opposite read/write split. Its bytes are stored
+in the profile row (`logo_data bytea`, capped at 512 KiB, beside the
+detected `logo_content_type`; migration `0020`), and validation never
+trusts the client: only PNG, JPEG or WebP detected from the magic bytes
+are accepted, so SVG and every other type are rejected (`422`, stored
+logo unchanged). `PUT /api/v1/business-profile/logo` (`multipart/form-data`,
+field `logo`) and `DELETE` on the same path are owner-only, while `GET`
+is open to any authenticated user (owner or manager) — the image carries
+no bank data, and managers need it for the app shell. `GET` answers the
+bytes with the stored canonical `Content-Type`, a strong `ETag` and
+`Cache-Control: private` (`304` on a matching `If-None-Match`), or `204`
+empty when no logo is stored. The profile JSON itself never carries the
+bytes: it reports a computed `has_logo` boolean only.
+
 **There is still no automatic seed at startup**, deliberately:
 
 | Seed via `.env` at boot | First-run `/setup` |

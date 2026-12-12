@@ -161,6 +161,45 @@ export interface paths {
         patch: operations["update_business_profile"];
         trace?: never;
     };
+    "/api/v1/business-profile/logo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the stored business logo image bytes.
+         * @description Any authenticated user may read it (the extractor answers `401` without
+         *     a session): managers need it for the app shell, and unlike the profile
+         *     it carries no bank data. Answers `204` (empty) when no logo is stored
+         *     — a silent answer the shell's probe can poll without a 404 resource
+         *     error in the console — and `304`
+         *     when the client's `If-None-Match` already matches the current image.
+         *     The served type is re-derived from the stored bytes on every read and
+         *     every response carries `X-Content-Type-Options: nosniff`, so a row
+         *     written outside the upload gate still cannot make this endpoint serve
+         *     a wrong or script-bearing type.
+         */
+        get: operations["get_business_logo"];
+        /**
+         * Upload (or replace) the business logo (`owner`-only).
+         * @description Expects a `multipart/form-data` body with the image in the `logo` field.
+         *     Empty, over-512-KiB and non-PNG/JPEG/WebP uploads answer `422` and leave
+         *     the stored logo untouched.
+         */
+        put: operations["upload_business_logo"];
+        post?: never;
+        /**
+         * Delete the stored business logo (`owner`-only). Idempotent: deleting
+         *     when no logo is stored still answers `204`.
+         */
+        delete: operations["delete_business_logo"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/categories": {
         parameters: {
             query?: never;
@@ -1617,6 +1656,11 @@ export interface components {
              * @example contacto@ejemplo.com
              */
             email?: string | null;
+            /**
+             * @description Whether a logo image is stored (fetch it from
+             *     `GET /business-profile/logo`). The bytes never ride this payload.
+             */
+            has_logo: boolean;
             /**
              * @description Registered legal name when different from the trade name.
              * @example Don Jose SRL
@@ -3588,6 +3632,15 @@ export interface components {
             is_active?: boolean | null;
             name?: string | null;
         };
+        /** @description Multipart form carrying the business logo file (`owner`-only upload). */
+        UploadBusinessLogoRequest: {
+            /**
+             * Format: binary
+             * @description Logo image: PNG, JPEG or WebP, at most 512 KiB. The detected magic
+             *     bytes decide the stored type; a declared type is ignored.
+             */
+            logo: string;
+        };
         UserResponse: {
             display_name: string;
             email?: string | null;
@@ -3982,6 +4035,152 @@ export interface operations {
             };
             /** @description Invalid email or overlong field */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_business_logo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Business logo image bytes (PNG, JPEG or WebP) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": number[];
+                };
+            };
+            /** @description No business logo is stored */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not modified: the client's copy is current */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    upload_business_logo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["UploadBusinessLogoRequest"];
+            };
+        };
+        responses: {
+            /** @description Logo stored */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can upload the business logo */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Another business profile update is in progress (lock wait timed out); retry */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Missing, empty, oversize or non-raster logo file */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_business_logo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Logo deleted (or none was stored) */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can delete the business logo */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Another business profile update is in progress (lock wait timed out); retry */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

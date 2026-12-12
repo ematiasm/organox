@@ -7,6 +7,7 @@
 	import { ROLE_LABEL, labelKey } from '$lib/i18n/enums.ts';
 	import type { MessagesKey } from '$lib/i18n/en.ts';
 	import { systemTabFromParam, type SystemTab } from '$lib/system-tabs.ts';
+	import { BUSINESS_LOGO_CHANGED_EVENT, BUSINESS_LOGO_PATH } from '$lib/business-logo.ts';
 	import { Button } from '$lib/components/ui/button';
 	import {
 		DropdownMenu,
@@ -204,6 +205,41 @@
 	let expanded = $state(false);
 	let changePasswordOpen = $state(false);
 
+	// Stored business logo for the rail head. A `fetch` probe (not a bare
+	// `<img>`) decides visibility, so a store without a logo gets no 404
+	// resource error and no broken-image flash: the letter tile shows until
+	// the probe confirms a logo exists. The Business tab bumps `logoVersion`
+	// via a window event after an upload/remove, so the shell re-probes and
+	// refreshes without a reload.
+	let logoVersion = $state(0);
+	let logoReady = $state(false);
+	const logoSrc = $derived(`${BUSINESS_LOGO_PATH}?v=${logoVersion}`);
+
+	$effect(() => {
+		const bump = () => {
+			logoVersion += 1;
+		};
+		window.addEventListener(BUSINESS_LOGO_CHANGED_EVENT, bump);
+		return () => window.removeEventListener(BUSINESS_LOGO_CHANGED_EVENT, bump);
+	});
+
+	$effect(() => {
+		void logoVersion;
+		let cancelled = false;
+		void (async () => {
+			try {
+				const response = await fetch(logoSrc, { credentials: 'same-origin' });
+				// 200 = a logo is stored; 204 = none (the silent empty answer).
+				if (!cancelled) logoReady = response.status === 200;
+			} catch {
+				if (!cancelled) logoReady = false;
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	});
+
 	$effect(() => {
 		try {
 			expanded = localStorage.getItem(EXPANDED_KEY) === '1';
@@ -253,7 +289,17 @@
 <div class="shell" class:rail-expanded={expanded}>
 	<aside class="rail" class:expanded aria-label={t('nav.main')}>
 		<div class="rail-head">
-			<div class="logo" aria-hidden="true">A</div>
+			{#if logoReady}
+				<img
+					class="logo-img"
+					src={logoSrc}
+					alt=""
+					aria-hidden="true"
+					onerror={() => (logoReady = false)}
+				/>
+			{:else}
+				<div class="logo" aria-hidden="true">A</div>
+			{/if}
 			<div class="brand-text">
 				<span class="brand">{t('nav.brand')}</span>
 				<small>{t('nav.brandSubtitle')}</small>
@@ -403,6 +449,14 @@
 		display: grid;
 		place-items: center;
 		font-weight: 700;
+	}
+
+	.logo-img {
+		flex: none;
+		width: 34px;
+		height: 34px;
+		border-radius: 9px;
+		object-fit: cover;
 	}
 
 	.brand-text {

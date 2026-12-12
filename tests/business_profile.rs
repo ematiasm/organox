@@ -624,3 +624,670 @@ async fn http_patch_returns_409_while_the_row_lock_is_held(pool: PgPool) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["trade_name"], "Almacen Nuevo");
 }
+
+// --- Business logo (`/api/v1/business-profile/logo`) ---------------------
+
+/// Send a request with a raw body and return the raw response bytes plus
+/// headers, for the binary logo endpoints.
+async fn send_raw(
+    app: axum::Router,
+    method: &str,
+    uri: &str,
+    cookie: Option<&str>,
+    content_type: Option<&str>,
+    body: Vec<u8>,
+    if_none_match: Option<&str>,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(c) = cookie {
+        builder = builder.header(header::COOKIE, c);
+    }
+    if let Some(ct) = content_type {
+        builder = builder.header(header::CONTENT_TYPE, ct);
+    }
+    if let Some(etag) = if_none_match {
+        builder = builder.header(header::IF_NONE_MATCH, etag);
+    }
+    let resp = app
+        .oneshot(builder.body(Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
+    (status, headers, bytes)
+}
+
+/// Build a one-field `multipart/form-data` body by hand (no extra dev
+/// dependency), returning the body and the `Content-Type` header value.
+fn multipart_body(field: &str, part_content_type: &str, data: &[u8]) -> (Vec<u8>, String) {
+    let boundary = "organox-test-boundary-42";
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"logo.bin\"\r\nContent-Type: {part_content_type}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(data);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    (body, format!("multipart/form-data; boundary={boundary}"))
+}
+
+fn png_bytes(total_len: usize) -> Vec<u8> {
+    let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    bytes.resize(total_len.max(bytes.len()), 0);
+    bytes
+}
+
+fn jpeg_bytes() -> Vec<u8> {
+    let mut bytes = vec![0xff, 0xd8, 0xff, 0xe0];
+    bytes.extend_from_slice(&[0u8; 64]);
+    bytes
+}
+
+async fn upload(
+    pool: PgPool,
+    cookie: Option<&str>,
+    part_content_type: &str,
+    data: &[u8],
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let (body, content_type) = multipart_body("logo", part_content_type, data);
+    send_raw(
+        app(pool),
+        "PUT",
+        "/api/v1/business-profile/logo",
+        cookie,
+        Some(&content_type),
+        body,
+        None,
+    )
+    .await
+}
+
+/// The logo endpoints enforce the split: reads for any authenticated user,
+/// writes owner-only, and nothing without a session.
+#[sqlx::test]
+async fn business_logo_auth_matrix(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let (_, manager_pw) = seed_user_with_password(&pool, "manager", Role::Manager).await;
+    let owner_cookie = login_cookie(&pool, "owner", &owner_pw).await;
+    let manager_cookie = login_cookie(&pool, "manager", &manager_pw).await;
+    let png = png_bytes(128);
+
+    // Unauthenticated: every route answers 401 and stores nothing.
+    let (status, _, _) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        None,
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "anonymous GET: {status}");
+    let (status, _, _) = upload(pool.clone(), None, "image/png", &png).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "anonymous PUT: {status}");
+
+    // Manager: reads are allowed (404 before any upload), writes are 403.
+    let (status, _, _) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&manager_cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "manager GET empty (no logo stored): {status}"
+    );
+    let (status, _, _) = upload(pool.clone(), Some(&manager_cookie), "image/png", &png).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "manager PUT: {status}");
+    let (status, _, _) = send_raw(
+        app(pool.clone()),
+        "DELETE",
+        "/api/v1/business-profile/logo",
+        Some(&manager_cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "manager DELETE: {status}");
+
+    // Nothing was stored by the rejected writes; the owner sees has_logo false.
+    let (status, _, body) = send(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["has_logo"], false,
+        "rejected writes must store no logo: {body}"
+    );
+}
+
+/// An owner upload is stored byte-for-byte, served to every authenticated
+/// user with the canonical detected type and a strong ETag, and the profile
+/// JSON reports `has_logo` without ever carrying the bytes.
+#[sqlx::test]
+async fn business_logo_upload_then_authenticated_read_with_etag(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let (_, manager_pw) = seed_user_with_password(&pool, "manager", Role::Manager).await;
+    let owner_cookie = login_cookie(&pool, "owner", &owner_pw).await;
+    let manager_cookie = login_cookie(&pool, "manager", &manager_pw).await;
+    let png = png_bytes(256);
+
+    let (status, _, upload_body) =
+        upload(pool.clone(), Some(&owner_cookie), "image/png", &png).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "owner PUT: {status}");
+    assert!(upload_body.is_empty(), "PUT must answer without a body");
+
+    for (who, cookie) in [("owner", &owner_cookie), ("manager", &manager_cookie)] {
+        let (status, headers, bytes) = send_raw(
+            app(pool.clone()),
+            "GET",
+            "/api/v1/business-profile/logo",
+            Some(cookie),
+            None,
+            Vec::new(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{who} GET: {status}");
+        assert_eq!(bytes, png, "{who} GET must return the stored bytes exactly");
+        assert_eq!(
+            headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("image/png"),
+            "{who} GET content type must be the detected canonical type"
+        );
+        let etag = headers
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("GET must carry an ETag")
+            .to_string();
+        assert!(
+            etag.starts_with('"') && etag.ends_with('"') && etag.len() > 2,
+            "strong ETag expected, got {etag}"
+        );
+        let cache = headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            cache.contains("private"),
+            "Cache-Control must be private, got {cache}"
+        );
+
+        let (status, _, bytes) = send_raw(
+            app(pool.clone()),
+            "GET",
+            "/api/v1/business-profile/logo",
+            Some(cookie),
+            None,
+            Vec::new(),
+            Some(&etag),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_MODIFIED,
+            "{who} conditional GET: {status}"
+        );
+        assert!(bytes.is_empty(), "304 must not carry a body");
+    }
+
+    // The profile JSON gains has_logo and never the image bytes.
+    let (status, _, body) = send(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["has_logo"], true,
+        "profile must report the stored logo: {body}"
+    );
+    assert!(
+        body.get("logo_data").is_none(),
+        "profile JSON must not carry bytes: {body}"
+    );
+    assert!(
+        body.get("logo_content_type").is_none(),
+        "profile JSON must not carry the blob type: {body}"
+    );
+}
+
+/// Empty, oversize, wrong-field and non-raster (SVG/garbage) uploads are
+/// rejected with 422 and leave the previously stored logo untouched.
+#[sqlx::test]
+async fn business_logo_invalid_uploads_leave_stored_logo_unchanged(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let owner_cookie = login_cookie(&pool, "owner", &owner_pw).await;
+    let png = png_bytes(128);
+
+    let (status, _, _) = upload(pool.clone(), Some(&owner_cookie), "image/png", &png).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // SVG (script-bearing) even when the part declares an image type.
+    let (status, _, _) = upload(
+        pool.clone(),
+        Some(&owner_cookie),
+        "image/svg+xml",
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "SVG upload: {status}"
+    );
+
+    // Garbage bytes.
+    let (status, _, _) = upload(
+        pool.clone(),
+        Some(&owner_cookie),
+        "image/png",
+        b"not an image at all",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "garbage upload: {status}"
+    );
+
+    // Empty file.
+    let (status, _, _) = upload(pool.clone(), Some(&owner_cookie), "image/png", b"").await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "empty upload: {status}"
+    );
+
+    // One byte over the 512 KiB cap, with a valid PNG signature.
+    let oversize = png_bytes(524_289);
+    let (status, _, _) = upload(pool.clone(), Some(&owner_cookie), "image/png", &oversize).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "oversize upload: {status}"
+    );
+
+    // Wrong multipart field name.
+    let (body, content_type) = multipart_body("image", "image/png", &png);
+    let (status, _, _) = send_raw(
+        app(pool.clone()),
+        "PUT",
+        "/api/v1/business-profile/logo",
+        Some(&owner_cookie),
+        Some(&content_type),
+        body,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "wrong-field upload: {status}"
+    );
+
+    // The original logo survived every rejection, byte-for-byte.
+    let (status, headers, bytes) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&owner_cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        bytes, png,
+        "rejected uploads must not replace the stored logo"
+    );
+    assert_eq!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+}
+
+/// Delete clears the stored logo (owner-only, idempotent): afterwards reads
+/// answer an empty `204` and the profile reports `has_logo: false`.
+#[sqlx::test]
+async fn business_logo_delete_clears(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let (_, manager_pw) = seed_user_with_password(&pool, "manager", Role::Manager).await;
+    let owner_cookie = login_cookie(&pool, "owner", &owner_pw).await;
+    let manager_cookie = login_cookie(&pool, "manager", &manager_pw).await;
+    let jpeg = jpeg_bytes();
+
+    let (status, _, _) = upload(pool.clone(), Some(&owner_cookie), "image/jpeg", &jpeg).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // A manager cannot delete it.
+    let (status, _, _) = send_raw(
+        app(pool.clone()),
+        "DELETE",
+        "/api/v1/business-profile/logo",
+        Some(&manager_cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, bytes) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&manager_cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "manager DELETE must not clear the logo"
+    );
+    assert_eq!(bytes, jpeg);
+
+    let (status, _, _) = send_raw(
+        app(pool.clone()),
+        "DELETE",
+        "/api/v1/business-profile/logo",
+        Some(&owner_cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "owner DELETE: {status}");
+
+    let (status, _, _) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&owner_cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "GET after delete (no logo stored): {status}"
+    );
+
+    // Idempotent: deleting again still answers 204.
+    let (status, _, _) = send_raw(
+        app(pool.clone()),
+        "DELETE",
+        "/api/v1/business-profile/logo",
+        Some(&owner_cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "second DELETE: {status}");
+
+    let (status, _, body) = send(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["has_logo"], false,
+        "profile must report no logo after delete: {body}"
+    );
+}
+
+/// Boundary and canonicalization edges: exactly 512 KiB is accepted, a WebP
+/// declared as JPEG is stored and served as its detected canonical type, a
+/// rejected SVG leaves even `updated_at` untouched, and stale/`*`
+/// `If-None-Match` values follow the strong-ETag rules.
+#[sqlx::test]
+async fn business_logo_boundary_canonical_type_and_rejection_invariants(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &owner_pw).await;
+
+    // Exactly at the 512 KiB cap: accepted (the cap is inclusive).
+    let (status, _, _) = upload(
+        pool.clone(),
+        Some(&cookie),
+        "image/png",
+        &png_bytes(524_288),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "512 KiB exactly: {status}");
+
+    // WebP bytes declaring image/jpeg: stored/served as detected image/webp.
+    let mut webp = b"RIFF".to_vec();
+    webp.extend_from_slice(&[0, 0, 0, 0]);
+    webp.extend_from_slice(b"WEBP");
+    webp.extend_from_slice(&[0u8; 32]);
+    let (status, _, _) = upload(pool.clone(), Some(&cookie), "image/jpeg", &webp).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, headers, bytes) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, webp);
+    assert_eq!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/webp"),
+        "the detected canonical type wins over the declared one"
+    );
+
+    // SVG lying about its type: 422 and `updated_at` does not move.
+    let before = repository::get(&pool).await.expect("read before");
+    let (status, _, _) = upload(
+        pool.clone(),
+        Some(&cookie),
+        "image/png",
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let after = repository::get(&pool).await.expect("read after");
+    assert_eq!(
+        after.updated_at, before.updated_at,
+        "a rejected upload must not bump updated_at"
+    );
+
+    // Stale ETag: full 200 body. `*`: 304.
+    let (status, _, bytes) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&cookie),
+        None,
+        Vec::new(),
+        Some("\"deadbeefdeadbeef\""),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "stale ETag must serve the body");
+    assert_eq!(bytes, webp);
+    let (status, _, bytes) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&cookie),
+        None,
+        Vec::new(),
+        Some("*"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED, "'*' must answer 304");
+    assert!(bytes.is_empty());
+}
+
+/// Serve-side hardening (review advisory R1-serve-response-hardening): the
+/// served `Content-Type` is re-derived from the stored bytes, never echoed
+/// from the stored column, and every logo response carries
+/// `X-Content-Type-Options: nosniff`. Stored bytes that are not a supported
+/// raster image (only reachable by writing the row outside the API) are
+/// answered as absent instead of being served.
+#[sqlx::test]
+async fn business_logo_served_type_is_rederived_with_nosniff(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &owner_pw).await;
+    let png = png_bytes(128);
+
+    let (status, _, _) = upload(pool.clone(), Some(&cookie), "image/png", &png).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Poison the stored type column directly, bypassing the upload gate:
+    // the response must still be the canonical detected image/png.
+    sqlx::query("UPDATE business_profile SET logo_content_type = 'text/html' WHERE id = true")
+        .execute(&pool)
+        .await
+        .expect("poison stored content type");
+    let (status, headers, bytes) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, png);
+    assert_eq!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png"),
+        "served type must be re-derived from the bytes, not echoed from the column"
+    );
+    assert_eq!(
+        headers
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+
+    // Poison the bytes themselves (SVG under an image/png label): the row
+    // can only reach this state outside the API, and the endpoint must
+    // refuse to serve it as an image — answered as absent (empty 204).
+    sqlx::query("UPDATE business_profile SET logo_data = $1, logo_content_type = 'image/png' WHERE id = true")
+        .bind(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>".as_slice())
+        .execute(&pool)
+        .await
+        .expect("poison stored bytes");
+    let (status, headers, bytes) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "non-raster stored bytes must not be served: {status}"
+    );
+    assert!(bytes.is_empty());
+    assert_eq!(
+        headers
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+}
+
+/// The `304` logo answer carries the same hardening headers as `200`:
+/// `nosniff` plus the current strong `ETag` (advisory R1-serve-response-hardening).
+#[sqlx::test]
+async fn business_logo_not_modified_carries_nosniff_and_etag(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &owner_pw).await;
+    let png = png_bytes(96);
+
+    let (status, _, _) = upload(pool.clone(), Some(&cookie), "image/png", &png).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, headers, _) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let etag = headers
+        .get(header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .expect("ETag on 200")
+        .to_string();
+
+    let (status, headers, bytes) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&cookie),
+        None,
+        Vec::new(),
+        Some(&etag),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(bytes.is_empty());
+    assert_eq!(
+        headers.get(header::ETAG).and_then(|v| v.to_str().ok()),
+        Some(etag.as_str())
+    );
+    assert_eq!(
+        headers
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff"),
+        "304 must carry nosniff"
+    );
+}

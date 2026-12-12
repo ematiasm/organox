@@ -18,6 +18,9 @@ pub struct BusinessProfile {
     pub bank_account: Option<String>,
     pub bank_account_holder: Option<String>,
     pub bank_note: Option<String>,
+    /// Whether a logo image is stored. Computed without selecting the
+    /// image bytes, so profile reads never haul the blob along.
+    pub has_logo: bool,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -50,6 +53,14 @@ impl BusinessProfileData {
             && self.bank_account_holder.is_none()
             && self.bank_note.is_none()
     }
+}
+
+/// Stored business logo image: raw bytes plus the canonical MIME type
+/// detected from the bytes when they were uploaded (never client-supplied).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredLogo {
+    pub data: Vec<u8>,
+    pub content_type: String,
 }
 
 impl From<&BusinessProfile> for BusinessProfileData {

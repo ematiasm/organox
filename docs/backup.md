@@ -48,6 +48,10 @@ One `pg_dump` of the `organox` database, in the **custom format** (`-Fc`):
 - verifiable without restoring (`pg_restore --list`)
 - restorable in parts, if one table is ever needed
 
+The business logo is backed up with everything else: its bytes are a
+`bytea` column (`logo_data`) on `business_profile`, not files on a volume,
+so no separate filesystem backup exists for it.
+
 Not backed up: the Postgres roles and cluster globals. The image recreates the
 `organox` role from `POSTGRES_USER`, so a restore into a fresh deployment works
 as long as the new deployment uses the same `POSTGRES_USER`.

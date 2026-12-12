@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 
-use crate::business_profile::model::{BusinessProfile, BusinessProfileData};
+use crate::business_profile::model::{BusinessProfile, BusinessProfileData, StoredLogo};
 
 struct BusinessProfileRow {
     trade_name: Option<String>,
@@ -16,6 +16,9 @@ struct BusinessProfileRow {
     bank_account: Option<String>,
     bank_account_holder: Option<String>,
     bank_note: Option<String>,
+    // SQLx infers the `IS NOT NULL` expression as nullable bool; unwrapped
+    // with `unwrap_or(false)` when mapping to the model.
+    has_logo: Option<bool>,
     updated_at: DateTime<Utc>,
 }
 
@@ -32,6 +35,7 @@ impl From<BusinessProfileRow> for BusinessProfile {
             bank_account: row.bank_account,
             bank_account_holder: row.bank_account_holder,
             bank_note: row.bank_note,
+            has_logo: row.has_logo.unwrap_or(false),
             updated_at: row.updated_at,
         }
     }
@@ -43,7 +47,8 @@ pub async fn get<'e, E: PgExecutor<'e>>(executor: E) -> Result<BusinessProfile, 
         BusinessProfileRow,
         r#"
         SELECT trade_name, legal_name, address, phone, email, tax_id,
-               bank_name, bank_account, bank_account_holder, bank_note, updated_at
+               bank_name, bank_account, bank_account_holder, bank_note,
+               (logo_data IS NOT NULL) AS has_logo, updated_at
         FROM business_profile
         WHERE id = true
         "#
@@ -68,7 +73,8 @@ pub async fn get_for_update<'e, E: PgExecutor<'e>>(
         BusinessProfileRow,
         r#"
         SELECT trade_name, legal_name, address, phone, email, tax_id,
-               bank_name, bank_account, bank_account_holder, bank_note, updated_at
+               bank_name, bank_account, bank_account_holder, bank_note,
+               (logo_data IS NOT NULL) AS has_logo, updated_at
         FROM business_profile
         WHERE id = true
         FOR UPDATE
@@ -105,7 +111,8 @@ pub async fn replace<'e, E: PgExecutor<'e>>(
             bank_note = $10
         WHERE id = true
         RETURNING trade_name, legal_name, address, phone, email, tax_id,
-                  bank_name, bank_account, bank_account_holder, bank_note, updated_at
+                  bank_name, bank_account, bank_account_holder, bank_note,
+                  (logo_data IS NOT NULL) AS has_logo, updated_at
         "#,
         data.trade_name,
         data.legal_name,
@@ -122,4 +129,77 @@ pub async fn replace<'e, E: PgExecutor<'e>>(
     .await?;
 
     Ok(row.into())
+}
+
+struct LogoRow {
+    logo_data: Option<Vec<u8>>,
+    logo_content_type: Option<String>,
+}
+
+/// Read the stored logo image, when one is present.
+///
+/// Kept out of the profile reads above: `get`/`replace` select only
+/// `(logo_data IS NOT NULL) AS has_logo`, so a text profile read or PATCH
+/// never transfers the image bytes. This query runs only on the dedicated
+/// logo endpoint.
+pub async fn get_logo<'e, E: PgExecutor<'e>>(
+    executor: E,
+) -> Result<Option<StoredLogo>, sqlx::Error> {
+    let row = sqlx::query_as!(
+        LogoRow,
+        r#"
+        SELECT logo_data, logo_content_type
+        FROM business_profile
+        WHERE id = true
+        "#
+    )
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(match row {
+        Some(LogoRow {
+            logo_data: Some(data),
+            logo_content_type: Some(content_type),
+        }) => Some(StoredLogo { data, content_type }),
+        // The pair CHECK makes a half-set logo impossible; treat anything
+        // else as absent rather than serving a typeless blob.
+        _ => None,
+    })
+}
+
+/// Store (or replace) the logo image on the singleton row.
+///
+/// Callers must hold the row lock (`get_for_update`) in the same
+/// transaction. The `set_updated_at` trigger bumps `updated_at`.
+pub async fn set_logo<'e, E: PgExecutor<'e>>(
+    executor: E,
+    data: &[u8],
+    content_type: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        r#"
+        UPDATE business_profile
+        SET logo_data = $1, logo_content_type = $2
+        WHERE id = true
+        "#,
+        data,
+        content_type
+    )
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// Clear the stored logo (both columns back to NULL). Idempotent.
+pub async fn clear_logo<'e, E: PgExecutor<'e>>(executor: E) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        r#"
+        UPDATE business_profile
+        SET logo_data = NULL, logo_content_type = NULL
+        WHERE id = true
+        "#
+    )
+    .execute(executor)
+    .await?;
+    Ok(())
 }
