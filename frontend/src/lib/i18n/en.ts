@@ -167,8 +167,7 @@ export const en = {
 		submitting: 'Creating account…',
 		mismatch: 'Passwords do not match.',
 		failed: 'Could not complete initial setup.',
-		next: 'Next',
-		back: 'Back',
+		saveBusiness: 'Save and continue',
 		skipBusiness: 'Skip',
 		businessHint:
 			'Optional: add the store business profile now, or skip it and complete it later in System → Business.'

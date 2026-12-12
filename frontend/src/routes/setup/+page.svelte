@@ -1,7 +1,12 @@
 <script lang="ts">
-	import { api, ApiError, type AppLocale } from '$lib/api/client';
 	import {
-		BUSINESS_FIELDS,
+		api,
+		ApiError,
+		type AppLocale,
+		type UpdateBusinessProfileRequest
+	} from '$lib/api/client';
+	import {
+		businessPatchFromValues,
 		emptyBusinessValues,
 		type BusinessValues
 	} from '$lib/business-profile-fields.ts';
@@ -24,14 +29,12 @@
 	let confirmPassword = $state('');
 	let timezone = $state(detectBrowserTimezone(allTimezones));
 	let selectedLocale = $state<AppLocale>(currentLocale());
-	// Optional business profile, collected on the second card: blank fields
-	// are omitted from the setup request when the owner creates the account,
-	// and every field is omitted when the owner skips the card entirely.
-	// The contact email travels as `business_email` because `email` is the owner's.
+	// Card 2 is configuration only, saved after the account exists: blank
+	// fields are omitted from the PATCH, and skipping sends nothing at all.
 	let businessValues = $state<BusinessValues>(emptyBusinessValues());
 	let error = $state<string | null>(null);
 	let loading = $state(false);
-	// Card 1 is the owner account; card 2 is the optional business profile.
+	// Card 1 creates the owner account; card 2 configures the business.
 	let step = $state<1 | 2>(1);
 
 	// Keep the form's locale select aligned when the header toggle is clicked.
@@ -45,32 +48,16 @@
 		setLocale(value);
 	}
 
-	// Card 1 -> card 2: the browser's required/minlength validation runs on
-	// submit; the only cross-field rule left is the password confirmation.
-	function goNext(event: SubmitEvent) {
+	// Card 1: create the owner account (and its session). The business
+	// profile is deliberately not sent here; card 2 saves it once the
+	// session cookie from this response authenticates the PATCH.
+	async function createOwner(event: SubmitEvent) {
 		event.preventDefault();
 		error = null;
+
 		if (password !== confirmPassword) {
 			error = t('setup.mismatch');
 			return;
-		}
-		step = 2;
-	}
-
-	async function createAccount(skipBusiness: boolean) {
-		error = null;
-
-		// Only non-blank business fields travel, trimmed; the contact email is
-		// named `business_email` on the wire because `email` is the owner's.
-		// Skipping the card sends none of them, whatever was typed.
-		const businessExtras: Record<string, string> = {};
-		if (!skipBusiness) {
-			for (const field of BUSINESS_FIELDS) {
-				const trimmed = businessValues[field.key].trim();
-				if (trimmed) {
-					businessExtras[field.key === 'email' ? 'business_email' : field.key] = trimmed;
-				}
-			}
 		}
 
 		loading = true;
@@ -81,11 +68,10 @@
 				email: email.trim() ? email.trim() : null,
 				password,
 				timezone,
-				locale: selectedLocale,
-				...businessExtras
+				locale: selectedLocale
 			});
 			setLocale(selectedLocale);
-			window.location.href = '/products';
+			step = 2;
 		} catch (err) {
 			if (err instanceof ApiError) {
 				if (err.status === 409) {
@@ -109,9 +95,39 @@
 		}
 	}
 
-	function submitBusiness(event: SubmitEvent) {
+	// Card 2: persist whatever was typed (blank fields stay untouched on the
+	// still-empty profile), then enter the app. A failure here leaves the
+	// account created and the typed values in place to retry or skip.
+	async function saveBusiness(event: SubmitEvent) {
 		event.preventDefault();
-		void createAccount(false);
+		error = null;
+
+		const patch = businessPatchFromValues(emptyBusinessValues(), businessValues);
+		if (Object.keys(patch).length === 0) {
+			window.location.href = '/products';
+			return;
+		}
+
+		loading = true;
+		try {
+			// The patch is built by field key; those keys are exactly the request's fields.
+			await api.updateBusinessProfile(patch as UpdateBusinessProfileRequest);
+			window.location.href = '/products';
+		} catch (err) {
+			if (err instanceof ApiError) {
+				error = err.problem?.detail ?? t('system.business.saveFailed');
+			} else {
+				error = t('errors.network');
+			}
+		} finally {
+			loading = false;
+		}
+	}
+
+	// Skipping makes no request: the account already exists and the empty
+	// profile can be completed later in System → Business.
+	function skipBusiness() {
+		window.location.href = '/products';
 	}
 </script>
 
@@ -138,7 +154,7 @@
 				</p>
 			{/if}
 
-			<form onsubmit={goNext} class="flex flex-col gap-4">
+			<form onsubmit={createOwner} class="flex flex-col gap-4">
 				<div class="flex flex-col gap-1.5">
 					<Label for="setup-username">{t('setup.username')}</Label>
 					<Input
@@ -217,7 +233,7 @@
 				</div>
 
 				<Button type="submit" disabled={loading} class="mt-2">
-					{t('setup.next')}
+					{loading ? t('setup.submitting') : t('setup.submit')}
 				</Button>
 			</form>
 		</div>
@@ -237,34 +253,16 @@
 				</p>
 			{/if}
 
-			<form onsubmit={submitBusiness} class="flex flex-col gap-4">
+			<form onsubmit={saveBusiness} class="flex flex-col gap-4">
 				<BusinessProfileFields bind:values={businessValues} disabled={loading} />
 
-				<div class="mt-2 flex items-center justify-between gap-2">
-					<Button
-						type="button"
-						variant="outline"
-						disabled={loading}
-						onclick={() => {
-							error = null;
-							step = 1;
-						}}
-					>
-						{t('setup.back')}
+				<div class="mt-2 flex items-center justify-end gap-2">
+					<Button type="button" variant="outline" disabled={loading} onclick={skipBusiness}>
+						{t('setup.skipBusiness')}
 					</Button>
-					<div class="flex items-center gap-2">
-						<Button
-							type="button"
-							variant="outline"
-							disabled={loading}
-							onclick={() => void createAccount(true)}
-						>
-							{t('setup.skipBusiness')}
-						</Button>
-						<Button type="submit" disabled={loading}>
-							{loading ? t('setup.submitting') : t('setup.submit')}
-						</Button>
-					</div>
+					<Button type="submit" disabled={loading}>
+						{loading ? t('setup.submitting') : t('setup.saveBusiness')}
+					</Button>
 				</div>
 			</form>
 		</div>

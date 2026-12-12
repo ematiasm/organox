@@ -163,8 +163,7 @@ export const es = {
 		submitting: 'Creando cuenta…',
 		mismatch: 'Las contraseñas no coinciden.',
 		failed: 'No se pudo completar la configuración inicial.',
-		next: 'Siguiente',
-		back: 'Atrás',
+		saveBusiness: 'Guardar y continuar',
 		skipBusiness: 'Omitir',
 		businessHint:
 			'Opcional: agregá ahora los datos del negocio, u omitilos y completalos más tarde en Sistema → Negocio.'

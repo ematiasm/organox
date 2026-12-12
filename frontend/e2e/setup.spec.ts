@@ -43,13 +43,18 @@ test('completes initial /setup with timezone combobox and default locale', async
 	await expect(tzTrigger).toContainText('America/Argentina/Buenos_Aires');
 
 	await page.locator('#setup-locale').selectOption('es');
-	// Card 1 submit is "Next": it advances to the optional business card.
+	// Card 1 submit creates the owner account and advances to card 2.
 	await page.locator('button[type="submit"]').click();
 
-	// Card 2: the optional business profile, editable later in System → Business.
+	// Card 2 is configuration only: the account already exists at this point.
 	await expect(page.locator('#business-field-trade_name')).toBeVisible();
+	const midStatusRes = await page.request.get('/api/v1/setup/status');
+	expect(midStatusRes.status()).toBe(200);
+	const midStatus = (await midStatusRes.json()) as { needs_setup?: boolean };
+	expect(midStatus.needs_setup).toBe(false);
+
 	await page.locator('#business-field-trade_name').fill('E2E Store');
-	await page.locator('button[type="submit"]').click();
+	await page.locator('button[type="submit"]').click(); // Save and continue
 
 	await expect(page).toHaveURL(/\/products$/);
 
