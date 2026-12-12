@@ -18,11 +18,12 @@
 	} from '$lib/components/ui/sheet';
 	import { formatMoney, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
 	import {
+		applyRoundingStepToRows,
 		buildBulkPricingPayload,
 		buildCostReviewRows,
 		findShareCostGroupConflicts,
 		QUICK_ROUND_STEPS,
-		roundUpToStep,
+		resetRowsToSuggested,
 		type CostReviewRow
 	} from '$lib/purchase-cost-updates';
 	import { cn } from '$lib/utils';
@@ -40,12 +41,14 @@
 	} = $props();
 
 	let rows = $state<CostReviewRow[]>([]);
+	let activeRoundingStep = $state<number | null>(null);
 	let saving = $state(false);
 	let error = $state<string | null>(null);
 
 	$effect(() => {
 		if (!open) return;
 		rows = buildCostReviewRows(changes);
+		activeRoundingStep = null;
 		error = null;
 	});
 
@@ -67,23 +70,19 @@
 
 	function applyRounding(stepUnits: number) {
 		error = null;
-		rows = rows.map((row) => {
-			if (!row.selected || row.keepCurrentPrice) return row;
-			const rounded = roundUpToStep(row.priceInput, stepUnits);
-			return rounded === null ? row : { ...row, priceInput: rounded };
-		});
+		activeRoundingStep = stepUnits;
+		rows = applyRoundingStepToRows(rows, stepUnits);
 	}
 
 	function resetSuggested() {
 		error = null;
-		rows = rows.map((row) => {
-			if (!row.selected) return row;
-			return {
-				...row,
-				keepCurrentPrice: false,
-				priceInput: row.change.suggested_price ?? row.change.current_price ?? ''
-			};
-		});
+		activeRoundingStep = null;
+		rows = resetRowsToSuggested(rows);
+	}
+
+	function handleManualPriceInput(row: CostReviewRow, value: string) {
+		activeRoundingStep = null;
+		row.roundingBasePrice = value;
 	}
 
 	function toggleSelectAll() {
@@ -130,9 +129,15 @@
 	}
 </script>
 
-<Sheet {open} onOpenChange={(nextOpen) => !nextOpen && !saving && onClose()}>
-	<SheetContent side="right" class="gap-0 overflow-hidden p-0 sm:max-w-2xl">
-		<SheetHeader class="border-b border-border px-5 py-4 pr-12">
+<Sheet {open}>
+	<SheetContent
+		side="right"
+		showCloseButton={false}
+		interactOutsideBehavior="ignore"
+		escapeKeydownBehavior="ignore"
+		class="gap-0 overflow-hidden p-0 sm:max-w-2xl"
+	>
+		<SheetHeader class="border-b border-border px-5 py-4">
 			<SheetTitle class="text-base font-semibold">{t('purchases.costReview.title')}</SheetTitle>
 			<SheetDescription class="text-xs text-muted-foreground">
 				{tp('purchases.costReview.description', changes.length)}
@@ -148,8 +153,9 @@
 					{#each QUICK_ROUND_STEPS as step (step)}
 						<Button
 							type="button"
-							variant="outline"
+							variant={activeRoundingStep === step ? 'secondary' : 'outline'}
 							size="xs"
+							aria-pressed={activeRoundingStep === step}
 							disabled={saving || selectedCount === 0}
 							onclick={() => applyRounding(step)}
 						>
@@ -266,6 +272,7 @@
 								type="text"
 								inputmode="decimal"
 								bind:value={row.priceInput}
+								oninput={(e) => handleManualPriceInput(row, e.currentTarget.value)}
 								disabled={saving || !row.selected || row.keepCurrentPrice}
 								placeholder={t('common.none')}
 								class="h-8 w-36 text-right tabular-nums"

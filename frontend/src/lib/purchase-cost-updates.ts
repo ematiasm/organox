@@ -25,6 +25,8 @@ export interface CostReviewRow {
 	selected: boolean;
 	/** Editable sale price text (initialized from `suggested_price` or `current_price`). */
 	priceInput: string;
+	/** Unrounded baseline price used by quick rounding buttons so stepping down (e.g. 100 -> 50) works. */
+	roundingBasePrice: string;
 	/** When true, only `cost` is updated while `price` stays at `change.current_price`. */
 	keepCurrentPrice: boolean;
 }
@@ -87,12 +89,50 @@ export function roundUpToStep(rawPrice: string, stepUnits: number): string | nul
  * the operator opts in explicitly.
  */
 export function buildCostReviewRows(changes: PurchaseCostChange[]): CostReviewRow[] {
-	return changes.map((change) => ({
-		change,
-		selected: change.direction !== 'decrease',
-		priceInput: change.suggested_price ?? change.current_price ?? '',
-		keepCurrentPrice: false
-	}));
+	return changes.map((change) => {
+		const initialPrice = change.suggested_price ?? change.current_price ?? '';
+		return {
+			change,
+			selected: change.direction !== 'decrease',
+			priceInput: initialPrice,
+			roundingBasePrice: initialPrice,
+			keepCurrentPrice: false
+		};
+	});
+}
+
+/**
+ * Apply a quick rounding-up step to all selected editable rows using each row's
+ * unrounded `roundingBasePrice`, so switching from a larger step (e.g. 100) to
+ * a smaller step (e.g. 50) always re-rounds from the base instead of getting
+ * stuck at the higher multiple.
+ */
+export function applyRoundingStepToRows(
+	rows: CostReviewRow[],
+	stepUnits: number
+): CostReviewRow[] {
+	return rows.map((row) => {
+		if (!row.selected || row.keepCurrentPrice) return row;
+		const rounded = roundUpToStep(row.roundingBasePrice, stepUnits);
+		return rounded === null ? row : { ...row, priceInput: rounded };
+	});
+}
+
+/**
+ * Restore all selected rows to their original suggested sale price and reset
+ * their rounding baseline.
+ */
+export function resetRowsToSuggested(rows: CostReviewRow[]): CostReviewRow[] {
+	return rows.map((row) => {
+		if (!row.selected) return row;
+		const suggested = row.change.suggested_price ?? row.change.current_price ?? '';
+		return {
+			...row,
+			keepCurrentPrice: false,
+			priceInput: suggested,
+			roundingBasePrice: suggested
+		};
+	});
 }
 
 /**

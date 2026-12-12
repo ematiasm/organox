@@ -9,10 +9,12 @@ import { test } from 'node:test';
 
 import type { PurchaseCostChange } from './api/client.ts';
 import {
+	applyRoundingStepToRows,
 	buildBulkPricingPayload,
 	buildCostReviewRows,
 	draftCostDrift,
 	findShareCostGroupConflicts,
+	resetRowsToSuggested,
 	roundUpToStep
 } from './purchase-cost-updates.ts';
 
@@ -164,3 +166,40 @@ test('buildBulkPricingPayload supports suggested prices, manual edits, keepCurre
 		]);
 	}
 });
+
+test('applyRoundingStepToRows rounds from base price so stepping down from 100 to 50 works', () => {
+	// Example from operator screenshot: 950 * (711 / 655) = 1031.22 -> ↑100 = 1100.00 -> ↑50 = 1050.00 -> ↑10 = 1040.00
+	let rows = buildCostReviewRows([
+		sampleChange({
+			product_id: 'yerba',
+			current_cost: '655.00',
+			new_cost: '711.00',
+			current_price: '950.00',
+			suggested_price: '1031.22'
+		})
+	]);
+
+	rows = applyRoundingStepToRows(rows, 100);
+	assert.equal(rows[0]?.priceInput, '1100.00');
+
+	rows = applyRoundingStepToRows(rows, 50);
+	assert.equal(rows[0]?.priceInput, '1050.00');
+
+	rows = applyRoundingStepToRows(rows, 10);
+	assert.equal(rows[0]?.priceInput, '1040.00');
+
+	// Manual edit updates the rounding base for that row.
+	const edited = rows[0];
+	assert.ok(edited);
+	rows = [{ ...edited, priceInput: '1234.00', roundingBasePrice: '1234.00' }];
+	rows = applyRoundingStepToRows(rows, 100);
+	assert.equal(rows[0]?.priceInput, '1300.00');
+	rows = applyRoundingStepToRows(rows, 50);
+	assert.equal(rows[0]?.priceInput, '1250.00');
+
+	// Reset restores the original suggested price and base.
+	rows = resetRowsToSuggested(rows);
+	assert.equal(rows[0]?.priceInput, '1031.22');
+	assert.equal(rows[0]?.roundingBasePrice, '1031.22');
+});
+
