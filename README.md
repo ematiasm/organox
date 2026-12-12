@@ -18,7 +18,7 @@ make dev                      # Postgres + migrations + backend (:3000) + Vite H
 
 Open **http://localhost:5173** (Vite proxies `/api` to `:3000` so `SameSite=Strict` cookies work on one origin). On an empty database, the app redirects to `/setup` to create the initial `owner` account. For a repeatable local account, set `DEV_PASSWORD` (12+ chars) in `.env` and run `make dev-user` (see [docs/auth.md](docs/auth.md)).
 
-The business profile (trade name, legal name, address, phone, contact email, tax ID, and bank name, account/CBU or alias, account holder and note) is collected optionally at first-run `/setup` and can be edited later in **System → Business**. It is owner-only: bank data is never shown to managers.
+The business profile (trade name, legal name, address, phone, contact email, tax ID, and bank name, account/CBU or alias, account holder and note) is collected optionally at first-run `/setup` and can be edited later in **System → Business**. It is owner-only: bank data is never shown to managers. The one exception is the logo: the owner uploads or removes it in the same tab (`PUT`/`DELETE /api/v1/business-profile/logo`, `multipart/form-data`), any authenticated user may `GET` it (bytes with a strong `ETag` and `Cache-Control: private`, `304` when current, `204` empty when none is stored), and the profile JSON reports only `has_logo`, never the bytes. The image lives as `bytea` in `business_profile` (512 KiB cap, PNG/JPEG/WebP detected from magic bytes, SVG rejected), so it rides the existing `pg_dump` backup with no filesystem volume.
 
 To test the single-server production build locally:
 
