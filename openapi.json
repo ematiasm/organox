@@ -441,6 +441,161 @@
         }
       }
     },
+    "/api/v1/business-profile/logo": {
+      "get": {
+        "tags": [
+          "business_profile"
+        ],
+        "summary": "Read the stored business logo image bytes.",
+        "description": "Any authenticated user may read it (the extractor answers `401` without\na session): managers need it for the app shell, and unlike the profile\nit carries no bank data. Answers `404` when no logo is stored and `304`\nwhen the client's `If-None-Match` already matches the current image.",
+        "operationId": "get_business_logo",
+        "responses": {
+          "200": {
+            "description": "Business logo image bytes (PNG, JPEG or WebP)",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified: the client's copy is current"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No business logo is stored",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "business_profile"
+        ],
+        "summary": "Upload (or replace) the business logo (`owner`-only).",
+        "description": "Expects a `multipart/form-data` body with the image in the `logo` field.\nEmpty, over-512-KiB and non-PNG/JPEG/WebP uploads answer `422` and leave\nthe stored logo untouched.",
+        "operationId": "upload_business_logo",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadBusinessLogoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Logo stored"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can upload the business logo",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another business profile update is in progress (lock wait timed out); retry",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Missing, empty, oversize or non-raster logo file",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "business_profile"
+        ],
+        "summary": "Delete the stored business logo (`owner`-only). Idempotent: deleting\nwhen no logo is stored still answers `204`.",
+        "operationId": "delete_business_logo",
+        "responses": {
+          "204": {
+            "description": "Logo deleted (or none was stored)"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can delete the business logo",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another business profile update is in progress (lock wait timed out); retry",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/categories": {
       "get": {
         "tags": [
@@ -6375,6 +6530,7 @@
       "BusinessProfileResponse": {
         "type": "object",
         "required": [
+          "has_logo",
           "updated_at"
         ],
         "properties": {
@@ -6423,6 +6579,10 @@
             ],
             "description": "Store contact email, normalized to lowercase.",
             "example": "contacto@ejemplo.com"
+          },
+          "has_logo": {
+            "type": "boolean",
+            "description": "Whether a logo image is stored (fetch it from\n`GET /business-profile/logo`). The bytes never ride this payload."
           },
           "legal_name": {
             "type": [
@@ -10780,6 +10940,20 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UploadBusinessLogoRequest": {
+        "type": "object",
+        "description": "Multipart form carrying the business logo file (`owner`-only upload).",
+        "required": [
+          "logo"
+        ],
+        "properties": {
+          "logo": {
+            "type": "string",
+            "format": "binary",
+            "description": "Logo image: PNG, JPEG or WebP, at most 512 KiB. The detected magic\nbytes decide the stored type; a declared type is ignored."
           }
         }
       },

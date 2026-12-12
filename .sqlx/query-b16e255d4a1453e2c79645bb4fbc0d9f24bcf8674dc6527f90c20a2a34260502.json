@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT logo_data, logo_content_type\n        FROM business_profile\n        WHERE id = true\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "logo_data",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "business_profile",
+            "name": "logo_data"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "logo_content_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "business_profile",
+            "name": "logo_content_type"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "b16e255d4a1453e2c79645bb4fbc0d9f24bcf8674dc6527f90c20a2a34260502"
+}

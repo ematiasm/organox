@@ -4,7 +4,7 @@ use sqlx::PgPool;
 
 use crate::auth::model::Role;
 use crate::auth::validation;
-use crate::business_profile::model::{BusinessProfile, BusinessProfileData};
+use crate::business_profile::model::{BusinessProfile, BusinessProfileData, StoredLogo};
 use crate::business_profile::repository;
 use crate::text::MAX_NOTE_LEN;
 
@@ -31,6 +31,63 @@ pub const MAX_BANK_NOTE_LEN: usize = MAX_NOTE_LEN;
 /// NOWAIT-plus-retry loop: this profile is edited rarely, if ever, under
 /// concurrency, and the loop's backoff bookkeeping would be dead complexity.
 pub const PROFILE_LOCK_TIMEOUT: &str = "5s";
+
+/// Maximum accepted logo size, in bytes (512 KiB). The frontend downscales
+/// uploads to at most 512×512 before sending, so a legitimate logo is far
+/// below this; the bound exists to keep a single image from bloating the
+/// singleton row and every backup. The migration's CHECK constraint is the
+/// backstop.
+pub const MAX_LOGO_BYTES: usize = 512 * 1024;
+
+/// Detect the canonical MIME type of an image from its magic bytes.
+///
+/// Only raster formats are accepted (PNG, JPEG, WebP). Anything else —
+/// notably SVG, which can carry script and would be an XSS vector when
+/// served back — returns `None`. The client-declared content type is never
+/// consulted.
+pub fn detect_logo_content_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Strong `ETag` value for a logo payload: the quoted SHA-256 of the bytes,
+/// so any change to the stored image changes the tag.
+pub fn logo_etag(data: &[u8]) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(data);
+    format!("\"{}\"", hex_lower(&digest))
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Validate logo bytes for storage, returning the canonical content type.
+///
+/// Runs before any transaction or write, so a rejected upload leaves the
+/// previously stored logo (and `updated_at`) untouched.
+fn validate_logo(bytes: &[u8]) -> Result<&'static str, BusinessProfileError> {
+    if bytes.is_empty() {
+        return Err(BusinessProfileError::InvalidField(
+            "the logo file is empty".to_string(),
+        ));
+    }
+    if bytes.len() > MAX_LOGO_BYTES {
+        return Err(BusinessProfileError::InvalidField(format!(
+            "the logo must be at most {MAX_LOGO_BYTES} bytes"
+        )));
+    }
+    detect_logo_content_type(bytes).ok_or_else(|| {
+        BusinessProfileError::InvalidField("the logo must be a PNG, JPEG or WebP image".to_string())
+    })
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum BusinessProfileError {
@@ -260,4 +317,123 @@ pub async fn update_business_profile(
     tx.commit().await?;
 
     Ok(updated)
+}
+
+/// Begin a transaction holding the singleton row lock, with the same
+/// bounded lock wait as the PATCH merge (`PROFILE_LOCK_TIMEOUT`).
+async fn begin_locked(
+    pool: &PgPool,
+) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, BusinessProfileError> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(PROFILE_LOCK_TIMEOUT)
+        .execute(&mut *tx)
+        .await?;
+    // Lock the row for the whole write so a logo upload/clear cannot
+    // interleave with a profile PATCH merge on the same singleton row.
+    repository::get_for_update(&mut *tx).await?;
+    Ok(tx)
+}
+
+/// Fetch the stored logo, when one exists.
+///
+/// Any authenticated user may read it (the handler's extractor guarantees a
+/// session); unlike the profile itself this carries no bank data, so no
+/// owner check applies here.
+pub async fn get_logo(pool: &PgPool) -> Result<Option<StoredLogo>, BusinessProfileError> {
+    Ok(repository::get_logo(pool).await?)
+}
+
+/// Store (or replace) the business logo (`owner`-only).
+///
+/// Validation runs before the transaction opens, so a rejected upload
+/// changes nothing stored.
+pub async fn set_logo(
+    pool: &PgPool,
+    actor_role: Role,
+    data: Vec<u8>,
+) -> Result<(), BusinessProfileError> {
+    if !actor_role.can_manage_business_profile() {
+        return Err(BusinessProfileError::Forbidden);
+    }
+    let content_type = validate_logo(&data)?;
+    let mut tx = begin_locked(pool).await?;
+    repository::set_logo(&mut *tx, &data, content_type).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Clear the stored business logo (`owner`-only). Idempotent: clearing an
+/// absent logo is a no-op success.
+pub async fn clear_logo(pool: &PgPool, actor_role: Role) -> Result<(), BusinessProfileError> {
+    if !actor_role.can_manage_business_profile() {
+        return Err(BusinessProfileError::Forbidden);
+    }
+    let mut tx = begin_locked(pool).await?;
+    repository::clear_logo(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod logo_tests {
+    use super::{MAX_LOGO_BYTES, detect_logo_content_type, logo_etag, validate_logo};
+    use crate::business_profile::service::BusinessProfileError;
+
+    #[test]
+    fn detects_raster_magic_bytes() {
+        assert_eq!(
+            detect_logo_content_type(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0]),
+            Some("image/png")
+        );
+        assert_eq!(
+            detect_logo_content_type(&[0xff, 0xd8, 0xff, 0xe0, 0]),
+            Some("image/jpeg")
+        );
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&[0, 0, 0, 0]);
+        webp.extend_from_slice(b"WEBP");
+        assert_eq!(detect_logo_content_type(&webp), Some("image/webp"));
+    }
+
+    #[test]
+    fn rejects_svg_garbage_and_short_inputs() {
+        assert_eq!(
+            detect_logo_content_type(b"<svg onload=\"x\">").map(str::to_owned),
+            None
+        );
+        assert_eq!(detect_logo_content_type(b"not an image"), None);
+        assert_eq!(detect_logo_content_type(&[]), None);
+        assert_eq!(detect_logo_content_type(b"RIFF"), None);
+        let mut riff_png = b"RIFF".to_vec();
+        riff_png.extend_from_slice(&[0, 0, 0, 0]);
+        riff_png.extend_from_slice(b"PNG ");
+        assert_eq!(detect_logo_content_type(&riff_png), None);
+    }
+
+    #[test]
+    fn validate_logo_enforces_empty_oversize_and_type() {
+        assert!(matches!(
+            validate_logo(&[]),
+            Err(BusinessProfileError::InvalidField(_))
+        ));
+        let mut oversize = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        oversize.resize(MAX_LOGO_BYTES + 1, 0);
+        assert!(matches!(
+            validate_logo(&oversize),
+            Err(BusinessProfileError::InvalidField(_))
+        ));
+        assert_eq!(
+            validate_logo(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]).expect("png"),
+            "image/png"
+        );
+    }
+
+    #[test]
+    fn etag_is_quoted_hex_and_content_sensitive() {
+        let a = logo_etag(b"one");
+        assert!(a.starts_with('"') && a.ends_with('"'));
+        assert_eq!(a, logo_etag(b"one"));
+        assert_ne!(a, logo_etag(b"two"));
+    }
 }
