@@ -1159,3 +1159,82 @@ async fn business_logo_boundary_canonical_type_and_rejection_invariants(pool: Pg
     assert_eq!(status, StatusCode::NOT_MODIFIED, "'*' must answer 304");
     assert!(bytes.is_empty());
 }
+
+/// Serve-side hardening (review advisory R1-serve-response-hardening): the
+/// served `Content-Type` is re-derived from the stored bytes, never echoed
+/// from the stored column, and every logo response carries
+/// `X-Content-Type-Options: nosniff`. Stored bytes that are not a supported
+/// raster image (only reachable by writing the row outside the API) are
+/// answered as absent instead of being served.
+#[sqlx::test]
+async fn business_logo_served_type_is_rederived_with_nosniff(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &owner_pw).await;
+    let png = png_bytes(128);
+
+    let (status, _, _) = upload(pool.clone(), Some(&cookie), "image/png", &png).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Poison the stored type column directly, bypassing the upload gate:
+    // the response must still be the canonical detected image/png.
+    sqlx::query("UPDATE business_profile SET logo_content_type = 'text/html' WHERE id = true")
+        .execute(&pool)
+        .await
+        .expect("poison stored content type");
+    let (status, headers, bytes) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, png);
+    assert_eq!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png"),
+        "served type must be re-derived from the bytes, not echoed from the column"
+    );
+    assert_eq!(
+        headers
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+
+    // Poison the bytes themselves (SVG under an image/png label): the row
+    // can only reach this state outside the API, and the endpoint must
+    // refuse to serve it as an image — answered as absent (empty 204).
+    sqlx::query("UPDATE business_profile SET logo_data = $1, logo_content_type = 'image/png' WHERE id = true")
+        .bind(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>".as_slice())
+        .execute(&pool)
+        .await
+        .expect("poison stored bytes");
+    let (status, headers, bytes) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "non-raster stored bytes must not be served: {status}"
+    );
+    assert!(bytes.is_empty());
+    assert_eq!(
+        headers
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+}

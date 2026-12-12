@@ -8,7 +8,7 @@
 
 use axum::body::Body;
 use axum::extract::{Multipart, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -215,6 +215,18 @@ pub async fn update_business_profile(
     Ok(Json(updated.into()))
 }
 
+/// Empty `204` logo response (no usable logo stored), always carrying
+/// `nosniff` so even the absent answer cannot be sniffed into another type.
+fn logo_absent_response() -> Response {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::NO_CONTENT;
+    response.headers_mut().insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
 /// Read the stored business logo image bytes.
 ///
 /// Any authenticated user may read it (the extractor answers `401` without
@@ -223,6 +235,10 @@ pub async fn update_business_profile(
 /// — a silent answer the shell's probe can poll without a 404 resource
 /// error in the console — and `304`
 /// when the client's `If-None-Match` already matches the current image.
+/// The served type is re-derived from the stored bytes on every read and
+/// every response carries `X-Content-Type-Options: nosniff`, so a row
+/// written outside the upload gate still cannot make this endpoint serve
+/// a wrong or script-bearing type.
 #[utoipa::path(
     get,
     operation_id = "get_business_logo",
@@ -242,9 +258,17 @@ pub async fn get_business_logo(
     State(state): State<AppState>,
 ) -> Result<Response, AppError> {
     let Some(logo) = service::get_logo(&state.pool).await? else {
-        let mut response = Response::new(Body::empty());
-        *response.status_mut() = StatusCode::NO_CONTENT;
-        return Ok(response);
+        return Ok(logo_absent_response());
+    };
+    // Never echo the stored content-type column: re-derive the canonical
+    // type from the bytes themselves. Bytes that are not a supported
+    // raster image (only reachable by writing the row outside the upload
+    // API) are answered as absent rather than served under any type.
+    let Some(content_type) = service::detect_logo_content_type(&logo.data) else {
+        tracing::warn!(
+            "stored business logo bytes are not a supported raster image; answering as absent"
+        );
+        return Ok(logo_absent_response());
     };
     let etag = service::logo_etag(&logo.data);
     let not_modified = headers
@@ -258,13 +282,9 @@ pub async fn get_business_logo(
         Response::new(Body::empty())
     } else {
         let mut response = Response::new(Body::from(logo.data));
-        // The stored type is the canonical detected one; it always parses.
-        // Fall back rather than panic if the row was hand-edited.
-        let content_type = HeaderValue::from_str(&logo.content_type)
-            .unwrap_or_else(|_| HeaderValue::from_static("image/png"));
         response
             .headers_mut()
-            .insert(header::CONTENT_TYPE, content_type);
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
         response
     };
     if not_modified {
@@ -276,6 +296,10 @@ pub async fn get_business_logo(
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=60"),
+    );
+    response.headers_mut().insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
     );
     Ok(response)
 }
@@ -310,7 +334,7 @@ pub async fn upload_business_logo(
 ) -> Result<StatusCode, AppError> {
     user.require_business_management()?;
     let mut data: Option<Vec<u8>> = None;
-    while let Some(field) = multipart
+    while let Some(mut field) = multipart
         .next_field()
         .await
         .map_err(|_| AppError::Validation("the logo upload could not be read".to_string()))?
@@ -318,11 +342,25 @@ pub async fn upload_business_logo(
         if field.name() != Some("logo") {
             continue;
         }
-        let bytes = field
-            .bytes()
+        // Stream the field in bounded chunks and stop the moment the
+        // running total passes the service cap, instead of buffering the
+        // whole field (plus a copy) before validation ever runs. The
+        // service still re-validates size and magic bytes as the authority.
+        let mut bytes = Vec::new();
+        while let Some(chunk) = field
+            .chunk()
             .await
-            .map_err(|_| AppError::Validation("the logo upload could not be read".to_string()))?;
-        data = Some(bytes.to_vec());
+            .map_err(|_| AppError::Validation("the logo upload could not be read".to_string()))?
+        {
+            if bytes.len() + chunk.len() > service::MAX_LOGO_BYTES {
+                return Err(AppError::Validation(format!(
+                    "the logo must be at most {} bytes",
+                    service::MAX_LOGO_BYTES
+                )));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        data = Some(bytes);
         break;
     }
     let Some(data) = data else {
