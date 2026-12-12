@@ -974,7 +974,7 @@ async fn business_logo_invalid_uploads_leave_stored_logo_unchanged(pool: PgPool)
 }
 
 /// Delete clears the stored logo (owner-only, idempotent): afterwards reads
-/// answer 404 and the profile reports `has_logo: false`.
+/// answer an empty `204` and the profile reports `has_logo: false`.
 #[sqlx::test]
 async fn business_logo_delete_clears(pool: PgPool) {
     let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
@@ -1069,4 +1069,93 @@ async fn business_logo_delete_clears(pool: PgPool) {
         body["has_logo"], false,
         "profile must report no logo after delete: {body}"
     );
+}
+
+/// Boundary and canonicalization edges: exactly 512 KiB is accepted, a WebP
+/// declared as JPEG is stored and served as its detected canonical type, a
+/// rejected SVG leaves even `updated_at` untouched, and stale/`*`
+/// `If-None-Match` values follow the strong-ETag rules.
+#[sqlx::test]
+async fn business_logo_boundary_canonical_type_and_rejection_invariants(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &owner_pw).await;
+
+    // Exactly at the 512 KiB cap: accepted (the cap is inclusive).
+    let (status, _, _) = upload(
+        pool.clone(),
+        Some(&cookie),
+        "image/png",
+        &png_bytes(524_288),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "512 KiB exactly: {status}");
+
+    // WebP bytes declaring image/jpeg: stored/served as detected image/webp.
+    let mut webp = b"RIFF".to_vec();
+    webp.extend_from_slice(&[0, 0, 0, 0]);
+    webp.extend_from_slice(b"WEBP");
+    webp.extend_from_slice(&[0u8; 32]);
+    let (status, _, _) = upload(pool.clone(), Some(&cookie), "image/jpeg", &webp).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, headers, bytes) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, webp);
+    assert_eq!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/webp"),
+        "the detected canonical type wins over the declared one"
+    );
+
+    // SVG lying about its type: 422 and `updated_at` does not move.
+    let before = repository::get(&pool).await.expect("read before");
+    let (status, _, _) = upload(
+        pool.clone(),
+        Some(&cookie),
+        "image/png",
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let after = repository::get(&pool).await.expect("read after");
+    assert_eq!(
+        after.updated_at, before.updated_at,
+        "a rejected upload must not bump updated_at"
+    );
+
+    // Stale ETag: full 200 body. `*`: 304.
+    let (status, _, bytes) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&cookie),
+        None,
+        Vec::new(),
+        Some("\"deadbeefdeadbeef\""),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "stale ETag must serve the body");
+    assert_eq!(bytes, webp);
+    let (status, _, bytes) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&cookie),
+        None,
+        Vec::new(),
+        Some("*"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED, "'*' must answer 304");
+    assert!(bytes.is_empty());
 }
