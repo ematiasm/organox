@@ -689,3 +689,221 @@ async fn bulk_pricing_rejects_empty_duplicates_missing_and_unauthenticated(pool:
         Some(dec!(100.00))
     );
 }
+
+#[sqlx::test]
+async fn bulk_pricing_rejects_more_than_500_and_applies_exactly_500(pool: PgPool) {
+    let (_actor, password) = seed_user(&pool, "bulk_cap_owner", Role::Owner).await;
+    let app = app(pool.clone());
+    let cookie = login_cookie(&app, "bulk_cap_owner", &password).await;
+
+    let items_501: Vec<Value> = (0..501)
+        .map(|i| json!({ "product_id": Uuid::now_v7(), "cost": format!("12.{:02}", i % 100) }))
+        .collect();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/products/bulk-pricing")
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "items": items_501 }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let mut ids = Vec::with_capacity(500);
+    for i in 0..500 {
+        ids.push(
+            seed_product(
+                &pool,
+                &format!("Cap Item {i:03}"),
+                Some(dec!(10.00)),
+                Some(dec!(15.00)),
+            )
+            .await,
+        );
+    }
+    let items_500: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({ "product_id": id, "cost": "12.00" }))
+        .collect();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/products/bulk-pricing")
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "items": items_500 }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    assert_eq!(body["updated_count"], 500);
+    assert_eq!(body["synced_sibling_count"], 0);
+    let p = catalog::get_product(&pool, ids[0]).await.unwrap().product;
+    assert_eq!((p.cost, p.price), (Some(dec!(12.00)), Some(dec!(18.00))));
+}
+
+#[sqlx::test]
+async fn bulk_pricing_single_item_share_cost_propagates_to_all_siblings(pool: PgPool) {
+    let (_actor, password) = seed_user(&pool, "single_sync_owner", Role::Owner).await;
+    let app = app(pool.clone());
+    let cookie = login_cookie(&app, "single_sync_owner", &password).await;
+
+    let grp = catalog::create_group(
+        &pool,
+        CreateGroupInput {
+            name: "Single Sync Group".to_string(),
+            description: None,
+            share_cost: true,
+            share_category: false,
+        },
+    )
+    .await
+    .unwrap()
+    .group
+    .id;
+    let ga = seed_product(&pool, "Sync A", Some(dec!(100.00)), Some(dec!(150.00))).await;
+    let gb = seed_product(&pool, "Sync B", Some(dec!(100.00)), Some(dec!(200.00))).await;
+    let gc = seed_product(&pool, "Sync C", Some(dec!(100.00)), Some(dec!(300.00))).await;
+    for pid in [ga, gb, gc] {
+        catalog::update_product_with_group(
+            &pool,
+            pid,
+            UpdateProductInput {
+                sku: None,
+                barcode: None,
+                name: None,
+                description: None,
+                cost: None,
+                price: None,
+                markup_percent: None,
+                min_stock: None,
+                is_active: None,
+            },
+            Some(Some(grp)),
+            false,
+        )
+        .await
+        .unwrap();
+    }
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/products/bulk-pricing")
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "items": [
+                            { "product_id": ga, "cost": "120.00", "confirm_group_sync": true }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    assert_eq!(body["updated_count"], 1);
+    assert_eq!(body["synced_sibling_count"], 2);
+
+    let ra = catalog::get_product(&pool, ga).await.unwrap().product;
+    let rb = catalog::get_product(&pool, gb).await.unwrap().product;
+    let rc = catalog::get_product(&pool, gc).await.unwrap().product;
+    assert_eq!(
+        (ra.cost, ra.price),
+        (Some(dec!(120.00)), Some(dec!(180.00)))
+    );
+    assert_eq!(
+        (rb.cost, rb.price),
+        (Some(dec!(120.00)), Some(dec!(240.00)))
+    );
+    assert_eq!(
+        (rc.cost, rc.price),
+        (Some(dec!(120.00)), Some(dec!(360.00)))
+    );
+}
+
+#[sqlx::test]
+async fn complete_purchase_supplier_previous_cost_tracks_repeat_then_shift(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "sup_prev_owner", Role::Owner).await;
+    let method_id = seed_cash_method(&pool).await;
+    let supplier_id = seed_supplier(&pool, "Repeat Shift Supplier").await;
+    // Catalog cost is 120, sale price is 180 (1.5x margin ratio).
+    let product_id = seed_product(
+        &pool,
+        "Repeat Shift Product",
+        Some(dec!(120.00)),
+        Some(dec!(180.00)),
+    )
+    .await;
+
+    let app = app(pool.clone());
+    let cookie = login_cookie(&app, "sup_prev_owner", &password).await;
+
+    // Helper to open, populate, and complete a single-line purchase via HTTP.
+    let complete_at = |unit_cost: Decimal| {
+        let pool = pool.clone();
+        let app = app.clone();
+        let cookie = cookie.clone();
+        async move {
+            let (draft_id, _) = purchases::open_draft(&pool, actor).await.unwrap();
+            purchases::set_supplier(&pool, draft_id, Some(supplier_id))
+                .await
+                .unwrap();
+            purchases::add_item(&pool, draft_id, product_id, dec!(1), unit_cost)
+                .await
+                .unwrap();
+            let res = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/purchases/{draft_id}/complete"))
+                        .header("cookie", &cookie)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({
+                                "payments": [{ "payment_method_id": method_id, "amount": unit_cost.to_string() }]
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            json_body(res).await
+        }
+    };
+
+    // 1st purchase at 100: new supplier record -> supplier_previous_cost is null.
+    let b1 = complete_at(dec!(100.00)).await;
+    assert_eq!(b1["cost_changes"].as_array().unwrap().len(), 1);
+    assert!(b1["cost_changes"][0]["supplier_previous_cost"].is_null());
+    assert_eq!(b1["cost_changes"][0]["suggested_price"], "150.00");
+
+    // 2nd purchase at 100 (repeat cost): supplier_previous_cost remains null.
+    let b2 = complete_at(dec!(100.00)).await;
+    assert_eq!(b2["cost_changes"].as_array().unwrap().len(), 1);
+    assert!(b2["cost_changes"][0]["supplier_previous_cost"].is_null());
+    assert_eq!(b2["cost_changes"][0]["suggested_price"], "150.00");
+
+    // 3rd purchase at 90 (cost shifts): supplier_previous_cost becomes 100.00, suggested_price 135.00.
+    let b3 = complete_at(dec!(90.00)).await;
+    assert_eq!(b3["cost_changes"].as_array().unwrap().len(), 1);
+    assert_eq!(b3["cost_changes"][0]["supplier_previous_cost"], "100.00");
+    assert_eq!(b3["cost_changes"][0]["suggested_price"], "135.00");
+}

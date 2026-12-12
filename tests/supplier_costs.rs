@@ -520,3 +520,102 @@ async fn migration_0021_backfill_matches_runtime_upsert_semantics(pool: PgPool) 
         assert_eq!(a.last_purchase_id, b.last_purchase_id);
     }
 }
+
+#[sqlx::test]
+async fn migration_0021_backfill_replays_runs_and_breaks_ties_by_purchase_id(pool: PgPool) {
+    use sqlx::Row;
+
+    let (actor, _) = seed_user(&pool, "backfill_tie_owner", Role::Owner).await;
+    let product_id = seed_product(&pool, "Tie Product", Some(dec!(10.00))).await;
+    let supplier_id = seed_supplier(&pool, "Tie Supplier").await;
+
+    // Rows 03/04 and 08/09 share completed_at timestamps; backfill breaks ties by purchase_id ASC.
+    let lines = [
+        ("03", dec!(11.00), "2026-01-03 10:00:00+00"),
+        ("04", dec!(12.00), "2026-01-03 10:00:00+00"),
+        ("05", dec!(10.00), "2026-01-04 10:00:00+00"),
+        ("06", dec!(0.00), "2026-01-05 10:00:00+00"),
+        ("08", dec!(14.00), "2026-01-07 10:00:00+00"),
+        ("09", dec!(15.00), "2026-01-07 10:00:00+00"),
+    ];
+    for (suffix, unit_cost, completed_at) in lines {
+        let pid = Uuid::parse_str(&format!("40000000-0000-0000-0000-0000000000{suffix}")).unwrap();
+        let iid = Uuid::parse_str(&format!("50000000-0000-0000-0000-0000000000{suffix}")).unwrap();
+        sqlx::query(
+            "INSERT INTO purchases (id, status, supplier_id, total, created_by, purchase_date)
+             VALUES ($1, 'draft', $2, $3, $4, '2026-01-01')",
+        )
+        .bind(pid)
+        .bind(supplier_id)
+        .bind(unit_cost)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
+             VALUES ($1, $2, $3, 1, $4)",
+        )
+        .bind(iid)
+        .bind(pid)
+        .bind(product_id)
+        .bind(unit_cost)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE purchases SET status = 'completed', supplier_name = 'Tie Supplier',
+             completed_by = $2, completed_at = $3::timestamptz WHERE id = $1",
+        )
+        .bind(pid)
+        .bind(actor)
+        .bind(completed_at)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    sqlx::query("DELETE FROM public.product_supplier_costs")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let migration_sql = include_str!("../migrations/0021_add_product_supplier_costs.up.sql");
+    let backfill_sql = migration_sql
+        .split("WITH ordered AS (")
+        .nth(1)
+        .expect("backfill CTE");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "WITH ordered AS ({backfill_sql}"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let row = sqlx::query(
+        "SELECT current_cost, previous_cost, current_cost_updated_at, last_purchase_id
+         FROM public.product_supplier_costs WHERE product_id = $1 AND supplier_id = $2",
+    )
+    .bind(product_id)
+    .bind(supplier_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row.try_get::<Decimal, _>("current_cost").unwrap(),
+        dec!(15.00)
+    );
+    assert_eq!(
+        row.try_get::<Option<Decimal>, _>("previous_cost").unwrap(),
+        Some(dec!(14.00))
+    );
+    assert_eq!(
+        row.try_get::<chrono::DateTime<chrono::Utc>, _>("current_cost_updated_at")
+            .unwrap()
+            .to_rfc3339(),
+        "2026-01-07T10:00:00+00:00"
+    );
+    assert_eq!(
+        row.try_get::<Uuid, _>("last_purchase_id").unwrap(),
+        Uuid::parse_str("40000000-0000-0000-0000-000000000009").unwrap()
+    );
+}
