@@ -4,6 +4,7 @@
 	import {
 		api,
 		ApiError,
+		type BulkUpdatePricingResponse,
 		type CompletedPurchase,
 		type Product,
 		type Purchase,
@@ -13,6 +14,7 @@
 	} from '$lib/api/client';
 	import PartyPicker from '$lib/components/party-picker.svelte';
 	import ProductPicker from '$lib/components/product-picker.svelte';
+	import PurchaseCostUpdatesDrawer from '$lib/components/purchase-cost-updates-drawer.svelte';
 	import {
 		autoOnAccountFromPayments,
 		formatCents,
@@ -23,6 +25,7 @@
 		unitCostFromSubtotalCents
 	} from '$lib/money';
 	import { dueDateOverrideForComplete } from '$lib/dates';
+	import { draftCostDrift, type DraftCostDrift } from '$lib/purchase-cost-updates';
 	import {
 		buildPurchasesUrl,
 		externalReferenceOverrideForComplete,
@@ -77,7 +80,9 @@
 		result: CompletedPurchase;
 		onAccount: string | null;
 		creditApplied: string | null;
+		pricingApplied: BulkUpdatePricingResponse | null;
 	} | null>(null);
+	let costReviewOpen = $state(false);
 
 	// Ledger search inputs synced with URL query params
 	let supplierSearchInput = $state(untrack(() => data.supplierSearch));
@@ -266,6 +271,16 @@
 		if (status === 'completed') return t('purchases.statusCompleted');
 		if (status === 'cancelled') return t('purchases.statusCancelled');
 		return t('purchases.statusDraft');
+	}
+
+	function driftBadgeLabel(drift: DraftCostDrift): string {
+		if (drift.direction === 'initial') return t('purchases.costNew');
+		if (drift.percent) {
+			const trimmed = drift.percent.trim();
+			const sign = trimmed.startsWith('-') ? '' : '+';
+			return `${sign}${trimmed}%`;
+		}
+		return drift.direction === 'increase' ? '+' : '−';
 	}
 
 	function ledgerUrl(overrides?: {
@@ -460,6 +475,7 @@
 		busy = true;
 		error = null;
 		completedBanner = null;
+		costReviewOpen = false;
 		let added = false;
 		try {
 			draft = await api.addPurchaseItem(draft.id, product.id, quantity, unitCost);
@@ -628,8 +644,10 @@
 			completedBanner = {
 				result,
 				onAccount: onAccountParam ?? null,
-				creditApplied: creditAppliedCents > 0n ? result.credit_applied : null
+				creditApplied: creditAppliedCents > 0n ? result.credit_applied : null,
+				pricingApplied: null
 			};
+			costReviewOpen = (result.cost_changes?.length ?? 0) > 0;
 			onAccountInput = '';
 			completionNote = '';
 			dueDateInput = '';
@@ -642,6 +660,14 @@
 		} finally {
 			busy = false;
 		}
+	}
+
+	async function handlePricingApplied(applied: BulkUpdatePricingResponse) {
+		if (completedBanner) {
+			completedBanner = { ...completedBanner, pricingApplied: applied };
+		}
+		costReviewOpen = false;
+		await invalidateAll();
 	}
 
 	async function cancelDraft() {
@@ -940,30 +966,64 @@
 	<!-- RIGHT DETAIL PANE: Open Draft Composer -->
 	<div class="detail">
 		{#if completedBanner}
+			{@const pendingCostChanges = completedBanner.result.cost_changes ?? []}
 			<div
 				class="mb-4 rounded-xl border border-primary/40 bg-primary/5 px-4 py-3 text-sm"
 				role="status"
 			>
-				<div class="font-medium">
-					{t('purchases.completedBanner', {
-						total: formatMoney(completedBanner.result.total)
-					})}
-				</div>
-				<div class="mt-0.5 text-xs text-muted-foreground">
-					{t('purchases.movementSummary', {
-						stock: tp('purchases.stockEntries', completedBanner.result.movement_ids.length),
-						payments: tp(
-							'purchases.walletPayments',
-							completedBanner.result.payment_movement_ids.length
-						)
-					})}
-					{#if completedBanner.onAccount}
-						{t('purchases.onAccountLine', { amount: formatMoney(completedBanner.onAccount) })}
-					{/if}
-					{#if completedBanner.creditApplied}
-						{t('purchases.creditAppliedLine', {
-							amount: formatMoney(completedBanner.creditApplied)
-						})}
+				<div class="flex flex-wrap items-start justify-between gap-2">
+					<div>
+						<div class="font-medium">
+							{t('purchases.completedBanner', {
+								total: formatMoney(completedBanner.result.total)
+							})}
+						</div>
+						<div class="mt-0.5 text-xs text-muted-foreground">
+							{t('purchases.movementSummary', {
+								stock: tp('purchases.stockEntries', completedBanner.result.movement_ids.length),
+								payments: tp(
+									'purchases.walletPayments',
+									completedBanner.result.payment_movement_ids.length
+								)
+							})}
+							{#if completedBanner.onAccount}
+								{t('purchases.onAccountLine', { amount: formatMoney(completedBanner.onAccount) })}
+							{/if}
+							{#if completedBanner.creditApplied}
+								{t('purchases.creditAppliedLine', {
+									amount: formatMoney(completedBanner.creditApplied)
+								})}
+							{/if}
+						</div>
+						{#if completedBanner.pricingApplied}
+							<div class="mt-1 text-xs font-medium text-primary">
+								{#if completedBanner.pricingApplied.synced_sibling_count > 0}
+									{tp(
+										'purchases.pricingUpdatedWithSiblings',
+										completedBanner.pricingApplied.synced_sibling_count,
+										{
+											updated: tp('products.total', completedBanner.pricingApplied.updated_count)
+										}
+									)}
+								{:else}
+									{tp(
+										'purchases.pricingUpdatedBanner',
+										completedBanner.pricingApplied.updated_count
+									)}
+								{/if}
+							</div>
+						{/if}
+					</div>
+
+					{#if pendingCostChanges.length > 0 && !completedBanner.pricingApplied}
+						<Button
+							type="button"
+							variant="outline"
+							size="xs"
+							onclick={() => (costReviewOpen = true)}
+						>
+							{tp('purchases.reviewCostChanges', pendingCostChanges.length)}
+						</Button>
 					{/if}
 				</div>
 			</div>
@@ -1240,11 +1300,31 @@
 											</div>
 										</TableCell>
 									{:else}
+										{@const drift = draftCostDrift(item.catalog_cost, item.unit_cost)}
 										<TableCell class="text-right tabular-nums">
 											{quantityLabel(item.quantity)}
 										</TableCell>
 										<TableCell class="text-right tabular-nums">
-											{formatMoney(item.unit_cost)}
+											<div class="inline-flex items-center justify-end gap-1.5">
+												<span>{formatMoney(item.unit_cost)}</span>
+												{#if drift}
+													<Badge
+														variant={drift.direction === 'increase'
+															? 'destructive'
+															: drift.direction === 'decrease'
+																? 'secondary'
+																: 'outline'}
+														class="h-5 px-1.5 text-[0.68rem] tabular-nums"
+														title={item.catalog_cost != null
+															? t('purchases.costDriftTitle', {
+																	cost: formatMoney(item.catalog_cost)
+																})
+															: t('purchases.costDriftInitialTitle')}
+													>
+														{driftBadgeLabel(drift)}
+													</Badge>
+												{/if}
+											</div>
 										</TableCell>
 										<TableCell class="text-right font-semibold tabular-nums">
 											{formatMoney(item.subtotal)}
@@ -1729,6 +1809,13 @@
 		{/if}
 	</SheetContent>
 </Sheet>
+
+<PurchaseCostUpdatesDrawer
+	open={costReviewOpen && (completedBanner?.result.cost_changes?.length ?? 0) > 0}
+	changes={completedBanner?.result.cost_changes ?? []}
+	onClose={() => (costReviewOpen = false)}
+	onApplied={handlePricingApplied}
+/>
 
 <style>
 	.purchases-workspace {

@@ -36,7 +36,7 @@ status: current
 
 ## How to read this document
 
-The schema is 28 tables in one Postgres database, built by immutable numbered
+The schema is 29 tables in one Postgres database, built by immutable numbered
 migrations. `migrations/0001_init_tables.sql:1-10` is the squashed pre-production
 baseline: from there on, a schema change is a new migration, never an edit.
 
@@ -242,6 +242,9 @@ erDiagram
     purchase_returns ||--o{ supplier_account_entries : "credited by"
     purchases ||--o{ supplier_account_allocations : "settled by"
     supplier_account_entries ||--o{ supplier_account_credit_refund_allocations : "refunds"
+    suppliers ||--o{ product_supplier_costs : "supplies at cost"
+    products ||--o{ product_supplier_costs : "tracks supplier cost"
+    purchases ||--o{ product_supplier_costs : "last updated by"
     products ||--o{ purchase_items : "bought as"
     products ||--o{ purchase_return_items : "returned as"
 
@@ -255,6 +258,15 @@ erDiagram
         integer payment_term_days
         boolean is_active
         timestamptz created_at
+        timestamptz updated_at
+    }
+    product_supplier_costs {
+        uuid product_id PK,FK
+        uuid supplier_id PK,FK
+        numeric current_cost
+        numeric previous_cost
+        timestamptz current_cost_updated_at
+        uuid last_purchase_id FK
         timestamptz updated_at
     }
     purchases {
@@ -427,7 +439,7 @@ a user would let an attacker enumerate accounts (`0013:118`).
   (`0002:411-422`), attached on `customers`, `payment_methods`, `products`,
   `purchases`, `sales`, `suppliers`, `users`, `wallets` (`0002:776-932`),
   `product_groups` (`0005:38`), `categories` (`0007:30`), `product_units`
-  (`0016`) and `app_settings` (`0010:44-46`).
+  (`0016`), `app_settings` (`0010:44-46`), and `product_supplier_costs`.
 - Enum types are Postgres enums (`user_role`, `sale_status`, `purchase_status`,
   `product_kind`, `movement_reason`, `wallet_movement_kind`,
   `customer_account_entry_kind`, `supplier_account_entry_kind`,
@@ -438,13 +450,14 @@ a user would let an attacker enumerate accounts (`0013:118`).
 
 | Table | Purpose | Key columns | Written by | Append-only |
 |---|---|---|---|---|
-| `products` | The sellable or stockable unit; the atomic SKU (`0001:276-298`) | `id uuid PK`, `kind product_kind`, `sku text` (partial unique, `0004:171`), `barcode text` (partial unique, `0006:29-32`), `price numeric(12,2)`, `cost numeric(12,2)`, `min_stock numeric(12,3)`, `group_id uuid`, `category_id uuid`, `unit_id uuid NOT NULL` (FK to `product_units`, `ON DELETE RESTRICT`, default the seeded `unit` row, `0016`) | `catalog::service::create_product_with_relations` (`src/catalog/service.rs:136`), `update_product_with_relations` (`:458`), `deactivate_product` (`:1096`), and `update_group` (`:1217`) when the group's cost or category policy is propagated to its members | No — mutable; deactivation is a flag |
+| `products` | The sellable or stockable unit; the atomic SKU (`0001:276-298`) | `id uuid PK`, `kind product_kind`, `sku text` (partial unique, `0004:171`), `barcode text` (partial unique, `0006:29-32`), `price numeric(12,2)`, `cost numeric(12,2)`, `min_stock numeric(12,3)`, `group_id uuid`, `category_id uuid`, `unit_id uuid NOT NULL` (FK to `product_units`, `ON DELETE RESTRICT`, default the seeded `unit` row, `0016`) | `catalog::service::create_product_with_relations` (`src/catalog/service.rs:136`), `update_product_with_relations` (`:458`), `bulk_update_pricing`, `deactivate_product` (`:1096`), and `update_group` (`:1217`) when the group's cost or category policy is propagated to its members | No — mutable; deactivation is a flag |
 | `product_units` | Editable units of measure above products and services; seeds `unit` (whole only), `g`, `kg`, `ml`, `l`, `m` (`0016`). `code` and `allows_fractional` are immutable after creation and the seeded `unit` fallback can be neither deactivated nor deleted — trigger `product_units_keep_their_identity` (`0016`) | `id uuid PK`, `code text` (nonblank, trimmed, ≤ 16 chars, case-insensitive unique), `name text` (nonblank, trimmed, case-insensitive unique), `allows_fractional boolean NOT NULL DEFAULT false`, `is_active boolean NOT NULL DEFAULT true` | `catalog::service::create_unit` (`src/catalog/service.rs:1443`), `update_unit` (`:1497`), `deactivate_unit` (`:1528`) | No — mutable `name`/`is_active` only; deactivation is a flag |
 | `product_groups` | One row above `products`, so variants share a name without touching per-SKU rows (`0005:1-3`) | `id uuid PK`, `name text`, `share_cost boolean`, `share_category boolean` (`0014:14-15`) | `catalog::service::create_group` (`src/catalog/service.rs:961`), `update_group` (`:1065`), `deactivate_group` (`:1164`) | No |
 | `categories` | Flat 1:N taxonomy above products and services (`0007:1-3`) | `id uuid PK`, `name text` (case-insensitive unique, `0007:38`) | `catalog::service::create_category` (`src/catalog/service.rs:1178`), `update_category` (`:1246`), `deactivate_category` (`:1276`) | No |
 | `stock_movements` | The stock ledger; stock is derived from it, never stored (`0001:420-435`) | `id uuid PK`, `product_id uuid`, `reason movement_reason`, `quantity numeric(12,3) > 0`, `unit_cost numeric(12,2)` | `catalog::service::record_movement` (`src/catalog/service.rs:1303`) for manual adjustments; sale, purchase, credit-note and purchase-return completion insert their own rows | **Yes** — trigger `stock_movements_no_update` (`0002:424-435`, `0002:842`) |
 | `customers` | Counterparty with an account and an optional credit limit (`0001:228-247`) | `id uuid PK`, `name text`, `tax_id text` (unique when present, `0004:135`), `credit_limit numeric(14,2)`, `payment_term_days integer` (`0011:13-20`) | `customers::service::create_customer` (`src/customers/service.rs:63`), `update_customer` (`:158`), `deactivate_customer` (`:219`) | No |
 | `suppliers` | Mirror of `customers` on the buying side (`0001:489-508`) | `id uuid PK`, `name text`, `tax_id text`, `credit_limit numeric(14,2)`, `payment_term_days integer` (`0011:26-33`) | `suppliers::service::create_supplier` (`src/suppliers/service.rs:56`), `update_supplier` (`:141`), `deactivate_supplier` (`:200`) | No |
+| `product_supplier_costs` | Latest and immediately preceding distinct positive unit cost per `(product_id, supplier_id)`, backfilled from completed purchases and indexed on `(supplier_id, product_id)` | `product_id uuid PK`, `supplier_id uuid PK`, `current_cost numeric(12,2) > 0`, `previous_cost numeric(12,2) NULL (> 0)`, `current_cost_updated_at timestamptz`, `last_purchase_id uuid FK (ON DELETE RESTRICT)` | `purchases::repository::complete` (`upsert_product_supplier_costs`) only; no manual write routes | No — upserted in place on purchase completion; repeated same-cost purchases preserve `previous_cost` and `current_cost_updated_at` |
 | `sales` | The sale document: `draft`, `completed` or `cancelled` (`0001:385-405`) | `id uuid PK`, `status sale_status`, `total numeric(14,2)`, `customer_id uuid`, `customer_name text`, `due_date date` (`0011:52-55`) | `sales::service::open_draft` (`src/sales/service.rs:161`), `add_item`/`set_item_quantity`/`remove_item` (`:174`/`:197`/`:222`), `complete_with_options` (`:296`), `cancel` (`:234`) | Frozen once closed — `sales_prevent_closed_mutation` (`0002:391-410`, `0002:830`) |
 | `sale_items` | Lines of a sale (`0001:370-383`) | `id uuid PK`, `sale_id uuid`, `product_id uuid` (unique per sale, `0003:150`), `quantity numeric(12,3)`, `unit_price numeric(12,2)` | Same `sales::service` functions as `sales` | Frozen once the sale closes — `sale_items_prevent_closed_mutation` (`0002:350-390`, `0002:824`) |
 | `credit_notes` | A partial or full credit against a completed sale (`0001:158-174`) | `id uuid PK`, `sale_id uuid`, `total numeric(14,2)`, `surplus_mode credit_note_surplus_mode`, `reason text`, `idempotency_key text` (unique per sale, `0004:51`) | `credit_notes::service::create_with_options` (`src/credit_notes/service.rs:185`) | **Yes** — `credit_notes_no_update` (`0002:14-23`, `0002:704`) |
@@ -474,7 +487,7 @@ a user would let an attacker enumerate accounts (`0013:118`).
 
 | Precision | Holds | Examples |
 |---|---|---|
-| `numeric(12,2)` | Unit prices and unit costs | `products.price`, `products.cost`, `sale_items.unit_price`, `credit_note_items.unit_price`, `purchase_items.unit_cost`, `purchase_return_items.unit_cost` |
+| `numeric(12,2)` | Unit prices and unit costs | `products.price`, `products.cost`, `product_supplier_costs.current_cost`, `product_supplier_costs.previous_cost`, `sale_items.unit_price`, `credit_note_items.unit_price`, `purchase_items.unit_cost`, `purchase_return_items.unit_cost` |
 | `numeric(12,3)` | Quantities and minimum stock | `sale_items.quantity`, `stock_movements.quantity`, `products.min_stock` |
 | `numeric(14,2)` | Totals, payments, credit limits and ledger entries | `sales.total`, `purchases.total`, `credit_notes.total`, `*.amount`, `customers.credit_limit` |
 

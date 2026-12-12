@@ -335,6 +335,15 @@ export const es = {
 		noMovements: 'Todavía no hay movimientos registrados.',
 		movementsTruncated:
 			'Del más nuevo al más antiguo. El endpoint devuelve hasta 50; pueden existir movimientos anteriores.',
+		supplierCosts: 'Costos por proveedor',
+		noSupplierCosts:
+			'Todavía no hay costos por proveedor registrados. Las compras completadas actualizan este historial automáticamente.',
+		loadingSupplierCosts: 'Cargando costos por proveedor…',
+		supplierCostColumn: 'Proveedor',
+		previousCost: 'Anterior',
+		currentCost: 'Actual',
+		costChange: 'Variación',
+		costUpdatedAt: 'Actualizado',
 		notFound: 'Producto no encontrado',
 		notFoundDescription: 'Este producto no existe. El enlace puede estar desactualizado.'
 	},
@@ -497,6 +506,15 @@ export const es = {
 		paymentTermPlaceholder: 'Sin definir (dejar vacío)',
 		paymentTermHint:
 			'Días predeterminados para el vencimiento en compras nuevas. Deja vacío para no fijar plazo; escribe 0 para el mismo día.',
+		productCosts: 'Costos por producto',
+		noProductCosts:
+			'Todavía no hay costos por producto registrados. Las compras completadas actualizan este historial automáticamente.',
+		loadingProductCosts: 'Cargando costos por producto…',
+		productCostColumn: 'Producto',
+		previousCost: 'Anterior',
+		currentCost: 'Actual',
+		costChange: 'Variación',
+		costUpdatedAt: 'Actualizado',
 		notFound: 'Proveedor no encontrado',
 		notFoundDescription: 'Este proveedor no existe. El enlace puede estar desactualizado.'
 	},
@@ -903,7 +921,52 @@ export const es = {
 		statusCancelled: 'Cancelada',
 		statusDraft: 'Borrador',
 		prevShort: 'Ant.',
-		selectSupplierToUseAccount: 'Elige un proveedor y agrega artículos para asignar a cuenta.'
+		selectSupplierToUseAccount: 'Elige un proveedor y agrega artículos para asignar a cuenta.',
+		costNew: 'Costo nuevo',
+		costDriftTitle: 'Costo de catálogo: {cost}',
+		costDriftInitialTitle: 'Sin costo de catálogo todavía',
+		reviewCostChanges_one: 'Revisar {count} cambio de costo',
+		reviewCostChanges_other: 'Revisar {count} cambios de costo',
+		pricingUpdatedBanner_one: 'Se actualizaron los precios de catálogo de {count} producto.',
+		pricingUpdatedBanner_other: 'Se actualizaron los precios de catálogo de {count} productos.',
+		pricingUpdatedWithSiblings_one:
+			'Se actualizaron los precios de catálogo de {updated} (también se sincronizó {count} variante con costo compartido).',
+		pricingUpdatedWithSiblings_other:
+			'Se actualizaron los precios de catálogo de {updated} (también se sincronizaron {count} variantes con costo compartido).',
+		costReview: {
+			title: 'Actualizar precios de productos',
+			description_one:
+				'{count} producto comprado tiene un costo unitario distinto al de catálogo. Revisa y aplica las actualizaciones que necesites.',
+			description_other:
+				'{count} productos comprados tienen un costo unitario distinto al de catálogo. Revisa y aplica las actualizaciones que necesites.',
+			roundUpLabel: 'Redondear precios hacia arriba',
+			roundUpStep: '↑ {step}',
+			resetSuggested: 'Restablecer sugeridos',
+			selectAll: 'Seleccionar todo',
+			selectNone: 'Quitar selección',
+			selectProduct: 'Incluir {name}',
+			directionInitial: 'Inicial',
+			directionIncrease: 'Aumento',
+			directionDecrease: 'Baja',
+			catalogCost: 'Costo de catálogo',
+			supplierPrevious: 'Último con este proveedor: {cost}',
+			currentPrice: 'Precio actual: {price}',
+			newSalePrice: 'Precio de venta',
+			keepSalePrice: 'Mantener precio de venta',
+			groupSyncNotice_one:
+				'Grupo con costo compartido «{group}»: también actualiza {count} variante más conservando su margen.',
+			groupSyncNotice_other:
+				'Grupo con costo compartido «{group}»: también actualiza {count} variantes más conservando sus márgenes.',
+			groupConflictError:
+				'Los artículos seleccionados de un mismo grupo con costo compartido tienen costos nuevos distintos. Desmarca uno de ellos para continuar.',
+			invalidPriceError: 'Ingresa un precio de venta válido (hasta 2 decimales) para {name}.',
+			selectAtLeastOne: 'Selecciona al menos un producto para actualizar u omite.',
+			skip: 'Omitir',
+			apply_one: 'Aplicar {count} actualización',
+			apply_other: 'Aplicar {count} actualizaciones',
+			applying: 'Aplicando…',
+			applyFailed: 'No se pudieron actualizar los precios.'
+		}
 	},
 	purchaseReturn: {
 		title: 'Devolución de compra',

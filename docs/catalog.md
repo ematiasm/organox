@@ -229,9 +229,17 @@ Rules that follow from it:
 - A cost edit preserves the exact ratio (`price_new = round(cost_new *
   price_old / cost_old)`) instead of reusing the rounded percent, so a cost
   change never shifts the margin by a cent through two roundings.
-- A purchase never writes `cost`. `purchase_items.unit_cost` keeps what each
-  purchase actually paid; the latest one is exposed as `last_purchase_unit_cost`
-  so a client can flag a manual cost that drifted from reality.
+- A purchase never writes `cost` automatically. `purchase_items.unit_cost`
+  keeps what each purchase actually paid, `product_supplier_costs` records the
+  previous and current positive unit cost per `(product_id, supplier_id)`
+  (read-only via `GET /api/v1/products/{id}/supplier-costs`), and
+  `POST /api/v1/purchases/{id}/complete` returns `cost_changes[]` with suggested
+  prices computed through `resolve_cost_and_price`. The operator can apply
+  selected updates atomically via `POST /api/v1/products/bulk-pricing`, which
+  reuses `resolve_cost_and_price`, propagates `share_cost` groups under the
+  same global lock order (`product_groups` ASC → `products` ASC), rejects
+  conflicting costs within the same `share_cost` group (`422`), and requires
+  `confirm_group_sync: true` (`409` otherwise).
 - Rounding is half-away-from-zero to cents, the same rule as Postgres
   `ROUND(..., 2)` (`src/money.rs`).
 
@@ -546,9 +554,11 @@ operational work: `owner` and `manager` can do it.
 | GET | `/api/v1/products` | List with calculated stock. Filters: `kind`, `search`, `include_inactive`, `group_id`, `category_id`, `limit`, `offset` |
 | GET | `/api/v1/products/search` | Group-aware search: a group name, variant name, SKU, or barcode returns the group with its equivalents (`search`, `kind`, `include_inactive`, `limit`, `offset`) |
 | POST | `/api/v1/products` | Create |
+| POST | `/api/v1/products/bulk-pricing` | Atomically updates `cost` (and optional `price`) for a batch of products (`1..=500`), reusing `resolve_cost_and_price` and `share_cost` propagation; `409` if unconfirmed group sync, `422` on duplicate products or conflicting costs within one `share_cost` group |
 | GET | `/api/v1/products/{id}` | Details with stock |
 | PATCH | `/api/v1/products/{id}` | Updates only the fields supplied |
 | POST | `/api/v1/products/{id}/deactivate` | Soft-deactivate, idempotent |
+| GET | `/api/v1/products/{id}/supplier-costs` | Read-only per-supplier cost history (`previous_cost`, `current_cost`, `change_percent`, `current_cost_updated_at`, `last_purchase_id`, supplier name/status) recorded from completed purchases with `unit_cost > 0` |
 | GET | `/api/v1/products/{id}/movements` | History, newest first; each `MovementResponse` carries `operator: { id, display_name } \| null` (`ActorRef`, preserved if deactivated, `null` if the user row is gone) instead of a raw `created_by` UUID |
 | POST | `/api/v1/products/{id}/movements` | Records a movement |
 | GET | `/api/v1/product-units` | The whole unit collection with product counts (`include_inactive`); no pagination, search or `total` |

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { api, ApiError, type Supplier } from '$lib/api/client';
+	import { api, ApiError, type Supplier, type SupplierProductCost } from '$lib/api/client';
 	import AccountPanel from '$lib/components/account-panel.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -12,6 +12,14 @@
 		SheetHeader,
 		SheetTitle
 	} from '$lib/components/ui/sheet';
+	import {
+		Table,
+		TableBody,
+		TableCell,
+		TableHead,
+		TableHeader,
+		TableRow
+	} from '$lib/components/ui/table';
 	import { activeLabelKey } from '$lib/i18n/enums.ts';
 	import { formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { normalizeDecimalInput } from '$lib/money';
@@ -20,6 +28,7 @@
 		parsePaymentTermDaysInput,
 		resolvePaymentTermPatch
 	} from '$lib/payment-terms';
+	import { cn } from '$lib/utils';
 
 	let {
 		open,
@@ -54,6 +63,8 @@
 	let confirmDeactivate = $state(false);
 	let formError = $state<string | null>(null);
 	let form = $state<Form>(emptyForm());
+	let loadedProductCosts = $state<{ supplierId: string; rows: SupplierProductCost[] } | null>(null);
+	let productCostsFailed = $state(false);
 
 	function emptyForm(): Form {
 		return { name: '', tax_id: '', email: '', phone: '', credit_limit: '', payment_term_days: '' };
@@ -80,6 +91,39 @@
 		formError = null;
 		form = supplier && !creating ? seededForm(supplier) : emptyForm();
 	});
+
+	$effect(() => {
+		const supplierId = supplier?.id ?? '';
+		supplier?.updated_at;
+		loadedProductCosts = null;
+		productCostsFailed = false;
+		if (!open || creating || !supplierId) return;
+		let cancelled = false;
+		api
+			.listSupplierProductCosts(supplierId)
+			.then((rows) => {
+				if (!cancelled) loadedProductCosts = { supplierId, rows };
+			})
+			.catch(() => {
+				if (!cancelled) productCostsFailed = true;
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	let productCosts = $derived(
+		loadedProductCosts && loadedProductCosts.supplierId === supplier?.id
+			? loadedProductCosts.rows
+			: null
+	);
+
+	function formatCostChangePercent(percent: string | null | undefined): string {
+		if (!percent) return t('common.none');
+		const trimmed = percent.trim();
+		const sign = trimmed.startsWith('-') ? '' : '+';
+		return `${sign}${trimmed}%`;
+	}
 
 	function startEdit() {
 		if (!supplier) return;
@@ -408,6 +452,81 @@
 				availableCredit={supplier.available_credit}
 				onMutated={onSaved}
 			/>
+
+			<section class="grid gap-3 px-4 pb-6">
+				<h2 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+					{t('suppliers.productCosts')}
+				</h2>
+				{#if productCostsFailed}
+					<div class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
+						{t('common.serverUnreachable')}
+					</div>
+				{:else if productCosts === null}
+					<div class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
+						{t('suppliers.loadingProductCosts')}
+					</div>
+				{:else if productCosts.length === 0}
+					<div class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
+						{t('suppliers.noProductCosts')}
+					</div>
+				{:else}
+					<div class="overflow-x-auto rounded-lg border border-border bg-muted/20">
+						<Table>
+							<TableHeader>
+								<TableRow>
+									<TableHead>{t('suppliers.productCostColumn')}</TableHead>
+									<TableHead class="text-right">{t('suppliers.previousCost')}</TableHead>
+									<TableHead class="text-right">{t('suppliers.currentCost')}</TableHead>
+									<TableHead class="text-right">{t('suppliers.costChange')}</TableHead>
+									<TableHead class="text-right">{t('suppliers.costUpdatedAt')}</TableHead>
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{#each productCosts as row (row.product_id)}
+									<TableRow>
+										<TableCell>
+											<div class="flex flex-wrap items-center gap-1.5">
+												<span class="font-medium">{row.product_name}</span>
+												{#if !row.product_is_active}
+													<Badge variant="secondary" class="text-[10px]">
+														{t(activeLabelKey(false))}
+													</Badge>
+												{/if}
+											</div>
+											{#if row.product_sku}
+												<span class="block font-mono text-[11px] text-muted-foreground">
+													{row.product_sku}
+												</span>
+											{/if}
+										</TableCell>
+										<TableCell class="text-right text-muted-foreground tabular-nums">
+											{row.previous_cost !== null && row.previous_cost !== undefined
+												? formatMoney(row.previous_cost)
+												: t('common.none')}
+										</TableCell>
+										<TableCell class="text-right font-medium tabular-nums">
+											{formatMoney(row.current_cost)}
+										</TableCell>
+										<TableCell
+											class={cn(
+												'text-right tabular-nums',
+												row.change_percent &&
+													!row.change_percent.trim().startsWith('-') &&
+													'text-destructive'
+											)}
+										>
+											{formatCostChangePercent(row.change_percent)}
+										</TableCell>
+										<TableCell class="text-right text-xs text-muted-foreground tabular-nums">
+											{formatDateTime(row.current_cost_updated_at)}
+										</TableCell>
+									</TableRow>
+								{/each}
+							</TableBody>
+						</Table>
+					</div>
+				{/if}
+			</section>
 		{:else}
 			<SheetHeader>
 				<SheetTitle>{t('suppliers.notFound')}</SheetTitle>

@@ -1,0 +1,166 @@
+/**
+ * Unit tests for purchase draft cost-drift detection, batch cost-review row
+ * defaults, quick rounding-up steps, share_cost conflict detection, and bulk
+ * pricing payload assembly (odd/tasks/purchase-cost-updates.md, T3, S6).
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import type { PurchaseCostChange } from './api/client.ts';
+import {
+	buildBulkPricingPayload,
+	buildCostReviewRows,
+	draftCostDrift,
+	findShareCostGroupConflicts,
+	roundUpToStep
+} from './purchase-cost-updates.ts';
+
+function sampleChange(overrides: Partial<PurchaseCostChange> = {}): PurchaseCostChange {
+	return {
+		product_id: 'prod-1',
+		product_name: 'Olive Oil 1L',
+		product_sku: 'OLV-1',
+		current_cost: '100.00',
+		new_cost: '120.00',
+		change_percent: '20.00',
+		direction: 'increase',
+		current_price: '150.00',
+		suggested_price: '180.00',
+		supplier_previous_cost: '100.00',
+		group_sync: null,
+		...overrides
+	};
+}
+
+test('draftCostDrift ignores zero-cost lines and identical costs', () => {
+	assert.equal(draftCostDrift('100.00', '0.00'), null);
+	assert.equal(draftCostDrift('100.00', '100.00'), null);
+	assert.equal(draftCostDrift(null, '0.00'), null);
+});
+
+test('draftCostDrift classifies initial, increase, and decrease with exact percent', () => {
+	assert.deepEqual(draftCostDrift(null, '85.00'), {
+		direction: 'initial',
+		percent: null
+	});
+	assert.deepEqual(draftCostDrift('100.00', '120.00'), {
+		direction: 'increase',
+		percent: '20.00'
+	});
+	assert.deepEqual(draftCostDrift('100.00', '80.00'), {
+		direction: 'decrease',
+		percent: '-20.00'
+	});
+});
+
+test('roundUpToStep rounds positive prices up to exact step multiples', () => {
+	assert.equal(roundUpToStep('1483.20', 10), '1490.00');
+	assert.equal(roundUpToStep('1483.20', 50), '1500.00');
+	assert.equal(roundUpToStep('1483.20', 100), '1500.00');
+	assert.equal(roundUpToStep('1483.20', 500), '1500.00');
+	assert.equal(roundUpToStep('1500.00', 100), '1500.00');
+	assert.equal(roundUpToStep('1500.01', 100), '1600.00');
+	assert.equal(roundUpToStep('0.00', 10), '0.00');
+	assert.equal(roundUpToStep('1483,20', 50), '1500.00');
+	assert.equal(roundUpToStep('not-a-number', 50), null);
+});
+
+test('buildCostReviewRows pre-selects increases and initial costs and unchecks decreases', () => {
+	const rows = buildCostReviewRows([
+		sampleChange({ product_id: 'p-inc', direction: 'increase', suggested_price: '180.00' }),
+		sampleChange({
+			product_id: 'p-init',
+			direction: 'initial',
+			current_cost: null,
+			change_percent: null,
+			current_price: '250.00',
+			suggested_price: '250.00'
+		}),
+		sampleChange({
+			product_id: 'p-dec',
+			direction: 'decrease',
+			new_cost: '80.00',
+			change_percent: '-20.00',
+			suggested_price: '120.00'
+		})
+	]);
+
+	const [first, second, third] = rows;
+	assert.ok(first && second && third);
+	assert.equal(first.selected, true);
+	assert.equal(first.priceInput, '180.00');
+	assert.equal(second.selected, true);
+	assert.equal(second.priceInput, '250.00');
+	assert.equal(third.selected, false);
+	assert.equal(third.priceInput, '120.00');
+});
+
+test('findShareCostGroupConflicts flags only selected rows in the same group with differing costs', () => {
+	const group = { group_id: 'g-1', group_name: 'Gummies', sibling_count: 2 };
+	const rows = buildCostReviewRows([
+		sampleChange({ product_id: 'p-1', new_cost: '120.00', group_sync: group }),
+		sampleChange({ product_id: 'p-2', new_cost: '135.00', group_sync: group })
+	]);
+	assert.deepEqual([...findShareCostGroupConflicts(rows)], ['g-1']);
+
+	const second = rows[1];
+	assert.ok(second);
+
+	// Unchecking one resolves the conflict.
+	second.selected = false;
+	assert.equal(findShareCostGroupConflicts(rows).size, 0);
+
+	// Matching costs in the same group is not a conflict.
+	second.selected = true;
+	second.change = { ...second.change, new_cost: '120.00' };
+	assert.equal(findShareCostGroupConflicts(rows).size, 0);
+});
+
+test('buildBulkPricingPayload supports suggested prices, manual edits, keepCurrentPrice, and group sync', () => {
+	const rows = buildCostReviewRows([
+		sampleChange({
+			product_id: 'p-1',
+			new_cost: '120.00',
+			current_price: '150.00',
+			suggested_price: '180.00',
+			group_sync: { group_id: 'g-1', group_name: 'Oils', sibling_count: 1 }
+		}),
+		sampleChange({
+			product_id: 'p-2',
+			new_cost: '130.00',
+			current_price: '150.00',
+			suggested_price: '195.00'
+		}),
+		sampleChange({
+			product_id: 'p-3',
+			direction: 'decrease',
+			new_cost: '90.00',
+			suggested_price: '135.00'
+		})
+	]);
+
+	const [first, second] = rows;
+	assert.ok(first && second);
+	first.priceInput = '190,00';
+	second.keepCurrentPrice = true;
+
+	const payload = buildBulkPricingPayload(rows);
+	assert.equal(payload.ok, true);
+	if (payload.ok) {
+		assert.deepEqual(payload.items, [
+			{
+				product_id: 'p-1',
+				cost: '120.00',
+				price: '190.00',
+				confirm_group_sync: true
+			},
+			{
+				product_id: 'p-2',
+				cost: '130.00',
+				price: '150.00',
+				confirm_group_sync: false
+			}
+		]);
+	}
+});

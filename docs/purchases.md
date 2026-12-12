@@ -32,23 +32,45 @@ Why:
 3. **A draft never touches the stock or money ledgers.** An abandoned or
    cancelled draft leaves no trace in `stock_movements` or `wallet_movements`.
 
-## Unit cost lives on the purchase line and the stock movement, not on the product
+## Unit cost, supplier cost history, and catalog cost-change detection
 
 Each line in `purchase_items` records `product_id`, `quantity` (`> 0`, up to 3
 decimals), and `unit_cost` (`>= 0`, up to 2 decimals). When the purchase
 completes, `unit_cost` is copied onto the resulting `stock_movements` row
 (`reason = 'purchase'`).
 
-`products` deliberately gains **no** cost column in this version: product cost
-tracking and markup-based sale pricing (`cost + %`) are deferred to their own
-feature. Keeping `unit_cost` on `purchase_items` and `stock_movements` preserves
-exact historical cost per receipt without prematurely coupling the catalog
-pricing model.
+A purchase **never** overwrites `products.cost` automatically — the catalog cost
+stays operator-controlled (`docs/catalog.md`). Instead, the purchase workflow
+tracks supplier costs and surfaces catalog drift so the operator can approve
+updates in one batch:
+
+- **Draft lines expose `catalog_cost`**: `PurchaseItemResponse.catalog_cost`
+  carries the product's live `products.cost` so the UI can flag cost drift
+  inline without extra lookups.
+- **Per-supplier cost history (`product_supplier_costs`)**: inside the
+  completion transaction, every line with `unit_cost > 0` upserts
+  `product_supplier_costs` for `(product_id, supplier_id)`. A first purchase
+  stores `current_cost = unit_cost` and `previous_cost = NULL`. When a later
+  purchase arrives with a different positive cost, `previous_cost` shifts to the
+  prior `current_cost` and `current_cost_updated_at` advances to `completed_at`;
+  when the same cost repeats, `previous_cost` and `current_cost_updated_at` stay
+  unchanged while `last_purchase_id` refreshes.
+- **Post-completion cost-change detection (`cost_changes[]`)**:
+  `POST /api/v1/purchases/{id}/complete` compares each positive `unit_cost`
+  against `products.cost` (`IS DISTINCT FROM`) and returns `cost_changes[]`
+  without blocking completion. Each entry includes `direction`
+  (`initial` | `increase` | `decrease`), `change_percent`,
+  `suggested_price` (derived via `resolve_cost_and_price` preserving exact
+  margin ratio, or untouched when the product had no prior cost),
+  `supplier_previous_cost`, and optional `group_sync` when the product belongs
+  to a `share_cost` group. The operator can then apply selected updates
+  atomically via `POST /api/v1/products/bulk-pricing`.
 
 Zero-cost lines (`unit_cost = 0`) are valid (for example, promotional or bonus
 units received from a supplier), so a purchase total can be `"0.00"`; when the
 total is zero, completion accepts an empty `payments` list and writes no wallet
-movements.
+movements. Zero-cost lines are ignored by both `product_supplier_costs` and
+`cost_changes[]`.
 
 ## Goods only
 
@@ -261,7 +283,7 @@ All routes require a session (`401` without a cookie). Errors use
 |---|---|---|
 | POST | `/api/v1/purchases/draft` | Opens a draft or reuses the operator's open one (`201` created, `200` reused) |
 | GET | `/api/v1/purchases?status=&supplier_id=&supplier_search=&product_search=&limit=&offset=` | Paginated purchases (`{items, limit, offset, total}`), newest first; every item carries `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the purchase, or of its creator while draft; preserved even if the user is later deactivated, `null` only if the user row is gone) |
-| GET | `/api/v1/purchases/{id}` | Full purchase with items (including `product_sku`), `purchase_date`, `due_date`, `external_reference`, `operator` (`ActorRef`), supplier snapshot/live name, and calculated/frozen total |
+| GET | `/api/v1/purchases/{id}` | Full purchase with items (including `product_sku` and live `catalog_cost`), `purchase_date`, `due_date`, `external_reference`, `operator` (`ActorRef`), supplier snapshot/live name, and calculated/frozen total |
 | PUT | `/api/v1/purchases/{id}/supplier` | Attaches or clears the draft's supplier (`{"supplier_id": "<uuid>"}` or `null`) and applies/clears default `due_date` from `payment_term_days` |
 | PUT | `/api/v1/purchases/{id}/date` | Updates the draft's `purchase_date` (`{"purchase_date": "YYYY-MM-DD"}`) and shifts default `due_date` if untouched |
 | PUT | `/api/v1/purchases/{id}/due-date` | Sets or clears the draft's `due_date` (`{"due_date": "YYYY-MM-DD"}` or `null`) |
@@ -269,7 +291,7 @@ All routes require a session (`401` without a cookie). Errors use
 | POST | `/api/v1/purchases/{id}/items` | Adds a line (if already present, adds quantity and updates `unit_cost`) |
 | PUT | `/api/v1/purchases/{id}/items/{product_id}` | Sets `quantity` (`> 0`) and `unit_cost` |
 | DELETE | `/api/v1/purchases/{id}/items/{product_id}` | Removes the line |
-| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase (`payments`, optional `on_account`, optional `note`, optional `purchase_date`, optional `external_reference`, optional tri-state `due_date`), writes `stock_movements`, `wallet_movements`, and (when `on_account > 0`) `purchase_charge` + automatic `credit_applied` |
+| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase (`payments`, optional `on_account`, optional `note`, optional `purchase_date`, optional `external_reference`, optional tri-state `due_date`), writes `stock_movements`, `wallet_movements`, `product_supplier_costs` (for `unit_cost > 0`), and (when `on_account > 0`) `purchase_charge` + automatic `credit_applied`, returning `cost_changes[]` for lines differing from `products.cost` |
 | POST | `/api/v1/purchases/{id}/cancel` | Cancels a `draft` (`204`) |
 
 ## What is missing
