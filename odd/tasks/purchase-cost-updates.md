@@ -1,7 +1,7 @@
 # Purchase Cost Updates & Supplier Cost History
 
 Feature branch: `feat/purchase-cost-updates`
-Status: in progress
+Status: complete
 
 ## Specs
 
@@ -16,8 +16,8 @@ Status: in progress
 ## Tasks
 
 - [x] **T1** (`S1, S2, S3`) — Migration `0021_add_product_supplier_costs` with backfill, upsert in `complete_purchase`, read endpoints (`GET /products/{id}/supplier-costs`, `GET /suppliers/{id}/product-costs`), SQLx cache, and backend tests | route: inline | commit: `829ba74`
-- [ ] **T2** (`S4, S5`) — `cost_changes[]` detection in `POST /purchases/{id}/complete`, `POST /products/bulk-pricing` with `share_cost` propagation and conflict guard, OpenAPI + TS schema regeneration, and backend tests | route: inline | commit: pending
-- [ ] **T3** (`S6, S7`) — Purchase draft inline cost-change indicator, post-purchase batch pricing drawer with quick rounding, product & supplier drawer cost tables, i18n (`en.ts`/`es.ts`), frontend tests, and docs | route: inline | commit: pending
+- [x] **T2** (`S4, S5`) — `cost_changes[]` detection in `POST /purchases/{id}/complete`, `POST /products/bulk-pricing` with `share_cost` propagation and conflict guard, OpenAPI + TS schema regeneration, and backend tests | route: inline | commit: `68d1887`
+- [x] **T3** (`S6, S7`) — Purchase draft inline cost-change indicator, post-purchase batch pricing drawer with quick rounding, product & supplier drawer cost tables, i18n (`en.ts`/`es.ts`), frontend tests, and docs | route: inline | commit: `df7c083`
 
 ## Log
 
