@@ -1238,3 +1238,56 @@ async fn business_logo_served_type_is_rederived_with_nosniff(pool: PgPool) {
         Some("nosniff")
     );
 }
+
+/// The `304` logo answer carries the same hardening headers as `200`:
+/// `nosniff` plus the current strong `ETag` (advisory R1-serve-response-hardening).
+#[sqlx::test]
+async fn business_logo_not_modified_carries_nosniff_and_etag(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &owner_pw).await;
+    let png = png_bytes(96);
+
+    let (status, _, _) = upload(pool.clone(), Some(&cookie), "image/png", &png).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, headers, _) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&cookie),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let etag = headers
+        .get(header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .expect("ETag on 200")
+        .to_string();
+
+    let (status, headers, bytes) = send_raw(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile/logo",
+        Some(&cookie),
+        None,
+        Vec::new(),
+        Some(&etag),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(bytes.is_empty());
+    assert_eq!(
+        headers.get(header::ETAG).and_then(|v| v.to_str().ok()),
+        Some(etag.as_str())
+    );
+    assert_eq!(
+        headers
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff"),
+        "304 must carry nosniff"
+    );
+}
