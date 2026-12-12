@@ -1166,6 +1166,15 @@ pub async fn list_groups(
     Ok((items, total))
 }
 
+pub async fn list_product_supplier_costs(
+    pool: &PgPool,
+    product_id: Uuid,
+) -> Result<Vec<repository::ProductSupplierCostRow>, CatalogError> {
+    repository::list_product_supplier_costs(pool, product_id)
+        .await
+        .map_err(map_repo_error)
+}
+
 pub async fn get_group(
     pool: &PgPool,
     id: Uuid,

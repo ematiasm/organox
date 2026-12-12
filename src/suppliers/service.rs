@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::supplier_accounts::repository as accounts;
 
 use super::model::Supplier;
+pub use super::repository::SupplierProductCostRow;
 use super::repository::{self, NewSupplier, RepoError, SupplierUpdate};
 use super::validation::{self, ValidationError};
 
@@ -205,6 +206,15 @@ pub async fn deactivate_supplier(pool: &PgPool, id: Uuid) -> Result<(), Supplier
         .map_err(map_repo_error)?;
     tx.commit().await.map_err(RepoError::Database)?;
     Ok(())
+}
+
+pub async fn list_product_costs(
+    pool: &PgPool,
+    supplier_id: Uuid,
+) -> Result<Vec<SupplierProductCostRow>, SupplierError> {
+    repository::list_supplier_product_costs(pool, supplier_id)
+        .await
+        .map_err(map_repo_error)
 }
 
 /// Acquire the supplier advisory lock first — matching `authorize_credit` —

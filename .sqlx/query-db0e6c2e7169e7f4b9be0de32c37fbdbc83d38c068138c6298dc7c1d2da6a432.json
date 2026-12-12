@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO product_supplier_costs (\n                product_id,\n                supplier_id,\n                current_cost,\n                previous_cost,\n                current_cost_updated_at,\n                last_purchase_id\n            )\n            VALUES ($1, $2, $3, NULL, $4, $5)\n            ON CONFLICT (product_id, supplier_id) DO UPDATE\n            SET\n                previous_cost = CASE\n                    WHEN product_supplier_costs.current_cost <> EXCLUDED.current_cost\n                    THEN product_supplier_costs.current_cost\n                    ELSE product_supplier_costs.previous_cost\n                END,\n                current_cost_updated_at = CASE\n                    WHEN product_supplier_costs.current_cost <> EXCLUDED.current_cost\n                    THEN EXCLUDED.current_cost_updated_at\n                    ELSE product_supplier_costs.current_cost_updated_at\n                END,\n                current_cost = EXCLUDED.current_cost,\n                last_purchase_id = EXCLUDED.last_purchase_id\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Numeric",
+        "Timestamptz",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "db0e6c2e7169e7f4b9be0de32c37fbdbc83d38c068138c6298dc7c1d2da6a432"
+}

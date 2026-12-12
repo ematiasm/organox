@@ -1398,6 +1398,62 @@ async fn charge_supplier_account(
     Ok(credit_applied)
 }
 
+/// Upsert per-supplier cost history for every completed line with positive
+/// `unit_cost`.
+///
+/// Zero-cost lines (bonuses or free samples) are ignored. When a repeat
+/// purchase carries the same `unit_cost` as `current_cost`, `previous_cost`
+/// and `current_cost_updated_at` remain intact while `last_purchase_id`
+/// advances to the latest purchase.
+async fn upsert_product_supplier_costs(
+    conn: &mut sqlx::PgConnection,
+    supplier_id: Uuid,
+    purchase_id: Uuid,
+    completed_at: DateTime<Utc>,
+    items: &[DraftLine],
+) -> Result<(), RepoError> {
+    for item in items {
+        if item.unit_cost <= Decimal::ZERO {
+            continue;
+        }
+        sqlx::query!(
+            r#"
+            INSERT INTO product_supplier_costs (
+                product_id,
+                supplier_id,
+                current_cost,
+                previous_cost,
+                current_cost_updated_at,
+                last_purchase_id
+            )
+            VALUES ($1, $2, $3, NULL, $4, $5)
+            ON CONFLICT (product_id, supplier_id) DO UPDATE
+            SET
+                previous_cost = CASE
+                    WHEN product_supplier_costs.current_cost <> EXCLUDED.current_cost
+                    THEN product_supplier_costs.current_cost
+                    ELSE product_supplier_costs.previous_cost
+                END,
+                current_cost_updated_at = CASE
+                    WHEN product_supplier_costs.current_cost <> EXCLUDED.current_cost
+                    THEN EXCLUDED.current_cost_updated_at
+                    ELSE product_supplier_costs.current_cost_updated_at
+                END,
+                current_cost = EXCLUDED.current_cost,
+                last_purchase_id = EXCLUDED.last_purchase_id
+            "#,
+            item.product_id,
+            supplier_id,
+            item.unit_cost,
+            completed_at,
+            purchase_id,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
 /// Complete a draft purchase in one atomic transaction.
 #[allow(clippy::too_many_arguments)]
 pub async fn complete(
@@ -1439,6 +1495,7 @@ pub async fn complete(
         due_date,
     )
     .await?;
+    upsert_product_supplier_costs(&mut tx, supplier_id, purchase_id, completed_at, &items).await?;
     let credit_applied = charge_supplier_account(
         &mut tx,
         supplier_authorization.as_ref(),

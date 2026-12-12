@@ -6,6 +6,7 @@
 //! computed via LATERAL joins against `supplier_account_entries` and
 //! `supplier_account_allocations`.
 
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -333,4 +334,70 @@ where
         return Err(RepoError::NotFound);
     }
     Ok(())
+}
+
+/// Per-product cost history row recorded from a supplier's completed purchases.
+pub struct SupplierProductCostRow {
+    pub product_id: Uuid,
+    pub product_name: String,
+    pub product_sku: Option<String>,
+    pub product_is_active: bool,
+    pub current_cost: Decimal,
+    pub previous_cost: Option<Decimal>,
+    pub current_cost_updated_at: DateTime<Utc>,
+    pub last_purchase_id: Uuid,
+}
+
+/// List every product with recorded positive-cost purchases from this supplier,
+/// ordered by most recent cost update first. Returns `NotFound` if the supplier
+/// does not exist.
+pub async fn list_supplier_product_costs(
+    pool: &PgPool,
+    supplier_id: Uuid,
+) -> Result<Vec<SupplierProductCostRow>, RepoError> {
+    let exists = sqlx::query_scalar!(
+        "SELECT EXISTS(SELECT 1 FROM suppliers WHERE id = $1)",
+        supplier_id
+    )
+    .fetch_one(pool)
+    .await?
+    .unwrap_or(false);
+    if !exists {
+        return Err(RepoError::NotFound);
+    }
+
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            psc.product_id,
+            p.name AS product_name,
+            p.sku AS product_sku,
+            p.is_active AS product_is_active,
+            psc.current_cost,
+            psc.previous_cost,
+            psc.current_cost_updated_at,
+            psc.last_purchase_id
+        FROM product_supplier_costs psc
+        JOIN products p ON p.id = psc.product_id
+        WHERE psc.supplier_id = $1
+        ORDER BY psc.current_cost_updated_at DESC, p.name ASC, psc.product_id ASC
+        "#,
+        supplier_id
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| SupplierProductCostRow {
+            product_id: row.product_id,
+            product_name: row.product_name,
+            product_sku: row.product_sku,
+            product_is_active: row.product_is_active,
+            current_cost: row.current_cost,
+            previous_cost: row.previous_cost,
+            current_cost_updated_at: row.current_cost_updated_at,
+            last_purchase_id: row.last_purchase_id,
+        })
+        .collect())
 }

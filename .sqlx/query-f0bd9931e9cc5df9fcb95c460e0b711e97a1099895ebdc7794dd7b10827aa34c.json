@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            psc.supplier_id,\n            s.name AS supplier_name,\n            s.is_active AS supplier_is_active,\n            psc.current_cost,\n            psc.previous_cost,\n            psc.current_cost_updated_at,\n            psc.last_purchase_id\n        FROM product_supplier_costs psc\n        JOIN suppliers s ON s.id = psc.supplier_id\n        WHERE psc.product_id = $1\n        ORDER BY psc.current_cost_updated_at DESC, s.name ASC, psc.supplier_id ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "supplier_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "product_supplier_costs",
+            "name": "supplier_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "supplier_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "suppliers",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "supplier_is_active",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "suppliers",
+            "name": "is_active"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "current_cost",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "product_supplier_costs",
+            "name": "current_cost"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "previous_cost",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "product_supplier_costs",
+            "name": "previous_cost"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "current_cost_updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "product_supplier_costs",
+            "name": "current_cost_updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "last_purchase_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "product_supplier_costs",
+            "name": "last_purchase_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "f0bd9931e9cc5df9fcb95c460e0b711e97a1099895ebdc7794dd7b10827aa34c"
+}
