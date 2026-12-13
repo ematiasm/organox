@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT jl.id AS \"entry_id!: Uuid\",\n               jl.counterpart_line_id AS \"wallet_movement_id!: Uuid\",\n               je.idempotency_hash,\n               COALESCE(\n                   ARRAY_REMOVE(ARRAY_AGG(tgt.document_id ORDER BY a.id), NULL),\n                   '{}'\n               ) AS \"sale_ids!: Vec<Uuid>\"\n        FROM journal_entries je\n        JOIN journal_lines jl ON jl.entry_id = je.id AND jl.account_id = $1 AND jl.line_kind = 'payment'\n        LEFT JOIN ledger_allocations a ON a.source_line_id = jl.id\n        LEFT JOIN journal_lines tgt ON tgt.id = a.target_line_id AND tgt.line_kind = 'charge'\n        WHERE je.idempotency_scope = $1\n          AND je.idempotency_key = $2\n          AND je.entry_type = 'receipt'\n        GROUP BY jl.id, jl.counterpart_line_id, je.idempotency_hash\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entry_id!: Uuid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "wallet_movement_id!: Uuid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "counterpart_line_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "idempotency_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "idempotency_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "sale_ids!: Vec<Uuid>",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "4f0ae84a083f104a1c9d3406f3090e02f8b0ae18be1dd4c74052ae1888fe6357"
+}

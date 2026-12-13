@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO ledger_accounts (id, kind, normal_side)\n        VALUES ($1, $2, $3)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        {
+          "Custom": {
+            "name": "ledger_account_kind",
+            "kind": {
+              "Enum": [
+                "wallet",
+                "customer_ar",
+                "supplier_ap",
+                "revenue",
+                "purchases",
+                "expense",
+                "adjustment"
+              ]
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "posting_side",
+            "kind": {
+              "Enum": [
+                "debit",
+                "credit"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e677047a804bbc87b6bd667afd76b09460d8cd3805807be2b82f17202f04c550"
+}

@@ -956,7 +956,7 @@ CREATE TABLE public.journal_entries (
     ),
     CONSTRAINT journal_entries_idempotency_pair CHECK (
         (idempotency_key IS NULL AND idempotency_scope IS NULL AND idempotency_hash IS NULL)
-        OR (idempotency_key IS NOT NULL AND idempotency_scope IS NOT NULL)
+        OR (idempotency_key IS NOT NULL AND btrim(idempotency_key) <> '' AND idempotency_scope IS NOT NULL)
     )
 );
 
@@ -2299,11 +2299,10 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION public.journal_entry_must_balance() RETURNS trigger
+CREATE FUNCTION public.assert_journal_entry_balanced(p_entry_id uuid) RETURNS void
     LANGUAGE plpgsql
     AS $$
 DECLARE
-    v_entry_id uuid;
     v_entry_type public.journal_entry_type;
     v_reverses_id uuid;
     v_count bigint;
@@ -2311,23 +2310,21 @@ DECLARE
     v_credit numeric(14,2);
     v_mismatch bigint;
 BEGIN
-    v_entry_id := CASE WHEN TG_TABLE_NAME = 'journal_entries' THEN NEW.id ELSE NEW.entry_id END;
-
     SELECT entry_type, reverses_entry_id
     INTO v_entry_type, v_reverses_id
     FROM public.journal_entries
-    WHERE id = v_entry_id;
+    WHERE id = p_entry_id;
 
     SELECT COUNT(*), COALESCE(SUM(debit), 0), COALESCE(SUM(credit), 0)
     INTO v_count, v_debit, v_credit
     FROM public.journal_lines
-    WHERE entry_id = v_entry_id;
+    WHERE entry_id = p_entry_id;
 
     IF v_count < 2 THEN
-        RAISE EXCEPTION 'journal entry % must have at least 2 lines (found %)', v_entry_id, v_count;
+        RAISE EXCEPTION 'journal entry % must have at least 2 lines (found %)', p_entry_id, v_count;
     END IF;
     IF v_debit <= 0 OR v_debit <> v_credit THEN
-        RAISE EXCEPTION 'journal entry % is unbalanced: debit=% credit=%', v_entry_id, v_debit, v_credit;
+        RAISE EXCEPTION 'journal entry % is unbalanced: debit=% credit=%', p_entry_id, v_debit, v_credit;
     END IF;
 
     IF v_entry_type = 'reversal' THEN
@@ -2335,7 +2332,7 @@ BEGIN
         FROM (
             SELECT account_id, SUM(debit) AS d, SUM(credit) AS c
             FROM public.journal_lines
-            WHERE entry_id = v_entry_id
+            WHERE entry_id = p_entry_id
             GROUP BY account_id
         ) rev
         FULL OUTER JOIN (
@@ -2347,10 +2344,26 @@ BEGIN
         WHERE rev.d IS DISTINCT FROM orig.d OR rev.c IS DISTINCT FROM orig.c;
 
         IF v_mismatch > 0 THEN
-            RAISE EXCEPTION 'reversal entry % does not exactly mirror reversed entry %', v_entry_id, v_reverses_id;
+            RAISE EXCEPTION 'reversal entry % does not exactly mirror reversed entry %', p_entry_id, v_reverses_id;
         END IF;
     END IF;
+END;
+$$;
 
+CREATE FUNCTION public.journal_entry_header_must_balance() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    PERFORM public.assert_journal_entry_balanced(NEW.id);
+    RETURN NULL;
+END;
+$$;
+
+CREATE FUNCTION public.journal_line_entry_must_balance() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    PERFORM public.assert_journal_entry_balanced(NEW.entry_id);
     RETURN NULL;
 END;
 $$;
@@ -2539,12 +2552,12 @@ CREATE TRIGGER journal_lines_validate_trigger
 CREATE CONSTRAINT TRIGGER journal_entries_balance_check
     AFTER INSERT ON public.journal_entries
     DEFERRABLE INITIALLY DEFERRED
-    FOR EACH ROW EXECUTE FUNCTION public.journal_entry_must_balance();
+    FOR EACH ROW EXECUTE FUNCTION public.journal_entry_header_must_balance();
 
 CREATE CONSTRAINT TRIGGER journal_lines_balance_check
     AFTER INSERT ON public.journal_lines
     DEFERRABLE INITIALLY DEFERRED
-    FOR EACH ROW EXECUTE FUNCTION public.journal_entry_must_balance();
+    FOR EACH ROW EXECUTE FUNCTION public.journal_line_entry_must_balance();
 
 CREATE TRIGGER ledger_allocations_validate_trigger
     BEFORE INSERT ON public.ledger_allocations

@@ -1,0 +1,85 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT jl.document_id AS \"purchase_id!: Uuid\",\n               p.completed_at AS \"completed_at!: DateTime<Utc>\",\n               p.due_date,\n               jl.credit::numeric(14, 2) AS \"charged!: Decimal\",\n               COALESCE(alloc.cancelled, 0)::numeric(14, 2) AS \"cancelled!: Decimal\",\n               COALESCE(alloc.allocated, 0)::numeric(14, 2) AS \"allocated!: Decimal\",\n               (jl.credit - COALESCE(alloc.cancelled, 0) - COALESCE(alloc.allocated, 0))\n                   ::numeric(14, 2) AS \"outstanding!: Decimal\"\n        FROM journal_lines jl\n        JOIN purchases p ON p.id = jl.document_id\n        LEFT JOIN LATERAL (\n            SELECT\n                SUM(CASE WHEN src.line_kind = 'return_credit' THEN a.amount ELSE 0 END) AS cancelled,\n                SUM(CASE WHEN src.line_kind = 'payment' THEN a.amount ELSE 0 END) AS allocated\n            FROM ledger_allocations a\n            JOIN journal_lines src ON src.id = a.source_line_id\n            WHERE a.target_line_id = jl.id\n        ) alloc ON TRUE\n        WHERE jl.account_id = $1\n          AND jl.line_kind = 'charge'\n          AND jl.credit - COALESCE(alloc.cancelled, 0) - COALESCE(alloc.allocated, 0) > 0\n        ORDER BY p.completed_at ASC, jl.document_id ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "purchase_id!: Uuid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "document_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "completed_at!: DateTime<Utc>",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "completed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "due_date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "due_date"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "charged!: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "credit"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "cancelled!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "allocated!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "outstanding!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "72916a05c034f7b3ca981387aa9740ea3c896807c0d029046f262c707d1450dc"
+}

@@ -88,6 +88,10 @@ pub async fn authorize_credit(
     lock: &CustomerLock,
     on_account: Decimal,
 ) -> Result<(), RepoError> {
+    if on_account < Decimal::ZERO {
+        return Err(RepoError::NonPositiveAmount);
+    }
+
     let customer = sqlx::query!(
         r#"
         SELECT is_active, credit_limit AS "credit_limit?: Decimal"
@@ -110,9 +114,10 @@ pub async fn authorize_credit(
         let balances = account_balances_in(&mut *conn, lock.customer_id()).await?;
         let projected = balances.balance + on_account;
         if projected > limit {
+            let available = (limit - balances.balance).max(Decimal::ZERO);
             return Err(RepoError::CreditLimitExceeded {
-                requested: projected,
-                available: limit,
+                requested: on_account,
+                available,
             });
         }
     }

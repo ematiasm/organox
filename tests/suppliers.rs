@@ -12,8 +12,7 @@ use common::{app, seed_user_with_password};
 use organox::auth::model::Role;
 use organox::catalog::model::ProductKind;
 use organox::catalog::service::{self as catalog, CreateProductInput};
-use organox::payments::model::WalletMovementKind;
-use organox::payments::repository::{self as wallet_repo, NewMethod, NewWalletMovement};
+use organox::payments::repository::{self as wallet_repo, NewMethod};
 use organox::purchases::service as purchases_service;
 use organox::supplier_accounts::repository::{
     self as supplier_accounts, NewSupplierCreditRefund, NewSupplierPayment,
@@ -579,25 +578,12 @@ async fn record_unallocated_supplier_payment(
     actor: Uuid,
 ) -> Uuid {
     let mut tx = pool.begin().await.unwrap();
-    let mv_id = wallet_repo::insert_movement(
-        &mut *tx,
-        NewWalletMovement {
-            wallet_id,
-            kind: WalletMovementKind::SupplierAccountPayment,
-            amount,
-            sale_id: None,
-            purchase_id: None,
-            payment_method_id: Some(method_id),
-            credit_note_id: None,
-            purchase_return_id: None,
-            customer_id: None,
-            supplier_id: Some(supplier_id),
-            note: Some("advance payment"),
-            created_by: Some(actor),
-        },
-    )
-    .await
-    .expect("wallet movement");
+    let wallet_account_id: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM wallets WHERE id = $1")
+            .bind(wallet_id)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("wallet ledger account");
     let lock = supplier_accounts::lock_supplier(&mut tx, supplier_id)
         .await
         .expect("lock supplier");
@@ -605,7 +591,8 @@ async fn record_unallocated_supplier_payment(
         &mut tx,
         &lock,
         NewSupplierPayment {
-            wallet_movement_id: mv_id,
+            wallet_account_id,
+            payment_method_id: method_id,
             amount,
             allocations: &[],
             idempotency_key: None,
@@ -1195,25 +1182,12 @@ async fn deactivation_guard_blocks_open_balance_or_unapplied_credit_and_allows_o
 
     // Refund the 120.00 advance so position is fully zeroed.
     let mut tx = pool.begin().await.unwrap();
-    let refund_mv = wallet_repo::insert_movement(
-        &mut *tx,
-        NewWalletMovement {
-            wallet_id,
-            kind: WalletMovementKind::SupplierAccountRefund,
-            amount: dec!(120.00),
-            sale_id: None,
-            purchase_id: None,
-            payment_method_id: Some(method_id),
-            credit_note_id: None,
-            purchase_return_id: None,
-            customer_id: None,
-            supplier_id: Some(prepaid_id),
-            note: Some("advance returned"),
-            created_by: Some(actor),
-        },
-    )
-    .await
-    .unwrap();
+    let wallet_account_id: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM wallets WHERE id = $1")
+            .bind(wallet_id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
     let lock = supplier_accounts::lock_supplier(&mut tx, prepaid_id)
         .await
         .unwrap();
@@ -1221,7 +1195,8 @@ async fn deactivation_guard_blocks_open_balance_or_unapplied_credit_and_allows_o
         &mut tx,
         &lock,
         NewSupplierCreditRefund {
-            wallet_movement_id: refund_mv,
+            wallet_account_id,
+            payment_method_id: method_id,
             amount: dec!(120.00),
             idempotency_key: None,
             idempotency_hash: None,
@@ -1275,11 +1250,9 @@ async fn deactivation_routes_answer_409_when_supplier_account_is_busy(pool: PgPo
     let router = app(pool.clone());
     let cookie = login_cookie(&router, "busy-deact", &password).await;
 
-    // Hold the per-supplier advisory lock (seed 1) on another connection.
+    // Hold the per-supplier advisory lock on another connection.
     let mut holder = pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))")
-        .bind(supplier_id.to_string())
-        .execute(&mut *holder)
+    let _held = supplier_accounts::lock_supplier(&mut holder, supplier_id)
         .await
         .unwrap();
 
@@ -1340,13 +1313,21 @@ async fn deactivation_routes_answer_409_when_supplier_account_is_busy(pool: PgPo
 
 #[sqlx::test]
 async fn credit_limit_check_constraint_rejects_negative_values_at_database_layer(pool: PgPool) {
+    let mut tx = pool.begin().await.unwrap();
+    let account_id =
+        organox::ledger::create_account(&mut tx, organox::ledger::LedgerAccountKind::SupplierAp)
+            .await
+            .unwrap();
     let insert_err = sqlx::query(
-        "INSERT INTO suppliers (id, name, credit_limit) VALUES ($1, 'Negative Limit', -0.01)",
+        "INSERT INTO suppliers (id, ledger_account_id, name, credit_limit)
+         VALUES ($1, $2, 'Negative Limit', -0.01)",
     )
     .bind(Uuid::now_v7())
-    .execute(&pool)
+    .bind(account_id)
+    .execute(&mut *tx)
     .await
     .unwrap_err();
+    tx.rollback().await.unwrap();
 
     match insert_err {
         sqlx::Error::Database(db) => {

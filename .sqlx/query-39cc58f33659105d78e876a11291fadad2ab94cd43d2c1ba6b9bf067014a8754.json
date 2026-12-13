@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT is_active, credit_limit AS \"credit_limit?: Decimal\"\n        FROM customers\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "is_active",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "customers",
+            "name": "is_active"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "credit_limit?: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "customers",
+            "name": "credit_limit"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "39cc58f33659105d78e876a11291fadad2ab94cd43d2c1ba6b9bf067014a8754"
+}

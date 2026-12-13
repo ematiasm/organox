@@ -46,13 +46,20 @@ async fn seed_owner(pool: &PgPool) -> (Uuid, String) {
 }
 
 async fn seed_customer(pool: &PgPool, name: &str) -> Uuid {
+    let mut tx = pool.begin().await.expect("tx");
+    let account_id =
+        organox::ledger::create_account(&mut tx, organox::ledger::LedgerAccountKind::CustomerAr)
+            .await
+            .expect("ar account");
     let id = Uuid::now_v7();
-    sqlx::query("INSERT INTO customers (id, name) VALUES ($1, $2)")
+    sqlx::query("INSERT INTO customers (id, ledger_account_id, name) VALUES ($1, $2, $3)")
         .bind(id)
+        .bind(account_id)
         .bind(name)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .expect("customer");
+    tx.commit().await.expect("commit");
     id
 }
 
@@ -98,37 +105,60 @@ async fn seed_completed_sale_hours_ago(
 }
 
 /// Put a sale's unpaid part on the account, the way a checkout with
-/// `on_account` does. The ledger writer is used rather than a raw insert so a
-/// broken charge rule fails here loudly instead of producing a fixture that
-/// no real flow could have written.
+/// `on_account` does. Posts a balanced double-entry `sale_completion` entry.
 async fn charge_sale(pool: &PgPool, customer_id: Uuid, sale_id: Uuid, amount: Decimal) {
     let mut tx = pool.begin().await.expect("transaction");
     let lock = ledger::lock_customer(&mut tx, customer_id)
         .await
         .expect("lock");
-    ledger::record_charge(&mut tx, &lock, sale_id, amount, Uuid::now_v7())
-        .await
-        .expect("charge");
+    organox::ledger::post_entry(
+        &mut tx,
+        organox::ledger::NewJournalEntry {
+            id: Uuid::now_v7(),
+            entry_type: organox::ledger::JournalEntryType::SaleCompletion,
+            source_type: Some("sale"),
+            source_id: Some(sale_id),
+            reverses_entry_id: None,
+            idempotency_scope: None,
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: Uuid::now_v7(),
+            lines: vec![
+                organox::ledger::NewJournalLine::debit(
+                    lock.account_id(),
+                    organox::ledger::JournalLineKind::Charge,
+                    amount,
+                )
+                .with_document(sale_id),
+                organox::ledger::NewJournalLine::credit(
+                    organox::ledger::SALES_REVENUE_ACCOUNT_ID,
+                    organox::ledger::JournalLineKind::RevenueLeg,
+                    amount,
+                )
+                .with_document(sale_id),
+            ],
+        },
+    )
+    .await
+    .expect("charge");
     tx.commit().await.expect("commit");
 }
 
 /// A wallet and an active method paying into it.
 async fn seed_method(pool: &PgPool, name: &str) -> (Uuid, Uuid) {
-    let wallet = Uuid::now_v7();
-    let method = Uuid::now_v7();
-    sqlx::query("INSERT INTO wallets (id, name) VALUES ($1, $2)")
-        .bind(wallet)
-        .bind(format!("{name}'s wallet"))
-        .execute(pool)
+    let wallet = wallets::create_wallet(pool, &format!("{name}'s wallet"))
         .await
         .expect("wallet");
-    sqlx::query("INSERT INTO payment_methods (id, name, wallet_id) VALUES ($1, $2, $3)")
-        .bind(method)
-        .bind(name)
-        .bind(wallet)
-        .execute(pool)
-        .await
-        .expect("method");
+    let method = wallets::create_method(
+        pool,
+        wallets::NewMethod {
+            name,
+            wallet_id: wallet,
+        },
+    )
+    .await
+    .expect("method");
     (method, wallet)
 }
 
@@ -136,7 +166,11 @@ async fn seed_method(pool: &PgPool, name: &str) -> (Uuid, Uuid) {
 /// "nothing was written" assertion of every rejected request below.
 async fn account_payment_count(pool: &PgPool, customer_id: Uuid) -> i64 {
     sqlx::query_scalar(
-        "SELECT COUNT(*) FROM wallet_movements WHERE kind = 'account_payment' AND customer_id = $1",
+        "SELECT COUNT(*)
+         FROM journal_lines jl
+         JOIN journal_entries je ON je.id = jl.entry_id
+         JOIN customers c ON c.ledger_account_id = jl.account_id
+         WHERE c.id = $1 AND je.entry_type = 'receipt' AND jl.line_kind = 'payment'",
     )
     .bind(customer_id)
     .fetch_one(pool)
@@ -146,11 +180,16 @@ async fn account_payment_count(pool: &PgPool, customer_id: Uuid) -> i64 {
 
 /// How many ledger entries one customer carries.
 async fn entry_count(pool: &PgPool, customer_id: Uuid) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM customer_account_entries WHERE customer_id = $1")
-        .bind(customer_id)
-        .fetch_one(pool)
-        .await
-        .expect("entry count")
+    sqlx::query_scalar(
+        "SELECT COUNT(*)
+         FROM journal_lines jl
+         JOIN customers c ON c.ledger_account_id = jl.account_id
+         WHERE c.id = $1",
+    )
+    .bind(customer_id)
+    .fetch_one(pool)
+    .await
+    .expect("entry count")
 }
 
 // --- The collection ------------------------------------------------------
@@ -215,46 +254,38 @@ async fn collecting_money_credits_the_wallet_and_lowers_the_debt(pool: PgPool) {
         .balance;
     assert_eq!(wallet_balance, dec!(60.00));
 
-    // One account_payment movement carrying the customer, nothing else linked.
-    let movement = sqlx::query_as::<
-        _,
-        (
-            String,
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<Uuid>,
-        ),
-    >(
+    // One balanced receipt journal entry: cash_leg debits wallet, payment credits customer AR.
+    let cash_leg = sqlx::query_as::<_, (String, Option<Uuid>, Option<Uuid>, Decimal)>(
         r#"
-        SELECT kind::text, customer_id, payment_method_id, sale_id, credit_note_id
-        FROM wallet_movements WHERE id = $1
+        SELECT je.entry_type::text, jl.payment_method_id, jl.document_id, jl.debit
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        WHERE jl.id = $1 AND jl.line_kind = 'cash_leg'
         "#,
     )
     .bind(movement_id)
     .fetch_one(&pool)
     .await
-    .expect("movement");
-    assert_eq!(movement.0, "account_payment");
-    assert_eq!(
-        movement.1,
-        Some(customer),
-        "the movement carries the customer"
-    );
-    assert_eq!(movement.2, Some(method));
-    assert_eq!(movement.3, None, "an account payment names no sale");
-    assert_eq!(movement.4, None, "an account payment names no credit note");
+    .expect("cash leg");
+    assert_eq!(cash_leg.0, "receipt");
+    assert_eq!(cash_leg.1, Some(method));
+    assert_eq!(cash_leg.2, None, "a receipt cash leg names no sale");
+    assert_eq!(cash_leg.3, dec!(60.00));
 
-    // And one receipt entry linking back to that movement, money as signed.
-    let entry = sqlx::query_as::<_, (Uuid, Decimal)>(
-        "SELECT wallet_movement_id, amount FROM customer_account_entries WHERE id = $1",
+    // And one payment line on customer AR linking back to that cash_leg via counterpart_line_id.
+    let entry = sqlx::query_as::<_, (Uuid, Option<Uuid>, Decimal)>(
+        "SELECT c.id, jl.counterpart_line_id, jl.debit - jl.credit
+         FROM journal_lines jl
+         JOIN customers c ON c.ledger_account_id = jl.account_id
+         WHERE jl.id = $1 AND jl.line_kind = 'payment'",
     )
     .bind(receipt_id)
     .fetch_one(&pool)
     .await
-    .expect("receipt entry");
-    assert_eq!(entry.0, movement_id);
-    assert_eq!(entry.1, dec!(-60.00));
+    .expect("receipt payment line");
+    assert_eq!(entry.0, customer);
+    assert_eq!(entry.1, Some(movement_id));
+    assert_eq!(entry.2, dec!(-60.00));
 }
 
 #[sqlx::test]
@@ -509,7 +540,7 @@ async fn a_collection_for_an_unknown_customer_answers_404(pool: PgPool) {
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     let movements: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM wallet_movements WHERE kind = 'account_payment'")
+        sqlx::query_scalar("SELECT COUNT(*) FROM journal_entries WHERE entry_type = 'receipt'")
             .fetch_one(&pool)
             .await
             .expect("movement count");
@@ -692,45 +723,28 @@ async fn a_blank_idempotency_key_is_rejected(pool: PgPool) {
     assert_eq!(wallet_balance, Decimal::ZERO);
 
     // Direct SQL write with a blank key is also rejected by the DB CHECK constraint.
-    let mv = wallets::insert_movement(
-        &pool,
-        wallets::NewWalletMovement {
-            wallet_id: wallet,
-            kind: organox::payments::model::WalletMovementKind::AccountPayment,
-            amount: dec!(10.00),
-            sale_id: None,
-            purchase_id: None,
-            payment_method_id: Some(method),
-            credit_note_id: None,
-            purchase_return_id: None,
-            customer_id: Some(customer),
-            supplier_id: None,
-            note: None,
-            created_by: None,
-        },
-    )
-    .await
-    .expect("seed movement");
+    let customer_account: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM customers WHERE id = $1")
+            .bind(customer)
+            .fetch_one(&pool)
+            .await
+            .expect("customer ledger account");
     let db_err = sqlx::query(
-        "INSERT INTO customer_account_entries
-            (id, customer_id, kind, amount, wallet_movement_id, idempotency_key, created_by)
-         VALUES ($1, $2, 'receipt', -10.00, $3, '   ', $4)",
+        "INSERT INTO journal_entries
+            (id, entry_type, idempotency_scope, idempotency_key, created_by)
+         VALUES ($1, 'receipt', $2, '   ', $3)",
     )
     .bind(Uuid::now_v7())
-    .bind(customer)
-    .bind(mv)
+    .bind(customer_account)
     .bind(Uuid::now_v7())
     .execute(&pool)
     .await
-    .expect_err("DB CHECK must refuse blank customer_account_entries.idempotency_key");
+    .expect_err("DB CHECK must refuse blank journal_entries.idempotency_key");
     let constraint = db_err
         .as_database_error()
         .and_then(|e| e.constraint())
         .unwrap_or_default();
-    assert_eq!(
-        constraint,
-        "customer_account_entries_idempotency_key_not_blank"
-    );
+    assert_eq!(constraint, "journal_entries_idempotency_pair");
 }
 
 /// The contract publishes a 100-character cap. utoipa attributes do not
@@ -864,7 +878,10 @@ async fn a_padded_key_is_trimmed_and_replays_its_trimmed_form(pool: PgPool) {
     assert_eq!(account_payment_count(&pool, customer).await, 1);
 
     let stored_key: Option<String> = sqlx::query_scalar(
-        "SELECT idempotency_key FROM customer_account_entries WHERE customer_id = $1 AND kind = 'receipt'",
+        "SELECT je.idempotency_key
+         FROM journal_entries je
+         JOIN customers c ON c.ledger_account_id = je.idempotency_scope
+         WHERE c.id = $1 AND je.entry_type = 'receipt'",
     )
     .bind(customer)
     .fetch_one(&pool)
@@ -1053,16 +1070,38 @@ async fn receipt_allocation_rejects_decimal_max_without_panicking(pool: PgPool) 
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let entry_id: Uuid = created["receipt_id"].as_str().unwrap().parse().unwrap();
+    let _ = created;
+    let wallet_account_id: Uuid = sqlx::query_scalar(
+        "SELECT w.ledger_account_id
+         FROM payment_methods pm
+         JOIN wallets w ON w.id = pm.wallet_id
+         WHERE pm.id = $1",
+    )
+    .bind(method)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
 
     let mut tx = pool.begin().await.unwrap();
-    let err =
-        organox::customer_accounts::repository::allocate(&mut tx, entry_id, sale, Decimal::MAX)
-            .await
-            .expect_err("Decimal::MAX allocation must fail");
+    let lock = ledger::lock_customer(&mut tx, customer).await.unwrap();
+    let res = organox::customer_accounts::repository::record_receipt(
+        &mut tx,
+        &lock,
+        organox::customer_accounts::repository::NewReceipt {
+            wallet_account_id,
+            payment_method_id: method,
+            amount: dec!(10.00),
+            allocations: &[(sale, Decimal::MAX)],
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: Uuid::now_v7(),
+        },
+    )
+    .await;
     assert!(matches!(
-        err,
-        organox::customer_accounts::repository::RepoError::AmountTooLarge { .. }
+        res,
+        Err(organox::customer_accounts::repository::RepoError::AmountTooLarge { .. })
     ));
 }
 

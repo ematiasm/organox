@@ -647,8 +647,17 @@ async fn the_last_purchase_cost_is_exposed_next_to_the_manual_cost(pool: PgPool)
     .await;
 
     let supplier = Uuid::now_v7();
-    sqlx::query("INSERT INTO suppliers (id, name) VALUES ($1, 'Molino')")
+    let mut acct_conn = pool.acquire().await.unwrap();
+    let supplier_account = organox::ledger::repository::create_account(
+        &mut acct_conn,
+        organox::ledger::model::LedgerAccountKind::SupplierAp,
+    )
+    .await
+    .unwrap();
+    drop(acct_conn);
+    sqlx::query("INSERT INTO suppliers (id, ledger_account_id, name) VALUES ($1, $2, 'Molino')")
         .bind(supplier)
+        .bind(supplier_account)
         .execute(&pool)
         .await
         .unwrap();
@@ -2033,8 +2042,17 @@ async fn list_exposes_the_last_completed_purchase_cost(pool: PgPool) {
     let (actor, _) = seed_user_with_password(&pool, "owner", Role::Owner).await;
     let product = seed_product(&pool, ProductKind::Product, "Harina", None).await;
     let supplier = Uuid::now_v7();
-    sqlx::query("INSERT INTO suppliers (id, name) VALUES ($1, 'Molino')")
+    let mut acct_conn = pool.acquire().await.unwrap();
+    let supplier_account = organox::ledger::repository::create_account(
+        &mut acct_conn,
+        organox::ledger::model::LedgerAccountKind::SupplierAp,
+    )
+    .await
+    .unwrap();
+    drop(acct_conn);
+    sqlx::query("INSERT INTO suppliers (id, ledger_account_id, name) VALUES ($1, $2, 'Molino')")
         .bind(supplier)
+        .bind(supplier_account)
         .execute(&pool)
         .await
         .unwrap();
@@ -2378,8 +2396,17 @@ async fn stored_category(pool: &PgPool, product: Uuid) -> Option<Uuid> {
 /// this pins, not the purchase flow.
 async fn record_purchase_unit_cost(pool: &PgPool, actor: Uuid, product: Uuid, unit_cost: Decimal) {
     let supplier = Uuid::now_v7();
-    sqlx::query("INSERT INTO suppliers (id, name) VALUES ($1, 'Molino')")
+    let mut acct_conn = pool.acquire().await.unwrap();
+    let supplier_account = organox::ledger::repository::create_account(
+        &mut acct_conn,
+        organox::ledger::model::LedgerAccountKind::SupplierAp,
+    )
+    .await
+    .unwrap();
+    drop(acct_conn);
+    sqlx::query("INSERT INTO suppliers (id, ledger_account_id, name) VALUES ($1, $2, 'Molino')")
         .bind(supplier)
+        .bind(supplier_account)
         .execute(pool)
         .await
         .unwrap();

@@ -1722,7 +1722,7 @@ mod close_guard_tests {
         let actor = seed_actor(&pool).await;
         let supplier_id = Uuid::now_v7();
         let ledger_account_id = crate::ledger::create_account(
-            &mut *pool.acquire().await.unwrap(),
+            &mut pool.acquire().await.unwrap(),
             crate::ledger::LedgerAccountKind::SupplierAp,
         )
         .await

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COALESCE(\n            (\n                SELECT (jl.debit - COALESCE(SUM(a.amount), 0))::numeric(14, 2)\n                FROM journal_lines jl\n                LEFT JOIN ledger_allocations a ON a.target_line_id = jl.id\n                WHERE jl.line_kind = 'charge'\n                  AND jl.document_id = $1\n                  AND jl.debit > 0\n                GROUP BY jl.id, jl.debit\n            ),\n            0\n        )::numeric(14, 2) AS \"outstanding!: Decimal\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "outstanding!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d23f31b8a85bfa633b0c36bfc2ece3eef41b4d7b3f2d6f7b116711d1e5b2e235"
+}

@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT balance AS \"balance!: Decimal\",\n               charged_total AS \"charged_total!: Decimal\",\n               credited_total AS \"credited_total!: Decimal\",\n               outstanding_total AS \"outstanding_total!: Decimal\",\n               available_credit AS \"available_credit!: Decimal\"\n        FROM ledger_party_balances\n        WHERE account_id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "balance!: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "ledger_party_balances",
+            "name": "balance"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "charged_total!: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "ledger_party_balances",
+            "name": "charged_total"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "credited_total!: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "ledger_party_balances",
+            "name": "credited_total"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "outstanding_total!: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "ledger_party_balances",
+            "name": "outstanding_total"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "available_credit!: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "ledger_party_balances",
+            "name": "available_credit"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "805d24f470f7195b583630c7043743754a0d475552923b28c4d76fffd3f3d39f"
+}

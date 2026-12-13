@@ -252,19 +252,30 @@ async fn complete_on_account_purchase(
 }
 
 async fn supplier_entry_count(pool: &PgPool, supplier_id: Uuid) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM supplier_account_entries WHERE supplier_id = $1")
-        .bind(supplier_id)
-        .fetch_one(pool)
-        .await
-        .expect("entry count")
+    sqlx::query_scalar(
+        "SELECT COUNT(*)
+         FROM journal_lines jl
+         JOIN suppliers s ON s.ledger_account_id = jl.account_id
+         WHERE s.id = $1",
+    )
+    .bind(supplier_id)
+    .fetch_one(pool)
+    .await
+    .expect("entry count")
 }
 
 async fn supplier_wallet_movement_count(pool: &PgPool, supplier_id: Uuid) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM wallet_movements WHERE supplier_id = $1")
-        .bind(supplier_id)
-        .fetch_one(pool)
-        .await
-        .expect("movement count")
+    sqlx::query_scalar(
+        "SELECT COUNT(*)
+         FROM journal_lines jl
+         JOIN journal_lines party ON party.counterpart_line_id = jl.id
+         JOIN suppliers s ON s.ledger_account_id = party.account_id
+         WHERE s.id = $1 AND jl.line_kind = 'cash_leg'",
+    )
+    .bind(supplier_id)
+    .fetch_one(pool)
+    .await
+    .expect("movement count")
 }
 
 // =========================================================================
@@ -758,32 +769,35 @@ async fn supplier_statement_defaults_to_100_entries_per_page(pool: PgPool) {
     let cookie = login(&app, "owner", &pw).await;
     let supplier_id = create_supplier(&app, &cookie, "High Volume Mill", None, None).await;
 
+    let wallet_account_id: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM wallets WHERE id = $1")
+            .bind(wallet_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     for i in 0..101 {
-        let movement_id = Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, supplier_id, created_by) \
-             VALUES ($1, $2, $3, 'supplier_account_payment', 1.00, $4, $5)",
+        let mut tx = pool.begin().await.unwrap();
+        let lock = organox::supplier_accounts::repository::lock_supplier(&mut tx, supplier_id)
+            .await
+            .unwrap();
+        let note = format!("entry-{i}");
+        organox::supplier_accounts::repository::record_payment(
+            &mut tx,
+            &lock,
+            organox::supplier_accounts::repository::NewSupplierPayment {
+                wallet_account_id,
+                payment_method_id: method_id,
+                amount: dec!(1.00),
+                note: Some(&note),
+                created_by: owner_id,
+                idempotency_key: None,
+                idempotency_hash: None,
+                allocations: &[],
+            },
         )
-        .bind(movement_id)
-        .bind(wallet_id)
-        .bind(method_id)
-        .bind(supplier_id)
-        .bind(owner_id)
-        .execute(&pool)
         .await
         .unwrap();
-        sqlx::query(
-            "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, wallet_movement_id, note, created_by) \
-             VALUES ($1, $2, 'payment', -1.00, $3, $4, $5)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(supplier_id)
-        .bind(movement_id)
-        .bind(format!("entry-{i}"))
-        .bind(owner_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        tx.commit().await.unwrap();
     }
 
     // Omitting limit returns the default 100 entries, never an unbounded ledger.
@@ -994,45 +1008,22 @@ async fn supplier_payments_allocated_unallocated_idempotency_and_wallet_outflow(
     assert_eq!(wallet_balance(&pool, wallet_id).await, dec!(-230.00));
 
     // Direct SQL write with a blank key is rejected by the DB CHECK constraint.
-    let mv = organox::payments::repository::insert_movement(
-        &pool,
-        organox::payments::repository::NewWalletMovement {
-            wallet_id,
-            kind: organox::payments::model::WalletMovementKind::SupplierAccountPayment,
-            amount: dec!(5.00),
-            sale_id: None,
-            purchase_id: None,
-            payment_method_id: Some(method_id),
-            credit_note_id: None,
-            purchase_return_id: None,
-            customer_id: None,
-            supplier_id: Some(supplier_id),
-            note: None,
-            created_by: None,
-        },
-    )
-    .await
-    .expect("seed supplier movement");
     let db_err = sqlx::query(
-        "INSERT INTO supplier_account_entries
-            (id, supplier_id, kind, amount, wallet_movement_id, idempotency_key, created_by)
-         VALUES ($1, $2, 'payment', -5.00, $3, '   ', $4)",
+        "INSERT INTO journal_entries
+            (id, entry_type, idempotency_scope, idempotency_key, idempotency_hash, created_by)
+         VALUES ($1, 'payment', $2, '   ', 'hash', $3)",
     )
     .bind(Uuid::now_v7())
     .bind(supplier_id)
-    .bind(mv)
     .bind(Uuid::now_v7())
     .execute(&pool)
     .await
-    .expect_err("DB CHECK must refuse blank supplier_account_entries.idempotency_key");
+    .expect_err("DB CHECK must refuse blank journal_entries.idempotency_key");
     let constraint = db_err
         .as_database_error()
         .and_then(|e| e.constraint())
         .unwrap_or_default();
-    assert_eq!(
-        constraint,
-        "supplier_account_entries_idempotency_key_not_blank"
-    );
+    assert_eq!(constraint, "journal_entries_idempotency_pair");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -2028,38 +2019,48 @@ async fn payables_defaults_to_50_items_per_page(pool: PgPool) {
     let app = app(pool.clone());
     let cookie = login(&app, "owner", &pw).await;
 
-    for i in 0..51 {
-        let supplier_id = Uuid::now_v7();
-        sqlx::query("INSERT INTO suppliers (id, name) VALUES ($1, $2)")
-            .bind(supplier_id)
-            .bind(format!("Creditor {i:02}"))
-            .execute(&pool)
+    let wallet_account_id: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM wallets WHERE id = $1")
+            .bind(wallet_id)
+            .fetch_one(&pool)
             .await
             .unwrap();
-        let movement_id = Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, supplier_id, created_by) \
-             VALUES ($1, $2, $3, 'supplier_account_payment', 10.00, $4, $5)",
+    for i in 0..51 {
+        let supplier_id = Uuid::now_v7();
+        let mut tx = pool.begin().await.unwrap();
+        let supplier_account = organox::ledger::repository::create_account(
+            &mut tx,
+            organox::ledger::model::LedgerAccountKind::SupplierAp,
         )
-        .bind(movement_id)
-        .bind(wallet_id)
-        .bind(method_id)
-        .bind(supplier_id)
-        .bind(owner_id)
-        .execute(&pool)
         .await
         .unwrap();
-        sqlx::query(
-            "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, wallet_movement_id, note, created_by) \
-             VALUES ($1, $2, 'payment', -10.00, $3, 'advance', $4)",
+        sqlx::query("INSERT INTO suppliers (id, ledger_account_id, name) VALUES ($1, $2, $3)")
+            .bind(supplier_id)
+            .bind(supplier_account)
+            .bind(format!("Creditor {i:02}"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let lock = organox::supplier_accounts::repository::lock_supplier(&mut tx, supplier_id)
+            .await
+            .unwrap();
+        organox::supplier_accounts::repository::record_payment(
+            &mut tx,
+            &lock,
+            organox::supplier_accounts::repository::NewSupplierPayment {
+                wallet_account_id,
+                payment_method_id: method_id,
+                amount: dec!(10.00),
+                note: Some("advance"),
+                created_by: owner_id,
+                idempotency_key: None,
+                idempotency_hash: None,
+                allocations: &[],
+            },
         )
-        .bind(Uuid::now_v7())
-        .bind(supplier_id)
-        .bind(movement_id)
-        .bind(owner_id)
-        .execute(&pool)
         .await
         .unwrap();
+        tx.commit().await.unwrap();
     }
 
     // Omitting limit returns the default 50 items while totals span all 51.
@@ -2267,8 +2268,8 @@ async fn supplier_payment_allocation_rejects_decimal_max_without_panicking(pool:
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(supplier_wallet_movement_count(&pool, supplier_id).await, 0);
 
-    // Partial allocation followed by direct allocate(Decimal::MAX) must return AmountTooLarge, not panic.
-    let (st, _, created) = send(
+    // Direct record_payment with Decimal::MAX allocation must return AmountTooLarge, not panic.
+    let (st, _, _created) = send(
         &app,
         "POST",
         &format!("/api/v1/suppliers/{supplier_id}/payments"),
@@ -2281,103 +2282,104 @@ async fn supplier_payment_allocation_rejects_decimal_max_without_panicking(pool:
     )
     .await;
     assert_eq!(st, StatusCode::CREATED);
-    let entry_id: Uuid = created["payment_id"].as_str().unwrap().parse().unwrap();
+
+    let wallet_account_id: Uuid = sqlx::query_scalar(
+        "SELECT w.ledger_account_id
+         FROM payment_methods pm
+         JOIN wallets w ON w.id = pm.wallet_id
+         WHERE pm.id = $1",
+    )
+    .bind(method_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
 
     let mut tx = pool.begin().await.unwrap();
-    let err = organox::supplier_accounts::repository::allocate(
+    let lock = organox::supplier_accounts::repository::lock_supplier(&mut tx, supplier_id)
+        .await
+        .unwrap();
+    let res = organox::supplier_accounts::repository::record_payment(
         &mut tx,
-        entry_id,
-        purchase_id,
-        Decimal::MAX,
+        &lock,
+        organox::supplier_accounts::repository::NewSupplierPayment {
+            wallet_account_id,
+            payment_method_id: method_id,
+            amount: dec!(10.00),
+            allocations: &[(purchase_id, Decimal::MAX)],
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: Uuid::now_v7(),
+        },
     )
-    .await
-    .expect_err("Decimal::MAX allocation must fail");
+    .await;
     assert!(matches!(
-        err,
-        organox::supplier_accounts::repository::RepoError::AmountTooLarge { .. }
+        res,
+        Err(organox::supplier_accounts::repository::RepoError::AmountTooLarge { .. })
     ));
 }
 
 /// The supplier twin of the customer allocation guard: one payment entry may
-/// back a purchase only once, and the unique constraint must surface as
+/// back a purchase only once, and duplicate purchase allocations must surface as
 /// `DuplicateAllocation`, not as an unmapped database error.
 #[sqlx::test(migrations = "./migrations")]
 async fn allocating_the_same_purchase_twice_is_a_typed_conflict(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
-    let _product_id = seed_good(&pool, "Grain").await;
+    let product_id = seed_good(&pool, "Grain").await;
     let app = app(pool.clone());
     let cookie = login(&app, "owner", &pw).await;
 
     let supplier_id = create_supplier(&app, &cookie, "Grain Co", None, None).await;
-
-    // Prepay 50.00 first so the payment has free credit when we allocate manually.
-    let (st, _, created) = send(
+    let (purchase_id, _) = complete_on_account_purchase(
         &app,
-        "POST",
-        &format!("/api/v1/suppliers/{supplier_id}/payments"),
-        Some(&cookie),
-        Some(json!({
-            "payment_method_id": method_id,
-            "amount": "50.00",
-            "allocations": [],
-        })),
+        &cookie,
+        supplier_id,
+        product_id,
+        "10",
+        "10.00",
+        "100.00",
     )
     .await;
-    assert_eq!(st, StatusCode::CREATED);
-    let entry_id: Uuid = created["payment_id"].as_str().unwrap().parse().unwrap();
 
-    // Seed a completed purchase and charge it directly (without auto-applying credit)
-    // so we can allocate 10.00 once and verify a second allocate hits DuplicateAllocation.
-    let purchase_id = Uuid::now_v7();
-    let actor = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO purchases (id, status, supplier_id, supplier_name, total, created_by, completed_by, completed_at)
-         VALUES ($1, 'completed', $2, 'Grain Co', 100.00, $3, $3, now())",
+    let wallet_account_id: Uuid = sqlx::query_scalar(
+        "SELECT w.ledger_account_id
+         FROM payment_methods pm
+         JOIN wallets w ON w.id = pm.wallet_id
+         WHERE pm.id = $1",
     )
-    .bind(purchase_id)
-    .bind(supplier_id)
-    .bind(actor)
-    .execute(&pool)
+    .bind(method_id)
+    .fetch_one(&pool)
     .await
     .unwrap();
+
     let mut tx = pool.begin().await.unwrap();
     let lock = organox::supplier_accounts::repository::lock_supplier(&mut tx, supplier_id)
         .await
         .unwrap();
-    organox::supplier_accounts::repository::record_charge(
+    let res = organox::supplier_accounts::repository::record_payment(
         &mut tx,
         &lock,
-        purchase_id,
-        dec!(100.00),
-        actor,
+        organox::supplier_accounts::repository::NewSupplierPayment {
+            wallet_account_id,
+            payment_method_id: method_id,
+            amount: dec!(50.00),
+            allocations: &[(purchase_id, dec!(10.00)), (purchase_id, dec!(10.00))],
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: Uuid::now_v7(),
+        },
     )
-    .await
-    .unwrap();
-    organox::supplier_accounts::repository::allocate(&mut tx, entry_id, purchase_id, dec!(10.00))
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-
-    // 40 of the payment is still free and the purchase still owes 90, so the
-    // caps pass and only the once-per-purchase constraint can reject this.
-    let mut tx = pool.begin().await.unwrap();
-    let err = organox::supplier_accounts::repository::allocate(
-        &mut tx,
-        entry_id,
-        purchase_id,
-        dec!(10.00),
-    )
-    .await
-    .expect_err("the same purchase cannot be allocated twice from one payment");
+    .await;
     assert!(
         matches!(
-            err,
-            organox::supplier_accounts::repository::RepoError::DuplicateAllocation {
+            res,
+            Err(organox::supplier_accounts::repository::RepoError::DuplicateAllocation {
                 purchase_id: duplicated
-            } if duplicated == purchase_id
+            }) if duplicated == purchase_id
         ),
-        "second allocation of the same purchase: {err:?}"
+        "duplicate allocation of the same purchase must return DuplicateAllocation"
     );
     tx.rollback().await.unwrap();
 }

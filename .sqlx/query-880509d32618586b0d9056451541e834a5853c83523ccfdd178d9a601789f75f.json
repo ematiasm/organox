@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT balance AS \"balance!: Decimal\"\n        FROM ledger_wallet_balances\n        WHERE wallet_id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "balance!: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "ledger_wallet_balances",
+            "name": "balance"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "880509d32618586b0d9056451541e834a5853c83523ccfdd178d9a601789f75f"
+}

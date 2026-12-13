@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)\n        SELECT * FROM UNNEST($1::uuid[], $2::uuid[], $3::uuid[], $4::numeric[])\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "UuidArray",
+        "NumericArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5f653d6203fdd82944096f2241b5a6e86c222e572ff7169b55695e3561b55625"
+}

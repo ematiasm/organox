@@ -369,13 +369,14 @@ async fn account_statement_lists_entries_oldest_first_with_running_balance_and_o
     assert_eq!(stmt["outstanding_total"], "100.00");
 
     let entries = stmt["entries"].as_array().expect("entries array");
-    assert_eq!(entries.len(), 4);
+    assert_eq!(entries.len(), 5);
 
     let expected = [
         ("sale_charge", "200.00", "200.00"),
         ("receipt", "-180.00", "20.00"),
         ("sale_charge", "100.00", "120.00"),
-        ("credit_note", "-20.00", "100.00"),
+        ("credit_note", "-100.00", "20.00"),
+        ("return_refund", "80.00", "100.00"),
     ];
     for (idx, (kind, amount, running)) in expected.iter().enumerate() {
         assert_eq!(entries[idx]["kind"], *kind, "entry {idx} kind");
@@ -726,32 +727,35 @@ async fn account_statement_defaults_to_100_entries_per_page(pool: PgPool) {
     let cookie = login(&app, "owner", &pw).await;
     let customer_id = create_customer(&app, &cookie, "High Volume Co", None, None).await;
 
+    let wallet_account_id: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM wallets WHERE id = $1")
+            .bind(wallet_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     for i in 0..101 {
-        let movement_id = Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, customer_id, created_by) \
-             VALUES ($1, $2, $3, 'account_payment', 1.00, $4, $5)",
+        let mut tx = pool.begin().await.unwrap();
+        let lock = organox::customer_accounts::repository::lock_customer(&mut tx, customer_id)
+            .await
+            .unwrap();
+        let note = format!("entry-{i}");
+        organox::customer_accounts::repository::record_receipt(
+            &mut tx,
+            &lock,
+            organox::customer_accounts::repository::NewReceipt {
+                wallet_account_id,
+                payment_method_id: method_id,
+                amount: rust_decimal_macros::dec!(1.00),
+                note: Some(&note),
+                created_by: owner_id,
+                idempotency_key: None,
+                idempotency_hash: None,
+                allocations: &[],
+            },
         )
-        .bind(movement_id)
-        .bind(wallet_id)
-        .bind(method_id)
-        .bind(customer_id)
-        .bind(owner_id)
-        .execute(&pool)
         .await
         .unwrap();
-        sqlx::query(
-            "INSERT INTO customer_account_entries (id, customer_id, kind, amount, wallet_movement_id, note, created_by) \
-             VALUES ($1, $2, 'receipt', -1.00, $3, $4, $5)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(customer_id)
-        .bind(movement_id)
-        .bind(format!("entry-{i}"))
-        .bind(owner_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        tx.commit().await.unwrap();
     }
 
     // Omitting limit returns the default 100 entries, never an unbounded ledger.
@@ -1623,36 +1627,46 @@ async fn receivables_defaults_to_50_items_per_page(pool: PgPool) {
 
     for i in 0..51 {
         let customer_id = Uuid::now_v7();
-        sqlx::query("INSERT INTO customers (id, name) VALUES ($1, $2)")
+        let wallet_account_id: Uuid =
+            sqlx::query_scalar("SELECT ledger_account_id FROM wallets WHERE id = $1")
+                .bind(wallet_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let customer_account = organox::ledger::repository::create_account(
+            &mut tx,
+            organox::ledger::model::LedgerAccountKind::CustomerAr,
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO customers (id, ledger_account_id, name) VALUES ($1, $2, $3)")
             .bind(customer_id)
+            .bind(customer_account)
             .bind(format!("Debtor {i:02}"))
-            .execute(&pool)
+            .execute(&mut *tx)
             .await
             .unwrap();
-        let movement_id = Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, customer_id, created_by) \
-             VALUES ($1, $2, $3, 'account_payment', 10.00, $4, $5)",
+        let lock = organox::customer_accounts::repository::lock_customer(&mut tx, customer_id)
+            .await
+            .unwrap();
+        organox::customer_accounts::repository::record_receipt(
+            &mut tx,
+            &lock,
+            organox::customer_accounts::repository::NewReceipt {
+                wallet_account_id,
+                payment_method_id: method_id,
+                amount: rust_decimal_macros::dec!(10.00),
+                note: Some("advance"),
+                created_by: owner_id,
+                idempotency_key: None,
+                idempotency_hash: None,
+                allocations: &[],
+            },
         )
-        .bind(movement_id)
-        .bind(wallet_id)
-        .bind(method_id)
-        .bind(customer_id)
-        .bind(owner_id)
-        .execute(&pool)
         .await
         .unwrap();
-        sqlx::query(
-            "INSERT INTO customer_account_entries (id, customer_id, kind, amount, wallet_movement_id, note, created_by) \
-             VALUES ($1, $2, 'receipt', -10.00, $3, 'advance', $4)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(customer_id)
-        .bind(movement_id)
-        .bind(owner_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        tx.commit().await.unwrap();
     }
 
     // Omitting limit returns the default 50 items while totals span all 51.

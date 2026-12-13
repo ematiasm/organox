@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT jl.id AS entry_id,\n               ((jl.debit + jl.credit) - COALESCE(a.used, 0))::numeric(14,2)\n                   AS \"available!: Decimal\"\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        LEFT JOIN journal_lines cp ON cp.id = jl.counterpart_line_id\n        LEFT JOIN LATERAL (\n            SELECT SUM(amount) AS used\n            FROM ledger_allocations\n            WHERE source_line_id = jl.id\n        ) a ON TRUE\n        WHERE jl.account_id = $1\n          AND jl.line_kind IN ('payment', 'return_credit')\n          AND (jl.debit + jl.credit) - COALESCE(a.used, 0) > 0\n        ORDER BY\n            CASE\n                WHEN $2::uuid IS NOT NULL AND cp.account_id = $2::uuid THEN 0\n                ELSE 1\n            END ASC,\n            je.seq ASC,\n            jl.line_no ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entry_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "available!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "1e1b30608250e8c971265e9339362de88a0e4715561b38dc17390541355bb5da"
+}

@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT jl.document_id AS \"purchase_return_id!: Uuid\",\n               w.id AS wallet_id,\n               w.name AS \"wallet_name!\",\n               jl.payment_method_id AS \"payment_method_id!: Uuid\",\n               pm.name AS \"payment_method_name!\",\n               jl.debit::numeric(14, 2) AS \"amount!: Decimal\"\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        JOIN wallets w ON w.ledger_account_id = jl.account_id\n        JOIN payment_methods pm ON pm.id = jl.payment_method_id\n        WHERE je.entry_type = 'purchase_return'\n          AND jl.line_kind = 'cash_leg'\n          AND jl.document_id = ANY($1)\n        ORDER BY je.seq ASC, jl.line_no ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "purchase_return_id!: Uuid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "document_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "wallet_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "wallets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "wallet_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wallets",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "payment_method_id!: Uuid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "payment_method_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "payment_method_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "payment_methods",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "amount!: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "debit"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "ebe69779957035d282ca8e09b96c2db9010e32fe090593bd60ee274ae680e11e"
+}

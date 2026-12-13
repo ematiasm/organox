@@ -107,12 +107,21 @@ async fn send(
 
 async fn seed_customer(pool: &PgPool, name: &str) -> Uuid {
     let id = Uuid::now_v7();
-    sqlx::query("INSERT INTO customers (id, name) VALUES ($1, $2)")
+    let mut tx = pool.begin().await.expect("begin");
+    let ledger_account_id = organox::ledger::repository::create_account(
+        &mut tx,
+        organox::ledger::model::LedgerAccountKind::CustomerAr,
+    )
+    .await
+    .expect("customer ledger account");
+    sqlx::query("INSERT INTO customers (id, ledger_account_id, name) VALUES ($1, $2, $3)")
         .bind(id)
+        .bind(ledger_account_id)
         .bind(name)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .expect("customer");
+    tx.commit().await.expect("commit");
     id
 }
 
@@ -149,28 +158,65 @@ async fn charge_sale(pool: &PgPool, customer_id: Uuid, sale_id: Uuid, amount: De
     let lock = ledger::lock_customer(&mut tx, customer_id)
         .await
         .expect("lock");
-    ledger::record_charge(&mut tx, &lock, sale_id, amount, Uuid::now_v7())
-        .await
-        .expect("charge");
+    organox::ledger::repository::post_entry(
+        &mut tx,
+        organox::ledger::model::NewJournalEntry {
+            id: Uuid::now_v7(),
+            entry_type: organox::ledger::model::JournalEntryType::SaleCompletion,
+            source_type: Some("sale"),
+            source_id: Some(sale_id),
+            reverses_entry_id: None,
+            idempotency_scope: None,
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: Uuid::now_v7(),
+            lines: vec![
+                organox::ledger::model::NewJournalLine::debit(
+                    lock.account_id(),
+                    organox::ledger::model::JournalLineKind::Charge,
+                    amount,
+                )
+                .with_document(sale_id),
+                organox::ledger::model::NewJournalLine::credit(
+                    organox::ledger::SALES_REVENUE_ACCOUNT_ID,
+                    organox::ledger::model::JournalLineKind::RevenueLeg,
+                    amount,
+                )
+                .with_document(sale_id),
+            ],
+        },
+    )
+    .await
+    .expect("charge");
     tx.commit().await.expect("commit");
 }
 
 async fn seed_method(pool: &PgPool, name: &str) -> (Uuid, Uuid) {
     let wallet = Uuid::now_v7();
     let method = Uuid::now_v7();
-    sqlx::query("INSERT INTO wallets (id, name) VALUES ($1, $2)")
+    let mut tx = pool.begin().await.expect("begin");
+    let ledger_account_id = organox::ledger::repository::create_account(
+        &mut tx,
+        organox::ledger::model::LedgerAccountKind::Wallet,
+    )
+    .await
+    .expect("wallet ledger account");
+    sqlx::query("INSERT INTO wallets (id, ledger_account_id, name) VALUES ($1, $2, $3)")
         .bind(wallet)
+        .bind(ledger_account_id)
         .bind(format!("{name}'s wallet"))
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .expect("wallet");
     sqlx::query("INSERT INTO payment_methods (id, name, wallet_id) VALUES ($1, $2, $3)")
         .bind(method)
         .bind(name)
         .bind(wallet)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .expect("method");
+    tx.commit().await.expect("commit");
     (method, wallet)
 }
 
@@ -202,22 +248,39 @@ async fn collect_unallocated(
 }
 
 async fn wallet_movement_count(pool: &PgPool, customer_id: Uuid, kind: &str) -> i64 {
+    let entry_type = match kind {
+        "account_payment" => "receipt",
+        "account_payment_refund" => "credit_refund",
+        other => other,
+    };
     sqlx::query_scalar(
-        "SELECT COUNT(*) FROM wallet_movements WHERE customer_id = $1 AND kind::text = $2",
+        "SELECT COUNT(*)
+         FROM journal_lines jl
+         JOIN journal_entries je ON je.id = jl.entry_id
+         JOIN journal_lines party ON party.counterpart_line_id = jl.id
+         JOIN customers c ON c.ledger_account_id = party.account_id
+         WHERE c.id = $1
+           AND jl.line_kind = 'cash_leg'
+           AND je.entry_type::text = $2",
     )
     .bind(customer_id)
-    .bind(kind)
+    .bind(entry_type)
     .fetch_one(pool)
     .await
     .expect("movement count")
 }
 
 async fn entry_count(pool: &PgPool, customer_id: Uuid) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM customer_account_entries WHERE customer_id = $1")
-        .bind(customer_id)
-        .fetch_one(pool)
-        .await
-        .expect("entry count")
+    sqlx::query_scalar(
+        "SELECT COUNT(*)
+         FROM journal_lines jl
+         JOIN customers c ON c.ledger_account_id = jl.account_id
+         WHERE c.id = $1",
+    )
+    .bind(customer_id)
+    .fetch_one(pool)
+    .await
+    .expect("entry count")
 }
 
 async fn customer_is_active(pool: &PgPool, customer_id: Uuid) -> bool {
@@ -275,33 +338,27 @@ async fn refunding_credit_writes_the_outflow_and_moves_balance_toward_zero(pool:
         .balance;
     assert_eq!(wallet_balance, dec!(70.00));
 
-    // Exact wallet movement shape: account_payment_refund carrying customer and method,
-    // no sale and no credit note.
-    let movement: (
-        String,
-        Decimal,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<Uuid>,
-    ) = sqlx::query_as(
-        "SELECT kind::text, amount, customer_id, payment_method_id, sale_id, credit_note_id
-         FROM wallet_movements WHERE id = $1",
+    // Exact cash_leg shape on the journal entry: customer_credit_refund carrying method,
+    // no source document.
+    let movement: (String, Decimal, Option<Uuid>, Option<String>, Option<Uuid>) = sqlx::query_as(
+        "SELECT je.entry_type::text, jl.credit, jl.payment_method_id, je.source_type, je.source_id
+         FROM journal_lines jl
+         JOIN journal_entries je ON je.id = jl.entry_id
+         WHERE jl.id = $1",
     )
     .bind(movement_id)
     .fetch_one(&pool)
     .await
     .expect("movement row");
-    assert_eq!(movement.0, "account_payment_refund");
+    assert_eq!(movement.0, "credit_refund");
     assert_eq!(movement.1, dec!(50.00));
-    assert_eq!(movement.2, Some(customer));
-    assert_eq!(movement.3, Some(method));
+    assert_eq!(movement.2, Some(method));
+    assert_eq!(movement.3, None);
     assert_eq!(movement.4, None);
-    assert_eq!(movement.5, None);
 
-    // Ledger entry matches the movement and preserves the S2 invariant.
+    // Party AR line links directly to the cash_leg via counterpart_line_id.
     let entry: (String, Decimal, Option<Uuid>) = sqlx::query_as(
-        "SELECT kind::text, amount, wallet_movement_id FROM customer_account_entries WHERE id = $1",
+        "SELECT line_kind::text, debit, counterpart_line_id FROM journal_lines WHERE id = $1",
     )
     .bind(refund_id)
     .fetch_one(&pool)
