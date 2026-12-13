@@ -6,6 +6,8 @@ import {
 	externalReferenceOverrideForComplete,
 	formatIsoDate,
 	hasActiveLedgerFilters,
+	ledgerReturnsByPurchaseId,
+	ledgerSummariesByPurchaseId,
 	matchingProductNames,
 	normalizeExternalReference
 } from './purchases-ledger.ts';
@@ -85,6 +87,44 @@ test('externalReferenceOverrideForComplete omits an unchanged reference and clea
 	// Cleared input: an empty string overrides and clears a saved reference.
 	assert.equal(externalReferenceOverrideForComplete('', 'Invoice A 001-000456'), '');
 	assert.equal(externalReferenceOverrideForComplete('   ', 'Invoice A 001-000456'), '');
+});
+
+test('ledgerReturnsByPurchaseId keys fulfilled returns by purchase, newest first', () => {
+	const older = {
+		id: 'return-1',
+		purchase_id: 'purchase-1',
+		total: '100.00',
+		created_at: '2026-12-10T10:00:00.000Z'
+	};
+	const newer = {
+		id: 'return-2',
+		purchase_id: 'purchase-1',
+		total: '40.00',
+		created_at: '2026-12-12T10:00:00.000Z'
+	};
+	const issued = [older, newer];
+	const byPurchaseId = ledgerReturnsByPurchaseId([
+		{ status: 'fulfilled', value: { purchase_id: 'purchase-1', returns: issued } },
+		{ status: 'fulfilled', value: { purchase_id: 'purchase-2', returns: [] } },
+		{ status: 'rejected', reason: new Error('unavailable') }
+	]);
+	assert.deepEqual(byPurchaseId, { 'purchase-1': [newer, older] });
+	// The API array is copied, never sorted in place.
+	assert.deepEqual(
+		issued.map((entry) => entry.id),
+		['return-1', 'return-2']
+	);
+});
+
+test('ledgerSummariesByPurchaseId keys fulfilled summaries by purchase and omits rejected lookups', () => {
+	const summary = { purchase_id: 'purchase-1', returned_total: '220.00' };
+	assert.deepEqual(
+		ledgerSummariesByPurchaseId([
+			{ status: 'fulfilled', value: summary },
+			{ status: 'rejected', reason: new Error('unavailable') }
+		]),
+		{ 'purchase-1': summary }
+	);
 });
 
 test('hasActiveLedgerFilters detects non-default status or non-blank searches', () => {
