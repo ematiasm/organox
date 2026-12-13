@@ -3,10 +3,11 @@ title: Credit notes
 owner: TBD
 sources:
   - src/credit_notes/**
+  - src/ledger/**
   - src/customer_accounts/**
   - src/payments/**
-  - migrations/0001_init_tables.sql
-verified: b60b781
+  - migrations/0001_init.sql
+verified: ae2d5b8
 status: current
 ---
 
@@ -16,7 +17,7 @@ status: current
 
 A completed sale is never edited, cancelled or re-opened. A return is recorded
 as a **credit note**: its own document, linked to the sale, with its own lines,
-reason, stock movements and wallet movements.
+reason, stock movements, and one balanced double-entry journal entry.
 
 Why:
 
@@ -24,7 +25,7 @@ Why:
    the charged lines, with a quantity per line. Several notes may be issued
    against the same sale; summing what each note credited can never exceed the
    quantity sold per product. A second return is another document, not a rewrite
-   of the first one. The same ceiling applies to money: the refunds of all notes
+   of the first one. The same ceiling applies to money: the totals of all notes
    can never add up to more than the sale charged, however many notes the return
    is split into. Per-note cent rounding must not turn a charged 66.66 into 70.00
    of refunds; a note that would cross that line is rejected with a 409 that
@@ -34,29 +35,34 @@ Why:
    `stock_movements` row with reason `return`, in the same transaction as the
    note. `stock_movements` stays append-only: stock is still the signed sum of
    its ledger, not a column to adjust.
-3. **Debt is cancelled before any paid surplus is settled.** The note first
-   cancels what the sale still owes on the customer's account — `min(note,
-   outstanding)` written as one `credit_note` entry, nothing when the sale
-   owes nothing — and handles the remaining paid surplus according to
-   `surplus_mode`:
-   - **`wallet_refund`** (default): refunds the surplus through the tenders that
-     actually collected money for that sale (`sale_payment` movements plus
-     allocated `receipt` entries, never `credit_note_credit`), grouped by
-     `(wallet, payment_method)` and each capped at its remaining refundable
-     capacity (`collected - prior_refunded`). The split is computed in integer
-     cents in proportion to each tender's remaining capacity, with the rounding
-     leftovers going to the largest fractional remainders. Zero shares are never
-     written; if remaining wallet capacity is smaller than the surplus (for
-     instance, because the sale was settled via prior customer credit), the
-     note is refused whole with `409 Conflict` naming the available wallet
-     capacity so the operator can choose `customer_credit` instead.
-   - **`customer_credit`**: requires a customer on the sale (`422` for walk-in
-     sales) and writes one negative `credit_note_credit` entry on
-     `customer_account_entries` (`sale_id = NULL`, `credit_note_id = note.id`),
-     immediately auto-allocating oldest-first against other open sales of that
-     customer and leaving only the remainder as `available_credit`. Inactive
-     customers are not blocked so credit-paid sales remain returnable and
-     refundable via `POST /api/v1/customers/{id}/credit-refunds`.
+3. **Debt is cancelled before any paid surplus is settled (unified double-entry).**
+   - **Registered customer sale (Option A)**: the note posts one balanced
+     `journal_entry` (`source_type = 'credit_note'`) with `Dr SalesRevenue (N)`
+     and `Cr CustomerAR (return_credit = N)`, then allocates
+     `cancel = min(N, sale_outstanding)` from `return_credit` to the sale's
+     `charge` line and settles `surplus = N - cancel` according to `surplus_mode`:
+     - **`wallet_refund`** (default): splits `surplus` in integer cents across
+       the tenders `(wallet_id, payment_method_id)` that actually collected cash
+       for that sale (upfront checkout payments plus allocated drawer receipts,
+       never prior credit-note surplus), each capped at its remaining refundable
+       capacity (`collected - prior_refunded`), with rounding leftovers going to
+       the largest fractional remainders. For each positive tender share, posts
+       `Dr CustomerAR (return_refund)` / `Cr Wallet (cash_leg)` (paired 1:1 via
+       `counterpart_line_id`) and allocates `return_credit -> return_refund`
+       inside the same entry. That keeps the customer's balance net-zero on the
+       refunded portion while leaving full statement traceability (`credit_note`
+       + `return_refund`). If remaining wallet capacity is smaller than `surplus`
+       (for instance, because the sale was settled via prior customer credit),
+       the note is refused whole with `409 Conflict` naming the available wallet
+       capacity so the operator can choose `customer_credit` instead.
+     - **`customer_credit`**: allocates `surplus` from `return_credit`
+       oldest-first against other open sales of that customer and leaves only
+       the remainder as `available_credit`. Inactive customers are not blocked
+       so credit-paid sales remain returnable and refundable via
+       `POST /api/v1/customers/{id}/credit-refunds`.
+   - **Walk-in sale (no customer)**: `customer_credit` is refused with `422`.
+     `wallet_refund` posts `Dr SalesRevenue (N)` / `Cr Wallet (cash_leg)` directly
+     across the original tenders within their remaining refundable capacities.
 4. **The total is the server's number.** The note copies the `unit_price`
    frozen on each `sale_items` line, computes the subtotals and the total, and
    stores it. The client sends only an optional reason, `{product_id, quantity}` lines,
@@ -71,9 +77,9 @@ Why:
    allowance left.
    Errors are RFC 7807 documents: a client matches the status and shows the
    `detail`, never a machine code. A rejected note writes nothing: no note, no
-   stock movement, no wallet movement. The create transaction locks the sale,
-   re-checks what is left to return and the total already refunded, and commits
-   once.
+   stock movement, no ledger entry. The create transaction locks the sale,
+   products, and (when present) customer `ledger_account_id`, re-checks what is
+   left to return and the total already refunded, and commits once.
 
 The sale's own total, lines and status stay untouched throughout. The note is
 the evidence of what came back and where the money went.
@@ -132,10 +138,4 @@ explicitly future work.
 
 - **Fiscal numbering**: a note has an internal id, not a numbered fiscal
   document.
-- **Customer on the note**: the sale may name a customer (`docs/customers.md`),
-  and any debt cancelled or credit granted by a note appears as a `credit_note`
-  or `credit_note_credit` entry on that customer's account statement
-  (`docs/customer-accounts.md`), but the note document itself carries no
-  separate customer column and there is no per-customer list of cash-only
-  returns.
 - **VAT breakdown**: totals are stored without a tax breakdown.

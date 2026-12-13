@@ -3,11 +3,10 @@ title: Sales
 owner: TBD
 sources:
   - src/sales/**
-  - migrations/0001_init_tables.sql
-  - migrations/0002_init_functions_triggers.sql
-  - migrations/0004_init_indexes_comments.sql
+  - src/ledger/**
+  - migrations/0001_init.sql
   - tests/sales.rs
-verified: b86ecb7
+verified: ae2d5b8
 status: current
 ---
 
@@ -31,13 +30,13 @@ Why:
 Every item mutation returns the **full recalculated sale**. The client does not
 sum, does not validate and does not decide: it only renders.
 
-## A draft never touches the stock ledger
+## A draft never touches the stock or financial ledgers
 
-A sale writes `stock_movements` **only at checkout**. An abandoned or cancelled
-draft leaves no trace in the ledger.
+A sale writes `stock_movements` and its double-entry `journal_entries` **only at
+checkout**. An abandoned or cancelled draft leaves no trace in either ledger.
 
-That is why the `sales` table needs no stock column, and why `cancelled` only
-applies to drafts: there is nothing to revert.
+That is why the `sales` table needs no stock or balance column, and why
+`cancelled` only applies to drafts: there is nothing to revert.
 
 ## The price is frozen when the item is added
 
@@ -49,15 +48,20 @@ is how it stays audited.
 
 ## Checkout: one transaction, with the product locked
 
-```
+```text
 BEGIN
   SELECT status FROM sales WHERE id = ? FOR UPDATE   -- the sale
-  for each item:
+  for each item (ordered by product_id):
     SELECT id FROM products WHERE id = ? FOR UPDATE  -- the product
     SUM(movements) → available stock
     if not enough → ROLLBACK, 409
     INSERT stock_movements (reason='sale')
+  if customer_id IS NOT NULL:
+    pg_advisory_xact_lock(customer.ledger_account_id)
+    if on_account > 0 → authorize_credit (active customer + credit_limit)
   UPDATE sales SET status='completed', total=?, completed_at=now()
+  POST balanced journal_entry (source_type='sale')
+  if customer_id IS NOT NULL and on_account > 0 → apply_available_credit
 COMMIT
 ```
 
@@ -65,20 +69,19 @@ Same discipline as `record_movement`. With two registers selling the last unit,
 one wins and the other gets `409` with the exact available quantity. Covered by
 `two_drafts_competing_for_the_last_units`.
 
-If stock is missing **nothing is written**: no movements, no status, no modified
-cart. Covered by `insufficient_stock_leaves_no_state_change`.
+If stock is missing **nothing is written**: no movements, no journal entry, no
+status change. Covered by `insufficient_stock_leaves_no_state_change`.
 
-When part of the total is on account, the same transaction also authorizes
-that part and then writes the charge in the customer's ledger, so the goods,
-the money and the debt commit together. The authorization is one gate under
-the customer's account lock: the customer must still be active, and the
-balance plus the new amount must fit the customer's credit limit. The gate
-runs only when something is on account — a customer deactivated mid-draft
-does not block a sale the till collects in full — and it holds the customer's
-row locked, so a deactivation racing the checkout cannot slip between the gate
-and the charge. The charge also serializes against collections on the same
-account: a busy account answers `409` and the operator retries, instead of
-queueing behind it.
+Under **Option A** (`docs/adr/0015-unified-double-entry-sub-ledger.md`), every
+completed sale for a registered customer acquires the customer's
+`ledger_account_id` advisory lock and posts through their AR sub-ledger (`charge`
+for `sale.total` plus `payment` + wallet `cash_leg` and `ledger_allocations` for
+every upfront tender). When `on_account > 0`, `authorize_credit` also locks
+`customers FOR UPDATE` and verifies that the customer is active and that
+`balance + on_account` fits `credit_limit`. A customer deactivated mid-draft
+does not block a sale paid in full (`on_account == 0`), because the goods already
+left and `authorize_credit` only gates new credit exposure. A busy account
+answers `409` so the operator retries instead of queueing indefinitely.
 
 ## A service is not sold as an item
 
@@ -139,7 +142,7 @@ renaming the customer never rewrites what a charged sale says. Same discipline
 as `sale_items.unit_price`.
 
 A customer deactivated between the attach and the checkout does **not** block
-the sale: the goods already left, and the snapshot is still taken.
+a cash-paid sale: the goods already left, and the snapshot is still taken.
 
 The registry itself — its fields, deactivation and what it does not have yet —
 is documented in `docs/customers.md`.
@@ -166,41 +169,37 @@ the app pages through that envelope (`/operations/sales?page=N`).
 
 ## How the sale is paid
 
-Charging requires that the payments plus the optional `on_account` amount add
-up to the total the server computed. Each payment writes a movement into the
-wallet that method points at, in the same transaction that deducts stock. The
-`on_account` part is different: it is the part the customer leaves owing, so it
-writes one charge in the customer's account ledger instead of a wallet
-movement — still in that same transaction — and it needs an active customer on
-the draft whose credit limit still fits it. The limit counts the balance the
-customer already carries, so it is a ceiling on total exposure, and it is
-refused whole: `409`, the same status the stock rejection uses, with the
-remaining credit named in the message — the operator retries with a smaller
-on-account part or collects at the till. `NULL` means no limit and `0` means
-cash only; what the field means is the registry's rule
-(`docs/customers.md`). A sale can therefore be completed with part, or all, of
-its total left owed on the account, within the limit; `on_account = 0`
-behaves exactly as a cash sale.
+Charging requires that `Σ payments + on_account == sale.total`.
 
-When the account takes a part of the total, the customer's available credit
-pays it first, automatically: the same completion transaction allocates from
-the customer's receipts — oldest first, because credit is not earmarked to
-any one receipt — up to the part charged, and the response's `credit_applied`
-says how much of it that credit covered. `on_account - credit_applied` is the
-debt the sale actually added. A customer holding money in the shop's hands
-is never asked for cash again for the same goods, and what the credit did
-not need stays usable for the next sale.
+- **Walk-in sale (`customer_id IS NULL`)**: `on_account` must be `0`. Checkout
+  posts one balanced `journal_entry` (`source_type = 'sale'`): `Dr Wallet (cash_leg)`
+  for each tender and `Cr SalesRevenue (revenue_leg)` for `sale.total`.
+- **Registered customer sale (`customer_id IS NOT NULL`, Option A)**: checkout
+  posts one balanced `journal_entry` (`source_type = 'sale'`):
+  `Dr CustomerAR (charge = sale.total)` / `Cr SalesRevenue (revenue_leg)`, plus
+  for each upfront tender `Dr Wallet (cash_leg)` / `Cr CustomerAR (payment)`
+  (paired 1:1 via `counterpart_line_id`) allocated immediately to `charge`.
+  - When `on_account == 0`, the sale's full total is settled inside the same
+    entry, so net balance impact is `0.00` while the customer's statement keeps
+    complete invoice + payment history.
+  - When `on_account > 0`, `authorize_credit` checks that the customer is active
+    and that `balance + on_account` fits `credit_limit` (`NULL` unlimited, `0`
+    cash only; refused whole with `409` naming remaining credit). After posting,
+    `apply_available_credit` allocates unapplied customer credit oldest-first
+    (`seq ASC, line_no ASC`) up to `min(on_account, available_credit, sale_outstanding)`.
+    `CompletedSaleResponse.credit_applied` reports how much credit applied
+    automatically; `on_account - credit_applied` is the net debt added.
 
-Wallets, payment methods and their ledger have their own document:
-`docs/payments.md`. The debt ledger, collections, credit refunds, statements
-and receivables aging are documented in `docs/customer-accounts.md`.
+Wallets, payment methods, and the unified double-entry core have their own
+document: `docs/payments.md`. The receivables sub-ledger, collections, credit
+refunds, statements, and aging are documented in `docs/customer-accounts.md`.
 
 ## Why a charged sale cannot be corrected
 
 `completed` is neither edited nor cancelled. Correcting a charged sale is a
-**credit note**: its own document, linked to the sale, with its own stock and
-wallet movements. Allowing an `UPDATE` on a closed sale would make the stock
-ledger and the accounting stop matching, with no trace.
+**credit note**: its own document, linked to the sale, with its own stock
+movements and balanced journal entry. Allowing an `UPDATE` on a closed sale
+would make the stock ledger and the accounting stop matching, with no trace.
 
 Credit notes are implemented; see `docs/credit-notes.md` for the rules, the
 routes and the refund ledger.
@@ -211,19 +210,17 @@ routes and the refund ledger.
   counts are not reconciled against the wallets of `docs/payments.md`.
 - **VAT**: the sale stores the total; the tax is not broken out.
 - **Mandatory customer**: the customer on a sale is optional
-  (`docs/customers.md`; a walk-in buyer is still a sale). Debt, collections,
-  credit notes against debt and the per-customer account statement live in
-  `docs/customer-accounts.md`, though there is still no per-customer view of
-  cash-only sales.
+  (`docs/customers.md`; a walk-in buyer is still a sale). Registered customers
+  now have full statement visibility of both cash and credit sales under Option A
+  (`docs/customer-accounts.md`).
 - **Orphan drafts**: there is no cleanup of old drafts.
 
 ## Lifecycle
 
 `sales.status` is `public.sale_status`, whose values are `draft`, `completed` and
-`cancelled` (`migrations/0001_init_tables.sql:95`), defaulted to `draft`
-(`migrations/0001_init_tables.sql:387`). `SaleStatus::is_editable` is `true` for
-`draft` alone (`src/sales/model.rs:37`), and every mutation of the row and its
-lines consults that predicate.
+`cancelled`, defaulted to `draft` (`migrations/0001_init.sql`).
+`SaleStatus::is_editable` is `true` for `draft` alone (`src/sales/model.rs`),
+and every mutation of the row and its lines consults that predicate.
 
 ```mermaid
 stateDiagram-v2
@@ -236,9 +233,9 @@ stateDiagram-v2
 
 | Transition | Trigger | Guard | Code |
 |---|---|---|---|
-| (none) -> `draft` | `POST /api/v1/sales/draft` | one open draft per user: the partial unique index `sales_one_open_draft_per_user_idx`, with `INSERT ... ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING` | `src/sales/repository.rs:113` `open_or_find_draft`; `migrations/0004_init_indexes_comments.sql:267` |
-| `draft` -> `completed` | `POST /api/v1/sales/{id}/complete` | the row is locked and `SaleStatus::is_editable()` must hold; the closing `UPDATE` repeats `status = 'draft'`, so a close past the locked read answers `NotEditable` instead of tripping the trigger; stock available for every line under `products FOR UPDATE`; `Σ payments + on_account == total`; `on_account > 0` also needs an active customer whose `balance + on_account` fits `credit_limit` | guard `src/sales/repository.rs:772` `lock_draft`, stock `src/sales/repository.rs:838` `lock_products_and_check_stock`, transition `src/sales/repository.rs:1021` `close_sale`, reached from `src/sales/repository.rs:1147` `complete` |
-| `draft` -> `cancelled` | `POST /api/v1/sales/{id}/cancel` | `WHERE status = 'draft'` in the `UPDATE` itself; a closed sale matches no row and answers `NotEditable` | `src/sales/repository.rs:479` `cancel` |
-| `completed` or `cancelled` -> anything | — | refused: the trigger raises `closed sales are immutable` on every `UPDATE` and `DELETE` of a row whose old status is not `draft` | `migrations/0002_init_functions_triggers.sql:391` `sales_closed_are_immutable`, installed at `migrations/0002_init_functions_triggers.sql:830` |
+| (none) -> `draft` | `POST /api/v1/sales/draft` | one open draft per user: partial unique index `sales_one_open_draft_per_user_idx` with `INSERT ... ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING` | `src/sales/repository.rs` `open_or_find_draft`; `migrations/0001_init.sql` |
+| `draft` -> `completed` | `POST /api/v1/sales/{id}/complete` | `sales FOR UPDATE` + `SaleStatus::is_editable()`; closing `UPDATE` repeats `status = 'draft'`; stock verified under `products FOR UPDATE`; `Σ payments + on_account == total`; registered customers acquire `ledger_account_id` advisory lock, and `on_account > 0` runs `authorize_credit` (active + `credit_limit`) | `src/sales/repository.rs` (`lock_draft`, `lock_products_and_check_stock`, `close_sale`, `complete`) |
+| `draft` -> `cancelled` | `POST /api/v1/sales/{id}/cancel` | `WHERE status = 'draft'` in the `UPDATE` itself; a closed sale matches no row and answers `NotEditable` | `src/sales/repository.rs` `cancel` |
+| `completed` or `cancelled` -> anything | — | refused: trigger `sales_prevent_closed_mutation` (`sales_closed_are_immutable`) raises `closed sales are immutable` on every `UPDATE` and `DELETE` of a non-draft row | `migrations/0001_init.sql` `sales_closed_are_immutable` |
 
 **Findings.** None found.

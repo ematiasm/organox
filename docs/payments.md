@@ -3,8 +3,10 @@ title: Payments, wallets and the money ledger
 owner: TBD
 sources:
   - src/payments/**
-  - migrations/0001_init_tables.sql
-verified: e5e253c
+  - src/ledger/**
+  - migrations/0001_init.sql
+  - docs/adr/0015-unified-double-entry-sub-ledger.md
+verified: ae2d5b8
 status: current
 ---
 
@@ -12,219 +14,153 @@ status: current
 
 ## The idea
 
-Money has a **place**, and every movement says which place it hit.
+Money has a **place**, and every movement records both where cash moved and the
+accounting leg that explains why.
 
-- A **wallet** is a place money sits: the cash box, the bank account.
-- A **payment method** is how a customer pays, and it points at the wallet that
+- A **wallet** is a place money sits (cash box, bank account) backed 1:1 by a
+  `ledger_accounts` row of kind `wallet`.
+- A **payment method** is how a party pays, and it points at the wallet that
   money lands in by default.
-- A **wallet movement** is the fact: this amount entered or left this wallet.
+- A **wallet movement** in the API is a read-model projection over the
+  `journal_lines` posted to that wallet's `ledger_account_id` (see
+  `docs/adr/0015-unified-double-entry-sub-ledger.md`).
 
-`wallets` and `payment_methods` are data. `wallet_movements` is a ledger.
+`wallets` and `payment_methods` are mutable configuration data.
+`journal_entries` and `journal_lines` form the append-only double-entry ledger.
 
-## Payment methods are rows; movement kinds are an enum
+## Payment methods are rows; movement kinds are derived from journal entries
 
 A new payment method — "Mercado Pago", a second bank account — is a row the
-operator creates from the settings screen. Making it an enum would mean a
-migration, a deploy and a release note every time the business opens an account.
+operator creates from the settings screen.
 
-A new movement **kind**, on the other hand, always arrives with code: a writer, a
-validation, a screen, a report. `wallet_movement_kind` is therefore an enum, like
-`movement_reason`, and adding one is one migration line shipped with that code.
+Movement kinds (`WalletMovementKind`) remain a closed enum at the HTTP layer,
+mapped deterministically from `(journal_entries.entry_type, journal_lines.debit/credit)`
+for every line targeting a `wallet` account. Manual entries (`expense`,
+`adjustment_in`, `adjustment_out`) post against seeded system control accounts
+(`operating_expenses` or `manual_adjustments`).
 
-The distinction is business data versus code semantics, not taste.
+## The wallet is copied onto every journal line
 
-## The wallet is copied onto every movement
-
-`payment_methods.wallet_id` is the **default** used when charging. It is not the
-path used to read history.
-
-If balances were computed by following `method -> wallet`, fixing a
-misconfigured method ("this card actually settles into Banco B") would rebucket
-every past movement and change last month's balance. The ledger records where the
-money actually went, at the moment it went. Re-pointing a method changes where
-**future** money lands and nothing else.
+`payment_methods.wallet_id` is the **default** used when recording a payment.
+History is never read through `payment_method -> wallet`: every `cash_leg` line
+in `journal_lines` carries the wallet's `ledger_account_id` directly at write
+time. Re-pointing a payment method changes where **future** money lands and
+leaves past balances untouched.
 
 ## The balance is not a column
 
+Wallet balances are derived from the unified ledger via the
+`ledger_wallet_balances` view:
+
 ```sql
-SELECT SUM(CASE kind
-    WHEN 'sale_payment'            THEN amount
-    WHEN 'account_payment'         THEN amount
-    WHEN 'purchase_refund'         THEN amount
-    WHEN 'supplier_account_refund' THEN amount
-    WHEN 'adjustment_in'           THEN amount
-    ELSE -amount
-END)
-FROM wallet_movements WHERE wallet_id = $1;
+SELECT w.id AS wallet_id,
+       COALESCE(SUM(jl.debit - jl.credit), 0)::numeric(14, 2) AS balance
+FROM wallets w
+LEFT JOIN journal_lines jl ON jl.account_id = w.ledger_account_id
+GROUP BY w.id;
 ```
 
-Same rule the stock ledger follows. A stored balance drifts the first time a
-transaction forgets to update it, and after that nobody can say which number is
-true. The index `wallet_movements (wallet_id, created_at DESC, id DESC)` makes
-the sum cheap; a cache is a decision for the day a measurement asks for it.
+Wallet accounts carry a **debit** normal side (`debit` = inflow, `credit` =
+outflow). A balance **can be negative**: an expense or purchase payment is
+recorded because it happened, not because the wallet holds enough.
 
-A balance **can be negative**. An expense is recorded because it happened, not
-because the wallet holds enough: refusing to record reality is how the books stop
-matching the drawer.
+## Amounts are positive; debit vs credit decides direction
 
-## Amounts are positive; the kind has the sign
+Every `journal_lines` row has `debit >= 0`, `credit >= 0`, and strictly one side
+positive (`(debit > 0) <> (credit > 0)`). The HTTP API continues to project the
+11 `WalletMovementKind` values:
 
-`amount` is always positive and the kind decides the direction:
+| kind | direction | journal entry type | who writes it |
+|---|---|---|---|
+| `sale_payment` | inflow (Dr wallet) | `sale_completion` | completing a sale, never by hand |
+| `sale_refund` | outflow (Cr wallet) | `credit_note` | issuing a credit note with `wallet_refund` surplus, never by hand |
+| `account_payment` | inflow (Dr wallet) | `receipt` | collecting against a customer account (`POST /customers/{id}/receipts`) |
+| `account_payment_refund` | outflow (Cr wallet) | `credit_refund` | handing back customer credit (`POST /customers/{id}/credit-refunds`) |
+| `purchase_payment` | outflow (Cr wallet) | `purchase_completion` | completing a purchase upfront payment leg (`POST /purchases/{id}/complete`) |
+| `purchase_refund` | inflow (Dr wallet) | `purchase_return` | returning a purchase with `wallet_refund` surplus (`POST /purchases/{id}/returns`) |
+| `supplier_account_payment` | outflow (Cr wallet) | `payment` | paying down a supplier account (`POST /suppliers/{id}/payments`) |
+| `supplier_account_refund` | inflow (Dr wallet) | `credit_refund` | receiving refunded advance credit from a supplier (`POST /suppliers/{id}/credit-refunds`) |
+| `expense` | outflow (Cr wallet) | `expense` | the operator, from the wallet (`Dr operating_expenses / Cr wallet`) |
+| `adjustment_in` | inflow (Dr wallet) | `wallet_adjustment` | the operator, correcting a mistake (`Dr wallet / Cr manual_adjustments`) |
+| `adjustment_out` | outflow (Cr wallet) | `wallet_adjustment` | the operator, correcting a mistake (`Dr manual_adjustments / Cr wallet`) |
 
-| kind | direction | who writes it |
-|---|---|---|
-| `sale_payment` | inflow | charging a sale, never by hand |
-| `sale_refund` | outflow | issuing a credit note, never by hand |
-| `account_payment` | inflow | collecting against a customer's account (`POST /customers/{id}/receipts`), never by hand |
-| `account_payment_refund` | outflow | handing back a customer's credit balance (`POST /customers/{id}/credit-refunds`), never by hand |
-| `purchase_payment` | outflow | completing a purchase's upfront payment leg (`POST /purchases/{id}/complete`), never by hand |
-| `purchase_refund` | inflow | returning a completed purchase with `surplus_mode = "wallet_refund"` (`POST /purchases/{id}/returns`), never by hand |
-| `supplier_account_payment` | outflow | paying against a supplier's account (`POST /suppliers/{id}/payments`), never by hand |
-| `supplier_account_refund` | inflow | receiving refunded advance credit back from a supplier (`POST /suppliers/{id}/credit-refunds`), never by hand |
-| `expense` | outflow | the operator, from the wallet |
-| `adjustment_in` | inflow | the operator, correcting a mistake |
-| `adjustment_out` | outflow | the operator, correcting a mistake |
+## Double-entry coupling replaces cross-table attribution checks
 
-`-500` meaning "money entered" is a sign bug waiting to happen.
+Because every cash movement is posted as part of a balanced `journal_entries`
+transaction alongside its counterparty or control-account leg:
 
-## Account and purchase movements carry their source document
-
-An `account_payment` is the wallet side of a collection: money a customer
-handed over against what their account owes (`POST /customers/{id}/receipts`,
-see `docs/customer-accounts.md`). Its counterpart `account_payment_refund` is
-the outflow written when collected credit is handed back
-(`POST /customers/{id}/credit-refunds`). Both movements carry the
-`customer_id` and `payment_method_id` used, copy the method's default
-`wallet_id` at write time (the same attribution rule as `sale_payment`), impose
-no wallet-balance floor (a wallet balance may go negative), and never carry a
-`sale_id`, `credit_note_id`, or `purchase_id`. The same transaction writes the
-movement and its ledger entry (`receipt` or `credit_refund`), so the wallet and
-the debt ledger never disagree.
-
-A `purchase_payment` is the wallet side of a purchase's upfront cash leg
-(`POST /purchases/{id}/complete`, see `docs/purchases.md`): an outflow carrying
-`purchase_id` and `payment_method_id`, copying the method's default `wallet_id`
-at write time, written in the same transaction as the inbound `stock_movements`
-and with no wallet-balance floor.
-
-A `supplier_account_payment`
-is the wallet outflow written when paying down a supplier's account
-(`POST /suppliers/{id}/payments`, see `docs/supplier-accounts.md`), and
-`supplier_account_refund` is
-the wallet inflow written when a supplier refunds unapplied advance credit
-(`POST /suppliers/{id}/credit-refunds`). Both movements carry `wallet_movements.supplier_id`
-(`ON DELETE RESTRICT`, partial index
-`wallet_movements_supplier_idx`) and `payment_method_id`, copy the method's
-default `wallet_id` at write time, impose no wallet-balance floor, and commit
-in the same transaction as their supplier ledger entry (`payment` or
-`credit_refund`).
-
-The database keeps the attribution honest: only `account_payment` and
-`account_payment_refund` may carry a customer
-(`wallet_movements_customer_link_only_for_account_kinds`), and either kind
-without its customer or its method is refused
-(`wallet_movements_account_payment_is_complete`). Likewise, only `purchase_payment` and `purchase_refund` may carry a
-`purchase_id` (`wallet_movements_purchase_link_only_for_purchase_kinds`), both
-require `purchase_id` and `payment_method_id`
-(`wallet_movements_purchase_kind_is_complete`), and `purchase_refund` must also
-name its `purchase_return_id`
-(`wallet_movements_purchase_refund_names_its_return`,
-`wallet_movements_purchase_return_only_for_purchase_refunds`, see
-`docs/purchase-returns.md`). For supplier accounts, only
-`supplier_account_payment` and `supplier_account_refund` may carry a
-`supplier_id` (`wallet_movements_supplier_link_only_for_account_kinds`), both
-require `supplier_id` and `payment_method_id`
-(`wallet_movements_supplier_account_is_complete`), and
-`wallet_movements_at_most_one_entity_link` enforces cross-column exclusivity
-across `(sale_id, purchase_id, customer_id, supplier_id)` so a movement never
-attributes money to more than one domain entity at once. None of these are
-manual kinds: `POST /wallets/{id}/movements` refuses all non-manual kinds
-(including `supplier_account_payment` and `supplier_account_refund`) with `422`,
-because writing them by hand would move wallet money without its ledger or
-source document counterpart.
+- A customer receipt (`receipt`), customer credit refund (`credit_refund`),
+  supplier payment (`payment`), or supplier credit refund (`credit_refund`)
+  posts the `cash_leg` and the party's sub-ledger line in the **same journal
+  entry** linked 1:1 by `counterpart_line_id`.
+- `POST /wallets/{id}/movements` accepts only manual kinds (`expense`,
+  `adjustment_in`, `adjustment_out`) and rejects operational kinds with `422`.
+- Database triggers guarantee every journal entry has at least two lines and
+  `SUM(debit) = SUM(credit)` on commit (`DEFERRABLE INITIALLY DEFERRED`).
 
 ## The ledger is append-only
 
-A trigger rejects `UPDATE` and `DELETE` on `wallet_movements`, exactly as
-`stock_movements` does. A mistake is corrected with an adjustment movement,
-which is what an accountant does anyway.
-
-Wallets and methods are never deleted either: `ON DELETE RESTRICT` plus
-deactivation keeps the history readable and the balance explainable.
+Triggers reject `UPDATE` and `DELETE` on `journal_entries`, `journal_lines`,
+and `ledger_allocations`, matching `stock_movements`. Mistakes are corrected
+with compensating entries (including `reverses_entry_id` contra-entries).
+Wallets and methods use `ON DELETE RESTRICT` plus soft deactivation (`is_active`).
 
 ## Charging a sale
 
-`POST /sales/{id}/complete` requires a list of payments:
+`POST /sales/{id}/complete` accepts upfront `payments` plus an optional
+`on_account` portion that sum to the server-computed total:
 
-```json
-{ "payments": [ { "payment_method_id": "…", "amount": "15000.00" } ] }
-```
+- **Anonymous walk-in sale**: posts directly `Dr Wallet(cash_leg) / Cr SalesRevenue(revenue_leg)` in one `sale_completion` journal entry.
+- **Registered customer sale (Option A)**: posts `Dr CustomerAR(charge)` for the
+  full sale total (`Cr SalesRevenue(revenue_leg)`), plus for each upfront tender
+  `Dr Wallet(cash_leg) / Cr CustomerAR(payment)` linked via `counterpart_line_id`
+  and allocated (`ledger_allocations`) to the sale's `charge` line. Any
+  remaining debt automatically consumes oldest-first unapplied customer credit.
 
-A list, not a single method: half cash and half card is an ordinary way to pay.
+A rejected completion rolls back completely: the sale stays `draft` with no
+stock movement and no journal entry.
 
-The server checks that the payments plus the optional `on_account` amount add
-up to the total **it** computed, and that every method is active and points at
-an active wallet. Then, in the **same transaction** as the stock deduction and
-the status update, it writes one `wallet_movement` per payment; the
-`on_account` part writes its charge in the customer's account ledger instead.
-A sale is never charged without its money record — the till's movements plus
-the charge in the customer's ledger — and a rejected completion leaves the
-sale as a draft with no stock movement, no money movement and no account
-entry.
+## Refunding a sale or purchase
 
-## Refunding a sale
+A completed sale or purchase is never mutated: returns create a `credit_notes`
+or `purchase_returns` document and one balanced journal entry:
 
-A charged sale is not reversed or edited: a return is a credit note. When a
-credit note is issued against a sale, it cancels open debt on the customer's
-account first (`min(note, outstanding)`), and only the remaining cash surplus
-writes `sale_refund` movements — outflows, never written by hand — naming the
-sale reversed, the payment method that collected the money, and the credit note
-that caused it. Money leaves the tenders that actually collected for that sale
-(its original `sale_payment` movements plus receipts allocated to it), split
-proportionally in integer cents with largest remainders across each tender's
-remaining refundable capacity. A fully unpaid credit sale therefore writes no `sale_refund`
-movement at all. The note reports the refunds it produced; see
-`docs/credit-notes.md` and `docs/customer-accounts.md`.
+- Open debt on the originating document is cancelled first via
+  `return_credit -> charge` allocation.
+- Any paid surplus above open debt follows `surplus_mode`:
+  - `wallet_refund`: posts `return_refund` on the party sub-ledger paired 1:1
+    with `cash_leg` on the original tenders (proportional in integer cents with
+    largest remainders across each tender's remaining refundable capacity —
+    covering both upfront payments and later allocated drawer receipts/payments),
+    and allocates `return_credit -> return_refund` inside the same entry.
+  - `customer_credit` / `supplier_credit`: leaves the unallocated remainder of
+    `return_credit` as usable credit on the party's sub-ledger account.
 
 ## API
 
 | Method | Route | What it does |
 |---|---|---|
-| GET | `/api/v1/wallets` | Wallets with their calculated balance |
-| POST | `/api/v1/wallets` | Create a wallet |
-| GET | `/api/v1/wallets/{id}` | One wallet with its balance |
+| GET | `/api/v1/wallets` | Wallets with their derived balance |
+| POST | `/api/v1/wallets` | Create a wallet (and its `wallet` ledger account) |
+| GET | `/api/v1/wallets/{id}` | One wallet with its derived balance |
 | PATCH | `/api/v1/wallets/{id}` | Rename or (de)activate |
-| GET | `/api/v1/wallets/{id}/movements?limit=&before_id=` | Recent movements, newest first (`limit` 1..=200, default 50); each `WalletMovementResponse` carries `operator: { id, display_name } \| null` (`ActorRef`, preserved if deactivated, `null` if the user row is gone) instead of a raw `created_by` UUID |
-| POST | `/api/v1/wallets/{id}/movements` | Record an expense or an adjustment |
-| GET | `/api/v1/payment-methods?include_inactive=` | Methods with the wallet each one pays into, and whether that wallet is still active. Default lists only methods whose wallet is active too |
+| GET | `/api/v1/wallets/{id}/movements?limit=&before_id=` | Recent wallet movements, newest first (`limit` 1..=200, default 50); ordered by `(seq DESC, line_no DESC)` with `operator: ActorRef \| null` |
+| POST | `/api/v1/wallets/{id}/movements` | Record a manual `expense`, `adjustment_in`, or `adjustment_out` |
+| GET | `/api/v1/payment-methods?include_inactive=` | Methods with their target wallet and active state |
 | POST | `/api/v1/payment-methods` | Create a method |
 | PATCH | `/api/v1/payment-methods/{id}` | Rename, re-point or (de)activate |
+| GET | `/api/v1/ledger/trial-balance` | Owner-only global zero-sum trial balance across every ledger account |
 
-`GET /wallets/{id}/movements` pages by cursor: the first page sends no
-`before_id`, and every later page sends the `id` of the last movement the
-previous page returned. A full page means there may be more; a short page is
-the end of the walk. An unknown `before_id` — one that names no movement of
-this wallet — answers an empty page rather than an error, so a caller holding
-a cursor that no longer resolves stops instead of paging into a hole.
-Query parameters an endpoint does not declare are rejected with `400`,
-not ignored: a client still sending `offset` fails loudly instead of silently
-receiving the first page again.
-
-
-`include_inactive=true` is for the settings screen, which must be able to bring a
-row back. The POS never asks for inactive rows.
+`GET /wallets/{id}/movements` pages by cursor (`before_id`). Unknown query
+parameters are rejected with `400`. `include_inactive=true` is for settings;
+the POS requests only active methods pointing at active wallets.
 
 ## What is missing
 
-- **Transfers between wallets**: moving cash to the bank. The ledger can express
-  it (two movements, one per wallet) but there is no endpoint yet.
-- **Fiscal numbering**: refunds are recorded, but there is no numbered fiscal
-  note. See `docs/credit-notes.md`.
-- **Store credit from cash returns**: customer accounts hold credit balances
-  from overpayments and apply them automatically to future on-account sales
-  (`docs/customer-accounts.md`), but a credit note's cash surplus above debt
-  still refunds the original tenders rather than staying as store credit.
-- **Cash shift / register close**: there is no opening count, closing count or
-  expected-vs-counted reconciliation per shift.
+- **Transfers between wallets**: moving cash to the bank (expressible in one
+  balanced journal entry, no HTTP endpoint yet).
+- **Fiscal numbering**: credit notes are recorded without external fiscal
+  numbering.
+- **Cash shift / register close**: no opening/closing count reconciliation yet.
 - **Multi-currency**: one implicit currency, no exchange rates.
-- **Statements**: movements are listed, not exported.
+- **Statements export**: movements are listed, not exported.
