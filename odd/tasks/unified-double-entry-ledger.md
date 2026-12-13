@@ -1,7 +1,7 @@
 # Unified Double-Entry Sub-Ledger
 
 Feature branch: `feat/unified-double-entry-ledger`
-Status: in_progress
+Status: done
 Delivery strategy: `ask-on-risk` (forecast: >400 authored lines across schema, backend ledger rewrite, tests, frontend, and docs)
 
 ## Specs
@@ -23,7 +23,7 @@ Delivery strategy: `ask-on-risk` (forecast: >400 authored lines across schema, b
 - [x] **T2** (`S2, S3`) — Collapse migrations into `migrations/0001_init.sql`, implement `src/ledger/` core, and rewire backend domains onto the unified double-entry ledger | route: inline | commit: `0f97459`
 - [x] **T3** (`S4, S5`) — Update DB invariant/baseline tests and backend integration suites, add Option A + #272 + trial-balance regression tests, and regenerate `.sqlx/` | route: inline | commit: `a2a3cea`
 - [x] **T4** (`S6`) — Regenerate `openapi.json` and `schema.d.ts`, update frontend components/i18n/tests, and verify frontend checks/build | route: inline | commit: `ae2d5b8`
-- [ ] **T5** (`S7`) — Update technical docs, run full `make check`, and complete high-risk verification | route: inline | commit: pending
+- [x] **T5** (`S7`) — Update technical docs, run full `make check`, and complete high-risk verification | route: inline | commits: `b684c90`, `6871b4b`
 
 ## Log
 
@@ -31,3 +31,4 @@ Delivery strategy: `ask-on-risk` (forecast: >400 authored lines across schema, b
 - **L2** (user): "opcion A"
 - **L3** (user): "si arrancala desde una rama limpia, cerra y descarta fix/drawer-paid-returns-ledger-entries + ADR + especificaciones ODD. Tenes libertad para cambiar contratos de API/UI, confio en vos :) yo ya hice un down -v para que arranques de cero. Tambien me gustaria que elimines migraciones y hagas una sola inicial, como si arrancara la base de datos de cero aprovechando el down -v"
 - **L4** (parent): Discarded local branch `fix/drawer-paid-returns-ledger-entries` (`4496c2a`), created `feat/unified-double-entry-ledger` from `main` (`21a0754`), and started clean PostgreSQL container via `docker compose up -d --wait`.
+- **L5** (parent): `make check` passed 100% (`b684c90`). Independent high-risk verifier (`Risk: item 1, item 3`) reported 1 blocker (`GET /api/v1/ledger/trial-balance` lacked owner-only check vs `docs/payments.md`) plus 3 minor advisories (`journal_entries_not_self_reversal`, doc typos, OpenAPI docstrings). Fixed all in `6871b4b` with regression tests (`trial_balance_requires_owner_role`, `journal_entry_cannot_reverse_itself`), regenerated OpenAPI/TS schemas, verified clean `make migrate` on wiped DB, and passed scoped verifier recheck (`S1`–`S7` all **met**, zero blockers).

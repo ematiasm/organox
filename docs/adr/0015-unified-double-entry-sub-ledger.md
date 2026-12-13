@@ -5,7 +5,7 @@ sources:
   - migrations/0001_init.sql
   - src/ledger/mod.rs
   - docs/adr/0006-ledgers-are-append-only.md
-verified: ae2d5b8
+verified: 6871b4b
 status: current
 ---
 
