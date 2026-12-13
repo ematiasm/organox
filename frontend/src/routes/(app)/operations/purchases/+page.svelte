@@ -9,12 +9,16 @@
 		type Product,
 		type Purchase,
 		type PurchasePayment,
+		type PurchaseReturn,
+		type PurchaseReturnsSummary,
 		type PurchaseStatus,
 		type Supplier
 	} from '$lib/api/client';
 	import PartyPicker from '$lib/components/party-picker.svelte';
 	import ProductPicker from '$lib/components/product-picker.svelte';
 	import PurchaseCostUpdatesDrawer from '$lib/components/purchase-cost-updates-drawer.svelte';
+	import PurchaseReturnCreateDialog from '$lib/components/purchase-return-create-dialog.svelte';
+	import PurchaseReturnDetailDialog from '$lib/components/purchase-return-detail-dialog.svelte';
 	import {
 		autoOnAccountFromPayments,
 		formatCents,
@@ -111,6 +115,18 @@
 
 	// History detail drawer
 	let inspected = $state<Purchase | null>(null);
+
+	// Purchase returns open in place so the workspace (and the draft composer
+	// state) survives; the standalone return page is only a fallback for when
+	// this purchase's summary lookup failed.
+	let selectedReturn = $state<PurchaseReturn | null>(null);
+	let returnFormSummary = $state<PurchaseReturnsSummary | null>(null);
+
+	function openReturnForm(purchaseId: string) {
+		const summary = data.summariesByPurchaseId[purchaseId];
+		if (summary) returnFormSummary = summary;
+		else void goto(`/operations/purchases/${purchaseId}/return`);
+	}
 
 	// Keep local draft, supplier, and date synchronized when navigation reloads the draft.
 	$effect(() => {
@@ -847,6 +863,7 @@
 						{@const stamp = purchase.completed_at ?? purchase.created_at}
 						{@const isSelected = inspected?.id === purchase.id}
 						{@const matchedNames = matchingProductNames(purchase.items, data.productSearch)}
+						{@const purchaseReturns = data.returnsByPurchaseId[purchase.id] ?? []}
 						<div
 							class={cn(
 								'rounded-lg border px-3 py-2.5 transition-colors',
@@ -913,9 +930,10 @@
 											})}{/if}
 										</span>
 										<Button
+											type="button"
 											variant="ghost"
 											size="xs"
-											href={`/operations/purchases/${purchase.id}/return`}
+											onclick={() => openReturnForm(purchase.id)}
 											class="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
 										>
 											{t('purchases.returnAction')}
@@ -929,6 +947,43 @@
 											{t('purchases.registeredBy')}
 											<span class="text-foreground">{purchase.operator.display_name}</span>
 										</span>
+									{/if}
+									{#if purchaseReturns.length > 0}
+										<div class="grid">
+											{#each purchaseReturns as purchaseReturn (purchaseReturn.id)}
+												<button
+													type="button"
+													onclick={() => (selectedReturn = purchaseReturn)}
+													class="flex w-full cursor-pointer items-start justify-between gap-2 rounded-sm px-1 -mx-1 py-1 text-left text-xs transition-colors hover:bg-muted/55 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+												>
+													<span class="flex min-w-0 flex-wrap items-center gap-1.5">
+														<span class="font-mono text-muted-foreground" aria-hidden="true">↳</span>
+														<Badge variant="outline" class="text-[10px]">
+															{t('account.purchaseReturn')}
+														</Badge>
+														<span class="text-muted-foreground">
+															{formatDateTime(purchaseReturn.created_at)}
+														</span>
+														{#if purchaseReturn.operator}
+															<span class="text-muted-foreground">
+																· {purchaseReturn.operator.display_name}
+															</span>
+														{/if}
+														{#if purchaseReturn.reason}
+															<span
+																class="truncate text-muted-foreground"
+																title={purchaseReturn.reason}
+															>
+																· {purchaseReturn.reason}
+															</span>
+														{/if}
+													</span>
+													<span class="shrink-0 font-medium text-primary tabular-nums">
+														−{formatMoney(purchaseReturn.total)}
+													</span>
+												</button>
+											{/each}
+										</div>
 									{/if}
 								</div>
 							{/if}
@@ -1650,6 +1705,7 @@
 	<SheetContent side="right" class="gap-0 overflow-hidden p-0 sm:max-w-[580px]">
 		{#if inspected}
 			{@const inspectedStamp = inspected.completed_at ?? inspected.created_at}
+			{@const inspectedReturns = data.returnsByPurchaseId[inspected.id] ?? []}
 			<SheetHeader class="border-b border-border px-5 py-4 pr-12">
 				<div class="flex flex-wrap items-center gap-2">
 					<SheetTitle class="text-base font-semibold">
@@ -1785,6 +1841,59 @@
 						</div>
 					{/if}
 				</section>
+
+				<!-- Issued returns, nested like in the ledger and the supplier drawer -->
+				{#if inspectedReturns.length > 0}
+					<section aria-labelledby="drawer-returns-heading">
+						<h3 class="mb-2 text-sm font-semibold" id="drawer-returns-heading">
+							{t('purchaseReturn.issuedTitle')}
+						</h3>
+						<div class="grid gap-1.5">
+							{#each inspectedReturns as purchaseReturn (purchaseReturn.id)}
+								<button
+									type="button"
+									onclick={() => (selectedReturn = purchaseReturn)}
+									class="grid w-full cursor-pointer gap-1 rounded-lg border border-border bg-background px-3.5 py-2.5 text-left text-xs transition-colors hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+								>
+									<span class="flex items-start justify-between gap-2">
+										<span class="flex min-w-0 flex-wrap items-center gap-1.5">
+											<span class="font-mono text-muted-foreground" aria-hidden="true">↳</span>
+											<Badge variant="outline" class="text-[10px]">
+												{t('account.purchaseReturn')}
+											</Badge>
+											<span class="text-muted-foreground">
+												{formatDateTime(purchaseReturn.created_at)}
+											</span>
+											{#if purchaseReturn.operator}
+												<span class="text-muted-foreground">
+													· {purchaseReturn.operator.display_name}
+												</span>
+											{/if}
+											{#if purchaseReturn.reason}
+												<span
+													class="truncate text-muted-foreground"
+													title={purchaseReturn.reason}
+												>
+													· {purchaseReturn.reason}
+												</span>
+											{/if}
+										</span>
+										<span class="shrink-0 font-medium text-primary tabular-nums">
+											−{formatMoney(purchaseReturn.total)}
+										</span>
+									</span>
+									{#if purchaseReturn.items.length > 0}
+										<span class="truncate text-muted-foreground">
+											{#each purchaseReturn.items as item, index (item.product_id)}
+												{#if index > 0}· {/if}{item.product_name}: {quantityLabel(item.quantity)} × {formatMoney(item.unit_cost)} = {formatMoney(item.subtotal)}
+											{/each}
+										</span>
+									{/if}
+								</button>
+							{/each}
+						</div>
+					</section>
+				{/if}
 			</div>
 
 			<footer
@@ -1796,7 +1905,12 @@
 						<Button
 							variant="outline"
 							size="sm"
-							href={`/operations/purchases/${inspected.id}/return`}
+							type="button"
+							onclick={() => {
+								const id = inspected?.id;
+								inspected = null;
+								if (id) openReturnForm(id);
+							}}
 						>
 							{t('purchases.returnGoods')}
 						</Button>
@@ -1815,6 +1929,21 @@
 	changes={completedBanner?.result.cost_changes ?? []}
 	onClose={() => (costReviewOpen = false)}
 	onApplied={handlePricingApplied}
+/>
+
+<PurchaseReturnDetailDialog
+	purchaseReturn={selectedReturn}
+	onClose={() => (selectedReturn = null)}
+/>
+
+<PurchaseReturnCreateDialog
+	summary={returnFormSummary}
+	onClose={() => (returnFormSummary = null)}
+	onCreated={(ret) => {
+		returnFormSummary = null;
+		selectedReturn = ret;
+		void invalidateAll();
+	}}
 />
 
 <style>
