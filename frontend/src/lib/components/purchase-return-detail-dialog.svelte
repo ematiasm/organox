@@ -1,0 +1,132 @@
+<script lang="ts">
+	import type { PurchaseReturn } from '$lib/api/client';
+	import { Button } from '$lib/components/ui/button';
+	import {
+		Dialog,
+		DialogContent,
+		DialogDescription,
+		DialogFooter,
+		DialogHeader,
+		DialogTitle
+	} from '$lib/components/ui/dialog';
+	import {
+		Table,
+		TableBody,
+		TableCell,
+		TableHead,
+		TableHeader,
+		TableRow
+	} from '$lib/components/ui/table';
+	import { formatDateTime, formatMoney, formatNumber, t } from '$lib/i18n/index.svelte.ts';
+
+	let {
+		purchaseReturn,
+		onClose
+	}: {
+		purchaseReturn: PurchaseReturn | null;
+		onClose: () => void;
+	} = $props();
+
+	/** A quantity keeps up to three decimals and is never padded like money. */
+	function quantityLabel(raw: string): string {
+		const value = Number(raw);
+		return Number.isFinite(value) ? formatNumber(value, { maximumFractionDigits: 3 }) : raw;
+	}
+</script>
+
+<Dialog open={purchaseReturn !== null} onOpenChange={(open) => !open && onClose()}>
+	<DialogContent class="max-h-[85vh] overflow-y-auto sm:max-w-xl" data-slot="purchase-return-detail-dialog">
+		{#if purchaseReturn}
+			{@const ret = purchaseReturn}
+			<DialogHeader>
+				<DialogTitle class="font-mono text-base">
+					{t('account.document.purchaseReturnTitle')}
+				</DialogTitle>
+				<DialogDescription>
+					{t('account.document.purchaseReturnSubtitle', {
+						when: formatDateTime(ret.created_at)
+					})}
+				</DialogDescription>
+			</DialogHeader>
+
+			<dl class="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs sm:grid-cols-3">
+				<div>
+					<dt class="text-[11px] text-muted-foreground">{t('account.document.returnTotal')}</dt>
+					<dd class="font-semibold tabular-nums">{formatMoney(ret.total)}</dd>
+				</div>
+				<div>
+					<dt class="text-[11px] text-muted-foreground">{t('account.document.payableCancelled')}</dt>
+					<dd class="font-medium text-primary tabular-nums">{formatMoney(ret.debt_cancelled)}</dd>
+				</div>
+				<div>
+					<dt class="text-[11px] text-muted-foreground">{t('account.document.creditGranted')}</dt>
+					<dd class="tabular-nums">{formatMoney(ret.credit_granted)}</dd>
+				</div>
+				{#if ret.operator}
+					<div>
+						<dt class="text-[11px] text-muted-foreground">{t('common.operator')}</dt>
+						<dd>{ret.operator.display_name}</dd>
+					</div>
+				{/if}
+				<div class="col-span-2 sm:col-span-3">
+					<dt class="text-[11px] text-muted-foreground">{t('common.reason')}</dt>
+					<dd>{ret.reason ?? t('common.none')}</dd>
+				</div>
+			</dl>
+
+			{#if ret.items.length > 0}
+				<div class="overflow-x-auto rounded-md border border-border">
+					<Table>
+						<TableHeader>
+							<TableRow>
+								<TableHead>{t('account.document.returnedProduct')}</TableHead>
+								<TableHead class="text-right">{t('account.document.qty')}</TableHead>
+								<TableHead class="text-right">{t('common.unitCost')}</TableHead>
+								<TableHead class="text-right">{t('common.subtotal')}</TableHead>
+							</TableRow>
+						</TableHeader>
+						<TableBody>
+							{#each ret.items as line (line.product_id)}
+								<TableRow>
+									<TableCell class="text-xs">{line.product_name}</TableCell>
+									<TableCell class="text-right text-xs tabular-nums">
+										{quantityLabel(line.quantity)}
+									</TableCell>
+									<TableCell class="text-right text-xs tabular-nums">
+										{formatMoney(line.unit_cost)}
+									</TableCell>
+									<TableCell class="text-right text-xs font-medium tabular-nums">
+										{formatMoney(line.subtotal)}
+									</TableCell>
+								</TableRow>
+							{/each}
+						</TableBody>
+					</Table>
+				</div>
+			{/if}
+
+			{#if ret.refunds.length > 0}
+				<div class="grid gap-1.5 text-xs">
+					<span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+						{t('account.document.walletRefunds')}
+					</span>
+					<div class="grid gap-1 rounded-md border border-border p-2.5">
+						{#each ret.refunds as refund, idx (idx)}
+							<div class="flex items-center justify-between gap-2">
+								<span>
+									{refund.payment_method_name}
+									<span class="text-muted-foreground">→ {refund.wallet_name}</span>
+								</span>
+								<span class="font-medium tabular-nums">{formatMoney(refund.amount)}</span>
+							</div>
+						{/each}
+					</div>
+				</div>
+			{/if}
+
+			<DialogFooter>
+				<Button variant="secondary" size="sm" onclick={onClose}>{t('common.close')}</Button>
+			</DialogFooter>
+		{/if}
+	</DialogContent>
+</Dialog>
