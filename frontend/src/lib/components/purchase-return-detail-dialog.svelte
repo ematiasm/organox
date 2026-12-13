@@ -1,5 +1,6 @@
 <script lang="ts">
-	import type { PurchaseReturn } from '$lib/api/client';
+	import type { Purchase, PurchaseReturn, PurchaseReturnsSummary } from '$lib/api/client';
+	import PurchaseReturnOriginCard from '$lib/components/purchase-return-origin-card.svelte';
 	import { Button } from '$lib/components/ui/button';
 	import {
 		Dialog,
@@ -21,9 +22,13 @@
 
 	let {
 		purchaseReturn,
+		purchase,
+		summary,
 		onClose
 	}: {
 		purchaseReturn: PurchaseReturn | null;
+		purchase: Purchase | null;
+		summary: PurchaseReturnsSummary | null;
 		onClose: () => void;
 	} = $props();
 
@@ -48,6 +53,8 @@
 					})}
 				</DialogDescription>
 			</DialogHeader>
+
+			<PurchaseReturnOriginCard {purchase} {summary} />
 
 			<dl class="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs sm:grid-cols-3">
 				<div>

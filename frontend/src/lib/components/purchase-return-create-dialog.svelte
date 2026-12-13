@@ -2,10 +2,12 @@
 	import {
 		api,
 		ApiError,
+		type Purchase,
 		type PurchaseReturn,
 		type PurchaseReturnsSummary,
 		type SurplusMode
 	} from '$lib/api/client';
+	import PurchaseReturnOriginCard from '$lib/components/purchase-return-origin-card.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import {
@@ -34,10 +36,12 @@
 	} from '$lib/purchase-return-form';
 
 	let {
+		purchase,
 		summary,
 		onClose,
 		onCreated
 	}: {
+		purchase: Purchase | null;
 		summary: PurchaseReturnsSummary | null;
 		onClose: () => void;
 		onCreated: (ret: PurchaseReturn) => void;
@@ -173,6 +177,8 @@
 				</DialogDescription>
 			</DialogHeader>
 
+			<PurchaseReturnOriginCard {purchase} {summary} />
+
 			{#if !isCompleted}
 				<div
 					class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground"
@@ -193,33 +199,6 @@
 						{t('purchaseReturn.fullyReturned')}
 					</p>
 				{/if}
-
-				<section class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-					<div class="rounded-lg border border-border p-4">
-						<div class="text-xs text-muted-foreground">{t('purchaseReturn.purchaseTotal')}</div>
-						<div class="mt-1 text-lg font-semibold tabular-nums">
-							{formatMoney(current.purchase_total)}
-						</div>
-					</div>
-					<div class="rounded-lg border border-border p-4">
-						<div class="text-xs text-muted-foreground">{t('purchaseReturn.alreadyReturned')}</div>
-						<div class="mt-1 text-lg font-semibold tabular-nums">
-							{formatMoney(current.returned_total)}
-						</div>
-					</div>
-					<div class="rounded-lg border border-border p-4">
-						<div class="text-xs text-muted-foreground">{t('purchaseReturn.openPayable')}</div>
-						<div class="mt-1 text-lg font-semibold tabular-nums">
-							{formatMoney(current.purchase_outstanding)}
-						</div>
-					</div>
-					<div class="rounded-lg border border-border p-4">
-						<div class="text-xs text-muted-foreground">{t('purchaseReturn.walletCapacity')}</div>
-						<div class="mt-1 text-lg font-semibold tabular-nums">
-							{formatMoney(current.wallet_refundable_capacity)}
-						</div>
-					</div>
-				</section>
 
 				<form class="min-w-0" onsubmit={submit} novalidate>
 					<div class="mb-4 overflow-x-auto rounded-lg border border-border">

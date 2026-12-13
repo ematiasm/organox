@@ -120,12 +120,27 @@
 	// state) survives; the standalone return page is only a fallback for when
 	// this purchase's summary lookup failed.
 	let selectedReturn = $state<PurchaseReturn | null>(null);
+	let selectedReturnPurchase = $state<Purchase | null>(null);
+	let selectedReturnSummary = $state<PurchaseReturnsSummary | null>(null);
 	let returnFormSummary = $state<PurchaseReturnsSummary | null>(null);
+	let returnFormPurchase = $state<Purchase | null>(null);
+
+	function openReturnDetail(
+		ret: PurchaseReturn,
+		purchase: Purchase | null,
+		summary: PurchaseReturnsSummary | null
+	) {
+		selectedReturn = ret;
+		selectedReturnPurchase = purchase;
+		selectedReturnSummary = summary;
+	}
 
 	function openReturnForm(purchaseId: string) {
 		const summary = data.summariesByPurchaseId[purchaseId];
-		if (summary) returnFormSummary = summary;
-		else void goto(`/operations/purchases/${purchaseId}/return`);
+		if (summary) {
+			returnFormSummary = summary;
+			returnFormPurchase = data.historyItems.find((item) => item.id === purchaseId) ?? null;
+		} else void goto(`/operations/purchases/${purchaseId}/return`);
 	}
 
 	// Keep local draft, supplier, and date synchronized when navigation reloads the draft.
@@ -953,7 +968,13 @@
 											{#each purchaseReturns as purchaseReturn (purchaseReturn.id)}
 												<button
 													type="button"
-													onclick={() => (selectedReturn = purchaseReturn)}
+													onclick={() =>
+														openReturnDetail(
+															purchaseReturn,
+															purchase,
+															data.summariesByPurchaseId[purchase.id] ?? null
+														)
+													}
 													class="flex w-full cursor-pointer items-start justify-between gap-2 rounded-sm px-1 -mx-1 py-1 text-left text-xs transition-colors hover:bg-muted/55 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
 												>
 													<span class="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -1852,7 +1873,15 @@
 							{#each inspectedReturns as purchaseReturn (purchaseReturn.id)}
 								<button
 									type="button"
-									onclick={() => (selectedReturn = purchaseReturn)}
+									onclick={() => {
+										if (inspected) {
+											openReturnDetail(
+												purchaseReturn,
+												inspected,
+												data.summariesByPurchaseId[inspected.id] ?? null
+											);
+										}
+									}}
 									class="grid w-full cursor-pointer gap-1 rounded-lg border border-border bg-background px-3.5 py-2.5 text-left text-xs transition-colors hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
 								>
 									<span class="flex items-start justify-between gap-2">
@@ -1933,15 +1962,29 @@
 
 <PurchaseReturnDetailDialog
 	purchaseReturn={selectedReturn}
-	onClose={() => (selectedReturn = null)}
+	purchase={selectedReturnPurchase}
+	summary={selectedReturnSummary}
+	onClose={() => {
+		selectedReturn = null;
+		selectedReturnPurchase = null;
+		selectedReturnSummary = null;
+	}}
 />
 
 <PurchaseReturnCreateDialog
+	purchase={returnFormPurchase}
 	summary={returnFormSummary}
-	onClose={() => (returnFormSummary = null)}
-	onCreated={(ret) => {
+	onClose={() => {
 		returnFormSummary = null;
-		selectedReturn = ret;
+		returnFormPurchase = null;
+	}}
+	onCreated={(ret) => {
+		const createdPurchase =
+			data.historyItems.find((item) => item.id === ret.purchase_id) ?? returnFormPurchase;
+		const createdSummary = returnFormSummary;
+		returnFormSummary = null;
+		returnFormPurchase = null;
+		openReturnDetail(ret, createdPurchase, createdSummary);
 		void invalidateAll();
 	}}
 />
