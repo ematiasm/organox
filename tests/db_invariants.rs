@@ -2040,3 +2040,24 @@ async fn quantity_trigger_leaves_missing_products_to_the_fk(pool: PgPool) {
         .expect_err("a missing product must fail the foreign key");
     assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
 }
+
+#[sqlx::test]
+async fn journal_entry_cannot_reverse_itself(pool: PgPool) {
+    let entry_id = Uuid::now_v7();
+    let actor = Uuid::now_v7();
+    let err = sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, reverses_entry_id, created_by)
+         VALUES ($1, 'reversal', $1, $2)",
+    )
+    .bind(entry_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("self-referencing reversal entry must fail check constraint");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert!(
+        err.to_string()
+            .contains("journal_entries_not_self_reversal"),
+        "unexpected error: {err}"
+    );
+}

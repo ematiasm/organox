@@ -1620,7 +1620,7 @@
           "ledger"
         ],
         "summary": "Global double-entry trial balance",
-        "description": "Returns total debits and credits aggregated by ledger account kind and confirms the accounting book balances to zero.",
+        "description": "Owner-only audit endpoint returning total debits and credits aggregated by ledger account kind and confirming the accounting book balances to zero.",
         "operationId": "ledger_get_trial_balance",
         "responses": {
           "200": {
@@ -1635,6 +1635,16 @@
           },
           "401": {
             "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Owner role required",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7785,7 +7795,7 @@
           },
           "credit_granted": {
             "type": "string",
-            "description": "Paid surplus credited to the customer's account (`credit_note_credit`)."
+            "description": "Paid surplus credited to the customer's account (`return_credit`)."
           },
           "debt_cancelled": {
             "type": "string",
@@ -10927,7 +10937,7 @@
           },
           "balance": {
             "type": "string",
-            "description": "Current account balance derived from `supplier_account_entries`.\nPositive means we owe the supplier; negative means advance credit held.",
+            "description": "Current account balance derived from `ledger_party_balances`.\nPositive means we owe the supplier; negative means advance credit held.",
             "example": "120.00"
           },
           "created_at": {

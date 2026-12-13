@@ -954,6 +954,9 @@ CREATE TABLE public.journal_entries (
         (entry_type = 'reversal' AND reverses_entry_id IS NOT NULL)
         OR (entry_type <> 'reversal' AND reverses_entry_id IS NULL)
     ),
+    CONSTRAINT journal_entries_not_self_reversal CHECK (
+        reverses_entry_id IS NULL OR reverses_entry_id <> id
+    ),
     CONSTRAINT journal_entries_idempotency_pair CHECK (
         (idempotency_key IS NULL AND idempotency_scope IS NULL AND idempotency_hash IS NULL)
         OR (idempotency_key IS NOT NULL AND btrim(idempotency_key) <> '' AND idempotency_scope IS NOT NULL)

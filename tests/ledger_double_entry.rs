@@ -999,3 +999,56 @@ async fn trial_balance_stays_zero_sum_across_all_financial_flows(pool: PgPool) {
         );
     }
 }
+
+#[sqlx::test]
+async fn trial_balance_requires_owner_role(pool: PgPool) {
+    let (_owner_id, owner_pw) = seed_owner(&pool).await;
+
+    let manager_pw = test_password();
+    let username = validation::ValidatedUsername::parse("manager").expect("username");
+    let display_name = validation::ValidatedDisplayName::parse("Manager").expect("display_name");
+    let hash = password::hash(&manager_pw).expect("hash");
+    auth_repo::create_user(
+        &pool,
+        NewUser {
+            username: &username,
+            display_name: &display_name,
+            email: None,
+            password_hash: &hash,
+            role: Role::Manager,
+        },
+    )
+    .await
+    .expect("manager");
+
+    let router = app(pool.clone());
+
+    // Unauthenticated -> 401
+    let (st, _) = send(&router, "GET", "/api/v1/ledger/trial-balance", None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Manager -> 403
+    let manager_cookie = login(&router, "manager", &manager_pw).await;
+    let (st, _) = send(
+        &router,
+        "GET",
+        "/api/v1/ledger/trial-balance",
+        Some(&manager_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Owner -> 200
+    let owner_cookie = login(&router, "owner", &owner_pw).await;
+    let (st, body) = send(
+        &router,
+        "GET",
+        "/api/v1/ledger/trial-balance",
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "owner trial balance: {body}");
+    assert_eq!(body["is_balanced"], true);
+}

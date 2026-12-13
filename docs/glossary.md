@@ -93,7 +93,7 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Credit note | A customer-side reversal of a completed sale, with an operator-chosen surplus mode | Purchase return | `credit_notes`, `credit_note_items` |
 | Surplus mode | Where the paid surplus of a return goes: `wallet_refund` (out/in of wallets via `return_refund`) or `customer_credit`/`supplier_credit` (stays as available credit) | Refund amount | `credit_note_surplus_mode`, `purchase_return_surplus_mode` |
 | Credit refund | Paying out or receiving back standalone credit the account already held | Return refund (part of a credit note / purchase return) | `credit_refund`, `src/customer_accounts/service.rs`, `src/supplier_accounts/service.rs` |
-| Idempotency key | A client-supplied non-blank string (≤100 chars) scoped by `idempotency_scope` that makes money writes safe to retry | A database id | `MAX_IDEMPOTENCY_KEY_LEN`, `journal_entries_idempotency_unique` |
+| Idempotency key | A client-supplied non-blank string (≤100 chars) scoped by `idempotency_scope` that makes money writes safe to retry | A database id | `MAX_IDEMPOTENCY_KEY_LEN`, `journal_entries_idempotency_uniq` |
 
 ## Cross-cutting
 

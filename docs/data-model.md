@@ -243,7 +243,7 @@ erDiagram
         text source_type
         uuid source_id
         uuid reverses_entry_id FK
-        text idempotency_scope
+        uuid idempotency_scope
         text idempotency_key
         text idempotency_hash
         text note
@@ -373,9 +373,9 @@ to `users` so failed login tracking cannot enumerate accounts.
 | `wallets` | Where cash sits, backed 1:1 by a `wallet` ledger account | `id uuid PK`, `name`, `ledger_account_id uuid UNIQUE`, `is_active` | `payments::service` | No |
 | `payment_methods` | Named tender pointing at a default wallet | `id uuid PK`, `name`, `wallet_id`, `is_active` | `payments::service` | No |
 | `ledger_accounts` | Unified chart of accounts: wallets, `customer_ar`, `supplier_ap`, and 4 seeded control accounts | `id uuid PK`, `kind ledger_account_kind`, `normal_side posting_side` | `ledger::create_account` (called on wallet/customer/supplier creation) + migration seed | Immutable kind/normal side |
-| `journal_entries` | Atomic double-entry accounting events with deterministic global `seq` | `id uuid PK`, `seq bigint GENERATED ALWAYS`, `entry_type`, `source_type`, `source_id`, `reverses_entry_id`, `idempotency_scope`, `idempotency_key`, `idempotency_hash` | `ledger::post_entry` (called by `payments`, `sales`, `purchases`, `customer_accounts`, `supplier_accounts`, `credit_notes`, `purchase_returns`) | **Yes** — `journal_entries_no_update` |
-| `journal_lines` | Balanced debit/credit legs of a journal entry | `id uuid PK`, `entry_id`, `line_no`, `account_id`, `line_kind`, `debit numeric(14,2)`, `credit numeric(14,2)`, `document_id`, `payment_method_id`, `counterpart_line_id` | `ledger::post_entry` | **Yes** — `journal_lines_no_update` |
-| `ledger_allocations` | Sub-ledger links from credit sources (`payment`, `return_credit`) to targets (`charge`, `return_refund`, `credit_refund`) | `id uuid PK`, `source_line_id`, `target_line_id` (unique pair), `amount numeric(14,2) > 0` | `ledger::insert_allocation` | **Yes** — `ledger_allocations_no_update` |
+| `journal_entries` | Atomic double-entry accounting events with deterministic global `seq` | `id uuid PK`, `seq bigint GENERATED ALWAYS`, `entry_type`, `source_type`, `source_id`, `reverses_entry_id`, `idempotency_scope`, `idempotency_key`, `idempotency_hash` | `ledger::post_entry` (called by `payments`, `sales`, `purchases`, `customer_accounts`, `supplier_accounts`, `credit_notes`, `purchase_returns`) | **Yes** — `journal_entries_append_only` |
+| `journal_lines` | Balanced debit/credit legs of a journal entry | `id uuid PK`, `entry_id`, `line_no`, `account_id`, `line_kind`, `debit numeric(14,2)`, `credit numeric(14,2)`, `document_id`, `payment_method_id`, `counterpart_line_id` | `ledger::post_entry` | **Yes** — `journal_lines_append_only` |
+| `ledger_allocations` | Sub-ledger links from credit sources (`payment`, `return_credit`) to targets (`charge`, `return_refund`, `credit_refund`) | `id uuid PK`, `source_line_id`, `target_line_id` (unique pair), `amount numeric(14,2) > 0` | `ledger::insert_allocations` | **Yes** — `ledger_allocations_append_only` |
 | `ledger_party_balances` (view) | Derived `(balance, available_credit)` per `customer_ar`/`supplier_ap` account | `account_id`, `balance`, `available_credit` | Derived on read | Read-only view |
 | `ledger_wallet_balances` (view) | Derived wallet balance (`SUM(debit - credit)`) per wallet | `wallet_id`, `balance` | Derived on read | Read-only view |
 | `users` | Login identity, public operator label and role | `id uuid PK`, `username citext`, `display_name`, `email citext`, `password_hash`, `role`, `is_active` | `auth::service` | No — soft deactivation |
@@ -433,11 +433,12 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   `SUM(debit) = SUM(credit)`.
 - **Append-only immutability**: `journal_entries`, `journal_lines`, and
   `ledger_allocations` refuse `UPDATE` and `DELETE`. `reverses_entry_id`
-  supports single non-self contra-entries (`UNIQUE (reverses_entry_id)`).
+  supports single non-self contra-entries (`UNIQUE (reverses_entry_id)` and
+  `journal_entries_not_self_reversal`).
 - **Idempotency pair hygiene**: `journal_entries_idempotency_pair` requires
-  `idempotency_scope`, non-blank `idempotency_key`, and `idempotency_hash` to be
-  all set or all `NULL`, with a partial unique index on
-  `(idempotency_scope, idempotency_key)`.
+  `idempotency_scope` and non-blank `idempotency_key` to be set together (or
+  all three idempotency columns `NULL`), with a partial unique index
+  `journal_entries_idempotency_uniq` on `(idempotency_scope, idempotency_key)`.
 - **Allocation validation & ceilings**: `ledger_allocations` only connects a
   credit source (`payment`, `return_credit`) to a valid target (`charge`,
   `return_refund`, `credit_refund`) on the **same `ledger_accounts.id`**, never

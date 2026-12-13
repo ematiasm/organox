@@ -443,7 +443,7 @@ export interface paths {
         };
         /**
          * Global double-entry trial balance
-         * @description Returns total debits and credits aggregated by ledger account kind and confirms the accounting book balances to zero.
+         * @description Owner-only audit endpoint returning total debits and credits aggregated by ledger account kind and confirming the accounting book balances to zero.
          */
         get: operations["ledger_get_trial_balance"];
         put?: never;
@@ -2208,7 +2208,7 @@ export interface components {
         CreditNoteResponse: {
             /** Format: date-time */
             created_at: string;
-            /** @description Paid surplus credited to the customer's account (`credit_note_credit`). */
+            /** @description Paid surplus credited to the customer's account (`return_credit`). */
             credit_granted: string;
             /** @description Open customer-account debt cancelled by this note. */
             debt_cancelled: string;
@@ -3634,7 +3634,7 @@ export interface components {
              */
             available_credit: string;
             /**
-             * @description Current account balance derived from `supplier_account_entries`.
+             * @description Current account balance derived from `ledger_party_balances`.
              *     Positive means we owe the supplier; negative means advance credit held.
              * @example 120.00
              */
@@ -5207,6 +5207,15 @@ export interface operations {
             };
             /** @description No session */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Owner role required */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

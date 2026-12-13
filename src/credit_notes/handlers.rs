@@ -93,7 +93,7 @@ pub struct CreditNoteResponse {
     pub total: String,
     /// Open customer-account debt cancelled by this note.
     pub debt_cancelled: String,
-    /// Paid surplus credited to the customer's account (`credit_note_credit`).
+    /// Paid surplus credited to the customer's account (`return_credit`).
     pub credit_granted: String,
     pub items: Vec<CreditNoteItemResponse>,
     pub refunds: Vec<CreditNoteRefundResponse>,

@@ -42,17 +42,20 @@ pub struct TrialBalanceResponse {
     path = "/api/v1/ledger/trial-balance",
     tag = "ledger",
     summary = "Global double-entry trial balance",
-    description = "Returns total debits and credits aggregated by ledger account kind and confirms the accounting book balances to zero.",
+    description = "Owner-only audit endpoint returning total debits and credits aggregated by ledger account kind and confirming the accounting book balances to zero.",
     responses(
         (status = 200, description = "Trial balance", body = TrialBalanceResponse),
         (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 403, description = "Owner role required", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
     )
 )]
 pub async fn get_trial_balance(
     State(state): State<AppState>,
-    _user: AuthUser,
+    user: AuthUser,
 ) -> Result<Json<TrialBalanceResponse>, AppError> {
+    user.require_trial_balance_access()?;
     let report = repository::trial_balance(&state.pool)
         .await
         .map_err(|err| {
