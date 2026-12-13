@@ -136,10 +136,10 @@
 							when: formatDateTime(e.created_at)
 						})
 					};
-				case 'credit_note_credit':
+				case 'return_refund':
 					return {
-						title: t('account.document.creditNoteCreditTitle'),
-						subtitle: t('account.document.creditNoteCreditSubtitle', {
+						title: t('account.document.returnRefundTitle'),
+						subtitle: t('account.document.returnRefundCustomerSubtitle', {
 							when: formatDateTime(e.created_at)
 						})
 					};
@@ -175,10 +175,10 @@
 							when: formatDateTime(e.created_at)
 						})
 					};
-				case 'purchase_return_credit':
+				case 'return_refund':
 					return {
-						title: t('account.document.returnCreditTitle'),
-						subtitle: t('account.document.returnCreditSubtitle', {
+						title: t('account.document.returnRefundTitle'),
+						subtitle: t('account.document.returnRefundSupplierSubtitle', {
 							when: formatDateTime(e.created_at)
 						})
 					};
@@ -213,7 +213,7 @@
 					const sale = await api.getSale(e.sale_id);
 					if (seq !== loadSeq) return;
 					loaded = { kind: 'sale', sale, openSale: current.openSale };
-				} else if (e.kind === 'credit_note' && e.sale_id) {
+				} else if ((e.kind === 'credit_note' || e.kind === 'return_refund') && e.sale_id) {
 					const summary = await api.saleCreditNotes(e.sale_id);
 					if (seq !== loadSeq) return;
 					const note = summary.credit_notes.find((n) => n.id === e.credit_note_id) ?? null;
@@ -241,7 +241,7 @@
 					const purchase = await api.getPurchase(e.purchase_id);
 					if (seq !== loadSeq) return;
 					loaded = { kind: 'purchase', purchase, openPurchase: current.openPurchase };
-				} else if (e.kind === 'purchase_return' && e.purchase_id) {
+				} else if ((e.kind === 'purchase_return' || e.kind === 'return_refund') && e.purchase_id) {
 					const summary = await api.purchaseReturns(e.purchase_id);
 					if (seq !== loadSeq) return;
 					const ret = summary.returns.find((r) => r.id === e.purchase_return_id) ?? null;

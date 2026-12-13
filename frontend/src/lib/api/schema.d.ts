@@ -434,6 +434,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ledger/trial-balance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Global double-entry trial balance
+         * @description Returns total debits and credits aggregated by ledger account kind and confirms the accounting book balances to zero.
+         */
+        get: operations["ledger_get_trial_balance"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/payment-methods": {
         parameters: {
             query?: never;
@@ -1632,6 +1652,8 @@ export interface components {
             credit_note_id?: string | null;
             /** Format: uuid */
             id: string;
+            /** Format: uuid */
+            journal_entry_id: string;
             kind: components["schemas"]["CustomerAccountEntryKind"];
             note?: string | null;
             operator?: components["schemas"]["ActorRef"] | null;
@@ -1642,6 +1664,8 @@ export interface components {
             running_balance: string;
             /** Format: uuid */
             sale_id?: string | null;
+            /** Format: int64 */
+            seq: number;
             /** Format: uuid */
             wallet_movement_id?: string | null;
         };
@@ -2248,13 +2272,10 @@ export interface components {
             unit_price: string;
         };
         /**
-         * @description Why the customer's account moved.
-         *
-         *     An enum, like `WalletMovementKind`, for the same reason: a new kind always
-         *     arrives with a writer, a validation and a screen — that is, with code.
+         * @description Why a customer's AR sub-ledger moved.
          * @enum {string}
          */
-        CustomerAccountEntryKind: "sale_charge" | "receipt" | "credit_note" | "credit_note_credit" | "credit_refund";
+        CustomerAccountEntryKind: "sale_charge" | "receipt" | "credit_note" | "return_refund" | "credit_refund";
         /**
          * @description Complete account statement for one customer: entries in the requested
          *     order with a running balance, current position, and every sale with debt.
@@ -2365,6 +2386,8 @@ export interface components {
             /** Format: uuid */
             id: string;
         };
+        /** @enum {string} */
+        LedgerAccountKind: "wallet" | "customer_ar" | "supplier_ap" | "revenue" | "purchases" | "expense" | "adjustment";
         LoginRequest: {
             password: string;
             /** @example owner */
@@ -3382,7 +3405,7 @@ export interface components {
          * @description Why the supplier's account moved.
          * @enum {string}
          */
-        SupplierAccountEntryKind: "purchase_charge" | "payment" | "purchase_return" | "purchase_return_credit" | "credit_refund";
+        SupplierAccountEntryKind: "purchase_charge" | "payment" | "purchase_return" | "return_refund" | "credit_refund";
         /**
          * @description Complete account statement for one supplier: entries in the requested
          *     order with a running balance, current position, and every purchase with
@@ -3437,6 +3460,8 @@ export interface components {
             created_at: string;
             /** Format: uuid */
             id: string;
+            /** Format: uuid */
+            journal_entry_id: string;
             kind: components["schemas"]["SupplierAccountEntryKind"];
             note?: string | null;
             operator?: components["schemas"]["ActorRef"] | null;
@@ -3449,6 +3474,8 @@ export interface components {
              * @example 150.00
              */
             running_balance: string;
+            /** Format: int64 */
+            seq: number;
             /** Format: uuid */
             wallet_movement_id?: string | null;
         };
@@ -3639,6 +3666,23 @@ export interface components {
          * @enum {string}
          */
         SurplusMode: "wallet_refund" | "supplier_credit";
+        /** @description One account-kind aggregate row in the trial balance report. */
+        TrialBalanceAccountRowResponse: {
+            kind: components["schemas"]["LedgerAccountKind"];
+            /** @example 1500.00 */
+            total_credit: string;
+            /** @example 1500.00 */
+            total_debit: string;
+        };
+        /** @description Global double-entry trial balance proving `total_debit == total_credit`. */
+        TrialBalanceResponse: {
+            accounts: components["schemas"]["TrialBalanceAccountRowResponse"][];
+            is_balanced: boolean;
+            /** @example 1500.00 */
+            total_credit: string;
+            /** @example 1500.00 */
+            total_debit: string;
+        };
         /**
          * @description Tri-state partial update for the business profile (`owner`-only):
          *     omitted keeps the current value, explicit `null` or a blank string
@@ -3861,9 +3905,8 @@ export interface components {
         /**
          * @description Why money moved.
          *
-         *     This is an enum while payment methods are rows, and the asymmetry is the
-         *     point: a new method is business data the operator creates, but a new kind
-         *     always arrives with a writer, a validation and a screen — that is, with code.
+         *     Derived from the unified double-entry journal (`journal_entries.entry_type`
+         *     plus debit/credit direction on the wallet's `cash_leg` line).
          * @enum {string}
          */
         WalletMovementKind: "sale_payment" | "sale_refund" | "account_payment" | "account_payment_refund" | "purchase_payment" | "purchase_refund" | "supplier_account_payment" | "supplier_account_refund" | "expense" | "adjustment_in" | "adjustment_out";
@@ -5135,6 +5178,35 @@ export interface operations {
             };
             /** @description Unknown customer or receipt */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    ledger_get_trial_balance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Trial balance */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrialBalanceResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

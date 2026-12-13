@@ -1614,6 +1614,38 @@
         }
       }
     },
+    "/api/v1/ledger/trial-balance": {
+      "get": {
+        "tags": [
+          "ledger"
+        ],
+        "summary": "Global double-entry trial balance",
+        "description": "Returns total debits and credits aggregated by ledger account kind and confirms the accounting book balances to zero.",
+        "operationId": "ledger_get_trial_balance",
+        "responses": {
+          "200": {
+            "description": "Trial balance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrialBalanceResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/payment-methods": {
       "get": {
         "tags": [
@@ -6536,6 +6568,8 @@
         "description": "One ledger line in a customer's account statement, with the balance right\nafter it.",
         "required": [
           "id",
+          "journal_entry_id",
+          "seq",
           "kind",
           "amount",
           "running_balance",
@@ -6559,6 +6593,10 @@
             "format": "uuid"
           },
           "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "journal_entry_id": {
             "type": "string",
             "format": "uuid"
           },
@@ -6593,6 +6631,10 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64"
           },
           "wallet_movement_id": {
             "type": [
@@ -7872,12 +7914,12 @@
       },
       "CustomerAccountEntryKind": {
         "type": "string",
-        "description": "Why the customer's account moved.\n\nAn enum, like `WalletMovementKind`, for the same reason: a new kind always\narrives with a writer, a validation and a screen — that is, with code.",
+        "description": "Why a customer's AR sub-ledger moved.",
         "enum": [
           "sale_charge",
           "receipt",
           "credit_note",
-          "credit_note_credit",
+          "return_refund",
           "credit_refund"
         ]
       },
@@ -8083,6 +8125,18 @@
             "format": "uuid"
           }
         }
+      },
+      "LedgerAccountKind": {
+        "type": "string",
+        "enum": [
+          "wallet",
+          "customer_ar",
+          "supplier_ap",
+          "revenue",
+          "purchases",
+          "expense",
+          "adjustment"
+        ]
       },
       "LoginRequest": {
         "type": "object",
@@ -10413,7 +10467,7 @@
           "purchase_charge",
           "payment",
           "purchase_return",
-          "purchase_return_credit",
+          "return_refund",
           "credit_refund"
         ]
       },
@@ -10475,6 +10529,8 @@
         "description": "One ledger line in a supplier's account statement, with the running balance\nright after it.",
         "required": [
           "id",
+          "journal_entry_id",
+          "seq",
           "kind",
           "amount",
           "running_balance",
@@ -10491,6 +10547,10 @@
             "format": "date-time"
           },
           "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "journal_entry_id": {
             "type": "string",
             "format": "uuid"
           },
@@ -10532,6 +10592,10 @@
             "type": "string",
             "description": "Supplier's running balance immediately after this entry.",
             "example": "150.00"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64"
           },
           "wallet_movement_id": {
             "type": [
@@ -10928,6 +10992,57 @@
           "wallet_refund",
           "supplier_credit"
         ]
+      },
+      "TrialBalanceAccountRowResponse": {
+        "type": "object",
+        "description": "One account-kind aggregate row in the trial balance report.",
+        "required": [
+          "kind",
+          "total_debit",
+          "total_credit"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/LedgerAccountKind"
+          },
+          "total_credit": {
+            "type": "string",
+            "example": "1500.00"
+          },
+          "total_debit": {
+            "type": "string",
+            "example": "1500.00"
+          }
+        }
+      },
+      "TrialBalanceResponse": {
+        "type": "object",
+        "description": "Global double-entry trial balance proving `total_debit == total_credit`.",
+        "required": [
+          "total_debit",
+          "total_credit",
+          "is_balanced",
+          "accounts"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrialBalanceAccountRowResponse"
+            }
+          },
+          "is_balanced": {
+            "type": "boolean"
+          },
+          "total_credit": {
+            "type": "string",
+            "example": "1500.00"
+          },
+          "total_debit": {
+            "type": "string",
+            "example": "1500.00"
+          }
+        }
       },
       "UpdateBusinessProfileRequest": {
         "type": "object",
@@ -11473,7 +11588,7 @@
       },
       "WalletMovementKind": {
         "type": "string",
-        "description": "Why money moved.\n\nThis is an enum while payment methods are rows, and the asymmetry is the\npoint: a new method is business data the operator creates, but a new kind\nalways arrives with a writer, a validation and a screen — that is, with code.",
+        "description": "Why money moved.\n\nDerived from the unified double-entry journal (`journal_entries.entry_type`\nplus debit/credit direction on the wallet's `cash_leg` line).",
         "enum": [
           "sale_payment",
           "sale_refund",
@@ -11649,6 +11764,10 @@
     {
       "name": "purchase_returns",
       "description": "Returns of a completed purchase to its supplier"
+    },
+    {
+      "name": "ledger",
+      "description": "Unified double-entry sub-ledger audit endpoints"
     }
   ]
 }

@@ -21,7 +21,7 @@ Delivery strategy: `ask-on-risk` (forecast: >400 authored lines across schema, b
 
 - [x] **T1** (`S1`) — Write ADR 0015 (unified double-entry sub-ledger, Option A) and cross-reference ADR 0006 | route: inline | commit: `2addf2f`
 - [x] **T2** (`S2, S3`) — Collapse migrations into `migrations/0001_init.sql`, implement `src/ledger/` core, and rewire backend domains onto the unified double-entry ledger | route: inline | commit: `0f97459`
-- [ ] **T3** (`S4, S5`) — Update DB invariant/baseline tests and backend integration suites, add Option A + #272 + trial-balance regression tests, and regenerate `.sqlx/` | route: inline | commit: pending
+- [x] **T3** (`S4, S5`) — Update DB invariant/baseline tests and backend integration suites, add Option A + #272 + trial-balance regression tests, and regenerate `.sqlx/` | route: inline | commit: `a2a3cea`
 - [ ] **T4** (`S6`) — Regenerate `openapi.json` and `schema.d.ts`, update frontend components/i18n/tests, and verify frontend checks/build | route: inline | commit: pending
 - [ ] **T5** (`S7`) — Update technical docs, run full `make check`, and complete high-risk verification | route: inline | commit: pending
 
