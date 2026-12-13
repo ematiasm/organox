@@ -3,13 +3,9 @@ title: Purchases
 owner: TBD
 sources:
   - src/purchases/**
-  - migrations/0001_init_tables.sql
-  - migrations/0002_init_functions_triggers.sql
-  - migrations/0004_init_indexes_comments.sql
-  - migrations/0008_add_purchase_date_and_search_indexes.up.sql
-  - migrations/0009_add_purchase_external_reference.up.sql
-  - migrations/0011_add_due_dates_and_payment_terms.up.sql
-verified: b86ecb7
+  - src/ledger/**
+  - migrations/0001_init.sql
+verified: ae2d5b8
 status: current
 ---
 
@@ -29,8 +25,8 @@ Why:
 2. **The total is computed by the server.** Every line mutation (`POST`, `PUT`,
    `DELETE` on `/purchases/{id}/items`) returns the full recalculated purchase.
    The client renders and validates inputs for UX, never as the source of truth.
-3. **A draft never touches the stock or money ledgers.** An abandoned or
-   cancelled draft leaves no trace in `stock_movements` or `wallet_movements`.
+3. **A draft never touches the stock or financial ledgers.** An abandoned or
+   cancelled draft leaves no trace in `stock_movements` or `journal_entries`.
 
 ## Unit cost, supplier cost history, and catalog cost-change detection
 
@@ -68,8 +64,8 @@ updates in one batch:
 
 Zero-cost lines (`unit_cost = 0`) are valid (for example, promotional or bonus
 units received from a supplier), so a purchase total can be `"0.00"`; when the
-total is zero, completion accepts an empty `payments` list and writes no wallet
-movements. Zero-cost lines are ignored by both `product_supplier_costs` and
+total is zero, completion accepts an empty `payments` list and posts no journal
+entry. Zero-cost lines are ignored by both `product_supplier_costs` and
 `cost_changes[]`.
 
 ## Goods only
@@ -114,49 +110,44 @@ never a `500`, and never the trigger's own text, which stays in the server log.
 
 ## Completion: one transaction, stock, wallet, and account together
 
-```
+```text
 BEGIN
   SELECT status, supplier_id FROM purchases WHERE id = ? FOR UPDATE
   verify status = 'draft', supplier_id IS NOT NULL, items non-empty
   for each item (ordered by product_id):
     SELECT kind, is_active FROM products WHERE id = ? FOR UPDATE
     verify active product (not service); accumulate server-calculated total
-  if on_account > 0:
-    verify Σ payments + on_account == total and active payment methods / wallets
-    authorize_credit:
-      pg_advisory_xact_lock(hashtextextended(supplier_id::text, 1)) (5s lock_timeout -> 409)
-      SELECT is_active FROM suppliers WHERE id = ? FOR UPDATE
-      verify active supplier; read account balances (reused by apply_available_credit below — no credit ceiling compares them)
-  else:
-    SELECT name, is_active FROM suppliers WHERE id = ? FOR UPDATE
-    verify supplier is_active
-    verify Σ payments == total and active payment methods / wallets
+  verify Σ payments + on_account == total and active payment methods / wallets
+  pg_advisory_xact_lock(hashtextextended(supplier.ledger_account_id::text, 0)) (5s lock_timeout -> 409)
+  SELECT name, is_active FROM suppliers WHERE id = ? FOR UPDATE
+  verify active supplier (credit_limit is informational only — never blocks completion)
   for each item:
     INSERT stock_movements (reason = 'purchase', quantity, unit_cost)
-  for each payment:
-    INSERT wallet_movements (kind = 'purchase_payment', purchase_id, payment_method_id)
+    UPSERT product_supplier_costs (when unit_cost > 0)
   UPDATE purchases SET status = 'completed', supplier_name = ?, total = ?, completed_by = ?, completed_at = now(), note = ?, purchase_date = COALESCE(?, purchase_date),
     external_reference = CASE WHEN ? THEN ? ELSE external_reference END
-  if on_account > 0:
-    INSERT supplier_account_entries (kind = 'purchase_charge', amount = +on_account)
-    apply_available_credit oldest-first -> supplier_account_allocations (returns credit_applied)
+  if total > 0:
+    POST balanced journal_entry (source_type = 'purchase'):
+      Dr PurchasesCost (purchases_leg = total) / Cr SupplierAP (charge = total)
+      for each upfront tender: Dr SupplierAP (payment) / Cr Wallet (cash_leg), allocated to charge
+    if on_account > 0:
+      apply_available_credit oldest-first -> ledger_allocations (returns credit_applied)
 COMMIT
 ```
 
-Every item, stock entry, wallet outflow, supplier-account charge, automatic
-advance allocation, and status flip commits atomically. If any check fails
-(missing or inactive supplier, deactivated product, payment sum mismatch,
-inactive method or wallet, or busy supplier account),
-the transaction rolls back and leaves the purchase as a `draft` with zero
-stock, wallet, or supplier-account movements written.
+Every item, stock entry, balanced journal entry, automatic advance allocation,
+and status flip commits atomically. If any check fails (missing or inactive
+supplier, deactivated product, payment sum mismatch, inactive method or wallet,
+or busy supplier account), the transaction rolls back and leaves the purchase as
+a `draft` with zero stock or financial ledger rows written.
 
 Lock ordering is consistent across every writer: purchase completion always
 acquires `purchases` → `products` (in deterministic `product_id` order) →
-optional supplier advisory lock (seed `1`) → `suppliers FOR UPDATE`, while
+supplier `ledger_account_id` advisory lock → `suppliers FOR UPDATE`, while
 standalone `supplier_accounts` writers and supplier deactivation only acquire
-the supplier advisory lock (seed `1`) → `suppliers FOR UPDATE` and never lock
-`purchases` or `products`. Because no transaction inverts any pair in that
-hierarchy, concurrent completions, account payments/refunds, and
+the supplier `ledger_account_id` advisory lock → `suppliers FOR UPDATE` and
+never lock `purchases` or `products`. Because no transaction inverts any pair in
+that hierarchy, concurrent completions, account payments/refunds, and
 deactivations cannot deadlock.
 
 ## Supplier snapshot at completion
@@ -189,39 +180,36 @@ both:
 `on_account` is optional (defaults to `"0.00"`, `>= 0`, at most two decimals),
 and the completion invariant is `Σ payments + on_account == purchase.total`.
 
+Under **Option A** (`docs/adr/0015-unified-double-entry-sub-ledger.md`), every
+positive-total purchase posts through the supplier's AP sub-ledger:
+
+- **Full purchase charge**: `Dr PurchasesCost (purchases_leg)` /
+  `Cr SupplierAP (charge = purchase.total)`.
 - **Upfront payments (`payments`)**: multiple rows are supported (for example,
-  part cash box and part bank transfer). Each payment writes one
-  `wallet_movements` row with `kind = 'purchase_payment'` (sign `-1`, outflow,
-  non-manual), carrying both `purchase_id` and `payment_method_id` and copying
-  the method's default `wallet_id` at write time (`docs/payments.md`). Wallet
-  balances may go negative, matching `expense` movements.
-- **On account (`on_account > 0`)**: acquires the supplier advisory lock
-  (seed `1`) and locks `suppliers FOR UPDATE` via `authorize_credit`. The
-  supplier must be active.
-  `suppliers.credit_limit` is stored and validated as an informational reference
-  cap only: completion never compares `balance + on_account` against it and
-  never rejects for exceeding it (unlike the customer side, which refuses an
-  on-account amount above the customer's remaining credit). The balances
-  `authorize_credit` reads are reused by the automatic credit application in
-  the same transaction. See [ADR 0013](adr/0013-supplier-credit-limit-is-informational.md)
-  for the decision. In the same
-  transaction, completion writes one `purchase_charge` entry (`+on_account`) in
-  `supplier_account_entries` and runs `apply_available_credit` to allocate any
-  unapplied advance credit (`U`) oldest-first across open payments.
+  part cash box and part bank transfer). Each payment posts
+  `Dr SupplierAP (payment)` / `Cr Wallet (cash_leg)` (paired 1:1 via
+  `counterpart_line_id`, copying the method's default `wallet_id` at write time,
+  with no wallet-balance floor) and allocates `payment -> charge` inside the
+  same journal entry. When `on_account == 0`, the purchase settles immediately
+  with zero net payable change while remaining visible on the supplier statement.
+- **On account (`on_account > 0`)**: acquires the supplier's `ledger_account_id`
+  advisory lock and `suppliers FOR UPDATE` (`is_active` required;
+  `suppliers.credit_limit` is informational only per
+  [ADR 0013](adr/0013-supplier-credit-limit-is-informational.md)). After posting,
+  `apply_available_credit` allocates unapplied advance credit oldest-first
+  (`seq ASC, line_no ASC`) across open `payment` and `return_credit` lines.
   `CompletedPurchaseResponse.credit_applied` reports how much advance credit
   covered automatically (`"0.00"` when none applied).
-- **Cash-only (`on_account == 0`)**: follows the cash path unchanged and writes
-  no supplier-account entry.
 
-See `docs/supplier-accounts.md` for the full payables ledger, supplier
+See `docs/supplier-accounts.md` for the full payables sub-ledger, supplier
 payments, credit refunds, and payables aging.
 
 ## Why a completed purchase cannot be edited or cancelled
 
 `completed` and `cancelled` are terminal states; mutating items, supplier,
 purchase date, external reference, cancelling, or re-completing a closed
-purchase returns `409`. History is immutable so stock movements and wallet
-outflows remain auditable.
+purchase returns `409`. History is immutable so stock movements and journal
+entries remain auditable.
 
 ## External document reference
 
@@ -291,7 +279,7 @@ All routes require a session (`401` without a cookie). Errors use
 | POST | `/api/v1/purchases/{id}/items` | Adds a line (if already present, adds quantity and updates `unit_cost`) |
 | PUT | `/api/v1/purchases/{id}/items/{product_id}` | Sets `quantity` (`> 0`) and `unit_cost` |
 | DELETE | `/api/v1/purchases/{id}/items/{product_id}` | Removes the line |
-| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase (`payments`, optional `on_account`, optional `note`, optional `purchase_date`, optional `external_reference`, optional tri-state `due_date`), writes `stock_movements`, `wallet_movements`, `product_supplier_costs` (for `unit_cost > 0`), and (when `on_account > 0`) `purchase_charge` + automatic `credit_applied`, returning `cost_changes[]` for lines differing from `products.cost` |
+| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase (`payments`, optional `on_account`, optional `note`, optional `purchase_date`, optional `external_reference`, optional tri-state `due_date`), writes `stock_movements`, `product_supplier_costs` (for `unit_cost > 0`), and a balanced `journal_entry` (Option A `charge` + upfront `payment`/`cash_leg` + automatic `credit_applied`), returning `cost_changes[]` for lines differing from `products.cost` |
 | POST | `/api/v1/purchases/{id}/cancel` | Cancels a `draft` (`204`) |
 
 ## What is missing
@@ -306,9 +294,9 @@ purchase.
 ## Lifecycle
 
 `purchases.status` is `public.purchase_status`, whose values are `draft`,
-`completed` and `cancelled` (`migrations/0001_init_tables.sql:85`), defaulted to
-`draft` (`migrations/0001_init_tables.sql:349`). `PurchaseStatus::is_editable`
-is `true` for `draft` alone (`src/purchases/model.rs:30`).
+`completed` and `cancelled`, defaulted to `draft` (`migrations/0001_init.sql`).
+`PurchaseStatus::is_editable` is `true` for `draft` alone
+(`src/purchases/model.rs`).
 
 ```mermaid
 stateDiagram-v2
@@ -321,9 +309,9 @@ stateDiagram-v2
 
 | Transition | Trigger | Guard | Code |
 |---|---|---|---|
-| (none) -> `draft` | `POST /api/v1/purchases/draft` | one open draft per user: the partial unique index `purchases_one_open_draft_per_user_idx`, with `INSERT ... ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING` | `src/purchases/repository.rs:121` `open_or_find_draft`; `migrations/0004_init_indexes_comments.sql:219` |
-| `draft` -> `completed` | `POST /api/v1/purchases/{id}/complete` | the row is locked and `PurchaseStatus::is_editable()` must hold; the closing `UPDATE` repeats `status = 'draft'`, so a close past the locked read answers `NotEditable` instead of tripping the trigger; a supplier is attached; at least one line; every product active and not a service; `Σ payments + on_account == total`; the supplier must be active on **both** paths: the cash path locks `suppliers FOR UPDATE` and refuses an inactive one before resolving payments (`src/purchases/repository.rs:1160-1170`), and `on_account > 0` takes the supplier advisory lock (seed `1`) and re-checks activity through `authorize_credit` (`src/purchases/repository.rs:1144-1150`, `src/supplier_accounts/repository/writes.rs:134-154`) | guard `src/purchases/repository.rs:1008` `lock_draft`, lines and products `src/purchases/repository.rs:1042` `load_draft_lines` + `src/purchases/repository.rs:1073` `lock_products_and_compute_total`, transition `src/purchases/repository.rs:1257` `close_purchase`, reached from `src/purchases/repository.rs:1374` `complete` |
-| `draft` -> `cancelled` | `POST /api/v1/purchases/{id}/cancel` | `WHERE status = 'draft'` in the `UPDATE` itself; a closed purchase matches no row and answers `NotEditable` | `src/purchases/repository.rs:606` `cancel` |
-| `completed` or `cancelled` -> anything | — | refused: the trigger raises `closed purchases are immutable` on every `UPDATE` and `DELETE` of a row whose old status is not `draft` | `migrations/0002_init_functions_triggers.sql:330` `purchases_closed_are_immutable`, installed at `migrations/0002_init_functions_triggers.sql:812` |
+| (none) -> `draft` | `POST /api/v1/purchases/draft` | one open draft per user: partial unique index `purchases_one_open_draft_per_user_idx` with `INSERT ... ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING` | `src/purchases/repository.rs` `open_or_find_draft`; `migrations/0001_init.sql` |
+| `draft` -> `completed` | `POST /api/v1/purchases/{id}/complete` | `purchases FOR UPDATE` + `PurchaseStatus::is_editable()`; closing `UPDATE` repeats `status = 'draft'`; supplier attached; at least one line; every product active and not a service; `Σ payments + on_account == total`; supplier `ledger_account_id` advisory lock + `suppliers FOR UPDATE` verifies active supplier on both cash and on-account paths | `src/purchases/repository.rs` (`lock_draft`, `load_draft_lines`, `lock_products_and_compute_total`, `close_purchase`, `complete`) |
+| `draft` -> `cancelled` | `POST /api/v1/purchases/{id}/cancel` | `WHERE status = 'draft'` in the `UPDATE` itself; a closed purchase matches no row and answers `NotEditable` | `src/purchases/repository.rs` `cancel` |
+| `completed` or `cancelled` -> anything | — | refused: trigger `purchases_prevent_closed_mutation` (`purchases_closed_are_immutable`) raises `closed purchases are immutable` on every `UPDATE` and `DELETE` of a non-draft row | `migrations/0001_init.sql` `purchases_closed_are_immutable` |
 
 **Findings.** None found.

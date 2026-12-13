@@ -176,6 +176,8 @@ pub struct ListStatementQuery {
 #[derive(Serialize, ToSchema)]
 pub struct SupplierAccountStatementEntryResponse {
     pub id: Uuid,
+    pub journal_entry_id: Uuid,
+    pub seq: i64,
     pub kind: SupplierAccountEntryKind,
     /// Signed effect on the balance: positive grows what we owe, negative
     /// shrinks it.
@@ -626,6 +628,8 @@ fn to_statement_entry(
 ) -> SupplierAccountStatementEntryResponse {
     SupplierAccountStatementEntryResponse {
         id: item.entry.id,
+        journal_entry_id: item.entry.journal_entry_id,
+        seq: item.entry.seq,
         kind: item.entry.kind,
         amount: format_money(item.entry.amount),
         running_balance: format_money(item.running_balance),

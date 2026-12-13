@@ -1,9 +1,9 @@
-//! Payments data access.
+//! Payments data access backed by the unified double-entry ledger (ADR 0015).
 //!
-//! The important query here is the balance: a `SUM` over the wallet's
-//! movements with the sign given by `kind`, served by
-//! `wallet_movements (wallet_id, created_at DESC)`. There is no balance column
-//! to keep in sync, which is what makes the number trustworthy.
+//! Each wallet owns a 1:1 `ledger_accounts` row (`kind = 'wallet'`,
+//! `normal_side = 'debit'`). Balances come directly from `ledger_wallet_balances`
+//! (`SUM(debit - credit)`), and manual movements post balanced two-line journal
+//! entries against `operating_expenses` or `manual_adjustments`.
 
 use rust_decimal::Decimal;
 use sqlx::{PgExecutor, PgPool};
@@ -11,6 +11,10 @@ use uuid::Uuid;
 
 use super::model::{PaymentMethod, Wallet, WalletMovement, WalletMovementKind, WalletWithBalance};
 use crate::db::violated_constraint;
+use crate::ledger::{
+    self, JournalEntryType, JournalLineKind, LedgerAccountKind, MANUAL_ADJUSTMENTS_ACCOUNT_ID,
+    NewJournalEntry, NewJournalLine, OPERATING_EXPENSES_ACCOUNT_ID,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RepoError {
@@ -33,19 +37,27 @@ pub enum RepoError {
 // --- Wallets ------------------------------------------------------------
 
 pub async fn create_wallet(pool: &PgPool, name: &str) -> Result<Uuid, RepoError> {
+    let mut tx = pool.begin().await?;
+    let account_id = ledger::create_account(&mut tx, LedgerAccountKind::Wallet).await?;
     let id = Uuid::now_v7();
 
-    sqlx::query!("INSERT INTO wallets (id, name) VALUES ($1, $2)", id, name)
-        .execute(pool)
-        .await
-        .map_err(|err| {
-            if violated_constraint(&err) == Some("wallets_name_lower_unique") {
-                RepoError::NameTaken
-            } else {
-                RepoError::Database(err)
-            }
-        })?;
+    sqlx::query!(
+        "INSERT INTO wallets (id, ledger_account_id, name) VALUES ($1, $2, $3)",
+        id,
+        account_id,
+        name
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|err| {
+        if violated_constraint(&err) == Some("wallets_name_lower_unique") {
+            RepoError::NameTaken
+        } else {
+            RepoError::Database(err)
+        }
+    })?;
 
+    tx.commit().await?;
     Ok(id)
 }
 
@@ -54,8 +66,6 @@ pub struct WalletUpdate<'a> {
     pub is_active: Option<bool>,
 }
 
-/// Update only the fields that are present. `COALESCE($n, column)` makes `NULL`
-/// mean "do not touch", the same convention `update_product` uses.
 pub async fn update_wallet(
     pool: &PgPool,
     id: Uuid,
@@ -88,10 +98,7 @@ pub async fn update_wallet(
     Ok(())
 }
 
-/// Wallets with their calculated balance, alphabetically.
-///
-/// No pagination: a business has a handful of wallets, and the settings screen
-/// needs all of them at once. Movements are the table that grows.
+/// Wallets with their derived balance from `ledger_wallet_balances`, alphabetically.
 pub async fn list_wallets(
     pool: &PgPool,
     include_inactive: bool,
@@ -99,30 +106,15 @@ pub async fn list_wallets(
     let rows = sqlx::query!(
         r#"
         SELECT w.id,
+               w.ledger_account_id,
                w.name,
                w.is_active,
                w.created_at,
                w.updated_at,
-               COALESCE(SUM(
-                   CASE m.kind
-                       WHEN 'sale_payment' THEN m.amount
-                       WHEN 'sale_refund'  THEN -m.amount
-                       WHEN 'account_payment' THEN m.amount
-                       WHEN 'account_payment_refund' THEN -m.amount
-                       WHEN 'purchase_payment' THEN -m.amount
-                       WHEN 'purchase_refund'  THEN m.amount
-                       WHEN 'supplier_account_payment' THEN -m.amount
-                       WHEN 'supplier_account_refund' THEN m.amount
-                       WHEN 'adjustment_in' THEN m.amount
-                       WHEN 'expense' THEN -m.amount
-                       WHEN 'adjustment_out' THEN -m.amount
-                       ELSE 0
-                   END
-               ), 0)::numeric(14, 2) AS "balance!: Decimal"
+               COALESCE(b.balance, 0)::numeric(14, 2) AS "balance!: Decimal"
         FROM wallets w
-        LEFT JOIN wallet_movements m ON m.wallet_id = w.id
+        LEFT JOIN ledger_wallet_balances b ON b.wallet_id = w.id
         WHERE $1 OR w.is_active
-        GROUP BY w.id, w.name, w.is_active, w.created_at, w.updated_at
         ORDER BY lower(w.name)
         "#,
         include_inactive
@@ -135,6 +127,7 @@ pub async fn list_wallets(
         .map(|row| WalletWithBalance {
             wallet: Wallet {
                 id: row.id,
+                ledger_account_id: row.ledger_account_id,
                 name: row.name,
                 is_active: row.is_active,
                 created_at: row.created_at,
@@ -149,30 +142,15 @@ pub async fn get_wallet(pool: &PgPool, id: Uuid) -> Result<WalletWithBalance, Re
     let row = sqlx::query!(
         r#"
         SELECT w.id,
+               w.ledger_account_id,
                w.name,
                w.is_active,
                w.created_at,
                w.updated_at,
-               COALESCE(SUM(
-                   CASE m.kind
-                       WHEN 'sale_payment' THEN m.amount
-                       WHEN 'sale_refund'  THEN -m.amount
-                       WHEN 'account_payment' THEN m.amount
-                       WHEN 'account_payment_refund' THEN -m.amount
-                       WHEN 'purchase_payment' THEN -m.amount
-                       WHEN 'purchase_refund'  THEN m.amount
-                       WHEN 'supplier_account_payment' THEN -m.amount
-                       WHEN 'supplier_account_refund' THEN m.amount
-                       WHEN 'adjustment_in' THEN m.amount
-                       WHEN 'expense' THEN -m.amount
-                       WHEN 'adjustment_out' THEN -m.amount
-                       ELSE 0
-                   END
-               ), 0)::numeric(14, 2) AS "balance!: Decimal"
+               COALESCE(b.balance, 0)::numeric(14, 2) AS "balance!: Decimal"
         FROM wallets w
-        LEFT JOIN wallet_movements m ON m.wallet_id = w.id
+        LEFT JOIN ledger_wallet_balances b ON b.wallet_id = w.id
         WHERE w.id = $1
-        GROUP BY w.id, w.name, w.is_active, w.created_at, w.updated_at
         "#,
         id
     )
@@ -183,6 +161,7 @@ pub async fn get_wallet(pool: &PgPool, id: Uuid) -> Result<WalletWithBalance, Re
     Ok(WalletWithBalance {
         wallet: Wallet {
             id: row.id,
+            ledger_account_id: row.ledger_account_id,
             name: row.name,
             is_active: row.is_active,
             created_at: row.created_at,
@@ -192,8 +171,6 @@ pub async fn get_wallet(pool: &PgPool, id: Uuid) -> Result<WalletWithBalance, Re
     })
 }
 
-/// Whether the wallet row exists. Read endpoints answer `404` when it does
-/// not, via one primary-key lookup instead of summing the ledger.
 pub async fn wallet_exists(
     executor: impl PgExecutor<'_>,
     wallet_id: Uuid,
@@ -228,8 +205,6 @@ pub async fn create_method(pool: &PgPool, new: NewMethod<'_>) -> Result<Uuid, Re
     .await
     .map_err(|err| match violated_constraint(&err) {
         Some("payment_methods_name_lower_unique") => RepoError::NameTaken,
-        // The wallet does not exist. Translated so a constraint name never
-        // reaches the client.
         Some("payment_methods_wallet_id_fkey") => RepoError::WalletNotFound,
         _ => RepoError::Database(err),
     })?;
@@ -275,11 +250,6 @@ pub async fn update_method(
     Ok(())
 }
 
-/// Every method, ordered by name. `include_inactive` is the history switch:
-/// with it off, a method is offered only when the method and the wallet it pays
-/// into are both active, so a deactivated wallet cannot appear as a destination
-/// and fail only on submit. Existing documents keep resolving their method
-/// through [`find_method`], which never filters.
 pub async fn list_methods(
     pool: &PgPool,
     include_inactive: bool,
@@ -289,6 +259,7 @@ pub async fn list_methods(
         SELECT pm.id,
                pm.name,
                pm.wallet_id,
+               w.ledger_account_id AS "wallet_account_id!",
                w.name AS "wallet_name!",
                w.is_active AS "wallet_is_active!",
                pm.is_active,
@@ -310,6 +281,7 @@ pub async fn list_methods(
             id: row.id,
             name: row.name,
             wallet_id: row.wallet_id,
+            wallet_account_id: row.wallet_account_id,
             wallet_name: row.wallet_name,
             wallet_is_active: row.wallet_is_active,
             is_active: row.is_active,
@@ -319,8 +291,6 @@ pub async fn list_methods(
         .collect())
 }
 
-/// Resolve a method inside a transaction, to know which wallet it pays into and
-/// whether it may still be used.
 pub async fn find_method<'e, E>(executor: E, id: Uuid) -> Result<Option<PaymentMethod>, RepoError>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
@@ -330,6 +300,7 @@ where
         SELECT pm.id,
                pm.name,
                pm.wallet_id,
+               w.ledger_account_id AS "wallet_account_id!",
                w.name AS "wallet_name!",
                w.is_active AS "wallet_is_active!",
                pm.is_active,
@@ -348,6 +319,7 @@ where
         id: row.id,
         name: row.name,
         wallet_id: row.wallet_id,
+        wallet_account_id: row.wallet_account_id,
         wallet_name: row.wallet_name,
         wallet_is_active: row.wallet_is_active,
         is_active: row.is_active,
@@ -356,186 +328,195 @@ where
     }))
 }
 
-// --- Wallet movements ---------------------------------------------------
+// --- Manual wallet movements (double-entry) -----------------------------
 
-pub struct NewWalletMovement<'a> {
+pub struct NewManualWalletMovement<'a> {
     pub wallet_id: Uuid,
     pub kind: WalletMovementKind,
     pub amount: Decimal,
-    pub sale_id: Option<Uuid>,
-    /// The purchase paid by a `purchase_payment` or refunded by a
-    /// `purchase_refund`; `None` for every other kind.
-    pub purchase_id: Option<Uuid>,
-    pub payment_method_id: Option<Uuid>,
-    /// The credit note that caused a `sale_refund`; `None` for every other kind.
-    pub credit_note_id: Option<Uuid>,
-    /// The purchase return that caused a `purchase_refund`; `None` for every
-    /// other kind.
-    pub purchase_return_id: Option<Uuid>,
-    /// The customer an `account_payment` or `account_payment_refund` belongs to;
-    /// `None` for every other kind, enforced by the
-    /// `wallet_movements_customer_link_only_for_account_kinds` constraint.
-    pub customer_id: Option<Uuid>,
-    /// The supplier a `supplier_account_payment` or `supplier_account_refund`
-    /// belongs to; `None` for every other kind, enforced by the
-    /// `wallet_movements_supplier_link_only_for_account_kinds` constraint.
-    pub supplier_id: Option<Uuid>,
     pub note: Option<&'a str>,
-    pub created_by: Option<Uuid>,
+    pub created_by: Uuid,
 }
 
-/// Insert one ledger line.
-///
-/// Generic over the executor so the sale completion can pass its transaction:
-/// the stock movements, the `sales` update and this insert must commit together
-/// or not at all.
-pub async fn insert_movement<'e, E>(
-    executor: E,
-    new: NewWalletMovement<'_>,
-) -> Result<Uuid, RepoError>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
-{
-    let id = Uuid::now_v7();
-
-    sqlx::query!(
-        r#"
-        INSERT INTO wallet_movements
-            (id, wallet_id, kind, amount, sale_id, purchase_id, payment_method_id, credit_note_id,
-             purchase_return_id, customer_id, supplier_id, note, created_by)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-        "#,
-        id,
-        new.wallet_id,
-        new.kind as WalletMovementKind,
-        new.amount,
-        new.sale_id,
-        new.purchase_id,
-        new.payment_method_id,
-        new.credit_note_id,
-        new.purchase_return_id,
-        new.customer_id,
-        new.supplier_id,
-        new.note,
-        new.created_by,
-    )
-    .execute(executor)
-    .await
-    .map_err(|err| match violated_constraint(&err) {
-        Some("wallet_movements_wallet_id_fkey") => RepoError::WalletNotFound,
-        Some("wallet_movements_payment_method_id_fkey") => RepoError::MethodNotFound,
-        _ => RepoError::Database(err),
-    })?;
-
-    Ok(id)
-}
-
-/// Insert a manual wallet movement inside a transaction that locks the wallet
-/// row `FOR SHARE`, preventing a concurrent deactivation from racing past the
-/// `is_active` check.
+/// Post a manual wallet movement (`expense`, `adjustment_in`, or
+/// `adjustment_out`) as a balanced two-line journal entry inside a transaction
+/// locking the wallet row `FOR SHARE`. Returns the wallet `cash_leg` line id.
 pub async fn insert_manual_movement(
     pool: &PgPool,
-    new: NewWalletMovement<'_>,
+    new: NewManualWalletMovement<'_>,
 ) -> Result<Uuid, RepoError> {
     let mut tx = pool.begin().await?;
 
-    let is_active = sqlx::query_scalar!(
-        "SELECT is_active FROM wallets WHERE id = $1 FOR SHARE",
+    let wallet = sqlx::query!(
+        "SELECT ledger_account_id, is_active FROM wallets WHERE id = $1 FOR SHARE",
         new.wallet_id
     )
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(RepoError::WalletNotFound)?;
 
-    if !is_active {
+    if !wallet.is_active {
         return Err(RepoError::WalletInactive);
     }
 
-    let id = insert_movement(&mut *tx, new).await?;
+    let (entry_type, cash_line, contra_line) = match new.kind {
+        WalletMovementKind::Expense => (
+            JournalEntryType::Expense,
+            NewJournalLine::credit(
+                wallet.ledger_account_id,
+                JournalLineKind::CashLeg,
+                new.amount,
+            ),
+            NewJournalLine::debit(
+                OPERATING_EXPENSES_ACCOUNT_ID,
+                JournalLineKind::ExpenseLeg,
+                new.amount,
+            ),
+        ),
+        WalletMovementKind::AdjustmentIn => (
+            JournalEntryType::WalletAdjustment,
+            NewJournalLine::debit(
+                wallet.ledger_account_id,
+                JournalLineKind::CashLeg,
+                new.amount,
+            ),
+            NewJournalLine::credit(
+                MANUAL_ADJUSTMENTS_ACCOUNT_ID,
+                JournalLineKind::AdjustmentLeg,
+                new.amount,
+            ),
+        ),
+        WalletMovementKind::AdjustmentOut => (
+            JournalEntryType::WalletAdjustment,
+            NewJournalLine::credit(
+                wallet.ledger_account_id,
+                JournalLineKind::CashLeg,
+                new.amount,
+            ),
+            NewJournalLine::debit(
+                MANUAL_ADJUSTMENTS_ACCOUNT_ID,
+                JournalLineKind::AdjustmentLeg,
+                new.amount,
+            ),
+        ),
+        _ => unreachable!("service rejects non-manual wallet movement kinds before repository"),
+    };
+
+    let movement_id = cash_line.id;
+    ledger::post_entry(
+        &mut tx,
+        NewJournalEntry {
+            id: Uuid::now_v7(),
+            entry_type,
+            source_type: None,
+            source_id: None,
+            reverses_entry_id: None,
+            idempotency_scope: None,
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: new.note,
+            created_by: new.created_by,
+            lines: vec![cash_line, contra_line],
+        },
+    )
+    .await?;
+
     tx.commit().await?;
-    Ok(id)
+    Ok(movement_id)
 }
 
-/// The wallet's ledger, newest first, paged by keyset cursor.
-///
-/// `before_id` is the id of the last row the caller received. It is resolved
-/// first by one primary-key probe that carries the wallet predicate itself:
-/// a cursor naming another wallet's row — or no row at all — resolves to
-/// nothing, and the answer is an empty page, which is the honest answer: the
-/// caller is holding a position this ledger does not contain.
-///
-/// The page statements then compare the row constructor `(created_at, id)`
-/// against the resolved pair as two scalar parameters. That form is an index
-/// range on `wallet_movements_wallet_created_id_idx` in a custom or a
-/// generic plan alike — an `OFFSET` would rescan every row above the cursor,
-/// and a subquery behind an `IS NULL OR` guard cannot be constant-folded in
-/// a cached generic plan, so the deep page would filter from the wallet's
-/// newest row again.
+/// The wallet's ledger, newest first, paged strictly by `(je.seq, jl.line_no)`
+/// keyset cursor resolved from `before_id` (a `journal_lines.id`).
 pub async fn list_movements(
     pool: &PgPool,
     wallet_id: Uuid,
     limit: i64,
     before_id: Option<Uuid>,
 ) -> Result<Vec<WalletMovement>, RepoError> {
+    let Some(account_id) = sqlx::query_scalar!(
+        "SELECT ledger_account_id FROM wallets WHERE id = $1",
+        wallet_id
+    )
+    .fetch_optional(pool)
+    .await?
+    else {
+        return Ok(Vec::new());
+    };
+
     let movements = match before_id {
-        // First page: no cursor in the WHERE at all.
         None => sqlx::query!(
             r#"
-            SELECT m.id,
-                   m.wallet_id,
-                   m.kind AS "kind: WalletMovementKind",
-                   m.amount,
-                   m.sale_id,
-                   m.purchase_id,
-                   m.payment_method_id,
-                   m.note,
-                   m.created_by,
+            SELECT jl.id,
+                   je.id AS journal_entry_id,
+                   je.seq,
+                   je.entry_type AS "entry_type: JournalEntryType",
+                   jl.debit,
+                   jl.credit,
+                   CASE
+                       WHEN je.source_type = 'sale' THEN je.source_id
+                       WHEN je.source_type = 'credit_note' THEN cn.sale_id
+                       ELSE NULL
+                   END AS sale_id,
+                   CASE
+                       WHEN je.source_type = 'purchase' THEN je.source_id
+                       WHEN je.source_type = 'purchase_return' THEN pr.purchase_id
+                       ELSE NULL
+                   END AS purchase_id,
+                   jl.payment_method_id,
+                   je.note,
+                   je.created_by,
                    u.id AS "operator_id?",
                    u.display_name AS "operator_display_name?",
-                   m.created_at
-            FROM wallet_movements m
-            LEFT JOIN users u ON u.id = m.created_by
-            WHERE m.wallet_id = $1
-            ORDER BY m.created_at DESC, m.id DESC
+                   je.posted_at
+            FROM journal_lines jl
+            JOIN journal_entries je ON je.id = jl.entry_id
+            LEFT JOIN credit_notes cn ON je.source_type = 'credit_note' AND cn.id = je.source_id
+            LEFT JOIN purchase_returns pr ON je.source_type = 'purchase_return' AND pr.id = je.source_id
+            LEFT JOIN users u ON u.id = je.created_by
+            WHERE jl.account_id = $1
+            ORDER BY je.seq DESC, jl.line_no DESC
             LIMIT $2
             "#,
-            wallet_id,
+            account_id,
             limit
         )
         .fetch_all(pool)
         .await?
         .into_iter()
-        .map(|row| WalletMovement {
-            id: row.id,
-            wallet_id: row.wallet_id,
-            kind: row.kind,
-            amount: row.amount,
-            sale_id: row.sale_id,
-            purchase_id: row.purchase_id,
-            payment_method_id: row.payment_method_id,
-            note: row.note,
-            created_by: row.created_by,
-            operator: crate::auth::ActorRef::from_optional(
-                row.operator_id,
-                row.operator_display_name,
-            ),
-            created_at: row.created_at,
+        .map(|row| {
+            let is_debit = row.debit > Decimal::ZERO;
+            let amount = row.debit + row.credit;
+            WalletMovement {
+                id: row.id,
+                journal_entry_id: row.journal_entry_id,
+                seq: row.seq,
+                wallet_id,
+                kind: WalletMovementKind::from_journal(row.entry_type, is_debit),
+                amount,
+                sale_id: row.sale_id,
+                purchase_id: row.purchase_id,
+                payment_method_id: row.payment_method_id,
+                note: row.note,
+                created_by: Some(row.created_by),
+                operator: crate::auth::ActorRef::from_optional(
+                    row.operator_id,
+                    row.operator_display_name,
+                ),
+                created_at: row.posted_at,
+            }
         })
         .collect(),
 
-        // Cursor page: `before_id` is resolved first by one primary-key
-        // probe that carries the wallet predicate, so a row of another
-        // wallet — or no row at all — resolves to nothing, and the answer is
-        // an empty page, not a page.
         Some(before_id) => {
             let Some(cursor) = sqlx::query!(
                 r#"
-                SELECT created_at, id
-                FROM wallet_movements
-                WHERE id = $1 AND wallet_id = $2
+                SELECT je.seq, jl.line_no
+                FROM journal_lines jl
+                JOIN journal_entries je ON je.id = jl.entry_id
+                WHERE jl.id = $1 AND jl.account_id = $2
                 "#,
                 before_id,
-                wallet_id,
+                account_id,
             )
             .fetch_optional(pool)
             .await?
@@ -545,48 +526,67 @@ pub async fn list_movements(
 
             sqlx::query!(
                 r#"
-                SELECT m.id,
-                       m.wallet_id,
-                       m.kind AS "kind: WalletMovementKind",
-                       m.amount,
-                       m.sale_id,
-                       m.purchase_id,
-                       m.payment_method_id,
-                       m.note,
-                       m.created_by,
+                SELECT jl.id,
+                       je.id AS journal_entry_id,
+                       je.seq,
+                       je.entry_type AS "entry_type: JournalEntryType",
+                       jl.debit,
+                       jl.credit,
+                       CASE
+                           WHEN je.source_type = 'sale' THEN je.source_id
+                           WHEN je.source_type = 'credit_note' THEN cn.sale_id
+                           ELSE NULL
+                       END AS sale_id,
+                       CASE
+                           WHEN je.source_type = 'purchase' THEN je.source_id
+                           WHEN je.source_type = 'purchase_return' THEN pr.purchase_id
+                           ELSE NULL
+                       END AS purchase_id,
+                       jl.payment_method_id,
+                       je.note,
+                       je.created_by,
                        u.id AS "operator_id?",
                        u.display_name AS "operator_display_name?",
-                       m.created_at
-                FROM wallet_movements m
-                LEFT JOIN users u ON u.id = m.created_by
-                WHERE m.wallet_id = $1
-                  AND (m.created_at, m.id) < ($2, $3)
-                ORDER BY m.created_at DESC, m.id DESC
+                       je.posted_at
+                FROM journal_lines jl
+                JOIN journal_entries je ON je.id = jl.entry_id
+                LEFT JOIN credit_notes cn ON je.source_type = 'credit_note' AND cn.id = je.source_id
+                LEFT JOIN purchase_returns pr ON je.source_type = 'purchase_return' AND pr.id = je.source_id
+                LEFT JOIN users u ON u.id = je.created_by
+                WHERE jl.account_id = $1
+                  AND (je.seq, jl.line_no) < ($2, $3)
+                ORDER BY je.seq DESC, jl.line_no DESC
                 LIMIT $4
                 "#,
-                wallet_id,
-                cursor.created_at,
-                cursor.id,
+                account_id,
+                cursor.seq,
+                cursor.line_no,
                 limit
             )
             .fetch_all(pool)
             .await?
             .into_iter()
-            .map(|row| WalletMovement {
-                id: row.id,
-                wallet_id: row.wallet_id,
-                kind: row.kind,
-                amount: row.amount,
-                sale_id: row.sale_id,
-                purchase_id: row.purchase_id,
-                payment_method_id: row.payment_method_id,
-                note: row.note,
-                created_by: row.created_by,
-                operator: crate::auth::ActorRef::from_optional(
-                    row.operator_id,
-                    row.operator_display_name,
-                ),
-                created_at: row.created_at,
+            .map(|row| {
+                let is_debit = row.debit > Decimal::ZERO;
+                let amount = row.debit + row.credit;
+                WalletMovement {
+                    id: row.id,
+                    journal_entry_id: row.journal_entry_id,
+                    seq: row.seq,
+                    wallet_id,
+                    kind: WalletMovementKind::from_journal(row.entry_type, is_debit),
+                    amount,
+                    sale_id: row.sale_id,
+                    purchase_id: row.purchase_id,
+                    payment_method_id: row.payment_method_id,
+                    note: row.note,
+                    created_by: Some(row.created_by),
+                    operator: crate::auth::ActorRef::from_optional(
+                        row.operator_id,
+                        row.operator_display_name,
+                    ),
+                    created_at: row.posted_at,
+                }
             })
             .collect()
         }

@@ -14,13 +14,9 @@ use uuid::Uuid;
 
 /// Why money moved.
 ///
-/// This is an enum while payment methods are rows, and the asymmetry is the
-/// point: a new method is business data the operator creates, but a new kind
-/// always arrives with a writer, a validation and a screen — that is, with code.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
-)]
-#[sqlx(type_name = "wallet_movement_kind", rename_all = "snake_case")]
+/// Derived from the unified double-entry journal (`journal_entries.entry_type`
+/// plus debit/credit direction on the wallet's `cash_leg` line).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WalletMovementKind {
     SalePayment,
@@ -54,6 +50,27 @@ pub enum WalletMovementKind {
 }
 
 impl WalletMovementKind {
+    /// Derive the movement kind from its double-entry journal entry type and
+    /// posting side on the wallet account (`debit > 0` = inflow).
+    pub fn from_journal(entry_type: crate::ledger::JournalEntryType, is_debit: bool) -> Self {
+        use crate::ledger::JournalEntryType;
+        match (entry_type, is_debit) {
+            (JournalEntryType::SaleCompletion, _) => Self::SalePayment,
+            (JournalEntryType::CreditNote, _) => Self::SaleRefund,
+            (JournalEntryType::Receipt, _) => Self::AccountPayment,
+            (JournalEntryType::CreditRefund, false) => Self::AccountPaymentRefund,
+            (JournalEntryType::CreditRefund, true) => Self::SupplierAccountRefund,
+            (JournalEntryType::PurchaseCompletion, _) => Self::PurchasePayment,
+            (JournalEntryType::PurchaseReturn, _) => Self::PurchaseRefund,
+            (JournalEntryType::Payment, _) => Self::SupplierAccountPayment,
+            (JournalEntryType::Expense, _) => Self::Expense,
+            (JournalEntryType::WalletAdjustment, true) => Self::AdjustmentIn,
+            (JournalEntryType::WalletAdjustment, false) => Self::AdjustmentOut,
+            (JournalEntryType::Reversal, true) => Self::AdjustmentIn,
+            (JournalEntryType::Reversal, false) => Self::AdjustmentOut,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             WalletMovementKind::SalePayment => "sale_payment",
@@ -171,6 +188,7 @@ impl FromStr for WalletMovementKind {
 #[derive(Debug, Clone)]
 pub struct Wallet {
     pub id: Uuid,
+    pub ledger_account_id: Uuid,
     pub name: String,
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
@@ -192,6 +210,8 @@ pub struct PaymentMethod {
     /// The wallet this method pays into **by default**. Never the read path for
     /// past movements: each movement records the wallet it actually hit.
     pub wallet_id: Uuid,
+    /// The wallet's backing `ledger_accounts.id`.
+    pub wallet_account_id: Uuid,
     pub wallet_name: String,
     /// A deactivated wallet accepts no new money, even through an active method.
     pub wallet_is_active: bool,
@@ -200,13 +220,15 @@ pub struct PaymentMethod {
     pub updated_at: DateTime<Utc>,
 }
 
-/// One line of the money ledger. Append-only.
+/// One line of the money ledger (`journal_lines` cash leg on a wallet account).
 #[derive(Debug, Clone)]
 pub struct WalletMovement {
     pub id: Uuid,
+    pub journal_entry_id: Uuid,
+    pub seq: i64,
     pub wallet_id: Uuid,
     pub kind: WalletMovementKind,
-    /// Always positive. The sign lives in `kind`.
+    /// Always positive. The sign lives in `kind` (and in debit vs credit).
     pub amount: Decimal,
     pub sale_id: Option<Uuid>,
     pub purchase_id: Option<Uuid>,

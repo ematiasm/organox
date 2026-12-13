@@ -15,7 +15,6 @@ use crate::customer_accounts::model::{
     AccountStatement, AccountStatementEntry, ReceiptLogItem, ReceivablesSummary, StatementOrder,
 };
 use crate::customer_accounts::repository::{self, RepoError};
-use crate::payments::model::WalletMovementKind;
 use crate::payments::repository as wallets;
 
 /// Longest accepted idempotency key, in characters after trimming. Re-exported
@@ -83,7 +82,6 @@ impl From<RepoError> for ReceiptsError {
             | RepoError::OutstandingExceeded { .. }
             | RepoError::ReceiptOverAllocated { .. }
             | RepoError::DuplicateAllocation { .. }
-            | RepoError::MovementOfAnotherCustomer
             | RepoError::CreditRefundExceedsCredit { .. } => ReceiptsError::Validation(err),
             other => ReceiptsError::Internal(other),
         }
@@ -271,33 +269,12 @@ pub async fn collect(
         return Err(ReceiptsError::MethodUnavailable);
     }
 
-    // Exactly one movement for the money as collected. No sale, no credit
-    // note: the allocations of the receipt say which sales it paid, and a sale
-    // link here would double-count money the till already recorded.
-    let movement_id = wallets::insert_movement(
-        &mut *tx,
-        wallets::NewWalletMovement {
-            wallet_id: method.wallet_id,
-            kind: WalletMovementKind::AccountPayment,
-            amount: input.amount,
-            sale_id: None,
-            purchase_id: None,
-            payment_method_id: Some(method.id),
-            credit_note_id: None,
-            purchase_return_id: None,
-            customer_id: Some(customer_id),
-            supplier_id: None,
-            note: input.note,
-            created_by: Some(input.actor),
-        },
-    )
-    .await?;
-
     let recorded = repository::record_receipt(
         &mut tx,
         &lock,
         repository::NewReceipt {
-            wallet_movement_id: movement_id,
+            wallet_account_id: method.wallet_account_id,
+            payment_method_id: method.id,
             amount: input.amount,
             allocations: input.allocations,
             idempotency_key,
@@ -319,7 +296,7 @@ pub async fn collect(
 
     Ok(CollectedReceipt {
         entry_id: recorded.entry_id,
-        wallet_movement_id: movement_id,
+        wallet_movement_id: recorded.wallet_movement_id,
         balance,
         available_credit,
         allocations,
@@ -396,30 +373,12 @@ pub async fn refund_credit(
         return Err(ReceiptsError::MethodUnavailable);
     }
 
-    let movement_id = wallets::insert_movement(
-        &mut *tx,
-        wallets::NewWalletMovement {
-            wallet_id: method.wallet_id,
-            kind: WalletMovementKind::AccountPaymentRefund,
-            amount: input.amount,
-            sale_id: None,
-            purchase_id: None,
-            payment_method_id: Some(method.id),
-            credit_note_id: None,
-            purchase_return_id: None,
-            customer_id: Some(customer_id),
-            supplier_id: None,
-            note: Some(note),
-            created_by: Some(input.actor),
-        },
-    )
-    .await?;
-
-    let (entry_id, balances) = repository::record_credit_refund_with_key(
+    let (entry_id, wallet_movement_id, balances) = repository::record_credit_refund_with_key(
         &mut tx,
         &lock,
         repository::NewCreditRefund {
-            wallet_movement_id: movement_id,
+            wallet_account_id: method.wallet_account_id,
+            payment_method_id: method.id,
             amount: input.amount,
             idempotency_key,
             idempotency_hash: idempotency_hash.as_deref(),
@@ -436,7 +395,7 @@ pub async fn refund_credit(
 
     Ok(RefundedCredit {
         entry_id,
-        wallet_movement_id: movement_id,
+        wallet_movement_id,
         balance: balances.balance,
         available_credit: balances.available_credit,
         replayed: false,

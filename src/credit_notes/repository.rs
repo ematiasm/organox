@@ -17,8 +17,10 @@ use super::model::{
 use crate::catalog::model::MovementReason;
 use crate::customer_accounts::repository as customer_accounts;
 use crate::db::violated_constraint;
-use crate::payments::model::WalletMovementKind;
-use crate::payments::repository::{self as wallet, NewWalletMovement};
+use crate::ledger::{
+    self, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry, NewJournalLine,
+    RefundableTender, SALES_REVENUE_ACCOUNT_ID,
+};
 use crate::sales::model::SaleStatus;
 
 #[derive(Debug, thiserror::Error)]
@@ -102,7 +104,7 @@ pub enum RepoError {
     SettlementWithoutLock,
 
     #[error(transparent)]
-    Wallet(#[from] wallet::RepoError),
+    Wallet(#[from] crate::payments::repository::RepoError),
 
     #[error(transparent)]
     Database(#[from] sqlx::Error),
@@ -136,101 +138,46 @@ fn map_account_error(err: customer_accounts::RepoError) -> RepoError {
     }
 }
 
-/// One tender that collected money for the sale: where the money went, and
-/// how much of it this sale's refunds may still hand back.
-struct RemainingTender {
-    wallet_id: Uuid,
-    wallet_name: String,
-    payment_method_id: Uuid,
-    payment_method_name: String,
-    remaining: Decimal,
-}
-
 const IDEMPOTENCY_KEY_UNIQUE: &str = "credit_notes_sale_idempotency_key_unique";
 
-/// Remaining refundable capacity per `(wallet_id, payment_method_id)` that
-/// collected money for this sale (upfront `sale_payment` movements plus
-/// allocated `receipt` entries, minus prior `sale_refund` movements).
-///
-/// Ordered deterministically: till payments first, then receipts, ordered by
-/// their earliest timestamp and leg id so tie-breaking is stable across notes.
-async fn remaining_tenders<'e, E>(
-    executor: E,
+/// Remaining cash-refundable capacity per `(wallet_id, payment_method_id)` for
+/// this sale under Option A:
+/// - Registered customer: `payment` lines allocated to the sale's AR `charge`
+///   line (both upfront and drawer receipts), minus prior `cash_leg` refunds
+///   on credit notes of this sale.
+/// - Walk-in sale: `cash_leg` debits on the sale's `sale_completion` journal
+///   entry, minus prior `cash_leg` refunds on credit notes of this sale.
+async fn remaining_tenders(
+    conn: &mut sqlx::PgConnection,
     sale_id: Uuid,
-) -> Result<Vec<RemainingTender>, RepoError>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
-{
-    let rows = sqlx::query!(
-        r#"
-        WITH collected_legs AS (
-            SELECT m.wallet_id,
-                   m.payment_method_id,
-                   m.amount,
-                   0 AS source_rank,
-                   m.created_at,
-                   m.id::text AS leg_id
-            FROM wallet_movements m
-            WHERE m.sale_id = $1 AND m.kind = 'sale_payment'
-            UNION ALL
-            SELECT m.wallet_id,
-                   m.payment_method_id,
-                   a.amount,
-                   1 AS source_rank,
-                   e.created_at,
-                   e.id::text AS leg_id
-            FROM customer_account_allocations a
-            JOIN customer_account_entries e ON e.id = a.entry_id
-            JOIN wallet_movements m ON m.id = e.wallet_movement_id
-            WHERE a.sale_id = $1 AND e.kind = 'receipt'
-        ),
-        collected_by_tender AS (
-            SELECT wallet_id,
-                   payment_method_id,
-                   SUM(amount) AS collected,
-                   MIN(source_rank) AS min_rank,
-                   MIN(created_at) AS first_at,
-                   MIN(leg_id) AS first_leg_id
-            FROM collected_legs
-            GROUP BY wallet_id, payment_method_id
-        ),
-        refunded_by_tender AS (
-            SELECT wallet_id,
-                   payment_method_id,
-                   SUM(amount) AS refunded
-            FROM wallet_movements
-            WHERE sale_id = $1 AND kind = 'sale_refund'
-            GROUP BY wallet_id, payment_method_id
-        )
-        SELECT c.wallet_id AS "wallet_id!: Uuid",
-               w.name AS "wallet_name!",
-               c.payment_method_id AS "payment_method_id!: Uuid",
-               pm.name AS "payment_method_name!",
-               GREATEST(c.collected - COALESCE(r.refunded, 0), 0)::numeric(14, 2)
-                   AS "remaining!: Decimal"
-        FROM collected_by_tender c
-        JOIN wallets w ON w.id = c.wallet_id
-        JOIN payment_methods pm ON pm.id = c.payment_method_id
-        LEFT JOIN refunded_by_tender r
-               ON r.wallet_id = c.wallet_id AND r.payment_method_id = c.payment_method_id
-        WHERE c.collected - COALESCE(r.refunded, 0) > 0
-        ORDER BY c.min_rank, c.first_at, c.first_leg_id, c.wallet_id, c.payment_method_id
-        "#,
-        sale_id
-    )
-    .fetch_all(executor)
-    .await?;
+    customer_id: Option<Uuid>,
+) -> Result<Vec<RefundableTender>, RepoError> {
+    let note_ids: Vec<Uuid> =
+        sqlx::query_scalar!("SELECT id FROM credit_notes WHERE sale_id = $1", sale_id)
+            .fetch_all(&mut *conn)
+            .await?;
 
-    Ok(rows
-        .into_iter()
-        .map(|row| RemainingTender {
-            wallet_id: row.wallet_id,
-            wallet_name: row.wallet_name,
-            payment_method_id: row.payment_method_id,
-            payment_method_name: row.payment_method_name,
-            remaining: row.remaining,
-        })
-        .collect())
+    if customer_id.is_some() {
+        let charge_line_id: Option<Uuid> = sqlx::query_scalar!(
+            r#"
+            SELECT id
+            FROM journal_lines
+            WHERE line_kind = 'charge'
+              AND document_id = $1
+              AND debit > 0
+            "#,
+            sale_id
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
+
+        let Some(charge_line_id) = charge_line_id else {
+            return Ok(Vec::new());
+        };
+        Ok(ledger::allocated_tenders_for_charge(&mut *conn, charge_line_id, &note_ids).await?)
+    } else {
+        Ok(ledger::walkin_tenders_for_sale(&mut *conn, sale_id, &note_ids).await?)
+    }
 }
 
 /// The sale's lines with what each one has already given back.
@@ -363,7 +310,7 @@ pub async fn for_sale(
         .map_err(map_account_error)?
         .max(Decimal::ZERO);
 
-    let wallet_refundable_capacity = remaining_tenders(&mut *tx, sale_id)
+    let wallet_refundable_capacity = remaining_tenders(&mut tx, sale_id, sale.customer_id)
         .await?
         .into_iter()
         .map(|t| t.remaining)
@@ -553,17 +500,20 @@ where
 
     let rows = sqlx::query!(
         r#"
-        SELECT m.credit_note_id AS "credit_note_id!",
-               m.wallet_id,
+        SELECT jl.document_id AS "credit_note_id!: Uuid",
+               w.id AS wallet_id,
                w.name AS "wallet_name!",
-               m.payment_method_id AS "payment_method_id!",
+               jl.payment_method_id AS "payment_method_id!: Uuid",
                pm.name AS "payment_method_name!",
-               m.amount
-        FROM wallet_movements m
-        JOIN wallets w ON w.id = m.wallet_id
-        JOIN payment_methods pm ON pm.id = m.payment_method_id
-        WHERE m.kind = 'sale_refund' AND m.credit_note_id = ANY($1)
-        ORDER BY m.created_at, m.id
+               jl.credit::numeric(14, 2) AS "amount!: Decimal"
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        JOIN wallets w ON w.ledger_account_id = jl.account_id
+        JOIN payment_methods pm ON pm.id = jl.payment_method_id
+        WHERE je.entry_type = 'credit_note'
+          AND jl.line_kind = 'cash_leg'
+          AND jl.document_id = ANY($1)
+        ORDER BY je.seq ASC, jl.line_no ASC
         "#,
         note_ids
     )
@@ -586,8 +536,9 @@ where
     Ok(refunds)
 }
 
-/// Debt cancelled (`credit_note`) and customer credit granted
-/// (`credit_note_credit`) per credit note id.
+/// Debt cancelled on the originating sale and customer credit granted per
+/// credit note id, derived from the unified `journal_lines` and
+/// `ledger_allocations`.
 async fn account_effects<'e, E>(
     executor: E,
     note_ids: &[Uuid],
@@ -602,14 +553,40 @@ where
 
     let rows = sqlx::query!(
         r#"
-        SELECT credit_note_id AS "credit_note_id!",
-               COALESCE(SUM(CASE WHEN kind = 'credit_note' THEN -amount ELSE 0 END), 0)
-                   ::numeric(14, 2) AS "debt_cancelled!: Decimal",
-               COALESCE(SUM(CASE WHEN kind = 'credit_note_credit' THEN -amount ELSE 0 END), 0)
-                   ::numeric(14, 2) AS "credit_granted!: Decimal"
-        FROM customer_account_entries
-        WHERE credit_note_id = ANY($1)
-        GROUP BY credit_note_id
+        SELECT cn.id AS "credit_note_id!",
+               COALESCE(
+                   SUM(
+                       CASE
+                           WHEN tgt.line_kind = 'charge' AND tgt.document_id = cn.sale_id
+                           THEN a.amount
+                           ELSE 0
+                       END
+                   ),
+                   0
+               )::numeric(14, 2) AS "debt_cancelled!: Decimal",
+               GREATEST(
+                   rc.credit
+                       - COALESCE(
+                           SUM(
+                               CASE
+                                   WHEN (tgt.line_kind = 'charge' AND tgt.document_id = cn.sale_id)
+                                     OR tgt.line_kind = 'return_refund'
+                                   THEN a.amount
+                                   ELSE 0
+                               END
+                           ),
+                           0
+                       ),
+                   0
+               )::numeric(14, 2) AS "credit_granted!: Decimal"
+        FROM credit_notes cn
+        JOIN journal_lines rc
+          ON rc.document_id = cn.id
+         AND rc.line_kind = 'return_credit'
+        LEFT JOIN ledger_allocations a ON a.source_line_id = rc.id
+        LEFT JOIN journal_lines tgt ON tgt.id = a.target_line_id
+        WHERE cn.id = ANY($1)
+        GROUP BY cn.id, rc.credit
         "#,
         note_ids
     )
@@ -923,17 +900,10 @@ struct SettlementPlan {
     lock: Option<customer_accounts::CustomerLock>,
     debt_cancelled: Decimal,
     credit_granted: Decimal,
-    planned_refunds: Vec<(RemainingTender, Decimal)>,
+    planned_refunds: Vec<(RefundableTender, Decimal)>,
 }
 
 /// Plan financial settlement completely before inserting anything.
-///
-/// Acquires the customer advisory lock only when `total > 0 && customer_id.is_some()`,
-/// matching `purchase_returns::repository::plan_settlement`. Debt is cancelled
-/// first; only the surplus is disposed of, either through the wallets that
-/// collected payment (`WalletRefund`) or as customer credit (`CustomerCredit`).
-/// Inactive customers are NOT blocked under `CustomerCredit` so credit-paid
-/// sales remain returnable and refundable via `POST /customers/{id}/credit-refunds`.
 async fn plan_settlement(
     conn: &mut sqlx::PgConnection,
     customer_id: Option<Uuid>,
@@ -951,12 +921,6 @@ async fn plan_settlement(
         let outstanding = match customer_id {
             None => Decimal::ZERO,
             Some(customer) => {
-                // One lock for the whole account phase, before any note, stock,
-                // or account write. The transaction already holds `FOR NO KEY UPDATE`
-                // on the sale row; taking the customer's advisory lock now fixes
-                // the order sale -> customer, compatible with `FOR KEY SHARE` FK
-                // checks from concurrent receipt allocations. The proof stays on
-                // the plan so the writers below never re-take it.
                 let lock = customer_accounts::lock_customer(&mut *conn, customer)
                     .await
                     .map_err(map_account_error)?;
@@ -976,7 +940,7 @@ async fn plan_settlement(
             match new.surplus_mode {
                 CreditNoteSurplusMode::WalletRefund => {
                     plan.planned_refunds =
-                        plan_wallet_refunds(&mut *conn, new.sale_id, surplus).await?;
+                        plan_wallet_refunds(&mut *conn, new.sale_id, customer_id, surplus).await?;
                 }
                 CreditNoteSurplusMode::CustomerCredit => {
                     plan.credit_granted = surplus;
@@ -995,9 +959,10 @@ async fn plan_settlement(
 async fn plan_wallet_refunds(
     conn: &mut sqlx::PgConnection,
     sale_id: Uuid,
+    customer_id: Option<Uuid>,
     surplus: Decimal,
-) -> Result<Vec<(RemainingTender, Decimal)>, RepoError> {
-    let tenders = remaining_tenders(&mut *conn, sale_id).await?;
+) -> Result<Vec<(RefundableTender, Decimal)>, RepoError> {
+    let tenders = remaining_tenders(&mut *conn, sale_id, customer_id).await?;
     let capacity = tenders
         .iter()
         .try_fold(Decimal::ZERO, |acc, t| acc.checked_add(t.remaining))
@@ -1033,77 +998,157 @@ async fn plan_wallet_refunds(
     Ok(planned)
 }
 
-/// Execute the validated settlement plan against the customer account and
-/// wallets after the note header, items, and stock movements exist. The
-/// proof from the plan carries the writers: the customer comes from it, and
-/// nothing here re-takes the advisory lock. A decided amount without the
-/// proof is refused, never skipped.
+/// Execute the validated settlement plan as one balanced double-entry journal
+/// entry under Option A (ADR 0015), plus allocations and (for `CustomerCredit`)
+/// automatic oldest-first application to other open sales.
 async fn apply_settlement(
     conn: &mut sqlx::PgConnection,
     lock: Option<&customer_accounts::CustomerLock>,
     note_id: Uuid,
+    total: Decimal,
     label: &str,
     new: &NewCreditNote<'_>,
     plan: SettlementPlan,
 ) -> Result<(Decimal, Decimal, Vec<CreditNoteRefund>), RepoError> {
-    if plan.debt_cancelled > Decimal::ZERO {
-        let lock = lock.ok_or(RepoError::SettlementWithoutLock)?;
+    if (plan.debt_cancelled > Decimal::ZERO || plan.credit_granted > Decimal::ZERO)
+        && lock.is_none()
+    {
+        return Err(RepoError::SettlementWithoutLock);
+    }
 
-        customer_accounts::record_credit_note(
-            &mut *conn,
-            lock,
-            new.sale_id,
-            note_id,
-            plan.debt_cancelled,
-            new.created_by,
-        )
-        .await
-        .map_err(map_account_error)?;
+    if total <= Decimal::ZERO {
+        return Ok((Decimal::ZERO, Decimal::ZERO, Vec::new()));
     }
 
     let mut refunds = Vec::with_capacity(plan.planned_refunds.len());
-    for (tender, share) in plan.planned_refunds {
-        wallet::insert_movement(
-            &mut *conn,
-            NewWalletMovement {
-                wallet_id: tender.wallet_id,
-                kind: WalletMovementKind::SaleRefund,
+
+    if let Some(lock) = lock {
+        let revenue_line =
+            NewJournalLine::debit(SALES_REVENUE_ACCOUNT_ID, JournalLineKind::RevenueLeg, total)
+                .with_document(note_id);
+        let return_credit_line =
+            NewJournalLine::credit(lock.account_id(), JournalLineKind::ReturnCredit, total)
+                .with_document(note_id);
+        let return_credit_id = return_credit_line.id;
+
+        let mut lines = Vec::with_capacity(2 + plan.planned_refunds.len() * 2);
+        lines.push(revenue_line);
+        lines.push(return_credit_line);
+
+        let mut allocs = Vec::new();
+        if plan.debt_cancelled > Decimal::ZERO {
+            let (charge_line_id, _, _) =
+                ledger::charge_line_for_document(&mut *conn, lock.account_id(), new.sale_id)
+                    .await?
+                    .ok_or_else(|| {
+                        RepoError::Database(sqlx::Error::Protocol(
+                            "missing AR charge line for sale with open debt".into(),
+                        ))
+                    })?;
+            allocs.push(NewAllocation {
+                source_line_id: return_credit_id,
+                target_line_id: charge_line_id,
+                amount: plan.debt_cancelled,
+            });
+        }
+
+        for (tender, share) in plan.planned_refunds {
+            let cash_line =
+                NewJournalLine::credit(tender.wallet_account_id, JournalLineKind::CashLeg, share)
+                    .with_payment_method(Some(tender.payment_method_id))
+                    .with_document(note_id);
+            let refund_line =
+                NewJournalLine::debit(lock.account_id(), JournalLineKind::ReturnRefund, share)
+                    .with_counterpart(cash_line.id)
+                    .with_document(note_id);
+
+            allocs.push(NewAllocation {
+                source_line_id: return_credit_id,
+                target_line_id: refund_line.id,
                 amount: share,
-                sale_id: Some(new.sale_id),
-                purchase_id: None,
-                payment_method_id: Some(tender.payment_method_id),
-                credit_note_id: Some(note_id),
-                purchase_return_id: None,
-                customer_id: None,
-                supplier_id: None,
+            });
+            lines.push(cash_line);
+            lines.push(refund_line);
+
+            refunds.push(CreditNoteRefund {
+                wallet_id: tender.wallet_id,
+                wallet_name: tender.wallet_name,
+                payment_method_id: tender.payment_method_id,
+                payment_method_name: tender.payment_method_name,
+                amount: share,
+            });
+        }
+
+        ledger::post_entry(
+            &mut *conn,
+            NewJournalEntry {
+                id: Uuid::now_v7(),
+                entry_type: JournalEntryType::CreditNote,
+                source_type: Some("credit_note"),
+                source_id: Some(note_id),
+                reverses_entry_id: None,
+                idempotency_scope: None,
+                idempotency_key: None,
+                idempotency_hash: None,
                 note: Some(label),
-                created_by: Some(new.created_by),
+                created_by: new.created_by,
+                lines,
             },
         )
         .await?;
 
-        refunds.push(CreditNoteRefund {
-            wallet_id: tender.wallet_id,
-            wallet_name: tender.wallet_name,
-            payment_method_id: tender.payment_method_id,
-            payment_method_name: tender.payment_method_name,
-            amount: share,
-        });
-    }
+        ledger::insert_allocations(&mut *conn, &allocs).await?;
 
-    if plan.credit_granted > Decimal::ZERO {
-        let lock = lock.ok_or(RepoError::SettlementWithoutLock)?;
+        if plan.credit_granted > Decimal::ZERO {
+            customer_accounts::apply_credit_line_to_open_sales(
+                &mut *conn,
+                lock,
+                return_credit_id,
+                plan.credit_granted,
+            )
+            .await
+            .map_err(map_account_error)?;
+        }
+    } else {
+        // Walk-in sale refund: Dr SalesRevenue(revenue_leg) / Cr Wallet(cash_leg).
+        let mut lines = Vec::with_capacity(1 + plan.planned_refunds.len());
+        lines.push(
+            NewJournalLine::debit(SALES_REVENUE_ACCOUNT_ID, JournalLineKind::RevenueLeg, total)
+                .with_document(note_id),
+        );
 
-        customer_accounts::record_credit_note_credit(
+        for (tender, share) in plan.planned_refunds {
+            lines.push(
+                NewJournalLine::credit(tender.wallet_account_id, JournalLineKind::CashLeg, share)
+                    .with_payment_method(Some(tender.payment_method_id))
+                    .with_document(note_id),
+            );
+            refunds.push(CreditNoteRefund {
+                wallet_id: tender.wallet_id,
+                wallet_name: tender.wallet_name,
+                payment_method_id: tender.payment_method_id,
+                payment_method_name: tender.payment_method_name,
+                amount: share,
+            });
+        }
+
+        ledger::post_entry(
             &mut *conn,
-            lock,
-            note_id,
-            plan.credit_granted,
-            Some(label),
-            new.created_by,
+            NewJournalEntry {
+                id: Uuid::now_v7(),
+                entry_type: JournalEntryType::CreditNote,
+                source_type: Some("credit_note"),
+                source_id: Some(note_id),
+                reverses_entry_id: None,
+                idempotency_scope: None,
+                idempotency_key: None,
+                idempotency_hash: None,
+                note: Some(label),
+                created_by: new.created_by,
+                lines,
+            },
         )
-        .await
-        .map_err(map_account_error)?;
+        .await?;
     }
 
     Ok((plan.debt_cancelled, plan.credit_granted, refunds))
@@ -1157,7 +1202,7 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
 
     // Plan financial settlement under the customer lock (when total > 0 and a
     // customer is linked) BEFORE inserting the note, items, or stock movements.
-    let plan = plan_settlement(&mut tx, sale.customer_id, total, &new).await?;
+    let mut plan = plan_settlement(&mut tx, sale.customer_id, total, &new).await?;
 
     // Pass 2: the document.
     let note_id = Uuid::now_v7();
@@ -1188,9 +1233,9 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
     };
 
     let items = insert_note_items_and_stock(&mut tx, note_id, accepted, &label, &new).await?;
-    let lock = plan.lock;
+    let lock = plan.lock.take();
     let (debt_cancelled, credit_granted, refunds) =
-        apply_settlement(&mut tx, lock.as_ref(), note_id, &label, &new, plan).await?;
+        apply_settlement(&mut tx, lock.as_ref(), note_id, total, &label, &new, plan).await?;
 
     let operator = crate::auth::repository::find_actor_ref(&mut *tx, new.created_by)
         .await
@@ -1253,6 +1298,7 @@ mod settlement_lock_tests {
             &mut tx,
             None,
             Uuid::now_v7(),
+            dec!(10.00),
             "credit note probe",
             &new,
             plan,
@@ -1272,6 +1318,7 @@ mod settlement_lock_tests {
             &mut tx,
             None,
             Uuid::now_v7(),
+            dec!(10.00),
             "credit note probe",
             &new,
             plan,

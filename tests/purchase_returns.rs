@@ -571,9 +571,13 @@ async fn mixed_on_account_purchase_cancels_debt_first_then_settles_surplus_by_mo
     assert_eq!(st_acc, StatusCode::OK);
     assert_eq!(acc["balance"], "0.00");
     assert_eq!(acc["outstanding_total"], "0.00");
-    assert_eq!(acc["entries"].as_array().unwrap().len(), 2);
-    assert_eq!(acc["entries"][1]["kind"], "purchase_return");
-    assert_eq!(acc["entries"][1]["purchase_return_id"], ret_a["id"]);
+    assert_eq!(acc["entries"].as_array().unwrap().len(), 4);
+    assert_eq!(acc["entries"][0]["kind"], "purchase_charge");
+    assert_eq!(acc["entries"][1]["kind"], "payment");
+    assert_eq!(acc["entries"][2]["kind"], "purchase_return");
+    assert_eq!(acc["entries"][2]["purchase_return_id"], ret_a["id"]);
+    assert_eq!(acc["entries"][3]["kind"], "return_refund");
+    assert_eq!(acc["entries"][3]["purchase_return_id"], ret_a["id"]);
 
     // Purchase B: 10 @ 10.00 = 100.00 -> 40.00 cash + 60.00 on account.
     let pb = complete_purchase(
@@ -1181,20 +1185,18 @@ async fn refunded_supplier_payment_does_not_back_future_purchase_or_misroute_ret
         "purchase return refunded wrong payment method: {body}"
     );
 
-    let cash_balance: Decimal = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(CASE WHEN kind IN ('sale_payment','account_payment','supplier_account_refund','purchase_refund','adjustment_in') THEN amount ELSE -amount END), 0)::numeric(14,2) FROM wallet_movements WHERE wallet_id = $1",
-    )
-    .bind(cash_wallet)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let bank_balance: Decimal = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(CASE WHEN kind IN ('sale_payment','account_payment','supplier_account_refund','purchase_refund','adjustment_in') THEN amount ELSE -amount END), 0)::numeric(14,2) FROM wallet_movements WHERE wallet_id = $1",
-    )
-    .bind(bank_wallet)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let cash_balance: Decimal =
+        sqlx::query_scalar("SELECT balance FROM ledger_wallet_balances WHERE wallet_id = $1")
+            .bind(cash_wallet)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let bank_balance: Decimal =
+        sqlx::query_scalar("SELECT balance FROM ledger_wallet_balances WHERE wallet_id = $1")
+            .bind(bank_wallet)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(cash_balance, Decimal::ZERO);
     assert_eq!(bank_balance, Decimal::ZERO);
 }

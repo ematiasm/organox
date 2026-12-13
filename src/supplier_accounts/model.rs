@@ -1,20 +1,11 @@
-//! Supplier accounts: payables and advance credit with a supplier.
+//! Supplier accounts: payables and advance credit with a supplier, backed by
+//! the unified double-entry sub-ledger (ADR 0015).
 //!
 //! Mirrors [`crate::customer_accounts::model`]: neither `suppliers` nor
-//! `purchases` stores a balance or paid flag. Every balance is the signed sum
-//! of `supplier_account_entries`, and every purchase's outstanding payable is
-//! its `purchase_charge` minus `purchase_return` cancellations and the
-//! `supplier_account_allocations` pointing at it.
-//!
-//! Two quantities describe a supplier account:
-//!
-//! - the **balance** is what the business owes the supplier (positive) or
-//!   advance credit held with the supplier (negative);
-//! - the **available credit** is money paid to the supplier that has not been
-//!   allocated to a purchase or refunded back yet.
-//!
-//! The invariant tying both books together lives in
-//! [`SupplierAccountPosition::is_consistent`].
+//! `purchases` stores a balance or paid flag. Every balance is derived from the
+//! supplier's credit-normal `supplier_ap` account in `journal_lines` via
+//! `ledger_party_balances`, and every purchase's outstanding payable is its
+//! `charge` line minus `ledger_allocations` pointing at it.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
@@ -23,24 +14,23 @@ use std::fmt;
 use std::str::FromStr;
 use uuid::Uuid;
 
+use crate::ledger::JournalLineKind;
 pub use crate::paging::StatementOrder;
 
 /// Why the supplier's account moved.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
-)]
-#[sqlx(type_name = "supplier_account_entry_kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SupplierAccountEntryKind {
-    /// A purchase left part of its total on account.
+    /// A completed purchase charged its total to the supplier's AP account.
     PurchaseCharge,
-    /// Money paid against the supplier account.
+    /// Money paid against the supplier account (upfront at purchase completion
+    /// or later from the supplier drawer).
     Payment,
-    /// Returned merchandise cancelled part or all of an open purchase payable.
+    /// A purchase return credited the supplier's AP account.
     PurchaseReturn,
-    /// Paid surplus from a purchase return kept as supplier credit.
-    PurchaseReturnCredit,
-    /// Advance/credit refunded back by the supplier.
+    /// Cash refunded into a wallet directly from a purchase return surplus.
+    ReturnRefund,
+    /// Advance credit refunded back by the supplier into a wallet.
     CreditRefund,
 }
 
@@ -50,7 +40,7 @@ impl SupplierAccountEntryKind {
             SupplierAccountEntryKind::PurchaseCharge => "purchase_charge",
             SupplierAccountEntryKind::Payment => "payment",
             SupplierAccountEntryKind::PurchaseReturn => "purchase_return",
-            SupplierAccountEntryKind::PurchaseReturnCredit => "purchase_return_credit",
+            SupplierAccountEntryKind::ReturnRefund => "return_refund",
             SupplierAccountEntryKind::CreditRefund => "credit_refund",
         }
     }
@@ -58,10 +48,23 @@ impl SupplierAccountEntryKind {
     /// Direction this kind moves the balance (positive grows what we owe).
     pub fn sign(self) -> i8 {
         match self {
-            SupplierAccountEntryKind::PurchaseCharge | SupplierAccountEntryKind::CreditRefund => 1,
-            SupplierAccountEntryKind::Payment
-            | SupplierAccountEntryKind::PurchaseReturn
-            | SupplierAccountEntryKind::PurchaseReturnCredit => -1,
+            SupplierAccountEntryKind::PurchaseCharge
+            | SupplierAccountEntryKind::ReturnRefund
+            | SupplierAccountEntryKind::CreditRefund => 1,
+            SupplierAccountEntryKind::Payment | SupplierAccountEntryKind::PurchaseReturn => -1,
+        }
+    }
+
+    /// Project a unified `journal_lines.line_kind` on a `supplier_ap` account
+    /// into its public AP statement entry kind.
+    pub fn from_line_kind(kind: JournalLineKind) -> Self {
+        match kind {
+            JournalLineKind::Charge => SupplierAccountEntryKind::PurchaseCharge,
+            JournalLineKind::Payment => SupplierAccountEntryKind::Payment,
+            JournalLineKind::ReturnCredit => SupplierAccountEntryKind::PurchaseReturn,
+            JournalLineKind::ReturnRefund => SupplierAccountEntryKind::ReturnRefund,
+            JournalLineKind::CreditRefund => SupplierAccountEntryKind::CreditRefund,
+            other => unreachable!("non-AP journal line kind on supplier_ap account: {other:?}"),
         }
     }
 }
@@ -80,10 +83,10 @@ impl FromStr for SupplierAccountEntryKind {
             "purchase_charge" => Ok(SupplierAccountEntryKind::PurchaseCharge),
             "payment" => Ok(SupplierAccountEntryKind::Payment),
             "purchase_return" => Ok(SupplierAccountEntryKind::PurchaseReturn),
-            "purchase_return_credit" => Ok(SupplierAccountEntryKind::PurchaseReturnCredit),
+            "return_refund" => Ok(SupplierAccountEntryKind::ReturnRefund),
             "credit_refund" => Ok(SupplierAccountEntryKind::CreditRefund),
             other => Err(format!(
-                "unknown kind: {other:?} (valid: purchase_charge, payment, purchase_return, purchase_return_credit, credit_refund)"
+                "unknown kind: {other:?} (valid: purchase_charge, payment, purchase_return, return_refund, credit_refund)"
             )),
         }
     }
@@ -93,6 +96,9 @@ impl FromStr for SupplierAccountEntryKind {
 #[derive(Debug, Clone)]
 pub struct SupplierAccountEntry {
     pub id: Uuid,
+    pub journal_entry_id: Uuid,
+    pub seq: i64,
+    pub line_no: i16,
     pub supplier_id: Uuid,
     pub kind: SupplierAccountEntryKind,
     /// Signed: positive grows what we owe, negative shrinks it.
@@ -106,17 +112,7 @@ pub struct SupplierAccountEntry {
     pub created_at: DateTime<Utc>,
 }
 
-/// How much of a supplier payment applies to a specific completed purchase.
-#[derive(Debug, Clone)]
-pub struct SupplierAccountAllocation {
-    pub id: Uuid,
-    pub entry_id: Uuid,
-    pub purchase_id: Uuid,
-    pub amount: Decimal,
-    pub created_at: DateTime<Utc>,
-}
-
-/// A completed purchase that still has an unpaid on-account balance.
+/// A completed purchase that still has an unpaid payable balance.
 #[derive(Debug, Clone)]
 pub struct PurchaseOutstanding {
     pub purchase_id: Uuid,
@@ -129,10 +125,6 @@ pub struct PurchaseOutstanding {
 }
 
 /// Everything the account says about a supplier at a point in time.
-///
-/// Shared with `customer_accounts`: the position and its invariant live in
-/// [`crate::accounts`]; both models re-export them under the name their side
-/// of the counter always used.
 pub use crate::accounts::AccountPosition as SupplierAccountPosition;
 
 /// One ledger line paired with the supplier's running balance right after it.
@@ -142,8 +134,8 @@ pub struct SupplierAccountStatementEntry {
     pub running_balance: Decimal,
 }
 
-/// Complete account statement for one supplier: entries in the requested order, current
-/// position, and every purchase with open payable.
+/// Complete account statement for one supplier: entries in the requested order,
+/// current position, and every purchase with open payable.
 #[derive(Debug, Clone)]
 pub struct SupplierAccountStatement {
     pub supplier_id: Uuid,
@@ -163,28 +155,24 @@ pub struct SupplierPaymentLogAllocation {
 }
 
 /// One supplier payment recorded via `POST /suppliers/{id}/payments`, with its
-/// linked wallet movement and allocations.
+/// linked wallet cash leg and allocations.
 #[derive(Debug, Clone)]
 pub struct SupplierPaymentLogItem {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub wallet_id: Uuid,
     pub payment_method_id: Option<Uuid>,
-    /// Positive amount paid (the ledger stores `-amount`).
+    /// Positive amount paid.
     pub amount: Decimal,
     /// Sum of allocations pointing at this payment.
     pub allocated_total: Decimal,
     pub allocations: Vec<SupplierPaymentLogAllocation>,
-    /// Stored on the linked `wallet_movements` row.
     pub note: Option<String>,
     pub created_by: Uuid,
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
 }
 
-/// Open purchase payables split into four age buckets computed from each
-/// purchase's `completed_at` timestamp. Shared with `customer_accounts`
-/// via [`crate::accounts`].
 pub use crate::accounts::AgingBuckets;
 
 /// One supplier with an open account position (`balance != 0` or
@@ -210,15 +198,9 @@ pub struct PayablesSummary {
     pub total_outstanding: Decimal,
     pub aging: AgingBuckets,
     pub items: Vec<PayableSupplier>,
-    /// Suppliers in the whole report, not just the ones on this page.
     pub items_total: i64,
 }
 
-/// Portfolio totals of the payables report.
-///
-/// They always describe the whole report, never the page: `items_total` is how
-/// many suppliers have an open position, and every amount is the sum over all
-/// of them. Paging only chooses which suppliers come back with it.
 pub type PayablesTotals = crate::accounts::AccountReportTotals;
 
 #[cfg(test)]
@@ -229,10 +211,10 @@ mod tests {
     #[test]
     fn entry_kind_signs_match_spec() {
         assert_eq!(SupplierAccountEntryKind::PurchaseCharge.sign(), 1);
+        assert_eq!(SupplierAccountEntryKind::ReturnRefund.sign(), 1);
         assert_eq!(SupplierAccountEntryKind::CreditRefund.sign(), 1);
         assert_eq!(SupplierAccountEntryKind::Payment.sign(), -1);
         assert_eq!(SupplierAccountEntryKind::PurchaseReturn.sign(), -1);
-        assert_eq!(SupplierAccountEntryKind::PurchaseReturnCredit.sign(), -1);
     }
 
     #[test]
@@ -241,7 +223,7 @@ mod tests {
             SupplierAccountEntryKind::PurchaseCharge,
             SupplierAccountEntryKind::Payment,
             SupplierAccountEntryKind::PurchaseReturn,
-            SupplierAccountEntryKind::PurchaseReturnCredit,
+            SupplierAccountEntryKind::ReturnRefund,
             SupplierAccountEntryKind::CreditRefund,
         ] {
             assert_eq!(kind.as_str().parse::<SupplierAccountEntryKind>(), Ok(kind));

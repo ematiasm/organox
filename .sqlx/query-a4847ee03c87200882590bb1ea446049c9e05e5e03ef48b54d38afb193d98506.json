@@ -1,0 +1,55 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT la.kind AS \"kind!: LedgerAccountKind\",\n               COALESCE(SUM(jl.debit), 0)::numeric(14,2) AS \"total_debit!: Decimal\",\n               COALESCE(SUM(jl.credit), 0)::numeric(14,2) AS \"total_credit!: Decimal\"\n        FROM ledger_accounts la\n        LEFT JOIN journal_lines jl ON jl.account_id = la.id\n        GROUP BY la.kind\n        ORDER BY la.kind ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!: LedgerAccountKind",
+        "type_info": {
+          "Custom": {
+            "name": "ledger_account_kind",
+            "kind": {
+              "Enum": [
+                "wallet",
+                "customer_ar",
+                "supplier_ap",
+                "revenue",
+                "purchases",
+                "expense",
+                "adjustment"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "ledger_accounts",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "total_debit!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "total_credit!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "a4847ee03c87200882590bb1ea446049c9e05e5e03ef48b54d38afb193d98506"
+}

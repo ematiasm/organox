@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ledger_account_id FROM wallets WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ledger_account_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "wallets",
+            "name": "ledger_account_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d1cda4615e0a90ecd1e3579971e3537f4fa6594161db7a70a973032c808b9d9c"
+}

@@ -176,6 +176,8 @@ pub struct ListStatementQuery {
 #[derive(Serialize, ToSchema)]
 pub struct AccountStatementEntryResponse {
     pub id: Uuid,
+    pub journal_entry_id: Uuid,
+    pub seq: i64,
     pub kind: CustomerAccountEntryKind,
     /// Signed effect on the balance: positive grows debt, negative shrinks it.
     #[schema(value_type = String, example = "150.00")]
@@ -620,6 +622,8 @@ fn to_refund_response(refunded: RefundedCredit) -> CreditRefundResponse {
 fn to_statement_entry(item: AccountStatementEntry) -> AccountStatementEntryResponse {
     AccountStatementEntryResponse {
         id: item.entry.id,
+        journal_entry_id: item.entry.journal_entry_id,
+        seq: item.entry.seq,
         kind: item.entry.kind,
         amount: format_money(item.entry.amount),
         running_balance: format_money(item.running_balance),

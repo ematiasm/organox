@@ -533,30 +533,56 @@ async fn send(
 /// with the index dropped, so this one bypasses it.
 #[sqlx::test]
 async fn the_partial_index_rejects_a_case_variant_document_without_the_service(pool: PgPool) {
+    let mut conn = pool.acquire().await.expect("conn");
     for name in ["One", "Two", "Three"] {
-        sqlx::query("INSERT INTO customers (id, name) VALUES ($1, $2)")
+        let acct = organox::ledger::repository::create_account(
+            &mut conn,
+            organox::ledger::model::LedgerAccountKind::CustomerAr,
+        )
+        .await
+        .expect("ledger account");
+        sqlx::query("INSERT INTO customers (id, ledger_account_id, name) VALUES ($1, $2, $3)")
             .bind(Uuid::now_v7())
+            .bind(acct)
             .bind(name)
-            .execute(&pool)
+            .execute(&mut *conn)
             .await
             .expect("a customer without a document");
     }
 
-    sqlx::query("INSERT INTO customers (id, name, tax_id) VALUES ($1, $2, $3)")
-        .bind(Uuid::now_v7())
-        .bind("Doc Holder")
-        .bind("ab-123")
-        .execute(&pool)
-        .await
-        .expect("the first holder of the document");
+    let holder_acct = organox::ledger::repository::create_account(
+        &mut conn,
+        organox::ledger::model::LedgerAccountKind::CustomerAr,
+    )
+    .await
+    .expect("ledger account");
+    sqlx::query(
+        "INSERT INTO customers (id, ledger_account_id, name, tax_id) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(holder_acct)
+    .bind("Doc Holder")
+    .bind("ab-123")
+    .execute(&mut *conn)
+    .await
+    .expect("the first holder of the document");
 
-    let duplicate = sqlx::query("INSERT INTO customers (id, name, tax_id) VALUES ($1, $2, $3)")
-        .bind(Uuid::now_v7())
-        .bind("Same taxpayer")
-        .bind("AB-123")
-        .execute(&pool)
-        .await
-        .expect_err("a document has no case: this is the same taxpayer");
+    let dup_acct = organox::ledger::repository::create_account(
+        &mut conn,
+        organox::ledger::model::LedgerAccountKind::CustomerAr,
+    )
+    .await
+    .expect("ledger account");
+    let duplicate = sqlx::query(
+        "INSERT INTO customers (id, ledger_account_id, name, tax_id) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(dup_acct)
+    .bind("Same taxpayer")
+    .bind("AB-123")
+    .execute(&mut *conn)
+    .await
+    .expect_err("a document has no case: this is the same taxpayer");
 
     let error = duplicate
         .as_database_error()

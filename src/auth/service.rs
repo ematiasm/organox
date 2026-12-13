@@ -793,6 +793,10 @@ impl AuthenticatedUser {
     pub fn can_manage_business_profile(&self) -> bool {
         self.role.can_manage_business_profile()
     }
+
+    pub fn can_view_trial_balance(&self) -> bool {
+        self.role.can_view_trial_balance()
+    }
 }
 
 fn argon2_semaphore() -> &'static Arc<Semaphore> {

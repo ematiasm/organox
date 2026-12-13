@@ -32,7 +32,7 @@ export const CUSTOMER_ENTRY_LABEL = {
 	sale_charge: 'enums.customerEntry.saleCharge',
 	receipt: 'enums.customerEntry.receipt',
 	credit_note: 'enums.customerEntry.creditNote',
-	credit_note_credit: 'enums.customerEntry.creditNoteCredit',
+	return_refund: 'enums.customerEntry.returnRefund',
 	credit_refund: 'enums.customerEntry.creditRefund'
 } as const satisfies Record<string, MessagesKey>;
 
@@ -41,7 +41,7 @@ export const SUPPLIER_ENTRY_LABEL = {
 	purchase_charge: 'enums.supplierEntry.purchaseCharge',
 	payment: 'enums.supplierEntry.payment',
 	purchase_return: 'enums.supplierEntry.purchaseReturn',
-	purchase_return_credit: 'enums.supplierEntry.purchaseReturnCredit',
+	return_refund: 'enums.supplierEntry.returnRefund',
 	credit_refund: 'enums.supplierEntry.creditRefund'
 } as const satisfies Record<string, MessagesKey>;
 

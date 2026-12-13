@@ -1,0 +1,72 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT id, seq, idempotency_hash\n        FROM journal_entries\n        WHERE idempotency_scope = $1\n          AND entry_type = $2\n          AND idempotency_key = $3\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "idempotency_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "idempotency_hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        {
+          "Custom": {
+            "name": "journal_entry_type",
+            "kind": {
+              "Enum": [
+                "sale_completion",
+                "purchase_completion",
+                "receipt",
+                "payment",
+                "credit_note",
+                "purchase_return",
+                "credit_refund",
+                "expense",
+                "wallet_adjustment",
+                "reversal"
+              ]
+            }
+          }
+        },
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "e6a9a58bf51ae5a1b0dcc50a70e6394a0b7e94c43df18cfb58b289eafbd1649d"
+}

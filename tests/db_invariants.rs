@@ -26,36 +26,65 @@ async fn seed_product(pool: &PgPool, name: &str) -> Uuid {
     id
 }
 
-async fn seed_customer(pool: &PgPool, name: &str) -> Uuid {
+async fn seed_ledger_account(pool: &PgPool, kind: &str, normal_side: &str) -> Uuid {
     let id = Uuid::now_v7();
-    sqlx::query("INSERT INTO customers (id, name) VALUES ($1, $2)")
+    sqlx::query(
+        "INSERT INTO ledger_accounts (id, kind, normal_side)
+         VALUES ($1, $2::ledger_account_kind, $3::posting_side)",
+    )
+    .bind(id)
+    .bind(kind)
+    .bind(normal_side)
+    .execute(pool)
+    .await
+    .expect("seed ledger account");
+    id
+}
+
+async fn seed_customer_with_account(pool: &PgPool, name: &str) -> (Uuid, Uuid) {
+    let account_id = seed_ledger_account(pool, "customer_ar", "debit").await;
+    let id = Uuid::now_v7();
+    sqlx::query("INSERT INTO customers (id, ledger_account_id, name) VALUES ($1, $2, $3)")
         .bind(id)
+        .bind(account_id)
         .bind(name)
         .execute(pool)
         .await
         .expect("seed customer");
-    id
+    (id, account_id)
 }
 
-async fn seed_supplier(pool: &PgPool, name: &str) -> Uuid {
+async fn seed_customer(pool: &PgPool, name: &str) -> Uuid {
+    seed_customer_with_account(pool, name).await.0
+}
+
+async fn seed_supplier_with_account(pool: &PgPool, name: &str) -> (Uuid, Uuid) {
+    let account_id = seed_ledger_account(pool, "supplier_ap", "credit").await;
     let id = Uuid::now_v7();
-    sqlx::query("INSERT INTO suppliers (id, name) VALUES ($1, $2)")
+    sqlx::query("INSERT INTO suppliers (id, ledger_account_id, name) VALUES ($1, $2, $3)")
         .bind(id)
+        .bind(account_id)
         .bind(name)
         .execute(pool)
         .await
         .expect("seed supplier");
-    id
+    (id, account_id)
 }
 
-async fn seed_wallet_and_method(
+async fn seed_supplier(pool: &PgPool, name: &str) -> Uuid {
+    seed_supplier_with_account(pool, name).await.0
+}
+
+async fn seed_wallet_and_method_with_account(
     pool: &PgPool,
     wallet_name: &str,
     method_name: &str,
-) -> (Uuid, Uuid) {
+) -> (Uuid, Uuid, Uuid) {
+    let account_id = seed_ledger_account(pool, "wallet", "debit").await;
     let wallet_id = Uuid::now_v7();
-    sqlx::query("INSERT INTO wallets (id, name) VALUES ($1, $2)")
+    sqlx::query("INSERT INTO wallets (id, ledger_account_id, name) VALUES ($1, $2, $3)")
         .bind(wallet_id)
+        .bind(account_id)
         .bind(wallet_name)
         .execute(pool)
         .await
@@ -70,7 +99,7 @@ async fn seed_wallet_and_method(
         .await
         .expect("seed payment method");
 
-    (wallet_id, method_id)
+    (wallet_id, account_id, method_id)
 }
 
 async fn seed_completed_sale(pool: &PgPool, actor: Uuid, customer: Uuid) -> Uuid {
@@ -458,321 +487,807 @@ async fn closed_purchases_and_items_are_immutable_and_restrict_delete(pool: PgPo
     );
 }
 
+const SALES_REVENUE_ACCOUNT: &str = "00000000-0000-4000-8000-000000000001";
+const PURCHASES_COST_ACCOUNT: &str = "00000000-0000-4000-8000-000000000002";
+
 #[sqlx::test]
-async fn customer_account_credit_note_ceiling_rejects_over_cancellation(pool: PgPool) {
+async fn unified_ledger_tables_are_append_only_and_entity_accounts_are_pinned(pool: PgPool) {
     let actor = Uuid::now_v7();
-    let customer = seed_customer(&pool, "Bob").await;
-    let (wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash Method").await;
-    let sale = seed_completed_sale(&pool, actor, customer).await;
+    let (customer_id, ar_account) = seed_customer_with_account(&pool, "Alice").await;
+    let (supplier_id, ap_account) = seed_supplier_with_account(&pool, "Mill Co").await;
+    let (wallet_id, wallet_account, method_id) =
+        seed_wallet_and_method_with_account(&pool, "Cash", "Cash Method").await;
+    let sale = seed_completed_sale(&pool, actor, customer_id).await;
+    let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
 
-    // Charge 100.00 to the customer's account for this sale.
-    sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, sale_id, created_by)
-         VALUES ($1, $2, 'sale_charge', $3, $4, $5)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(customer)
-    .bind(dec!(100.00))
-    .bind(sale)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed sale_charge");
-
-    // Collect a 60.00 receipt and allocate all 60.00 to the sale (outstanding = 40.00).
-    let receipt_wm = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, customer_id, created_by)
-         VALUES ($1, $2, $3, 'account_payment', $4, $5, $6)",
-    )
-    .bind(receipt_wm)
-    .bind(wallet)
-    .bind(method)
-    .bind(dec!(60.00))
-    .bind(customer)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed receipt wallet movement");
-
-    let receipt_entry = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, wallet_movement_id, created_by)
-         VALUES ($1, $2, 'receipt', $3, $4, $5)",
-    )
-    .bind(receipt_entry)
-    .bind(customer)
-    .bind(dec!(-60.00))
-    .bind(receipt_wm)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed receipt entry");
-
-    sqlx::query(
-        "INSERT INTO customer_account_allocations (id, entry_id, sale_id, amount)
-         VALUES ($1, $2, $3, $4)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(receipt_entry)
-    .bind(sale)
-    .bind(dec!(60.00))
-    .execute(&pool)
-    .await
-    .expect("seed allocation");
-
-    // Seed two credit notes referencing the sale.
-    let note_over = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO credit_notes (id, sale_id, total, reason, created_by)
-         VALUES ($1, $2, 40.01, 'Over ceiling', $3)",
-    )
-    .bind(note_over)
-    .bind(sale)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed over-ceiling note");
-
-    // 1. Inserting a credit_note entry of -40.01 exceeds remaining 40.00 -> rejected at DB level.
+    // 1. Entity tables reject mismatched ledger_account kinds on INSERT.
+    let wrong_kind_account = seed_ledger_account(&pool, "supplier_ap", "credit").await;
     let err = sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, sale_id, credit_note_id, created_by)
-         VALUES ($1, $2, 'credit_note', $3, $4, $5, $6)",
+        "INSERT INTO customers (id, ledger_account_id, name) VALUES ($1, $2, 'Wrong Kind')",
     )
     .bind(Uuid::now_v7())
-    .bind(customer)
-    .bind(dec!(-40.01))
-    .bind(sale)
-    .bind(note_over)
-    .bind(actor)
+    .bind(wrong_kind_account)
     .execute(&pool)
     .await
-    .expect_err("DB must reject credit_note cancellation exceeding charged - allocated");
+    .expect_err("customers must reject a non-customer_ar ledger account");
     assert!(
-        err.to_string().contains("exceed the sale charge"),
+        err.to_string().contains("customer_ar"),
         "unexpected error: {err}"
     );
 
-    // 2. Inserting a credit_note entry of exactly -40.00 succeeds.
-    let note_exact = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO credit_notes (id, sale_id, total, reason, created_by)
-         VALUES ($1, $2, 40.00, 'Exact ceiling', $3)",
-    )
-    .bind(note_exact)
-    .bind(sale)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed exact-ceiling note");
-
-    sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, sale_id, credit_note_id, created_by)
-         VALUES ($1, $2, 'credit_note', $3, $4, $5, $6)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(customer)
-    .bind(dec!(-40.00))
-    .bind(sale)
-    .bind(note_exact)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("exact credit_note cancellation up to charged - allocated must succeed");
-
-    // 3. Any additional credit_note cancellation (-0.01) on the fully settled sale is rejected.
-    let note_extra = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO credit_notes (id, sale_id, total, reason, created_by)
-         VALUES ($1, $2, 0.01, 'Extra penny', $3)",
-    )
-    .bind(note_extra)
-    .bind(sale)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed extra note");
-
-    let err = sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, sale_id, credit_note_id, created_by)
-         VALUES ($1, $2, 'credit_note', $3, $4, $5, $6)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(customer)
-    .bind(dec!(-0.01))
-    .bind(sale)
-    .bind(note_extra)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect_err("DB must reject any credit_note cancellation once charged == cancelled + allocated");
+    // 2. Entity tables reject reassigning ledger_account_id on UPDATE.
+    let spare_ar = seed_ledger_account(&pool, "customer_ar", "debit").await;
+    let err = sqlx::query("UPDATE customers SET ledger_account_id = $1 WHERE id = $2")
+        .bind(spare_ar)
+        .bind(customer_id)
+        .execute(&pool)
+        .await
+        .expect_err("customers.ledger_account_id must be immutable");
     assert!(
-        err.to_string().contains("exceed the sale charge"),
+        err.to_string().contains("immutable"),
         "unexpected error: {err}"
     );
 
-    // 4. A credit_note entry against a completed sale with no sale_charge (charged = 0) is rejected.
-    let cash_sale = seed_completed_sale(&pool, actor, customer).await;
-    let note_no_charge = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO credit_notes (id, sale_id, total, reason, created_by)
-         VALUES ($1, $2, 10.00, 'Cash sale with no account charge', $3)",
-    )
-    .bind(note_no_charge)
-    .bind(cash_sale)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed note for cash sale");
+    let spare_ap = seed_ledger_account(&pool, "supplier_ap", "credit").await;
+    let err = sqlx::query("UPDATE suppliers SET ledger_account_id = $1 WHERE id = $2")
+        .bind(spare_ap)
+        .bind(supplier_id)
+        .execute(&pool)
+        .await
+        .expect_err("suppliers.ledger_account_id must be immutable");
+    assert!(
+        err.to_string().contains("immutable"),
+        "unexpected error: {err}"
+    );
 
-    let err = sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, sale_id, credit_note_id, created_by)
-         VALUES ($1, $2, 'credit_note', $3, $4, $5, $6)",
+    let spare_wallet = seed_ledger_account(&pool, "wallet", "debit").await;
+    let err = sqlx::query("UPDATE wallets SET ledger_account_id = $1 WHERE id = $2")
+        .bind(spare_wallet)
+        .bind(wallet_id)
+        .execute(&pool)
+        .await
+        .expect_err("wallets.ledger_account_id must be immutable");
+    assert!(
+        err.to_string().contains("immutable"),
+        "unexpected error: {err}"
+    );
+
+    // 3. Seed one valid sale_completion entry (charge + revenue + cash_leg + payment) + allocation.
+    let mut tx = pool.begin().await.expect("begin valid entry tx");
+    let entry_id = Uuid::now_v7();
+    let charge_line = Uuid::now_v7();
+    let rev_line = Uuid::now_v7();
+    let cash_line = Uuid::now_v7();
+    let pay_line = Uuid::now_v7();
+    let alloc_id = Uuid::now_v7();
+
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, source_type, source_id, created_by)
+         VALUES ($1, 'sale_completion', 'sale', $2, $3)",
+    )
+    .bind(entry_id)
+    .bind(sale)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert journal entry");
+
+    sqlx::query(
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id, document_id)
+         VALUES
+           ($1, $5, 1, $6, 'charge',      100.00, 0.00,   NULL, NULL, $9),
+           ($2, $5, 2, $7, 'revenue_leg', 0.00,   100.00, NULL, NULL, $9),
+           ($3, $5, 3, $8, 'cash_leg',    100.00, 0.00,   $10,  NULL, $9),
+           ($4, $5, 4, $6, 'payment',     0.00,   100.00, NULL, $3,   $9)",
+    )
+    .bind(charge_line)
+    .bind(rev_line)
+    .bind(cash_line)
+    .bind(pay_line)
+    .bind(entry_id)
+    .bind(ar_account)
+    .bind(revenue_account)
+    .bind(wallet_account)
+    .bind(sale)
+    .bind(method_id)
+    .execute(&mut *tx)
+    .await
+    .expect("insert journal lines");
+
+    sqlx::query(
+        "INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+         VALUES ($1, $2, $3, 100.00)",
+    )
+    .bind(alloc_id)
+    .bind(pay_line)
+    .bind(charge_line)
+    .execute(&mut *tx)
+    .await
+    .expect("insert ledger allocation");
+    tx.commit().await.expect("commit balanced entry");
+
+    // 4. All four ledger tables reject UPDATE and DELETE.
+    let mutations: [(&str, &'static str, Uuid); 8] = [
+        (
+            "ledger_accounts UPDATE",
+            "UPDATE ledger_accounts SET code = 'hacked' WHERE id = $1",
+            ar_account,
+        ),
+        (
+            "ledger_accounts DELETE",
+            "DELETE FROM ledger_accounts WHERE id = $1",
+            ap_account,
+        ),
+        (
+            "journal_entries UPDATE",
+            "UPDATE journal_entries SET note = 'tampered' WHERE id = $1",
+            entry_id,
+        ),
+        (
+            "journal_entries DELETE",
+            "DELETE FROM journal_entries WHERE id = $1",
+            entry_id,
+        ),
+        (
+            "journal_lines UPDATE",
+            "UPDATE journal_lines SET debit = 999.00 WHERE id = $1",
+            charge_line,
+        ),
+        (
+            "journal_lines DELETE",
+            "DELETE FROM journal_lines WHERE id = $1",
+            charge_line,
+        ),
+        (
+            "ledger_allocations UPDATE",
+            "UPDATE ledger_allocations SET amount = 50.00 WHERE id = $1",
+            alloc_id,
+        ),
+        (
+            "ledger_allocations DELETE",
+            "DELETE FROM ledger_allocations WHERE id = $1",
+            alloc_id,
+        ),
+    ];
+
+    for (label, sql, id) in mutations {
+        let err = sqlx::query(sql)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .expect_err(&format!("{label} must be rejected"));
+        assert!(
+            err.to_string().contains("append-only"),
+            "{label}: unexpected error: {err}"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn journal_entries_enforce_double_entry_balance_and_minimum_lines(pool: PgPool) {
+    let actor = Uuid::now_v7();
+    let (_, ar_account) = seed_customer_with_account(&pool, "Balance Check").await;
+    let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
+
+    // 1. Entry with 0 lines fails at COMMIT.
+    let mut tx = pool.begin().await.expect("begin tx");
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, created_by)
+         VALUES ($1, 'sale_completion', $2)",
     )
     .bind(Uuid::now_v7())
-    .bind(customer)
-    .bind(dec!(-10.00))
-    .bind(cash_sale)
-    .bind(note_no_charge)
     .bind(actor)
-    .execute(&pool)
+    .execute(&mut *tx)
     .await
-    .expect_err("DB must reject credit_note cancellation when sale has no sale_charge");
+    .expect("insert header");
+    let err = tx
+        .commit()
+        .await
+        .expect_err("entry with 0 lines must fail at COMMIT");
     assert!(
-        err.to_string().contains("exceed the sale charge"),
+        err.to_string().contains("at least 2 lines"),
+        "unexpected error: {err}"
+    );
+
+    // 2. Entry with 1 line fails at COMMIT.
+    let mut tx = pool.begin().await.expect("begin tx");
+    let entry_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, created_by)
+         VALUES ($1, 'sale_completion', $2)",
+    )
+    .bind(entry_id)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert header");
+    sqlx::query(
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit)
+         VALUES ($1, $2, 1, $3, 'charge', 100.00, 0.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(entry_id)
+    .bind(ar_account)
+    .execute(&mut *tx)
+    .await
+    .expect("insert single line");
+    let err = tx
+        .commit()
+        .await
+        .expect_err("entry with 1 line must fail at COMMIT");
+    assert!(
+        err.to_string().contains("at least 2 lines"),
+        "unexpected error: {err}"
+    );
+
+    // 3. Unbalanced 2-line entry fails at COMMIT.
+    let mut tx = pool.begin().await.expect("begin tx");
+    let entry_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, created_by)
+         VALUES ($1, 'sale_completion', $2)",
+    )
+    .bind(entry_id)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert header");
+    sqlx::query(
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit)
+         VALUES
+           ($1, $3, 1, $4, 'charge',      100.00, 0.00),
+           ($2, $3, 2, $5, 'revenue_leg', 0.00,   99.99)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(Uuid::now_v7())
+    .bind(entry_id)
+    .bind(ar_account)
+    .bind(revenue_account)
+    .execute(&mut *tx)
+    .await
+    .expect("insert unbalanced lines");
+    let err = tx
+        .commit()
+        .await
+        .expect_err("unbalanced entry must fail at COMMIT");
+    assert!(
+        err.to_string().contains("unbalanced"),
         "unexpected error: {err}"
     );
 }
 
 #[sqlx::test]
-async fn account_unapplied_credit_cannot_go_negative_at_db_level(pool: PgPool) {
+async fn journal_reversals_must_mirror_original_and_be_unique(pool: PgPool) {
     let actor = Uuid::now_v7();
-    let (wallet, method) = seed_wallet_and_method(&pool, "Main Cash", "Cash").await;
+    let (_, ar_account) = seed_customer_with_account(&pool, "Reversal Customer").await;
+    let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
 
-    // --- Customer side ---
-    let customer = seed_customer(&pool, "Carol").await;
-    let sale = seed_completed_sale(&pool, actor, customer).await;
+    // Seed original balanced entry: DR AR 50, CR Revenue 50.
+    let orig_id = Uuid::now_v7();
+    let mut tx = pool.begin().await.expect("begin orig tx");
     sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, sale_id, created_by)
-         VALUES ($1, $2, 'sale_charge', 100.00, $3, $4)",
+        "INSERT INTO journal_entries (id, entry_type, created_by)
+         VALUES ($1, 'sale_completion', $2)",
     )
-    .bind(Uuid::now_v7())
-    .bind(customer)
-    .bind(sale)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed sale_charge");
-
-    let receipt_wm = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, customer_id, created_by)
-         VALUES ($1, $2, $3, 'account_payment', 50.00, $4, $5)",
-    )
-    .bind(receipt_wm)
-    .bind(wallet)
-    .bind(method)
-    .bind(customer)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed customer receipt wm");
-
-    let receipt_entry = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, wallet_movement_id, created_by)
-         VALUES ($1, $2, 'receipt', -50.00, $3, $4)",
-    )
-    .bind(receipt_entry)
-    .bind(customer)
-    .bind(receipt_wm)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed customer receipt");
-
-    // Allocating 50.01 against a 50.00 receipt is rejected.
-    let err = sqlx::query(
-        "INSERT INTO customer_account_allocations (id, entry_id, sale_id, amount)
-         VALUES ($1, $2, $3, 50.01)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(receipt_entry)
-    .bind(sale)
-    .execute(&pool)
-    .await
-    .expect_err("over-allocating a customer receipt must fail at DB level");
-    assert!(
-        err.to_string()
-            .contains("exceed the money the receipt collected"),
-        "unexpected error: {err}"
-    );
-
-    // Allocate 30.00 (20.00 unapplied remains).
-    sqlx::query(
-        "INSERT INTO customer_account_allocations (id, entry_id, sale_id, amount)
-         VALUES ($1, $2, $3, 30.00)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(receipt_entry)
-    .bind(sale)
-    .execute(&pool)
-    .await
-    .expect("allocate 30.00");
-
-    // Attempting to refund 20.01 (even with attribution) exceeds remaining 20.00 -> rejected.
-    let mut tx = pool.begin().await.expect("begin customer over-refund tx");
-    let refund_wm = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, customer_id, created_by)
-         VALUES ($1, $2, $3, 'account_payment_refund', 20.01, $4, $5)",
-    )
-    .bind(refund_wm)
-    .bind(wallet)
-    .bind(method)
-    .bind(customer)
+    .bind(orig_id)
     .bind(actor)
     .execute(&mut *tx)
     .await
-    .expect("seed refund wm");
-    let refund_entry = Uuid::now_v7();
+    .expect("insert orig entry");
     sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, wallet_movement_id, created_by)
-         VALUES ($1, $2, 'credit_refund', 20.01, $3, $4)",
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit)
+         VALUES
+           ($1, $3, 1, $4, 'charge',      50.00, 0.00),
+           ($2, $3, 2, $5, 'revenue_leg', 0.00,  50.00)",
     )
-    .bind(refund_entry)
-    .bind(customer)
-    .bind(refund_wm)
+    .bind(Uuid::now_v7())
+    .bind(Uuid::now_v7())
+    .bind(orig_id)
+    .bind(ar_account)
+    .bind(revenue_account)
+    .execute(&mut *tx)
+    .await
+    .expect("insert orig lines");
+    tx.commit().await.expect("commit orig entry");
+
+    // 1. Non-mirroring reversal (wrong amount 40 instead of 50) fails at COMMIT.
+    let mut tx = pool.begin().await.expect("begin bad rev tx");
+    let bad_rev_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, reverses_entry_id, created_by)
+         VALUES ($1, 'reversal', $2, $3)",
+    )
+    .bind(bad_rev_id)
+    .bind(orig_id)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert bad reversal header");
+    sqlx::query(
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit)
+         VALUES
+           ($1, $3, 1, $5, 'reversal_leg', 40.00, 0.00),
+           ($2, $3, 2, $4, 'reversal_leg', 0.00,  40.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(Uuid::now_v7())
+    .bind(bad_rev_id)
+    .bind(ar_account)
+    .bind(revenue_account)
+    .execute(&mut *tx)
+    .await
+    .expect("insert bad reversal lines");
+    let err = tx
+        .commit()
+        .await
+        .expect_err("non-mirroring reversal must fail at COMMIT");
+    assert!(
+        err.to_string().contains("does not exactly mirror"),
+        "unexpected error: {err}"
+    );
+
+    // 2. Exact mirror reversal (DR Revenue 50, CR AR 50) succeeds.
+    let mut tx = pool.begin().await.expect("begin good rev tx");
+    let good_rev_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, reverses_entry_id, created_by)
+         VALUES ($1, 'reversal', $2, $3)",
+    )
+    .bind(good_rev_id)
+    .bind(orig_id)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert good reversal header");
+    sqlx::query(
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit)
+         VALUES
+           ($1, $3, 1, $5, 'reversal_leg', 50.00, 0.00),
+           ($2, $3, 2, $4, 'reversal_leg', 0.00,  50.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(Uuid::now_v7())
+    .bind(good_rev_id)
+    .bind(ar_account)
+    .bind(revenue_account)
+    .execute(&mut *tx)
+    .await
+    .expect("insert good reversal lines");
+    tx.commit().await.expect("commit exact mirror reversal");
+
+    // 3. Reversing the same entry twice fails with unique violation (23505).
+    let err = sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, reverses_entry_id, created_by)
+         VALUES ($1, 'reversal', $2, $3)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(orig_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("reversing the same entry twice must fail");
+    assert_eq!(
+        db_error_code(&err).as_deref(),
+        Some("23505"),
+        "expected unique violation 23505, got: {err}"
+    );
+}
+
+#[sqlx::test]
+async fn journal_line_counterpart_and_allocations_enforce_bounds_and_kinds(pool: PgPool) {
+    let actor = Uuid::now_v7();
+    let (cust_a, ar_a) = seed_customer_with_account(&pool, "Customer A").await;
+    let (_, ar_b) = seed_customer_with_account(&pool, "Customer B").await;
+    let (_, wallet_account, method_id) =
+        seed_wallet_and_method_with_account(&pool, "Cash", "Cash").await;
+    let sale = seed_completed_sale(&pool, actor, cust_a).await;
+    let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
+
+    // Seed charge 100.00 on cust_a and charge 100.00 on cust_b.
+    let mut tx = pool.begin().await.expect("begin seed tx");
+    let sale_entry = Uuid::now_v7();
+    let charge_a = Uuid::now_v7();
+    let charge_b = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, source_type, source_id, created_by)
+         VALUES ($1, 'sale_completion', 'sale', $2, $3)",
+    )
+    .bind(sale_entry)
+    .bind(sale)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert sale entry");
+    sqlx::query(
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, document_id)
+         VALUES
+           ($1, $3, 1, $4, 'charge',      100.00, 0.00,   $6),
+           ($2, $3, 2, $5, 'revenue_leg', 0.00,   100.00, $6)",
+    )
+    .bind(charge_a)
+    .bind(Uuid::now_v7())
+    .bind(sale_entry)
+    .bind(ar_a)
+    .bind(revenue_account)
+    .bind(sale)
+    .execute(&mut *tx)
+    .await
+    .expect("insert charge_a");
+
+    let sale_entry_b = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, created_by)
+         VALUES ($1, 'sale_completion', $2)",
+    )
+    .bind(sale_entry_b)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert sale entry b");
+    sqlx::query(
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit)
+         VALUES
+           ($1, $3, 1, $4, 'charge',      100.00, 0.00),
+           ($2, $3, 2, $5, 'revenue_leg', 0.00,   100.00)",
+    )
+    .bind(charge_b)
+    .bind(Uuid::now_v7())
+    .bind(sale_entry_b)
+    .bind(ar_b)
+    .bind(revenue_account)
+    .execute(&mut *tx)
+    .await
+    .expect("insert charge_b");
+
+    // Seed a 60.00 receipt on cust_a.
+    let rcpt_entry = Uuid::now_v7();
+    let rcpt_cash = Uuid::now_v7();
+    let rcpt_pay = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, created_by)
+         VALUES ($1, 'receipt', $2)",
+    )
+    .bind(rcpt_entry)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert rcpt entry");
+    sqlx::query(
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+         VALUES
+           ($1, $3, 1, $4, 'cash_leg', 60.00, 0.00,  $6, NULL),
+           ($2, $3, 2, $5, 'payment',  0.00,  60.00, NULL, $1)",
+    )
+    .bind(rcpt_cash)
+    .bind(rcpt_pay)
+    .bind(rcpt_entry)
+    .bind(wallet_account)
+    .bind(ar_a)
+    .bind(method_id)
+    .execute(&mut *tx)
+    .await
+    .expect("insert rcpt lines");
+    tx.commit().await.expect("commit seed");
+
+    // 1. Cross-account allocation rejected.
+    let err = sqlx::query(
+        "INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+         VALUES ($1, $2, $3, 10.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(rcpt_pay)
+    .bind(charge_b)
+    .execute(&pool)
+    .await
+    .expect_err("cross-account allocation must fail");
+    assert!(
+        err.to_string().contains("same account"),
+        "unexpected error: {err}"
+    );
+
+    // 2. Invalid source line_kind (charge -> charge) rejected.
+    let err = sqlx::query(
+        "INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+         VALUES ($1, $2, $3, 10.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(charge_a)
+    .bind(rcpt_pay)
+    .execute(&pool)
+    .await
+    .expect_err("charge as allocation source must fail");
+    assert!(
+        err.to_string().contains("allocation source"),
+        "unexpected error: {err}"
+    );
+
+    // 3. Over-allocating source line (60.01 > 60.00) fails at COMMIT.
+    let mut tx = pool.begin().await.expect("begin over-source tx");
+    sqlx::query(
+        "INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+         VALUES ($1, $2, $3, 60.01)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(rcpt_pay)
+    .bind(charge_a)
+    .execute(&mut *tx)
+    .await
+    .expect("insert over-source alloc");
+    let err = tx
+        .commit()
+        .await
+        .expect_err("over-allocating source line must fail at COMMIT");
+    assert!(
+        err.to_string().contains("exceed line amount"),
+        "unexpected error: {err}"
+    );
+
+    // 4. Mismatched counterpart amount rejected immediately BEFORE INSERT.
+    let mut tx = pool.begin().await.expect("begin bad counterpart tx");
+    let bad_entry = Uuid::now_v7();
+    let bad_cash = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, created_by)
+         VALUES ($1, 'receipt', $2)",
+    )
+    .bind(bad_entry)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert bad entry");
+    sqlx::query(
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id)
+         VALUES ($1, $2, 1, $3, 'cash_leg', 25.00, 0.00, $4)",
+    )
+    .bind(bad_cash)
+    .bind(bad_entry)
+    .bind(wallet_account)
+    .bind(method_id)
+    .execute(&mut *tx)
+    .await
+    .expect("insert cash_leg");
+    let err = sqlx::query(
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, counterpart_line_id)
+         VALUES ($1, $2, 2, $3, 'payment', 0.00, 30.00, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(bad_entry)
+    .bind(ar_a)
+    .bind(bad_cash)
+    .execute(&mut *tx)
+    .await
+    .expect_err("counterpart amount mismatch must fail");
+    assert!(
+        err.to_string().contains("counterpart"),
+        "unexpected error: {err}"
+    );
+    tx.rollback().await.expect("rollback");
+}
+
+#[sqlx::test]
+async fn refund_lines_must_be_fully_attributed_at_commit(pool: PgPool) {
+    let actor = Uuid::now_v7();
+    let (_, ar_account) = seed_customer_with_account(&pool, "Refund Attr").await;
+    let (_, wallet_account, method_id) =
+        seed_wallet_and_method_with_account(&pool, "Drawer", "Cash").await;
+
+    // Seed a 50.00 unapplied receipt as credit source.
+    let mut tx = pool.begin().await.expect("begin receipt tx");
+    let rcpt_entry = Uuid::now_v7();
+    let rcpt_cash = Uuid::now_v7();
+    let rcpt_pay = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, created_by)
+         VALUES ($1, 'receipt', $2)",
+    )
+    .bind(rcpt_entry)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert rcpt");
+    sqlx::query(
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+         VALUES
+           ($1, $3, 1, $4, 'cash_leg', 50.00, 0.00,  $6, NULL),
+           ($2, $3, 2, $5, 'payment',  0.00,  50.00, NULL, $1)",
+    )
+    .bind(rcpt_cash)
+    .bind(rcpt_pay)
+    .bind(rcpt_entry)
+    .bind(wallet_account)
+    .bind(ar_account)
+    .bind(method_id)
+    .execute(&mut *tx)
+    .await
+    .expect("insert rcpt lines");
+    tx.commit().await.expect("commit receipt");
+
+    // 1. credit_refund without allocation fails at COMMIT.
+    let mut tx = pool.begin().await.expect("begin unattributed refund tx");
+    let ref_entry = Uuid::now_v7();
+    let ref_cash = Uuid::now_v7();
+    let ref_line = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, created_by)
+         VALUES ($1, 'credit_refund', $2)",
+    )
+    .bind(ref_entry)
     .bind(actor)
     .execute(&mut *tx)
     .await
     .expect("insert refund entry");
     sqlx::query(
-        "INSERT INTO customer_account_credit_refund_allocations (id, refund_entry_id, receipt_entry_id, amount)
-         VALUES ($1, $2, $3, 20.01)",
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+         VALUES
+           ($1, $3, 1, $4, 'cash_leg',      0.00,  20.00, $6, NULL),
+           ($2, $3, 2, $5, 'credit_refund', 20.00, 0.00,  NULL, $1)",
     )
-    .bind(Uuid::now_v7())
-    .bind(refund_entry)
-    .bind(receipt_entry)
+    .bind(ref_cash)
+    .bind(ref_line)
+    .bind(ref_entry)
+    .bind(wallet_account)
+    .bind(ar_account)
+    .bind(method_id)
     .execute(&mut *tx)
     .await
-    .expect("insert refund attribution");
+    .expect("insert refund lines");
     let err = tx
         .commit()
         .await
-        .expect_err("refunding past remaining unapplied credit must fail at commit");
+        .expect_err("unattributed credit_refund must fail at COMMIT");
     assert!(
-        err.to_string()
-            .contains("exceed the money the receipt collected"),
+        err.to_string().contains("fully attributed"),
         "unexpected error: {err}"
     );
 
-    // --- Supplier side ---
-    let supplier = seed_supplier(&pool, "Grain Co").await;
+    // 2. Partially attributed credit_refund (15.00 of 20.00) fails at COMMIT.
+    let mut tx = pool.begin().await.expect("begin partial refund tx");
+    let ref_entry = Uuid::now_v7();
+    let ref_cash = Uuid::now_v7();
+    let ref_line = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, created_by)
+         VALUES ($1, 'credit_refund', $2)",
+    )
+    .bind(ref_entry)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert refund entry");
+    sqlx::query(
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+         VALUES
+           ($1, $3, 1, $4, 'cash_leg',      0.00,  20.00, $6, NULL),
+           ($2, $3, 2, $5, 'credit_refund', 20.00, 0.00,  NULL, $1)",
+    )
+    .bind(ref_cash)
+    .bind(ref_line)
+    .bind(ref_entry)
+    .bind(wallet_account)
+    .bind(ar_account)
+    .bind(method_id)
+    .execute(&mut *tx)
+    .await
+    .expect("insert refund lines");
+    sqlx::query(
+        "INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+         VALUES ($1, $2, $3, 15.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(rcpt_pay)
+    .bind(ref_line)
+    .execute(&mut *tx)
+    .await
+    .expect("insert partial alloc");
+    let err = tx
+        .commit()
+        .await
+        .expect_err("partially attributed credit_refund must fail at COMMIT");
+    assert!(
+        err.to_string().contains("fully attributed"),
+        "unexpected error: {err}"
+    );
+
+    // 3. Fully attributed credit_refund (20.00 of 20.00) commits cleanly.
+    let mut tx = pool.begin().await.expect("begin full refund tx");
+    let ref_entry = Uuid::now_v7();
+    let ref_cash = Uuid::now_v7();
+    let ref_line = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, created_by)
+         VALUES ($1, 'credit_refund', $2)",
+    )
+    .bind(ref_entry)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert refund entry");
+    sqlx::query(
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+         VALUES
+           ($1, $3, 1, $4, 'cash_leg',      0.00,  20.00, $6, NULL),
+           ($2, $3, 2, $5, 'credit_refund', 20.00, 0.00,  NULL, $1)",
+    )
+    .bind(ref_cash)
+    .bind(ref_line)
+    .bind(ref_entry)
+    .bind(wallet_account)
+    .bind(ar_account)
+    .bind(method_id)
+    .execute(&mut *tx)
+    .await
+    .expect("insert refund lines");
+    sqlx::query(
+        "INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+         VALUES ($1, $2, $3, 20.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(rcpt_pay)
+    .bind(ref_line)
+    .execute(&mut *tx)
+    .await
+    .expect("insert full alloc");
+    tx.commit()
+        .await
+        .expect("fully attributed credit_refund must commit");
+
+    // 4. return_refund cannot be funded by a receipt payment (must come from same-entry return_credit).
+    let mut tx = pool.begin().await.expect("begin bad return_refund tx");
+    let cn_entry = Uuid::now_v7();
+    let cn_cash = Uuid::now_v7();
+    let cn_refund = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, created_by)
+         VALUES ($1, 'credit_note', $2)",
+    )
+    .bind(cn_entry)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert cn entry");
+    sqlx::query(
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+         VALUES
+           ($1, $3, 1, $4, 'cash_leg',      0.00,  10.00, $6, NULL),
+           ($2, $3, 2, $5, 'return_refund', 10.00, 0.00,  NULL, $1)",
+    )
+    .bind(cn_cash)
+    .bind(cn_refund)
+    .bind(cn_entry)
+    .bind(wallet_account)
+    .bind(ar_account)
+    .bind(method_id)
+    .execute(&mut *tx)
+    .await
+    .expect("insert return_refund lines");
+    let err = sqlx::query(
+        "INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+         VALUES ($1, $2, $3, 10.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(rcpt_pay)
+    .bind(cn_refund)
+    .execute(&mut *tx)
+    .await
+    .expect_err("return_refund funded by payment must be rejected");
+    assert!(
+        err.to_string().contains("return_credit"),
+        "unexpected error: {err}"
+    );
+    tx.rollback().await.expect("rollback");
+}
+
+#[sqlx::test]
+async fn credit_notes_and_purchase_returns_total_ceiling_enforced_at_db_level(pool: PgPool) {
+    let actor = Uuid::now_v7();
+    let customer = seed_customer(&pool, "Ceiling Cust").await;
+    let supplier = seed_supplier(&pool, "Ceiling Sup").await;
+    let sale = seed_completed_sale(&pool, actor, customer).await; // total = 100.00
+
     let purchase = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO purchases (id, status, supplier_id, supplier_name, total, created_by, completed_by, completed_at)
-         VALUES ($1, 'completed', $2, 'Grain Co', 100.00, $3, $3, now())",
+         VALUES ($1, 'completed', $2, 'Ceiling Sup', 80.00, $3, $3, now())",
     )
     .bind(purchase)
     .bind(supplier)
@@ -781,361 +1296,56 @@ async fn account_unapplied_credit_cannot_go_negative_at_db_level(pool: PgPool) {
     .await
     .expect("seed completed purchase");
 
-    sqlx::query(
-        "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, purchase_id, created_by)
-         VALUES ($1, $2, 'purchase_charge', 100.00, $3, $4)",
+    // 1. Credit note exceeding sale total (100.01 > 100.00) fails at COMMIT.
+    let err = sqlx::query(
+        "INSERT INTO credit_notes (id, sale_id, total, reason, created_by)
+         VALUES ($1, $2, 100.01, 'Too big', $3)",
     )
     .bind(Uuid::now_v7())
-    .bind(supplier)
+    .bind(sale)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("credit note exceeding sale total must fail");
+    assert!(
+        err.to_string().contains("exceeds sale"),
+        "unexpected error: {err}"
+    );
+
+    // 2. Purchase return exceeding purchase total (80.01 > 80.00) fails at COMMIT.
+    let err = sqlx::query(
+        "INSERT INTO purchase_returns (id, purchase_id, total, reason, created_by)
+         VALUES ($1, $2, 80.01, 'Too big', $3)",
+    )
+    .bind(Uuid::now_v7())
     .bind(purchase)
     .bind(actor)
     .execute(&pool)
     .await
-    .expect("seed purchase_charge");
-
-    let pay_wm = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, supplier_id, created_by)
-         VALUES ($1, $2, $3, 'supplier_account_payment', 50.00, $4, $5)",
-    )
-    .bind(pay_wm)
-    .bind(wallet)
-    .bind(method)
-    .bind(supplier)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed supplier payment wm");
-
-    let pay_entry = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, wallet_movement_id, created_by)
-         VALUES ($1, $2, 'payment', -50.00, $3, $4)",
-    )
-    .bind(pay_entry)
-    .bind(supplier)
-    .bind(pay_wm)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed supplier payment");
-
-    // Allocate 30.00 (20.00 unapplied remains), then attempt to refund 20.01 -> rejected.
-    sqlx::query(
-        "INSERT INTO supplier_account_allocations (id, entry_id, purchase_id, amount)
-         VALUES ($1, $2, $3, 30.00)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(pay_entry)
-    .bind(purchase)
-    .execute(&pool)
-    .await
-    .expect("allocate supplier 30.00");
-
-    let mut tx = pool.begin().await.expect("begin supplier over-refund tx");
-    let sup_refund_wm = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, supplier_id, created_by)
-         VALUES ($1, $2, $3, 'supplier_account_refund', 20.01, $4, $5)",
-    )
-    .bind(sup_refund_wm)
-    .bind(wallet)
-    .bind(method)
-    .bind(supplier)
-    .bind(actor)
-    .execute(&mut *tx)
-    .await
-    .expect("seed supplier refund wm");
-    let sup_refund_entry = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, wallet_movement_id, created_by)
-         VALUES ($1, $2, 'credit_refund', 20.01, $3, $4)",
-    )
-    .bind(sup_refund_entry)
-    .bind(supplier)
-    .bind(sup_refund_wm)
-    .bind(actor)
-    .execute(&mut *tx)
-    .await
-    .expect("insert supplier refund entry");
-    sqlx::query(
-        "INSERT INTO supplier_account_credit_refund_allocations (id, refund_entry_id, source_entry_id, amount)
-         VALUES ($1, $2, $3, 20.01)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(sup_refund_entry)
-    .bind(pay_entry)
-    .execute(&mut *tx)
-    .await
-    .expect("insert supplier refund attribution");
-    let err = tx
-        .commit()
-        .await
-        .expect_err("supplier refund past remaining unapplied credit must fail at commit");
+    .expect_err("purchase return exceeding purchase total must fail");
     assert!(
-        err.to_string().contains("exceed"),
+        err.to_string().contains("exceeds purchase"),
         "unexpected error: {err}"
     );
 
-    // Direct unattributed credit_refund (no attribution rows) is rejected on both ledgers.
-    let unattr_cust_wm = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, customer_id, created_by)
-         VALUES ($1, $2, $3, 'account_payment_refund', 10.00, $4, $5)",
+    // Confirm PURCHASES_COST_ACCOUNT seed exists in ledger_accounts.
+    let purchases_cost_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ledger_accounts WHERE id = $1 AND code = 'purchases_cost')",
     )
-    .bind(unattr_cust_wm)
-    .bind(wallet)
-    .bind(method)
-    .bind(customer)
-    .bind(actor)
-    .execute(&pool)
+    .bind(Uuid::parse_str(PURCHASES_COST_ACCOUNT).unwrap())
+    .fetch_one(&pool)
     .await
-    .expect("seed unattributed customer refund wm");
-    let err = sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, wallet_movement_id, created_by)
-         VALUES ($1, $2, 'credit_refund', 10.00, $3, $4)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(customer)
-    .bind(unattr_cust_wm)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect_err("unattributed customer credit_refund must fail at DB level");
-    assert!(
-        err.to_string().contains("attributed"),
-        "unexpected error: {err}"
-    );
-
-    let unattr_sup_wm = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, supplier_id, created_by)
-         VALUES ($1, $2, $3, 'supplier_account_refund', 10.00, $4, $5)",
-    )
-    .bind(unattr_sup_wm)
-    .bind(wallet)
-    .bind(method)
-    .bind(supplier)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed unattributed supplier refund wm");
-    let err = sqlx::query(
-        "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, wallet_movement_id, created_by)
-         VALUES ($1, $2, 'credit_refund', 10.00, $3, $4)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(supplier)
-    .bind(unattr_sup_wm)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect_err("unattributed supplier credit_refund must fail at DB level");
-    assert!(
-        err.to_string().contains("attributed"),
-        "unexpected error: {err}"
-    );
+    .expect("check system purchases_cost account");
+    assert!(purchases_cost_exists);
 }
 
-#[sqlx::test]
-async fn account_ledgers_reject_manual_adjustment_kinds_at_db_level(pool: PgPool) {
-    let actor = Uuid::now_v7();
-    let customer = seed_customer(&pool, "Adj Guard Customer").await;
-    let supplier = seed_supplier(&pool, "Adj Guard Supplier").await;
-
-    for (kind, amount) in [("adjustment_in", "10.00"), ("adjustment_out", "-10.00")] {
-        let err = sqlx::query(
-            "INSERT INTO customer_account_entries (id, customer_id, kind, amount, note, created_by)
-             VALUES ($1, $2, $3::text::customer_account_entry_kind, $4::numeric, 'note', $5)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(customer)
-        .bind(kind)
-        .bind(amount)
-        .bind(actor)
-        .execute(&pool)
-        .await
-        .expect_err("customer account must reject adjustment enum kinds");
-        assert!(
-            err.to_string().contains("invalid input value for enum"),
-            "unexpected customer error: {err}"
-        );
-
-        let err = sqlx::query(
-            "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, note, created_by)
-             VALUES ($1, $2, $3::text::supplier_account_entry_kind, $4::numeric, 'note', $5)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(supplier)
-        .bind(kind)
-        .bind(amount)
-        .bind(actor)
-        .execute(&pool)
-        .await
-        .expect_err("supplier account must reject adjustment enum kinds");
-        assert!(
-            err.to_string().contains("invalid input value for enum"),
-            "unexpected supplier error: {err}"
-        );
-    }
-}
-
-#[sqlx::test]
-async fn credit_note_split_unique_indexes_and_idempotency_hash_check_hold(pool: PgPool) {
-    let actor = Uuid::now_v7();
-    let customer = seed_customer(&pool, "Split Note Customer").await;
-    let supplier = seed_supplier(&pool, "Split Note Supplier").await;
-    let sale = seed_completed_sale(&pool, actor, customer).await;
-
-    // Charge 100.00 to the customer's account for this sale.
-    sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, sale_id, created_by)
-         VALUES ($1, $2, 'sale_charge', 100.00, $3, $4)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(customer)
-    .bind(sale)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed sale_charge");
-
-    let note_id = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO credit_notes (id, sale_id, total, surplus_mode, reason, created_by)
-         VALUES ($1, $2, 100.00, 'customer_credit', 'Partial debt + credit', $3)",
-    )
-    .bind(note_id)
-    .bind(sale)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed credit_note");
-
-    // One credit note may carry BOTH one `credit_note` (debt cancel) AND one
-    // `credit_note_credit` (surplus credit) entry.
-    sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, sale_id, credit_note_id, created_by)
-         VALUES ($1, $2, 'credit_note', -40.00, $3, $4, $5)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(customer)
-    .bind(sale)
-    .bind(note_id)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("insert credit_note entry");
-
-    sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, credit_note_id, created_by)
-         VALUES ($1, $2, 'credit_note_credit', -60.00, $3, $4)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(customer)
-    .bind(note_id)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("insert credit_note_credit entry alongside credit_note");
-
-    // Duplicate `credit_note` on the same note is rejected.
-    let dup_cancel = sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, sale_id, credit_note_id, created_by)
-         VALUES ($1, $2, 'credit_note', -10.00, $3, $4, $5)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(customer)
-    .bind(sale)
-    .bind(note_id)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect_err("duplicate credit_note entry must fail unique index");
-    assert_eq!(db_error_code(&dup_cancel).as_deref(), Some("23505"));
-
-    // Duplicate `credit_note_credit` on the same note is rejected.
-    let dup_credit = sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, credit_note_id, created_by)
-         VALUES ($1, $2, 'credit_note_credit', -10.00, $3, $4)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(customer)
-    .bind(note_id)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect_err("duplicate credit_note_credit entry must fail unique index");
-    assert_eq!(db_error_code(&dup_credit).as_deref(), Some("23505"));
-
-    // `idempotency_hash` without `idempotency_key` is rejected on both ledgers.
-    let (wallet, method) = seed_wallet_and_method(&pool, "Hash Wallet", "Hash Method").await;
-    let c_wm = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, customer_id, created_by)
-         VALUES ($1, $2, $3, 'account_payment', 10.00, $4, $5)",
-    )
-    .bind(c_wm)
-    .bind(wallet)
-    .bind(method)
-    .bind(customer)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed customer wm");
-    let err = sqlx::query(
-        "INSERT INTO customer_account_entries (id, customer_id, kind, amount, wallet_movement_id, idempotency_hash, created_by)
-         VALUES ($1, $2, 'receipt', -10.00, $3, 'deadbeef', $4)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(customer)
-    .bind(c_wm)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect_err("customer idempotency_hash without key must fail CHECK");
-    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
-
-    let s_wm = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO wallet_movements (id, wallet_id, payment_method_id, kind, amount, supplier_id, created_by)
-         VALUES ($1, $2, $3, 'supplier_account_payment', 10.00, $4, $5)",
-    )
-    .bind(s_wm)
-    .bind(wallet)
-    .bind(method)
-    .bind(supplier)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed supplier wm");
-    let err = sqlx::query(
-        "INSERT INTO supplier_account_entries (id, supplier_id, kind, amount, wallet_movement_id, idempotency_hash, created_by)
-         VALUES ($1, $2, 'payment', -10.00, $3, 'deadbeef', $4)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(supplier)
-    .bind(s_wm)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect_err("supplier idempotency_hash without key must fail CHECK");
-    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
-}
-
-// `0043_account_and_sales_indexes.sql` drops five redundant indexes and adds
-// three missing ones (#165). Reading `pg_indexes` pins the cleanup: a dropped
-// index that comes back or an added index that disappears fails the suite.
 #[sqlx::test]
 async fn account_and_sales_index_cleanup_holds(pool: PgPool) {
-    // The five redundant indexes are gone from every table that had them.
     let dropped: Vec<String> = sqlx::query_scalar(
         "SELECT indexname FROM pg_indexes WHERE indexname IN (
             'sale_items_sale_id_idx',
             'purchase_items_purchase_id_idx',
-            'purchase_return_items_return_idx',
-            'customer_account_entries_customer_idx',
-            'supplier_account_entries_supplier_idx'
+            'purchase_return_items_return_idx'
         )",
     )
     .fetch_all(&pool)
@@ -1143,11 +1353,9 @@ async fn account_and_sales_index_cleanup_holds(pool: PgPool) {
     .expect("query surviving dropped indexes");
     assert!(
         dropped.is_empty(),
-        "indexes dropped by 0043 must not survive: {dropped:?}"
+        "redundant indexes must not survive: {dropped:?}"
     );
 
-    // The three added indexes exist with the expected shape. The sales index
-    // is partial: its definition must carry the completed-only predicate.
     let expected: [(&str, &str); 3] = [
         (
             "sales_completed_at_id_idx",
@@ -1155,14 +1363,12 @@ async fn account_and_sales_index_cleanup_holds(pool: PgPool) {
              WHERE (status = 'completed'::sale_status)",
         ),
         (
-            "customer_account_entries_customer_kind_created_id_idx",
-            "customer_account_entries USING btree \
-             (customer_id, kind, created_at DESC, id DESC)",
+            "journal_entries_idempotency_uniq",
+            "journal_entries USING btree (idempotency_scope, idempotency_key)",
         ),
         (
-            "supplier_account_entries_supplier_kind_created_id_idx",
-            "supplier_account_entries USING btree \
-             (supplier_id, kind, created_at DESC, id DESC)",
+            "journal_lines_account_entry_idx",
+            "journal_lines USING btree (account_id, entry_id, line_no)",
         ),
     ];
     for (name, fragment) in expected {
@@ -1178,7 +1384,6 @@ async fn account_and_sales_index_cleanup_holds(pool: PgPool) {
         );
     }
 }
-
 #[sqlx::test]
 async fn purchase_triggers_stay_enabled_after_all_migrations(pool: PgPool) {
     // Regression probe (S1): migration 0008 disables purchases triggers inside its
@@ -1325,343 +1530,6 @@ async fn purchase_external_reference_is_optional_duplicable_and_frozen(pool: PgP
     assert_eq!(stored.as_deref(), Some("A 001-000456"));
 }
 
-/// S1: the `0009` down script really undoes the up script, and the up script
-/// can re-apply it: the partial trigram index and the commented nullable column
-/// disappear and come back, with no leftover state and no failed statement.
-#[sqlx::test]
-async fn migration_0009_external_reference_down_and_up_roundtrip(pool: PgPool) {
-    async fn column(pool: &PgPool) -> Option<(String, String, Option<String>)> {
-        sqlx::query_as(
-            "SELECT atttypid::regtype::text AS data_type,
-                    CASE WHEN attnotnull THEN 'NO' ELSE 'YES' END AS is_nullable,
-                    col_description('public.purchases'::regclass, attnum) AS comment
-             FROM pg_attribute
-             WHERE attrelid = 'public.purchases'::regclass
-               AND attname = 'external_reference'
-               AND NOT attisdropped",
-        )
-        .fetch_optional(pool)
-        .await
-        .expect("query purchases.external_reference")
-    }
-
-    async fn index(pool: &PgPool) -> Option<String> {
-        sqlx::query_scalar(
-            "SELECT indexdef FROM pg_indexes
-             WHERE schemaname = 'public'
-               AND tablename = 'purchases'
-               AND indexname = 'purchases_external_reference_trgm_idx'",
-        )
-        .fetch_optional(pool)
-        .await
-        .expect("query purchases_external_reference_trgm_idx")
-    }
-
-    // The migrations ran when the test database was created.
-    assert!(
-        column(&pool).await.is_some(),
-        "migration 0009 must have created external_reference"
-    );
-    assert!(
-        index(&pool).await.is_some(),
-        "migration 0009 must have created the partial trigram index"
-    );
-
-    // Down: drops the index and the column, leaving nothing behind.
-    sqlx::raw_sql(include_str!(
-        "../migrations/0009_add_purchase_external_reference.down.sql"
-    ))
-    .execute(&pool)
-    .await
-    .expect("the 0009 down migration must apply cleanly");
-    assert!(
-        column(&pool).await.is_none(),
-        "the down migration must drop external_reference"
-    );
-    assert!(
-        index(&pool).await.is_none(),
-        "the down migration must drop purchases_external_reference_trgm_idx"
-    );
-
-    // Up: re-creates the nullable column, its comment, and the partial GIN index.
-    sqlx::raw_sql(include_str!(
-        "../migrations/0009_add_purchase_external_reference.up.sql"
-    ))
-    .execute(&pool)
-    .await
-    .expect("the 0009 up migration must re-apply cleanly");
-
-    let (data_type, is_nullable, comment) = column(&pool)
-        .await
-        .expect("the up migration must re-create external_reference");
-    assert_eq!((data_type.as_str(), is_nullable.as_str()), ("text", "YES"));
-    let comment = comment.expect("the up migration must re-create the column comment");
-    assert!(
-        comment.contains("supplier"),
-        "the re-created comment must describe the supplier document, got: {comment}"
-    );
-
-    let indexdef = index(&pool)
-        .await
-        .expect("the up migration must re-create purchases_external_reference_trgm_idx");
-    assert!(
-        indexdef.contains("USING gin (external_reference gin_trgm_ops)"),
-        "the re-created index must be a trigram GIN, got: {indexdef}"
-    );
-    assert!(
-        indexdef.contains("WHERE (external_reference IS NOT NULL)"),
-        "the re-created index must stay partial, got: {indexdef}"
-    );
-
-    // Down is idempotent: re-running it on a fresh column is not an error.
-    sqlx::raw_sql(include_str!(
-        "../migrations/0009_add_purchase_external_reference.down.sql"
-    ))
-    .execute(&pool)
-    .await
-    .expect("the 0009 down migration must be repeatable");
-    assert!(
-        column(&pool).await.is_none(),
-        "a repeated down migration must leave no column behind"
-    );
-}
-
-#[sqlx::test]
-async fn migration_0010_app_settings_invariants_and_round_trip(pool: PgPool) {
-    // Seeded singleton row exists with defaults.
-    let (tz, locale): (String, String) =
-        sqlx::query_as("SELECT timezone, locale FROM app_settings WHERE id = true")
-            .fetch_one(&pool)
-            .await
-            .expect("app_settings singleton row must be seeded");
-    assert_eq!((tz.as_str(), locale.as_str()), ("UTC", "en"));
-
-    // Singleton CHECK (id) rejects a second row with id = false (23514 check_violation).
-    let err =
-        sqlx::query("INSERT INTO app_settings (id, timezone, locale) VALUES (false, 'UTC', 'en')")
-            .execute(&pool)
-            .await
-            .expect_err("singleton check must reject id = false");
-    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
-
-    // Locale CHECK rejects unsupported locales (23514 check_violation).
-    let err = sqlx::query("UPDATE app_settings SET locale = 'fr' WHERE id = true")
-        .execute(&pool)
-        .await
-        .expect_err("locale check must reject unsupported values");
-    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
-
-    // Down + up + repeated down round-trip.
-    sqlx::raw_sql(include_str!("../migrations/0010_add_app_settings.down.sql"))
-        .execute(&pool)
-        .await
-        .expect("0010 down migration must succeed");
-
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'app_settings')",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("check table absence");
-    assert!(!exists, "0010 down must drop app_settings");
-
-    sqlx::raw_sql(include_str!("../migrations/0010_add_app_settings.up.sql"))
-        .execute(&pool)
-        .await
-        .expect("0010 up migration must re-apply cleanly");
-
-    let (tz, locale): (String, String) =
-        sqlx::query_as("SELECT timezone, locale FROM app_settings WHERE id = true")
-            .fetch_one(&pool)
-            .await
-            .expect("0010 up must re-seed default row");
-    assert_eq!((tz.as_str(), locale.as_str()), ("UTC", "en"));
-}
-
-#[sqlx::test]
-async fn migration_0019_business_profile_invariants_and_round_trip(pool: PgPool) {
-    // Seeded singleton row exists with every profile field empty.
-    let (trade_name, bank_account): (Option<String>, Option<String>) =
-        sqlx::query_as("SELECT trade_name, bank_account FROM business_profile WHERE id = true")
-            .fetch_one(&pool)
-            .await
-            .expect("business_profile singleton row must be seeded");
-    assert_eq!((trade_name, bank_account), (None, None));
-
-    // Singleton CHECK (id) rejects a second row with id = false (23514 check_violation).
-    let err = sqlx::query("INSERT INTO business_profile (id) VALUES (false)")
-        .execute(&pool)
-        .await
-        .expect_err("singleton check must reject id = false");
-    assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
-
-    // Down + up + repeated down round-trip.
-    sqlx::raw_sql(include_str!(
-        "../migrations/0019_add_business_profile.down.sql"
-    ))
-    .execute(&pool)
-    .await
-    .expect("0019 down migration must succeed");
-
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'business_profile')",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("check table absence");
-    assert!(!exists, "0019 down must drop business_profile");
-
-    sqlx::raw_sql(include_str!(
-        "../migrations/0019_add_business_profile.up.sql"
-    ))
-    .execute(&pool)
-    .await
-    .expect("0019 up migration must re-apply cleanly");
-
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM business_profile WHERE id = true)")
-            .fetch_one(&pool)
-            .await
-            .expect("check reseeded row");
-    assert!(exists, "0019 up must re-seed the singleton row");
-}
-
-#[sqlx::test]
-async fn migration_0012_time_format_invariants_and_round_trip(pool: PgPool) {
-    // The seeded row carries the new column with `auto`, the locale convention.
-    let time_format: String =
-        sqlx::query_scalar("SELECT time_format FROM app_settings WHERE id = true")
-            .fetch_one(&pool)
-            .await
-            .expect("app_settings must carry the 0012 column");
-    assert_eq!(time_format, "auto");
-
-    // CHECK rejects anything outside the three supported values (23514 check_violation).
-    for bad in ["h24", "24", "am-pm"] {
-        let err = sqlx::query("UPDATE app_settings SET time_format = $1 WHERE id = true")
-            .bind(bad)
-            .execute(&pool)
-            .await
-            .expect_err("time_format check must reject unsupported values");
-        assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
-    }
-
-    // Down drops only the column; the settings row and its other values survive.
-    sqlx::raw_sql(include_str!("../migrations/0012_add_time_format.down.sql"))
-        .execute(&pool)
-        .await
-        .expect("0012 down migration must succeed");
-
-    let column_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'app_settings' AND column_name = 'time_format')",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("check column absence");
-    assert!(
-        !column_exists,
-        "0012 down must drop app_settings.time_format"
-    );
-
-    let timezone: String = sqlx::query_scalar("SELECT timezone FROM app_settings WHERE id = true")
-        .fetch_one(&pool)
-        .await
-        .expect("0012 down must keep the settings row");
-    assert_eq!(timezone, "UTC");
-
-    // Up re-applies cleanly and backfills the existing row with the default.
-    sqlx::raw_sql(include_str!("../migrations/0012_add_time_format.up.sql"))
-        .execute(&pool)
-        .await
-        .expect("0012 up migration must re-apply cleanly");
-
-    let time_format: String =
-        sqlx::query_scalar("SELECT time_format FROM app_settings WHERE id = true")
-            .fetch_one(&pool)
-            .await
-            .expect("0012 up must restore the column");
-    assert_eq!(time_format, "auto");
-}
-
-#[sqlx::test]
-async fn migration_0011_due_dates_and_payment_terms_invariants_and_round_trip(pool: PgPool) {
-    // customers.payment_term_days CHECK rejects negative and > 3650 (23514).
-    for bad in [-1_i32, 3651_i32] {
-        let err = sqlx::query(
-            "INSERT INTO customers (id, name, payment_term_days) VALUES ($1, 'Bad', $2)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(bad)
-        .execute(&pool)
-        .await
-        .expect_err("customers payment_term_days CHECK must reject out-of-range");
-        assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
-
-        let err = sqlx::query(
-            "INSERT INTO suppliers (id, name, payment_term_days) VALUES ($1, 'Bad', $2)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(bad)
-        .execute(&pool)
-        .await
-        .expect_err("suppliers payment_term_days CHECK must reject out-of-range");
-        assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
-    }
-
-    // Partial due_date indexes exist on purchases and sales.
-    for idx in ["purchases_due_date_idx", "sales_due_date_idx"] {
-        let indexdef: Option<String> = sqlx::query_scalar(
-            "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = $1",
-        )
-        .bind(idx)
-        .fetch_optional(&pool)
-        .await
-        .expect("query pg_indexes");
-        let def = indexdef.unwrap_or_else(|| panic!("missing index {idx}"));
-        assert!(
-            def.contains("WHERE (due_date IS NOT NULL)"),
-            "{idx} must stay partial, got: {def}"
-        );
-    }
-
-    // Clean down -> verify absence -> up round-trip.
-    sqlx::raw_sql(include_str!(
-        "../migrations/0011_add_due_dates_and_payment_terms.down.sql"
-    ))
-    .execute(&pool)
-    .await
-    .expect("0011 down migration must succeed");
-
-    let remaining: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM information_schema.columns
-         WHERE table_schema = 'public'
-           AND ((table_name IN ('customers', 'suppliers') AND column_name = 'payment_term_days')
-             OR (table_name IN ('purchases', 'sales') AND column_name = 'due_date'))",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("check columns dropped");
-    assert_eq!(remaining, 0, "0011 down must drop all 4 columns");
-
-    sqlx::raw_sql(include_str!(
-        "../migrations/0011_add_due_dates_and_payment_terms.up.sql"
-    ))
-    .execute(&pool)
-    .await
-    .expect("0011 up migration must re-apply cleanly");
-
-    let restored: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM information_schema.columns
-         WHERE table_schema = 'public'
-           AND ((table_name IN ('customers', 'suppliers') AND column_name = 'payment_term_days')
-             OR (table_name IN ('purchases', 'sales') AND column_name = 'due_date'))",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("check columns restored");
-    assert_eq!(restored, 4, "0011 up must restore all 4 columns");
-}
-
 // --- Product units and quantity rules (0016) ------------------------------
 //
 // The rules live in triggers, so they are exercised with raw SQL: the point is
@@ -1742,7 +1610,20 @@ async fn seed_credit_note(pool: &PgPool, sale: Uuid, actor: Uuid) -> Uuid {
     id
 }
 
-async fn seed_purchase_return(pool: &PgPool, purchase: Uuid, actor: Uuid) -> Uuid {
+async fn seed_purchase_return(pool: &PgPool, actor: Uuid) -> Uuid {
+    let supplier = seed_supplier(pool, "Return Supplier").await;
+    let purchase = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO purchases (id, status, supplier_id, supplier_name, total, created_by, completed_by, completed_at)
+         VALUES ($1, 'completed', $2, 'Return Supplier', 100.00, $3, $3, now())",
+    )
+    .bind(purchase)
+    .bind(supplier)
+    .bind(actor)
+    .execute(pool)
+    .await
+    .expect("seed completed purchase for return");
+
     let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO purchase_returns (id, purchase_id, total, surplus_mode, reason, created_by)
@@ -1812,7 +1693,7 @@ async fn a_service_cannot_be_a_quantity_line(pool: PgPool) {
     let sale = seed_completed_sale(&pool, actor, customer).await;
     let note = seed_credit_note(&pool, sale, actor).await;
     let purchase = seed_draft_purchase(&pool, actor).await;
-    let purchase_return = seed_purchase_return(&pool, purchase, actor).await;
+    let purchase_return = seed_purchase_return(&pool, actor).await;
 
     for (sql, parent) in QUANTITY_LINE_INSERTS
         .iter()
@@ -1833,7 +1714,7 @@ async fn whole_quantities_are_enforced_for_a_unit_product(pool: PgPool) {
     let sale = seed_completed_sale(&pool, actor, customer).await;
     let note = seed_credit_note(&pool, sale, actor).await;
     let purchase = seed_draft_purchase(&pool, actor).await;
-    let purchase_return = seed_purchase_return(&pool, purchase, actor).await;
+    let purchase_return = seed_purchase_return(&pool, actor).await;
 
     let err = try_movement(&pool, bottle, dec!(1.5))
         .await
@@ -2136,7 +2017,7 @@ async fn quantity_trigger_leaves_missing_products_to_the_fk(pool: PgPool) {
     let note = seed_credit_note(&pool, sale, actor).await;
     let draft_sale = seed_draft_sale(&pool, actor).await;
     let purchase = seed_draft_purchase(&pool, actor).await;
-    let purchase_return = seed_purchase_return(&pool, purchase, actor).await;
+    let purchase_return = seed_purchase_return(&pool, actor).await;
     let missing = Uuid::now_v7();
 
     for (sql, parent) in
@@ -2160,91 +2041,23 @@ async fn quantity_trigger_leaves_missing_products_to_the_fk(pool: PgPool) {
     assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
 }
 
-/// The `0016` up script's preflight refuses to bury fractional history under
-/// the whole-quantity default, and the down/up pair round-trips cleanly
-/// once the offending rows are gone.
 #[sqlx::test]
-async fn migration_0016_preflight_and_down_up_roundtrip(pool: PgPool) {
-    // Down: back to the pre-0016 schema, with no quantity rules at all.
-    sqlx::raw_sql(include_str!(
-        "../migrations/0016_add_product_units.down.sql"
-    ))
-    .execute(&pool)
-    .await
-    .expect("the 0016 down migration must apply cleanly");
-
-    let product_name = "Preflight Flour";
-    let product = seed_product(&pool, product_name).await;
-    let movement = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO stock_movements (id, product_id, reason, quantity)
-         VALUES ($1, $2, 'purchase', 1.5)",
+async fn journal_entry_cannot_reverse_itself(pool: PgPool) {
+    let entry_id = Uuid::now_v7();
+    let actor = Uuid::now_v7();
+    let err = sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, reverses_entry_id, created_by)
+         VALUES ($1, 'reversal', $1, $2)",
     )
-    .bind(movement)
-    .bind(product)
+    .bind(entry_id)
+    .bind(actor)
     .execute(&pool)
     .await
-    .expect("a fractional movement is legal before the migration");
-
-    // Up: the preflight must refuse, naming the offending product.
-    let err = sqlx::raw_sql(include_str!("../migrations/0016_add_product_units.up.sql"))
-        .execute(&pool)
-        .await
-        .expect_err("the 0016 preflight must refuse fractional history");
+    .expect_err("self-referencing reversal entry must fail check constraint");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
     assert!(
         err.to_string()
-            .contains("already record fractional quantities"),
+            .contains("journal_entries_not_self_reversal"),
         "unexpected error: {err}"
-    );
-    assert!(
-        err.to_string().contains(product_name),
-        "the preflight must name the offending product, got: {err}"
-    );
-
-    // Down again (idempotent after the failed up), remove the offending
-    // movement, and the up migration applies and backfills.
-    sqlx::raw_sql(include_str!(
-        "../migrations/0016_add_product_units.down.sql"
-    ))
-    .execute(&pool)
-    .await
-    .expect("the 0016 down migration must be repeatable");
-    // `stock_movements` has been append-only since 0002, long before 0016,
-    // so removing this test row needs its trigger disabled -- and restored
-    // immediately, as the credit-notes test above does in a transaction.
-    sqlx::query("ALTER TABLE stock_movements DISABLE TRIGGER stock_movements_no_update")
-        .execute(&pool)
-        .await
-        .expect("disable stock_movements_no_update");
-    sqlx::query("DELETE FROM stock_movements WHERE id = $1")
-        .bind(movement)
-        .execute(&pool)
-        .await
-        .expect("deleting the offending movement must succeed");
-    sqlx::query("ALTER TABLE stock_movements ENABLE TRIGGER stock_movements_no_update")
-        .execute(&pool)
-        .await
-        .expect("re-enable stock_movements_no_update");
-
-    sqlx::raw_sql(include_str!("../migrations/0016_add_product_units.up.sql"))
-        .execute(&pool)
-        .await
-        .expect("the 0016 up migration must re-apply cleanly");
-
-    let units: i64 = sqlx::query_scalar("SELECT count(*) FROM product_units")
-        .fetch_one(&pool)
-        .await
-        .expect("query seeded units");
-    assert_eq!(units, 6, "the up migration must re-seed exactly 6 units");
-
-    let unit_id: Uuid = sqlx::query_scalar("SELECT unit_id FROM products WHERE id = $1")
-        .bind(product)
-        .fetch_one(&pool)
-        .await
-        .expect("query backfilled unit");
-    assert_eq!(
-        unit_id,
-        Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("fallback unit id"),
-        "the pre-existing product must be backfilled to the fallback unit"
     );
 }

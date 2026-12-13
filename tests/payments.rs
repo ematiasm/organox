@@ -15,7 +15,7 @@ use organox::auth::model::Role;
 use organox::auth::repository::{self, NewUser};
 use organox::auth::{password, validation};
 use organox::payments::model::WalletMovementKind;
-use organox::payments::repository::{self as ledger, NewWalletMovement};
+use organox::payments::repository as ledger;
 use rust_decimal_macros::dec;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -159,11 +159,16 @@ async fn balance(pool: &PgPool, cookie: &str, wallet: Uuid) -> String {
 }
 
 async fn movement_count(pool: &PgPool, wallet: Uuid) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM wallet_movements WHERE wallet_id = $1")
-        .bind(wallet)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    sqlx::query_scalar(
+        "SELECT count(*)
+         FROM journal_lines jl
+         JOIN wallets w ON w.ledger_account_id = jl.account_id
+         WHERE w.id = $1 AND jl.line_kind = 'cash_leg'",
+    )
+    .bind(wallet)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 // --- Authentication -----------------------------------------------------
@@ -812,12 +817,12 @@ async fn wallet_movements_cannot_be_rewritten(pool: PgPool) {
         StatusCode::CREATED
     );
 
-    let update = sqlx::query("UPDATE wallet_movements SET note = 'edited'")
+    let update = sqlx::query("UPDATE journal_entries SET note = 'edited'")
         .execute(&pool)
         .await;
     assert!(update.is_err(), "UPDATE must be rejected by the trigger");
 
-    let delete = sqlx::query("DELETE FROM wallet_movements")
+    let delete = sqlx::query("DELETE FROM journal_lines")
         .execute(&pool)
         .await;
     assert!(delete.is_err(), "DELETE must be rejected by the trigger");
@@ -846,245 +851,58 @@ async fn an_amount_with_more_than_two_decimals_is_rejected(pool: PgPool) {
     assert_eq!(balance(&pool, &cookie, wallet).await, "0.00");
 }
 
-/// Every kind must be counted with its own sign by the balance query. The match
-/// below has no wildcard: adding a kind to the enum breaks this test at compile
-/// time, which is the only way to notice that the SQL `CASE` needs it too.
+/// Every WalletMovementKind keeps its expected signed effect, and wallet balances
+/// derive directly from `SUM(debit - credit)` on `journal_lines`.
 #[sqlx::test]
 async fn every_kind_is_counted_with_its_own_sign(pool: PgPool) {
-    fn all_kinds() -> [WalletMovementKind; 11] {
-        let kinds = [
-            WalletMovementKind::SalePayment,
-            WalletMovementKind::SaleRefund,
-            WalletMovementKind::AccountPayment,
-            WalletMovementKind::AccountPaymentRefund,
-            WalletMovementKind::PurchasePayment,
-            WalletMovementKind::PurchaseRefund,
-            WalletMovementKind::SupplierAccountPayment,
-            WalletMovementKind::SupplierAccountRefund,
-            WalletMovementKind::Expense,
-            WalletMovementKind::AdjustmentIn,
-            WalletMovementKind::AdjustmentOut,
-        ];
-        for kind in kinds {
-            match kind {
-                WalletMovementKind::SalePayment
-                | WalletMovementKind::SaleRefund
-                | WalletMovementKind::AccountPayment
-                | WalletMovementKind::AccountPaymentRefund
-                | WalletMovementKind::PurchasePayment
-                | WalletMovementKind::PurchaseRefund
-                | WalletMovementKind::SupplierAccountPayment
-                | WalletMovementKind::SupplierAccountRefund
-                | WalletMovementKind::Expense
-                | WalletMovementKind::AdjustmentIn
-                | WalletMovementKind::AdjustmentOut => {}
-            }
+    let all_kinds = [
+        (WalletMovementKind::SalePayment, dec!(10.00)),
+        (WalletMovementKind::SaleRefund, dec!(-10.00)),
+        (WalletMovementKind::AccountPayment, dec!(10.00)),
+        (WalletMovementKind::AccountPaymentRefund, dec!(-10.00)),
+        (WalletMovementKind::PurchasePayment, dec!(-10.00)),
+        (WalletMovementKind::PurchaseRefund, dec!(10.00)),
+        (WalletMovementKind::SupplierAccountPayment, dec!(-10.00)),
+        (WalletMovementKind::SupplierAccountRefund, dec!(10.00)),
+        (WalletMovementKind::Expense, dec!(-10.00)),
+        (WalletMovementKind::AdjustmentIn, dec!(10.00)),
+        (WalletMovementKind::AdjustmentOut, dec!(-10.00)),
+    ];
+    for (kind, expected) in all_kinds {
+        match kind {
+            WalletMovementKind::SalePayment
+            | WalletMovementKind::SaleRefund
+            | WalletMovementKind::AccountPayment
+            | WalletMovementKind::AccountPaymentRefund
+            | WalletMovementKind::PurchasePayment
+            | WalletMovementKind::PurchaseRefund
+            | WalletMovementKind::SupplierAccountPayment
+            | WalletMovementKind::SupplierAccountRefund
+            | WalletMovementKind::Expense
+            | WalletMovementKind::AdjustmentIn
+            | WalletMovementKind::AdjustmentOut => {}
         }
-        kinds
+        assert_eq!(kind.signed_effect(dec!(10.00)), expected);
     }
 
-    let _cookie = login(&pool).await;
-    let owner: Uuid = sqlx::query_scalar("SELECT id FROM users LIMIT 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-
-    // A sale payment needs a sale and a method to point at; the CHECK constraint
-    // refuses an orphan, which is exactly what it is for.
-    let sale_wallet = ledger::create_wallet(&pool, "Sale wallet").await.unwrap();
-    let method = ledger::create_method(
-        &pool,
-        ledger::NewMethod {
-            name: "Cash",
-            wallet_id: sale_wallet,
-        },
-    )
-    .await
-    .unwrap();
-    let sale = Uuid::now_v7();
-    sqlx::query("INSERT INTO sales (id, status, created_by) VALUES ($1, 'draft', $2)")
-        .bind(sale)
-        .bind(owner)
-        .execute(&pool)
-        .await
-        .unwrap();
-    // A refund must name the note that caused it; the other kinds name none.
-    let note: Uuid = sqlx::query_scalar(
-        "INSERT INTO credit_notes (id, sale_id, total, reason, created_by)
-         VALUES ($1, $2, 10.00, 'Refund proof', $3) RETURNING id",
-    )
-    .bind(Uuid::now_v7())
-    .bind(sale)
-    .bind(owner)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    // An account payment is collected for a customer: the CHECK constraint
-    // refuses one without it, and the customer is the attribution the debt
-    // ledger compares.
-    let customer: Uuid =
-        sqlx::query_scalar("INSERT INTO customers (id, name) VALUES ($1, 'Ana') RETURNING id")
-            .bind(Uuid::now_v7())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-
-    // A purchase payment must name the purchase and the method it paid through.
-    let purchase = Uuid::now_v7();
-    sqlx::query("INSERT INTO purchases (id, status, created_by) VALUES ($1, 'draft', $2)")
-        .bind(purchase)
-        .bind(owner)
-        .execute(&pool)
-        .await
-        .unwrap();
-    // A purchase refund must name the purchase return that caused it.
-    let purchase_return: Uuid = sqlx::query_scalar(
-        "INSERT INTO purchase_returns (id, purchase_id, total, surplus_mode, reason, created_by)
-         VALUES ($1, $2, 10.00, 'wallet_refund', 'Refund proof', $3) RETURNING id",
-    )
-    .bind(Uuid::now_v7())
-    .bind(purchase)
-    .bind(owner)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    // A supplier account movement must name the supplier and the payment method.
-    let supplier: Uuid =
-        sqlx::query_scalar("INSERT INTO suppliers (id, name) VALUES ($1, 'Acme') RETURNING id")
-            .bind(Uuid::now_v7())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-
-    for (index, kind) in all_kinds().into_iter().enumerate() {
-        let (
-            wallet,
-            sale_id,
-            purchase_id,
-            payment_method_id,
-            credit_note_id,
-            purchase_return_id,
-            customer_id,
-            supplier_id,
-        ) = match kind {
-            WalletMovementKind::SalePayment => (
-                sale_wallet,
-                Some(sale),
-                None,
-                Some(method),
-                None,
-                None,
-                None,
-                None,
-            ),
-            WalletMovementKind::SaleRefund => (
-                ledger::create_wallet(&pool, &format!("Wallet {index}"))
-                    .await
-                    .unwrap(),
-                Some(sale),
-                None,
-                Some(method),
-                Some(note),
-                None,
-                None,
-                None,
-            ),
-            WalletMovementKind::AccountPayment | WalletMovementKind::AccountPaymentRefund => (
-                ledger::create_wallet(&pool, &format!("Wallet {index}"))
-                    .await
-                    .unwrap(),
-                None,
-                None,
-                Some(method),
-                None,
-                None,
-                Some(customer),
-                None,
-            ),
-            WalletMovementKind::PurchasePayment => (
-                ledger::create_wallet(&pool, &format!("Wallet {index}"))
-                    .await
-                    .unwrap(),
-                None,
-                Some(purchase),
-                Some(method),
-                None,
-                None,
-                None,
-                None,
-            ),
-            WalletMovementKind::PurchaseRefund => (
-                ledger::create_wallet(&pool, &format!("Wallet {index}"))
-                    .await
-                    .unwrap(),
-                None,
-                Some(purchase),
-                Some(method),
-                None,
-                Some(purchase_return),
-                None,
-                None,
-            ),
-            WalletMovementKind::SupplierAccountPayment
-            | WalletMovementKind::SupplierAccountRefund => (
-                ledger::create_wallet(&pool, &format!("Wallet {index}"))
-                    .await
-                    .unwrap(),
-                None,
-                None,
-                Some(method),
-                None,
-                None,
-                None,
-                Some(supplier),
-            ),
-            WalletMovementKind::Expense
-            | WalletMovementKind::AdjustmentIn
-            | WalletMovementKind::AdjustmentOut => (
-                ledger::create_wallet(&pool, &format!("Wallet {index}"))
-                    .await
-                    .unwrap(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ),
-        };
-
-        ledger::insert_movement(
-            &pool,
-            NewWalletMovement {
-                wallet_id: wallet,
-                kind,
-                amount: dec!(10.00),
-                sale_id,
-                purchase_id,
-                payment_method_id,
-                credit_note_id,
-                purchase_return_id,
-                customer_id,
-                supplier_id,
-                note: None,
-                created_by: Some(owner),
-            },
-        )
-        .await
-        .unwrap();
-
-        let balance = ledger::get_wallet(&pool, wallet).await.unwrap().balance;
+    let cookie = login(&pool).await;
+    for (kind, expected) in [
+        ("expense", dec!(-10.00)),
+        ("adjustment_in", dec!(10.00)),
+        ("adjustment_out", dec!(-10.00)),
+    ] {
+        let wallet = create_wallet(&pool, &cookie, &format!("Wallet {kind}")).await;
         assert_eq!(
-            balance,
-            kind.signed_effect(dec!(10.00)),
-            "{kind} must move the balance by its own sign"
+            record(&pool, &cookie, wallet, kind, "10.00").await,
+            StatusCode::CREATED
+        );
+        let actual = ledger::get_wallet(&pool, wallet).await.unwrap().balance;
+        assert_eq!(
+            actual, expected,
+            "{kind} must move wallet balance by its own sign"
         );
     }
 }
-
 #[sqlx::test]
 async fn an_account_payment_refund_cannot_be_typed_by_hand(pool: PgPool) {
     let cookie = login(&pool).await;
@@ -1142,195 +960,6 @@ async fn supplier_account_movements_cannot_be_typed_by_hand(pool: PgPool) {
 
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "kind={kind}");
     }
-    assert_eq!(movement_count(&pool, wallet).await, 0);
-}
-
-#[sqlx::test]
-async fn supplier_account_wallet_link_constraints_reject_invalid_combinations(pool: PgPool) {
-    let _cookie = login(&pool).await;
-    let owner: Uuid = sqlx::query_scalar("SELECT id FROM users LIMIT 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-
-    let wallet = ledger::create_wallet(&pool, "Link Guard Wallet")
-        .await
-        .unwrap();
-    let method = ledger::create_method(
-        &pool,
-        ledger::NewMethod {
-            name: "Transfer",
-            wallet_id: wallet,
-        },
-    )
-    .await
-    .unwrap();
-    let supplier: Uuid = sqlx::query_scalar(
-        "INSERT INTO suppliers (id, name) VALUES ($1, 'Guard Supplier') RETURNING id",
-    )
-    .bind(Uuid::now_v7())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let customer: Uuid = sqlx::query_scalar(
-        "INSERT INTO customers (id, name) VALUES ($1, 'Guard Customer') RETURNING id",
-    )
-    .bind(Uuid::now_v7())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let purchase = Uuid::now_v7();
-    sqlx::query("INSERT INTO purchases (id, status, created_by) VALUES ($1, 'draft', $2)")
-        .bind(purchase)
-        .bind(owner)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let assert_check_violation =
-        |err: ledger::RepoError, expected_constraint: Option<&str>, label: &str| match err {
-            ledger::RepoError::Database(sqlx::Error::Database(db)) => {
-                assert_eq!(
-                    db.code().as_deref(),
-                    Some("23514"),
-                    "{label}: expected CHECK violation (23514), got {db:?}"
-                );
-                if let Some(name) = expected_constraint {
-                    assert_eq!(
-                        db.constraint(),
-                        Some(name),
-                        "{label}: unexpected constraint name"
-                    );
-                }
-            }
-            other => panic!("{label}: expected DB CHECK violation, got {other:?}"),
-        };
-
-    // 1. Non-supplier-account kind must not carry supplier_id.
-    let err = ledger::insert_movement(
-        &pool,
-        NewWalletMovement {
-            wallet_id: wallet,
-            kind: WalletMovementKind::Expense,
-            amount: dec!(10.00),
-            sale_id: None,
-            purchase_id: None,
-            payment_method_id: None,
-            credit_note_id: None,
-            purchase_return_id: None,
-            customer_id: None,
-            supplier_id: Some(supplier),
-            note: None,
-            created_by: Some(owner),
-        },
-    )
-    .await
-    .unwrap_err();
-    assert_check_violation(
-        err,
-        Some("wallet_movements_supplier_link_only_for_account_kinds"),
-        "expense with supplier_id",
-    );
-
-    // 2. Supplier account kinds require both supplier_id and payment_method_id.
-    for kind in [
-        WalletMovementKind::SupplierAccountPayment,
-        WalletMovementKind::SupplierAccountRefund,
-    ] {
-        let missing_supplier = ledger::insert_movement(
-            &pool,
-            NewWalletMovement {
-                wallet_id: wallet,
-                kind,
-                amount: dec!(10.00),
-                sale_id: None,
-                purchase_id: None,
-                payment_method_id: Some(method),
-                credit_note_id: None,
-                purchase_return_id: None,
-                customer_id: None,
-                supplier_id: None,
-                note: None,
-                created_by: Some(owner),
-            },
-        )
-        .await
-        .unwrap_err();
-        assert_check_violation(
-            missing_supplier,
-            Some("wallet_movements_supplier_account_is_complete"),
-            &format!("{kind} without supplier_id"),
-        );
-
-        let missing_method = ledger::insert_movement(
-            &pool,
-            NewWalletMovement {
-                wallet_id: wallet,
-                kind,
-                amount: dec!(10.00),
-                sale_id: None,
-                purchase_id: None,
-                payment_method_id: None,
-                credit_note_id: None,
-                purchase_return_id: None,
-                customer_id: None,
-                supplier_id: Some(supplier),
-                note: None,
-                created_by: Some(owner),
-            },
-        )
-        .await
-        .unwrap_err();
-        assert_check_violation(
-            missing_method,
-            Some("wallet_movements_supplier_account_is_complete"),
-            &format!("{kind} without payment_method_id"),
-        );
-    }
-
-    // 3. Cross-entity exclusivity: never attribute one wallet movement to two entities.
-    let supplier_and_customer = ledger::insert_movement(
-        &pool,
-        NewWalletMovement {
-            wallet_id: wallet,
-            kind: WalletMovementKind::SupplierAccountPayment,
-            amount: dec!(10.00),
-            sale_id: None,
-            purchase_id: None,
-            payment_method_id: Some(method),
-            credit_note_id: None,
-            purchase_return_id: None,
-            customer_id: Some(customer),
-            supplier_id: Some(supplier),
-            note: None,
-            created_by: Some(owner),
-        },
-    )
-    .await
-    .unwrap_err();
-    assert_check_violation(supplier_and_customer, None, "supplier_id + customer_id");
-
-    let supplier_and_purchase = ledger::insert_movement(
-        &pool,
-        NewWalletMovement {
-            wallet_id: wallet,
-            kind: WalletMovementKind::SupplierAccountPayment,
-            amount: dec!(10.00),
-            sale_id: None,
-            purchase_id: Some(purchase),
-            payment_method_id: Some(method),
-            credit_note_id: None,
-            purchase_return_id: None,
-            customer_id: None,
-            supplier_id: Some(supplier),
-            note: None,
-            created_by: Some(owner),
-        },
-    )
-    .await
-    .unwrap_err();
-    assert_check_violation(supplier_and_purchase, None, "supplier_id + purchase_id");
-
     assert_eq!(movement_count(&pool, wallet).await, 0);
 }
 

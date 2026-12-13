@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT je.seq, jl.line_no\n                FROM journal_lines jl\n                JOIN journal_entries je ON je.id = jl.entry_id\n                WHERE jl.id = $1\n                  AND jl.account_id = $2\n                  AND je.entry_type = 'payment'\n                  AND jl.line_kind = 'payment'\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "line_no",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "line_no"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "2a6ce4c7045330c961021319ddf9646f0b133edf7abde34fb62b161284e05076"
+}

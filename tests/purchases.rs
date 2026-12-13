@@ -21,7 +21,6 @@ use organox::auth::{password, validation};
 use organox::catalog::model::{MovementReason, ProductKind};
 use organox::catalog::service::{self as catalog, CreateProductInput};
 use organox::payments::model::WalletMovementKind;
-use organox::payments::repository::{self as wallet_repo, NewWalletMovement};
 use organox::payments::service::{self as payments, CreateMethodInput, CreateWalletInput};
 use organox::purchases::model::{PurchasePaymentInput, PurchaseStatus};
 use organox::purchases::service::{self as purchases, PurchaseError};
@@ -986,25 +985,12 @@ async fn prepay_supplier(
     actor: Uuid,
 ) -> Uuid {
     let mut tx = pool.begin().await.unwrap();
-    let mv_id = wallet_repo::insert_movement(
-        &mut *tx,
-        NewWalletMovement {
-            wallet_id,
-            kind: WalletMovementKind::SupplierAccountPayment,
-            amount,
-            sale_id: None,
-            purchase_id: None,
-            payment_method_id: Some(method_id),
-            credit_note_id: None,
-            purchase_return_id: None,
-            customer_id: None,
-            supplier_id: Some(supplier_id),
-            note: Some("supplier advance"),
-            created_by: Some(actor),
-        },
-    )
-    .await
-    .unwrap();
+    let wallet_account_id: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM wallets WHERE id = $1")
+            .bind(wallet_id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
     let lock = supplier_accounts::lock_supplier(&mut tx, supplier_id)
         .await
         .unwrap();
@@ -1012,7 +998,8 @@ async fn prepay_supplier(
         &mut tx,
         &lock,
         NewSupplierPayment {
-            wallet_movement_id: mv_id,
+            wallet_account_id,
+            payment_method_id: method_id,
             amount,
             allocations: &[],
             idempotency_key: None,
@@ -1167,7 +1154,7 @@ async fn mixed_cash_and_on_account_purchase_writes_wallet_outflow_and_payable(po
     assert_eq!(moves[0].amount, dec!(350.00));
     assert_eq!(moves[0].purchase_id, Some(draft_id));
 
-    // Ledger purchase_charge for the on_account portion only.
+    // Option A: every supplier purchase posts the full purchase_charge plus its immediate payment.
     let mut conn = pool.acquire().await.unwrap();
     let (entries, _entries_total) = supplier_accounts::list_entries_in(
         &mut conn,
@@ -1178,10 +1165,13 @@ async fn mixed_cash_and_on_account_purchase_writes_wallet_outflow_and_payable(po
     )
     .await
     .unwrap();
-    assert_eq!(entries.len(), 1);
+    assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].0.kind, SupplierAccountEntryKind::PurchaseCharge);
-    assert_eq!(entries[0].0.amount, dec!(650.00));
+    assert_eq!(entries[0].0.amount, dec!(1000.00));
     assert_eq!(entries[0].0.purchase_id, Some(draft_id));
+    assert_eq!(entries[1].0.kind, SupplierAccountEntryKind::Payment);
+    assert_eq!(entries[1].0.amount, dec!(-350.00));
+    assert_eq!(entries[1].0.purchase_id, Some(draft_id));
 
     let supplier = suppliers::get_supplier(&pool, supplier_id).await.unwrap();
     assert_eq!(supplier.balance, dec!(650.00));
@@ -1460,7 +1450,11 @@ async fn on_account_purchase_auto_applies_prepaid_supplier_credit_oldest_first(p
     assert_eq!(done1["credit_applied"], "250.00");
 
     let allocs1: Vec<(Uuid, Decimal)> = sqlx::query_as(
-        "SELECT entry_id, amount FROM supplier_account_allocations WHERE purchase_id = $1 ORDER BY created_at ASC, id ASC",
+        "SELECT la.source_line_id, la.amount
+         FROM ledger_allocations la
+         JOIN journal_lines tl ON tl.id = la.target_line_id
+         WHERE tl.document_id = $1
+         ORDER BY la.created_at ASC, la.id ASC",
     )
     .bind(p1)
     .fetch_all(&pool)
@@ -1501,7 +1495,11 @@ async fn on_account_purchase_auto_applies_prepaid_supplier_credit_oldest_first(p
     assert_eq!(done2["credit_applied"], "100.00");
 
     let allocs2: Vec<(Uuid, Decimal)> = sqlx::query_as(
-        "SELECT entry_id, amount FROM supplier_account_allocations WHERE purchase_id = $1 ORDER BY created_at ASC, id ASC",
+        "SELECT la.source_line_id, la.amount
+         FROM ledger_allocations la
+         JOIN journal_lines tl ON tl.id = la.target_line_id
+         WHERE tl.document_id = $1
+         ORDER BY la.created_at ASC, la.id ASC",
     )
     .bind(p2)
     .fetch_all(&pool)
@@ -1532,11 +1530,9 @@ async fn a_busy_supplier_account_answers_409_without_partial_writes(pool: PgPool
     let router = app(pool.clone());
     let cookie = login_cookie(&router, "busy-supp", &password).await;
 
-    // Another connection holds the supplier advisory lock (seed 1).
+    // Another connection holds the supplier ledger account advisory lock.
     let mut holder = pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))")
-        .bind(supplier_id.to_string())
-        .execute(&mut *holder)
+    supplier_accounts::lock_supplier(&mut holder, supplier_id)
         .await
         .unwrap();
 

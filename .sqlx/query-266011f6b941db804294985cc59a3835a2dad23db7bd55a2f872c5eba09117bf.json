@@ -1,0 +1,137 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT jl.id AS entry_id,\n               cp.id AS wallet_movement_id,\n               w.id AS wallet_id,\n               cp.payment_method_id,\n               jl.credit::numeric(14, 2) AS \"amount!: Decimal\",\n               je.note,\n               je.created_by,\n               u.id AS \"operator_id?\",\n               u.display_name AS \"operator_display_name?\",\n               je.posted_at\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        JOIN journal_lines cp ON cp.id = jl.counterpart_line_id\n        JOIN wallets w ON w.ledger_account_id = cp.account_id\n        LEFT JOIN users u ON u.id = je.created_by\n        WHERE jl.id = $1\n          AND jl.account_id = $2\n          AND jl.line_kind = 'payment'\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entry_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "wallet_movement_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "wallet_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "wallets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "payment_method_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "payment_method_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "amount!: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "credit"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "created_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "operator_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "operator_display_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "posted_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "posted_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "266011f6b941db804294985cc59a3835a2dad23db7bd55a2f872c5eba09117bf"
+}

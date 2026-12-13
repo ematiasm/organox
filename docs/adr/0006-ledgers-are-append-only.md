@@ -10,10 +10,10 @@ status: current
 
 # 0006. Ledgers are append-only, enforced by database triggers
 
-- **Status:** accepted
+- **Status:** accepted (extended by [ADR 0015](0015-unified-double-entry-sub-ledger.md))
 - **Date:** 2026-12-03
 - **Deciders:** TBD
-- **Affects:** stock, wallet, customer accounts, supplier accounts, credit notes
+- **Affects:** stock, unified financial ledger (`journal_entries`, `journal_lines`, `ledger_allocations`), credit notes, purchase returns
 
 ## Context
 

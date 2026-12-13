@@ -76,6 +76,12 @@ impl Role {
     pub fn can_manage_business_profile(self) -> bool {
         matches!(self, Role::Owner)
     }
+
+    /// Global double-entry trial balance exposes store-wide revenue, purchase,
+    /// expense, and balance aggregates and is owner-only.
+    pub fn can_view_trial_balance(self) -> bool {
+        matches!(self, Role::Owner)
+    }
 }
 
 impl fmt::Display for Role {
@@ -140,6 +146,10 @@ impl User {
 
     pub fn can_manage_business_profile(&self) -> bool {
         self.role.can_manage_business_profile()
+    }
+
+    pub fn can_view_trial_balance(&self) -> bool {
+        self.role.can_view_trial_balance()
     }
 }
 

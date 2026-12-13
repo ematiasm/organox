@@ -163,6 +163,7 @@ pub struct Problem {
         crate::purchases::handlers::cancel_purchase,
         crate::purchase_returns::handlers::create_purchase_return,
         crate::purchase_returns::handlers::purchase_returns,
+        crate::ledger::handlers::get_trial_balance,
     ),
     components(schemas(
         Problem,
@@ -312,6 +313,9 @@ pub struct Problem {
         crate::purchase_returns::handlers::ReturnablePurchaseLineResponse,
         crate::purchase_returns::handlers::PurchaseReturnsSummaryResponse,
         crate::purchase_returns::model::SurplusMode,
+        crate::ledger::model::LedgerAccountKind,
+        crate::ledger::handlers::TrialBalanceAccountRowResponse,
+        crate::ledger::handlers::TrialBalanceResponse,
     )),
     tags(
         (name = "auth", description = "Sessions and users"),
@@ -327,6 +331,7 @@ pub struct Problem {
         (name = "supplier_accounts", description = "Supplier accounts: payables and payments"),
         (name = "purchases", description = "Persisted purchase drafts and cash supplier purchases"),
         (name = "purchase_returns", description = "Returns of a completed purchase to its supplier"),
+        (name = "ledger", description = "Unified double-entry sub-ledger audit endpoints"),
     )
 )]
 pub struct ApiDoc;

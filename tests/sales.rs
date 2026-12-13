@@ -993,7 +993,7 @@ async fn wallet_balance(pool: &PgPool, wallet: Uuid) -> Decimal {
 }
 
 async fn payment_movement_count(pool: &PgPool) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM wallet_movements")
+    sqlx::query_scalar("SELECT count(*) FROM journal_lines WHERE line_kind = 'cash_leg'")
         .fetch_one(pool)
         .await
         .unwrap()
@@ -1766,8 +1766,12 @@ async fn account_balance(pool: &PgPool, customer: Uuid) -> Decimal {
 /// partial index keeps this at one; the tests prove the completion wrote it.
 async fn sale_charge_count(pool: &PgPool, sale: Uuid) -> i64 {
     sqlx::query_scalar(
-        "SELECT count(*) FROM customer_account_entries
-         WHERE sale_id = $1 AND kind = 'sale_charge'",
+        "SELECT count(*)
+         FROM journal_lines jl
+         JOIN ledger_accounts la ON la.id = jl.account_id
+         WHERE la.kind = 'customer_ar'
+           AND jl.line_kind = 'charge'
+           AND jl.document_id = $1",
     )
     .bind(sale)
     .fetch_one(pool)
@@ -1776,10 +1780,15 @@ async fn sale_charge_count(pool: &PgPool, sale: Uuid) -> i64 {
 }
 
 async fn ledger_entry_count(pool: &PgPool) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM customer_account_entries")
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    sqlx::query_scalar(
+        "SELECT count(*)
+         FROM journal_lines jl
+         JOIN ledger_accounts la ON la.id = jl.account_id
+         WHERE la.kind = 'customer_ar'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 async fn stock_outflow_count(pool: &PgPool) -> i64 {
@@ -2193,9 +2202,7 @@ async fn a_busy_customer_account_answers_409(pool: PgPool) {
 
     // Another connection holds the account the way a collection in flight does.
     let mut holder = pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(customer.to_string())
-        .execute(&mut *holder)
+    organox::customer_accounts::repository::lock_customer(&mut holder, customer)
         .await
         .unwrap();
 
@@ -2347,7 +2354,8 @@ async fn a_customer_with_a_zero_limit_cannot_buy_on_account(pool: PgPool) {
     .await;
     assert_eq!(response.status(), axum::http::StatusCode::OK);
     assert_eq!(current_stock(&pool, product).await, dec!(9));
-    assert_eq!(ledger_entry_count(&pool).await, 0);
+    // Option A: registered cash sale posts both charge (+100) and receipt (-100) -> net balance 0.
+    assert_eq!(ledger_entry_count(&pool).await, 2);
     assert_eq!(account_balance(&pool, customer).await, Decimal::ZERO);
 }
 
@@ -2400,12 +2408,12 @@ async fn the_credit_limit_counts_the_debt_the_customer_already_has(pool: PgPool)
         "the on-account amount exceeds the 40.00 the customer still has available"
     );
 
-    // Only the first sale's trace is in the books.
+    // Only the first sale's trace is in the books (charge + immediate payment = 2 lines).
     let sale = sales::get(&pool, second).await.unwrap();
     assert_eq!(sale.status, SaleStatus::Draft);
     assert_eq!(current_stock(&pool, product).await, dec!(9));
     assert_eq!(stock_outflow_count(&pool).await, 1);
-    assert_eq!(ledger_entry_count(&pool).await, 1);
+    assert_eq!(ledger_entry_count(&pool).await, 2);
     assert_eq!(account_balance(&pool, customer).await, dec!(60.00));
 }
 
@@ -2465,13 +2473,22 @@ async fn usable_credit(pool: &PgPool, customer: Uuid) -> Decimal {
         .available_credit
 }
 
-/// The allocations one sale received: which receipt paid, and how much.
+/// The prior-credit allocations one sale received (excluding the sale's own immediate till payments).
 async fn allocations_for_sale(pool: &PgPool, sale: Uuid) -> Vec<(Uuid, Decimal)> {
-    sqlx::query_as("SELECT entry_id, amount FROM customer_account_allocations WHERE sale_id = $1")
-        .bind(sale)
-        .fetch_all(pool)
-        .await
-        .expect("allocations")
+    sqlx::query_as(
+        "SELECT la.source_line_id, la.amount
+         FROM ledger_allocations la
+         JOIN journal_lines sl ON sl.id = la.source_line_id
+         JOIN journal_entries se ON se.id = sl.entry_id
+         JOIN journal_lines tl ON tl.id = la.target_line_id
+         WHERE tl.document_id = $1
+           AND se.entry_type <> 'sale_completion'
+         ORDER BY la.created_at ASC, la.id ASC",
+    )
+    .bind(sale)
+    .fetch_all(pool)
+    .await
+    .expect("allocations")
 }
 
 /// A customer holding credit must not be asked for cash: the completion
@@ -2548,7 +2565,7 @@ async fn credit_is_applied_oldest_receipt_first(pool: PgPool) {
     );
     assert_eq!(allocations[0], (older, dec!(30.00)));
     let newer_allocations: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM customer_account_allocations WHERE entry_id = $1")
+        sqlx::query_scalar("SELECT count(*) FROM ledger_allocations WHERE source_line_id = $1")
             .bind(newer)
             .fetch_one(&pool)
             .await
@@ -3149,9 +3166,12 @@ async fn concurrent_http_item_mutations_and_complete_preserve_invariants(pool: P
             assert_eq!(stored_total, dec!(100.00));
 
             let paid: Decimal = sqlx::query_scalar(
-                "SELECT COALESCE(SUM(amount), 0)
-                 FROM wallet_movements
-                 WHERE sale_id = $1 AND kind = 'sale_payment'",
+                "SELECT COALESCE(SUM(jl.debit), 0)
+                 FROM journal_lines jl
+                 JOIN journal_entries je ON je.id = jl.entry_id
+                 WHERE je.entry_type = 'sale_completion'
+                   AND je.source_id = $1
+                   AND jl.line_kind = 'cash_leg'",
             )
             .bind(draft)
             .fetch_one(&pool)
@@ -3171,9 +3191,12 @@ async fn concurrent_http_item_mutations_and_complete_preserve_invariants(pool: P
             assert_eq!(stored_total, sale.total());
 
             let paid: Decimal = sqlx::query_scalar(
-                "SELECT COALESCE(SUM(amount), 0)
-                 FROM wallet_movements
-                 WHERE sale_id = $1 AND kind = 'sale_payment'",
+                "SELECT COALESCE(SUM(jl.debit), 0)
+                 FROM journal_lines jl
+                 JOIN journal_entries je ON je.id = jl.entry_id
+                 WHERE je.entry_type = 'sale_completion'
+                   AND je.source_id = $1
+                   AND jl.line_kind = 'cash_leg'",
             )
             .bind(draft)
             .fetch_one(&pool)

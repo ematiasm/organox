@@ -724,14 +724,18 @@ async fn a_refund_keeps_the_sale_and_the_method_on_the_ledger(pool: PgPool) {
         .await
         .expect("credit note");
 
-    let row = sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>, Option<String>)>(
-        "SELECT sale_id, payment_method_id, note FROM wallet_movements WHERE kind = 'sale_refund'",
+    let row = sqlx::query_as::<_, (Uuid, Option<Uuid>, Option<String>)>(
+        "SELECT cn.sale_id, jl.payment_method_id, je.note
+         FROM journal_lines jl
+         JOIN journal_entries je ON je.id = jl.entry_id
+         JOIN credit_notes cn ON cn.id = je.source_id
+         WHERE je.entry_type = 'credit_note' AND jl.line_kind = 'cash_leg'",
     )
     .fetch_one(&pool)
     .await
     .expect("refund movement");
 
-    assert_eq!(row.0, Some(sale));
+    assert_eq!(row.0, sale);
     assert_eq!(row.1, Some(method));
     let label = row.2.expect("label");
     assert!(label.contains(&note.note.id.to_string()), "label: {label}");
@@ -838,7 +842,10 @@ async fn every_refund_movement_names_the_note_that_caused_it(pool: PgPool) {
     .expect("credit note");
 
     let links: Vec<Option<Uuid>> = sqlx::query_scalar(
-        "SELECT credit_note_id FROM wallet_movements WHERE kind = 'sale_refund'",
+        "SELECT je.source_id
+         FROM journal_lines jl
+         JOIN journal_entries je ON je.id = jl.entry_id
+         WHERE je.entry_type = 'credit_note' AND jl.line_kind = 'cash_leg'",
     )
     .fetch_all(&pool)
     .await
@@ -846,8 +853,10 @@ async fn every_refund_movement_names_the_note_that_caused_it(pool: PgPool) {
     assert_eq!(links, vec![Some(note.note.id), Some(note.note.id)]);
 
     let payments_with_a_note: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM wallet_movements
-         WHERE kind = 'sale_payment' AND credit_note_id IS NOT NULL",
+        "SELECT count(*)
+         FROM journal_entries je
+         JOIN journal_lines jl ON jl.entry_id = je.id
+         WHERE je.entry_type = 'sale_completion' AND je.source_type = 'credit_note'",
     )
     .fetch_one(&pool)
     .await
@@ -858,31 +867,21 @@ async fn every_refund_movement_names_the_note_that_caused_it(pool: PgPool) {
 #[sqlx::test]
 async fn a_sale_refund_without_a_note_is_rejected_by_the_database(pool: PgPool) {
     let actor = seed_user(&pool).await;
-    let product = seed_product(&pool, "Flour", dec!(100)).await;
-    stock(&pool, actor, product, dec!(2)).await;
-    let (sale, method, _) = charged_sale(&pool, actor, product, dec!(1)).await;
-    let wallet = wallet_of(&pool, method).await;
 
-    // Raw SQL on purpose: no repository layer may add the link for us.
+    // Raw SQL on purpose: a journal entry naming source_type = 'credit_note'
+    // without a source_id is rejected by journal_entries_source_pair.
     let err = sqlx::query(
-        "INSERT INTO wallet_movements
-            (id, wallet_id, kind, amount, sale_id, payment_method_id)
-         VALUES ($1, $2, 'sale_refund', $3, $4, $5)",
+        "INSERT INTO journal_entries (id, entry_type, source_type, source_id, created_by)
+         VALUES ($1, 'credit_note', 'credit_note', NULL, $2)",
     )
     .bind(Uuid::now_v7())
-    .bind(wallet)
-    .bind(dec!(10.00))
-    .bind(sale)
-    .bind(method)
+    .bind(actor)
     .execute(&pool)
     .await
-    .expect_err("a refund without a note");
+    .expect_err("a credit_note entry without a source_id");
 
     let db_err = err.as_database_error().expect("database error");
-    assert_eq!(
-        db_err.constraint(),
-        Some("wallet_movements_sale_refund_names_its_note")
-    );
+    assert_eq!(db_err.constraint(), Some("journal_entries_source_pair"));
 }
 
 #[sqlx::test]
@@ -890,29 +889,27 @@ async fn only_a_sale_refund_may_name_a_credit_note(pool: PgPool) {
     let actor = seed_user(&pool).await;
     let product = seed_product(&pool, "Flour", dec!(100)).await;
     stock(&pool, actor, product, dec!(2)).await;
-    let (sale, method, _) = charged_sale(&pool, actor, product, dec!(1)).await;
-    let wallet = wallet_of(&pool, method).await;
+    let (sale, _method, _) = charged_sale(&pool, actor, product, dec!(1)).await;
     let note = credit_notes::create(&pool, sale, actor, "Returned", &[line(product, dec!(1))])
         .await
         .expect("credit note");
 
+    // Raw SQL: an unknown source_type is rejected by journal_entries_source_type_valid.
     let err = sqlx::query(
-        "INSERT INTO wallet_movements
-            (id, wallet_id, kind, amount, credit_note_id)
-         VALUES ($1, $2, 'expense', $3, $4)",
+        "INSERT INTO journal_entries (id, entry_type, source_type, source_id, created_by)
+         VALUES ($1, 'expense', 'expense', $2, $3)",
     )
     .bind(Uuid::now_v7())
-    .bind(wallet)
-    .bind(dec!(10.00))
     .bind(note.note.id)
+    .bind(actor)
     .execute(&pool)
     .await
-    .expect_err("an expense naming a note");
+    .expect_err("invalid source_type");
 
     let db_err = err.as_database_error().expect("database error");
     assert_eq!(
         db_err.constraint(),
-        Some("wallet_movements_credit_note_only_for_sale_refunds")
+        Some("journal_entries_source_type_valid")
     );
 }
 
@@ -1093,13 +1090,7 @@ async fn concurrent_creates_for_the_last_unit_commit_exactly_once(pool: PgPool) 
 
     assert_eq!(note_count(&pool, sale).await, 1);
     assert_eq!(return_movement_count(&pool, product).await, 1);
-    let refunds: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM wallet_movements WHERE kind = 'sale_refund' AND sale_id = $1",
-    )
-    .bind(sale)
-    .fetch_one(&pool)
-    .await
-    .expect("refund count");
+    let refunds = refund_count(&pool, sale).await;
     assert_eq!(refunds, 1);
     assert_eq!(current_stock(&pool, product).await, dec!(10));
     assert_eq!(balance(&pool, wallet).await, Decimal::ZERO);
@@ -1368,13 +1359,7 @@ async fn repeating_the_idempotency_key_returns_the_same_note(pool: PgPool) {
 
     assert_eq!(note_count(&pool, sale).await, 1);
     assert_eq!(return_movement_count(&pool, product).await, 1);
-    let refunds: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM wallet_movements WHERE kind = 'sale_refund' AND sale_id = $1",
-    )
-    .bind(sale)
-    .fetch_one(&pool)
-    .await
-    .expect("refund count");
+    let refunds = refund_count(&pool, sale).await;
     assert_eq!(refunds, 1);
     assert_eq!(balance(&pool, wallet).await, charged - first.note.total);
 
@@ -1596,13 +1581,7 @@ async fn two_concurrent_keyed_creates_write_one_note(pool: PgPool) {
     // One note row, one stock movement, one refund row: the money moved once.
     assert_eq!(note_count(&pool, sale).await, 1);
     assert_eq!(return_movement_count(&pool, product).await, 1);
-    let refunds: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM wallet_movements WHERE kind = 'sale_refund' AND sale_id = $1",
-    )
-    .bind(sale)
-    .fetch_one(&pool)
-    .await
-    .expect("refund count");
+    let refunds = refund_count(&pool, sale).await;
     assert_eq!(refunds, 1);
     assert_eq!(balance(&pool, wallet).await, charged - dec!(100.00));
 }
@@ -1857,12 +1836,21 @@ async fn a_keyed_create_needs_one_pool_connection(pool: PgPool) {
 /// is not what these tests exercise.
 async fn seed_customer(pool: &PgPool, name: &str) -> Uuid {
     let id = Uuid::now_v7();
-    sqlx::query("INSERT INTO customers (id, name) VALUES ($1, $2)")
+    let mut tx = pool.begin().await.expect("begin tx");
+    let ledger_account_id = organox::ledger::repository::create_account(
+        &mut tx,
+        organox::ledger::model::LedgerAccountKind::CustomerAr,
+    )
+    .await
+    .expect("customer ledger account");
+    sqlx::query("INSERT INTO customers (id, name, ledger_account_id) VALUES ($1, $2, $3)")
         .bind(id)
         .bind(name)
-        .execute(pool)
+        .bind(ledger_account_id)
+        .execute(&mut *tx)
         .await
         .expect("customer");
+    tx.commit().await.expect("commit customer");
     id
 }
 
@@ -1976,10 +1964,16 @@ async fn sale_part_on_account(
     sale
 }
 
-/// How many `sale_refund` movements one sale has written.
+/// How many wallet refund lines one sale has written.
 async fn refund_count(pool: &PgPool, sale: Uuid) -> i64 {
     sqlx::query_scalar(
-        "SELECT COUNT(*) FROM wallet_movements WHERE kind = 'sale_refund' AND sale_id = $1",
+        "SELECT COUNT(*)
+         FROM journal_lines jl
+         JOIN journal_entries je ON je.id = jl.entry_id
+         JOIN credit_notes cn ON cn.id = je.source_id
+         WHERE je.entry_type = 'credit_note'
+           AND jl.line_kind = 'cash_leg'
+           AND cn.sale_id = $1",
     )
     .bind(sale)
     .fetch_one(pool)
@@ -2027,10 +2021,11 @@ async fn a_note_on_an_unpaid_credit_sale_only_cancels_debt(pool: PgPool) {
     assert_eq!(owed[0].outstanding, dec!(40.00));
 
     // No wallet movement was written at all.
-    let movements: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM wallet_movements")
-        .fetch_one(&pool)
-        .await
-        .expect("movement count");
+    let movements: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines WHERE line_kind = 'cash_leg'")
+            .fetch_one(&pool)
+            .await
+            .expect("movement count");
     assert_eq!(movements, 0);
 
     // And the two books agree: 40 of debt, 40 of balance, nothing else.
@@ -2083,9 +2078,13 @@ async fn a_note_cancels_debt_before_refunding_cash(pool: PgPool) {
         .expect("outstanding");
     assert!(owed.is_empty());
     let cancelled: Decimal = sqlx::query_scalar!(
-        r#"SELECT -amount AS "cancelled!: Decimal"
-           FROM customer_account_entries
-           WHERE sale_id = $1 AND kind = 'credit_note'"#,
+        r#"SELECT COALESCE(SUM(la.amount), 0) AS "cancelled!: Decimal"
+           FROM ledger_allocations la
+           JOIN journal_lines src ON src.id = la.source_line_id
+           JOIN journal_lines tgt ON tgt.id = la.target_line_id
+           WHERE src.line_kind = 'return_credit'
+             AND tgt.line_kind = 'charge'
+             AND tgt.document_id = $1"#,
         sale
     )
     .fetch_one(&pool)
@@ -2180,8 +2179,13 @@ async fn a_note_refunds_only_the_money_actually_collected(pool: PgPool) {
         .expect("outstanding");
     assert!(owed.is_empty());
     let cancellations: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM customer_account_entries
-         WHERE sale_id = $1 AND kind = 'credit_note'",
+        "SELECT COUNT(*)
+         FROM ledger_allocations la
+         JOIN journal_lines src ON src.id = la.source_line_id
+         JOIN journal_lines tgt ON tgt.id = la.target_line_id
+         WHERE src.line_kind = 'return_credit'
+           AND tgt.line_kind = 'charge'
+           AND tgt.document_id = $1",
     )
     .bind(sale)
     .fetch_one(&pool)
@@ -2295,9 +2299,13 @@ async fn three_notes_never_refund_more_than_the_sale_charged(pool: PgPool) {
     // 99.99 left the wallet, never 100.00.
     assert_eq!(balance(&pool, wallet).await, dec!(0.01));
     let refunded: Decimal = sqlx::query_scalar!(
-        r#"SELECT COALESCE(SUM(amount), 0) AS "refunded!: Decimal"
-           FROM wallet_movements
-           WHERE kind = 'sale_refund' AND sale_id = $1"#,
+        r#"SELECT COALESCE(SUM(jl.credit), 0) AS "refunded!: Decimal"
+           FROM journal_lines jl
+           JOIN journal_entries je ON je.id = jl.entry_id
+           JOIN credit_notes cn ON cn.id = je.source_id
+           WHERE je.entry_type = 'credit_note'
+             AND jl.line_kind = 'cash_leg'
+             AND cn.sale_id = $1"#,
         sale
     )
     .fetch_one(&pool)

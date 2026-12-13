@@ -111,6 +111,15 @@ impl AuthUser {
             Err(AppError::Forbidden)
         }
     }
+
+    /// Authorization: 403 if the role cannot view the global trial balance.
+    pub fn require_trial_balance_access(&self) -> Result<(), AppError> {
+        if self.0.can_view_trial_balance() {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden)
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for AuthUser {

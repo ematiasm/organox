@@ -45,7 +45,7 @@ pub struct SupplierResponse {
     /// Optional default payment term in days (`0` = same day, `null` = no default).
     #[schema(example = 30)]
     pub payment_term_days: Option<i32>,
-    /// Current account balance derived from `supplier_account_entries`.
+    /// Current account balance derived from `ledger_party_balances`.
     /// Positive means we owe the supplier; negative means advance credit held.
     #[schema(value_type = String, example = "120.00")]
     pub balance: String,

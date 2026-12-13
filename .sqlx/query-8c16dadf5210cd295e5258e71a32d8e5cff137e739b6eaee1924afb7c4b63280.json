@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT jl.id AS \"entry_id!: Uuid\",\n               jl.counterpart_line_id AS \"wallet_movement_id!: Uuid\",\n               je.idempotency_hash\n        FROM journal_entries je\n        JOIN journal_lines jl ON jl.entry_id = je.id AND jl.account_id = $1 AND jl.line_kind = 'credit_refund'\n        WHERE je.idempotency_scope = $1\n          AND je.idempotency_key = $2\n          AND je.entry_type = 'credit_refund'\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entry_id!: Uuid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "wallet_movement_id!: Uuid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "counterpart_line_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "idempotency_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "idempotency_hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "8c16dadf5210cd295e5258e71a32d8e5cff137e739b6eaee1924afb7c4b63280"
+}
