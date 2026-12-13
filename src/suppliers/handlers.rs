@@ -26,6 +26,7 @@ pub fn router() -> Router<AppState> {
         .route("/suppliers", get(list_suppliers).post(create_supplier))
         .route("/suppliers/{id}", get(get_supplier).patch(update_supplier))
         .route("/suppliers/{id}/deactivate", post(deactivate_supplier))
+        .route("/suppliers/{id}/product-costs", get(list_product_costs))
 }
 
 // --- DTOs ---------------------------------------------------------------
@@ -69,6 +70,25 @@ pub struct SupplierListResponse {
 #[derive(Serialize, ToSchema)]
 pub struct SupplierIdResponse {
     pub id: Uuid,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct SupplierProductCostResponse {
+    pub product_id: Uuid,
+    pub product_name: String,
+    pub product_sku: Option<String>,
+    pub product_is_active: bool,
+    /// Most recent positive unit cost paid to this supplier for this product.
+    #[schema(example = "1200.00")]
+    pub current_cost: String,
+    /// Immediately preceding distinct positive unit cost, or `null` if only one cost has been recorded.
+    #[schema(example = "1000.00")]
+    pub previous_cost: Option<String>,
+    /// Percentage change from `previous_cost` to `current_cost`, derived on read.
+    #[schema(example = "20.00")]
+    pub change_percent: Option<String>,
+    pub current_cost_updated_at: DateTime<Utc>,
+    pub last_purchase_id: Uuid,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -306,9 +326,54 @@ async fn deactivate_supplier(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// List recorded per-product cost history (previous and current positive unit
+/// cost) from this supplier's completed purchases.
+#[utoipa::path(
+    get,
+    operation_id = "suppliers_list_product_costs",
+    path = "/api/v1/suppliers/{id}/product-costs",
+    tag = "suppliers",
+    params(("id" = Uuid, Path, description = "Supplier ID")),
+    responses(
+        (status = 200, description = "Per-product cost history for this supplier", body = Vec<SupplierProductCostResponse>),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Supplier not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn list_product_costs(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+) -> Result<Json<Vec<SupplierProductCostResponse>>, AppError> {
+    let rows = service::list_product_costs(&state.pool, id).await?;
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            let change_percent = row
+                .previous_cost
+                .and_then(|prev| cost_change_percent(prev, row.current_cost))
+                .map(format_percent);
+            SupplierProductCostResponse {
+                product_id: row.product_id,
+                product_name: row.product_name,
+                product_sku: row.product_sku,
+                product_is_active: row.product_is_active,
+                current_cost: format_money(row.current_cost),
+                previous_cost: row.previous_cost.map(format_money),
+                change_percent,
+                current_cost_updated_at: row.current_cost_updated_at,
+                last_purchase_id: row.last_purchase_id,
+            }
+        })
+        .collect();
+    Ok(Json(items))
+}
+
 // --- Conversions --------------------------------------------------------
 
-use crate::money::format_money;
+use crate::money::{cost_change_percent, format_money, format_percent};
 
 fn to_response(supplier: Supplier) -> SupplierResponse {
     SupplierResponse {

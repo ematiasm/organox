@@ -19,9 +19,9 @@ use crate::auth::AuthUser;
 use crate::catalog::model::{self, MovementReason, ProductKind};
 use crate::catalog::repository::MovementRow;
 use crate::catalog::service::{
-    self, CatalogError, CreateCategoryInput, CreateGroupInput, CreateProductInput, CreateUnitInput,
-    RecordMovementInput, UpdateCategoryInput, UpdateGroupInput, UpdateProductInput,
-    UpdateUnitInput,
+    self, BulkPricingItemInput, CatalogError, CreateCategoryInput, CreateGroupInput,
+    CreateProductInput, CreateUnitInput, RecordMovementInput, UpdateCategoryInput,
+    UpdateGroupInput, UpdateProductInput, UpdateUnitInput,
 };
 use crate::catalog::validation::ValidationError;
 use crate::error::AppError;
@@ -30,14 +30,19 @@ use crate::extract::{AppJson, AppPath, AppQuery};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/products", get(list_products).post(create_product))
-        // Static segment, so it wins over `/products/{id}`: the two routes
-        // coexist and neither shadows the other.
+        // Static segments, so they win over `/products/{id}`: the routes
+        // coexist and none shadows the other.
         .route("/products/search", get(search_products))
+        .route("/products/bulk-pricing", post(bulk_update_pricing))
         .route("/products/{id}", get(get_product).patch(update_product))
         .route("/products/{id}/deactivate", post(deactivate_product))
         .route(
             "/products/{id}/movements",
             get(list_movements).post(record_movement),
+        )
+        .route(
+            "/products/{id}/supplier-costs",
+            get(list_product_supplier_costs),
         )
         .route(
             "/product-groups",
@@ -305,6 +310,54 @@ pub struct RecordMovementRequest {
     #[schema(value_type = Option<String>, example = "1200.00")]
     pub unit_cost: Option<Decimal>,
     pub note: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct BulkPricingItemRequest {
+    pub product_id: Uuid,
+    /// New catalog unit cost (non-negative, at most 2 decimal places).
+    #[schema(value_type = String, example = "1200.00")]
+    pub cost: Decimal,
+    /// Optional explicit sale price. Omitted recomputes `price` from the
+    /// product's previous margin ratio (or leaves it unchanged if the product
+    /// had no prior cost). Pass the current sale price to update only `cost`.
+    #[schema(value_type = Option<String>, example = "1800.00")]
+    pub price: Option<Decimal>,
+    /// Consent to propagate the new cost to siblings in a `share_cost = true`
+    /// group. Defaults to `false`.
+    #[serde(default)]
+    pub confirm_group_sync: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct BulkUpdatePricingRequest {
+    pub items: Vec<BulkPricingItemRequest>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct BulkUpdatePricingResponse {
+    /// Number of requested products updated.
+    pub updated_count: usize,
+    /// Number of additional `share_cost` group siblings synchronized.
+    pub synced_sibling_count: usize,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ProductSupplierCostResponse {
+    pub supplier_id: Uuid,
+    pub supplier_name: String,
+    pub supplier_is_active: bool,
+    /// Most recent positive unit cost paid to this supplier for this product.
+    #[schema(example = "1200.00")]
+    pub current_cost: String,
+    /// Immediately preceding distinct positive unit cost, or `null` if only one cost has been recorded.
+    #[schema(example = "1000.00")]
+    pub previous_cost: Option<String>,
+    /// Percentage change from `previous_cost` to `current_cost`, derived on read.
+    #[schema(example = "20.00")]
+    pub change_percent: Option<String>,
+    pub current_cost_updated_at: DateTime<Utc>,
+    pub last_purchase_id: Uuid,
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -787,6 +840,96 @@ async fn record_movement(
     .await?;
 
     Ok((StatusCode::CREATED, Json(IdResponse { id })))
+}
+
+/// Update cost and optionally sale price for multiple products in one atomic
+/// transaction.
+///
+/// Reuses the same margin-ratio and `share_cost` group synchronization rules as
+/// single-product updates. Rejects conflicting costs within the same
+/// `share_cost` group (`422`) and unconfirmed sibling rewrites (`409`).
+#[utoipa::path(
+    post,
+    operation_id = "catalog_bulk_update_pricing",
+    path = "/api/v1/products/bulk-pricing",
+    tag = "catalog",
+    request_body = BulkUpdatePricingRequest,
+    responses(
+        (status = 200, description = "Pricing updated atomically", body = BulkUpdatePricingResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "One or more products were not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Unconfirmed share_cost group sync or concurrent group change", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Empty batch, duplicate product, invalid money value, or conflicting group costs", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn bulk_update_pricing(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppJson(body): AppJson<BulkUpdatePricingRequest>,
+) -> Result<Json<BulkUpdatePricingResponse>, AppError> {
+    let items = body
+        .items
+        .into_iter()
+        .map(|item| BulkPricingItemInput {
+            product_id: item.product_id,
+            cost: item.cost,
+            price: item.price,
+            confirm_group_sync: item.confirm_group_sync,
+        })
+        .collect();
+    let result = service::bulk_update_pricing(&state.pool, items).await?;
+    Ok(Json(BulkUpdatePricingResponse {
+        updated_count: result.updated_count,
+        synced_sibling_count: result.synced_sibling_count,
+    }))
+}
+
+/// List recorded per-supplier cost history (previous and current positive unit
+/// cost) for this product from completed purchases.
+#[utoipa::path(
+    get,
+    operation_id = "catalog_list_product_supplier_costs",
+    path = "/api/v1/products/{id}/supplier-costs",
+    tag = "catalog",
+    params(("id" = Uuid, Path, description = "Product ID")),
+    responses(
+        (status = 200, description = "Per-supplier cost history for this product", body = Vec<ProductSupplierCostResponse>),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Product not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn list_product_supplier_costs(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+) -> Result<Json<Vec<ProductSupplierCostResponse>>, AppError> {
+    let rows = service::list_product_supplier_costs(&state.pool, id).await?;
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            let change_percent = row
+                .previous_cost
+                .and_then(|prev| cost_change_percent(prev, row.current_cost))
+                .map(format_percent);
+            ProductSupplierCostResponse {
+                supplier_id: row.supplier_id,
+                supplier_name: row.supplier_name,
+                supplier_is_active: row.supplier_is_active,
+                current_cost: format_money(row.current_cost),
+                previous_cost: row.previous_cost.map(format_money),
+                change_percent,
+                current_cost_updated_at: row.current_cost_updated_at,
+                last_purchase_id: row.last_purchase_id,
+            }
+        })
+        .collect();
+    Ok(Json(items))
 }
 
 /// Movement history, newest first.
@@ -1349,7 +1492,7 @@ async fn deactivate_product_unit(
 
 // --- Conversions --------------------------------------------------------
 
-use crate::money::{format_money, format_percent, format_quantity};
+use crate::money::{cost_change_percent, format_money, format_percent, format_quantity};
 
 fn to_response(item: model::ProductWithStock) -> ProductResponse {
     let low_stock = model::is_low_stock(&item.product, item.stock);

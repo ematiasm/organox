@@ -14,6 +14,10 @@ import type { components } from './schema';
 // These aliases propagate backend changes from generated `schema.d.ts` to the UI.
 
 export type Product = components['schemas']['ProductResponse'];
+export type ProductSupplierCost = components['schemas']['ProductSupplierCostResponse'];
+export type SupplierProductCost = components['schemas']['SupplierProductCostResponse'];
+export type BulkPricingItemRequest = components['schemas']['BulkPricingItemRequest'];
+export type BulkUpdatePricingResponse = components['schemas']['BulkUpdatePricingResponse'];
 export type AppLocale = components['schemas']['AppLocale'];
 export type AppTimeFormat = components['schemas']['AppTimeFormat'];
 export type AppSettings = components['schemas']['SettingsResponse'];
@@ -49,6 +53,9 @@ export type PurchaseList = components['schemas']['PurchaseListResponse'];
 export type PurchaseStatus = components['schemas']['PurchaseStatus'];
 export type PurchaseDraft = components['schemas']['PurchaseDraftResponse'];
 export type CompletedPurchase = components['schemas']['CompletedPurchaseResponse'];
+export type PurchaseCostChange = components['schemas']['PurchaseCostChangeResponse'];
+export type CostChangeDirection = components['schemas']['CostChangeDirection'];
+export type PurchaseCostChangeGroupSync = components['schemas']['PurchaseCostChangeGroupSync'];
 export type PurchasePayment = components['schemas']['PurchasePaymentRequest'];
 export type PurchaseReturnsSummary = components['schemas']['PurchaseReturnsSummaryResponse'];
 export type PurchaseReturn = components['schemas']['PurchaseReturnResponse'];
@@ -307,6 +314,15 @@ export const api = {
 	getProduct: (id: string) => request<Product>(`/api/v1/products/${id}`),
 
 	listMovements: (id: string) => request<Movement[]>(`/api/v1/products/${id}/movements`),
+
+	listProductSupplierCosts: (id: string) =>
+		request<ProductSupplierCost[]>(`/api/v1/products/${encodeURIComponent(id)}/supplier-costs`),
+
+	bulkUpdatePricing: (items: BulkPricingItemRequest[]) =>
+		request<BulkUpdatePricingResponse>('/api/v1/products/bulk-pricing', {
+			method: 'POST',
+			body: { items }
+		}),
 
 	// --- Product mutations ---
 	//
@@ -589,6 +605,9 @@ export const api = {
 		}),
 
 	getSupplier: (id: string) => request<Supplier>(`/api/v1/suppliers/${encodeURIComponent(id)}`),
+
+	listSupplierProductCosts: (id: string) =>
+		request<SupplierProductCost[]>(`/api/v1/suppliers/${encodeURIComponent(id)}/product-costs`),
 
 	createSupplier: (body: {
 		name: string;

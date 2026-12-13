@@ -7,6 +7,7 @@
 		type Product,
 		type ProductGroup,
 		type ProductKind,
+		type ProductSupplierCost,
 		type ProductUnit
 	} from '$lib/api/client';
 	import { Badge } from '$lib/components/ui/badge';
@@ -22,6 +23,14 @@
 		SheetTitle
 	} from '$lib/components/ui/sheet';
 	import {
+		Table,
+		TableBody,
+		TableCell,
+		TableHead,
+		TableHeader,
+		TableRow
+	} from '$lib/components/ui/table';
+	import {
 		formatCents,
 		formatPercent,
 		markupFromPrice,
@@ -34,6 +43,7 @@
 	import { MOVEMENT_REASON_LABEL, PRODUCT_KIND_LABEL, activeLabelKey, labelKey } from '$lib/i18n/enums.ts';
 	import { formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { groupSyncConfirmation, type GroupSyncPending } from '$lib/product-groups.ts';
+	import { cn } from '$lib/utils';
 
 	/** The select value for "belongs to no group". A uuid never equals it. */
 	const NO_GROUP = 'none';
@@ -134,6 +144,9 @@
 	 * to so a stale response cannot be read as the current group's members. */
 	let loadedGroup = $state<{ id: string; members: Product[] } | null>(null);
 	let variantsFailed = $state(false);
+	/** Per-supplier cost history loaded for physical products, keyed by product id. */
+	let loadedSupplierCosts = $state<{ productId: string; rows: ProductSupplierCost[] } | null>(null);
+	let supplierCostsFailed = $state(false);
 	/** Every unit, inactive included, fetched when the drawer opens: the loader
 	 * page does not carry them, and a shop manages a handful of rows. */
 	let loadedUnits = $state<ProductUnit[]>([]);
@@ -222,6 +235,42 @@
 			cancelled = true;
 		};
 	});
+
+	// Per-supplier cost history is read-only and updated solely by completed
+	// purchases. Services cannot be purchased, so only physical products load it.
+	$effect(() => {
+		const productId = product?.id ?? '';
+		const productKind = product?.kind;
+		product?.updated_at;
+		loadedSupplierCosts = null;
+		supplierCostsFailed = false;
+		if (!open || creating || !productId || productKind !== 'product') return;
+		let cancelled = false;
+		api
+			.listProductSupplierCosts(productId)
+			.then((rows) => {
+				if (!cancelled) loadedSupplierCosts = { productId, rows };
+			})
+			.catch(() => {
+				if (!cancelled) supplierCostsFailed = true;
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	let supplierCosts = $derived(
+		loadedSupplierCosts && loadedSupplierCosts.productId === product?.id
+			? loadedSupplierCosts.rows
+			: null
+	);
+
+	function formatCostChangePercent(percent: string | null | undefined): string {
+		if (!percent) return t('common.none');
+		const trimmed = percent.trim();
+		const sign = trimmed.startsWith('-') ? '' : '+';
+		return `${sign}${trimmed}%`;
+	}
 
 	// The units live in their own collection, not in the product response beyond
 	// the current one: load them whenever the drawer opens so a unit created in
@@ -1215,6 +1264,78 @@
 								</li>
 							{/each}
 						</ul>
+					{/if}
+				</section>
+			{/if}
+
+			{#if product.kind === 'product'}
+				<section class="grid gap-3 px-4 pb-6">
+					<h2 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+						{t('products.supplierCosts')}
+					</h2>
+					{#if supplierCostsFailed}
+						<div class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
+							{t('common.serverUnreachable')}
+						</div>
+					{:else if supplierCosts === null}
+						<div class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
+							{t('products.loadingSupplierCosts')}
+						</div>
+					{:else if supplierCosts.length === 0}
+						<div class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
+							{t('products.noSupplierCosts')}
+						</div>
+					{:else}
+						<div class="overflow-x-auto rounded-lg border border-border bg-muted/20">
+							<Table>
+								<TableHeader>
+									<TableRow>
+										<TableHead>{t('products.supplierCostColumn')}</TableHead>
+										<TableHead class="text-right">{t('products.previousCost')}</TableHead>
+										<TableHead class="text-right">{t('products.currentCost')}</TableHead>
+										<TableHead class="text-right">{t('products.costChange')}</TableHead>
+										<TableHead class="text-right">{t('products.costUpdatedAt')}</TableHead>
+									</TableRow>
+								</TableHeader>
+								<TableBody>
+									{#each supplierCosts as row (row.supplier_id)}
+										<TableRow>
+											<TableCell class="font-medium">
+												<div class="flex flex-wrap items-center gap-1.5">
+													<span>{row.supplier_name}</span>
+													{#if !row.supplier_is_active}
+														<Badge variant="secondary" class="text-[10px]">
+															{t(activeLabelKey(false))}
+														</Badge>
+													{/if}
+												</div>
+											</TableCell>
+											<TableCell class="text-right text-muted-foreground tabular-nums">
+												{row.previous_cost !== null && row.previous_cost !== undefined
+													? formatMoney(row.previous_cost)
+													: t('common.none')}
+											</TableCell>
+											<TableCell class="text-right font-medium tabular-nums">
+												{formatMoney(row.current_cost)}
+											</TableCell>
+											<TableCell
+												class={cn(
+													'text-right tabular-nums',
+													row.change_percent &&
+														!row.change_percent.trim().startsWith('-') &&
+														'text-destructive'
+												)}
+											>
+												{formatCostChangePercent(row.change_percent)}
+											</TableCell>
+											<TableCell class="text-right text-xs text-muted-foreground tabular-nums">
+												{formatDateTime(row.current_cost_updated_at)}
+											</TableCell>
+										</TableRow>
+									{/each}
+								</TableBody>
+							</Table>
+						</div>
 					{/if}
 				</section>
 			{/if}

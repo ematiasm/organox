@@ -130,9 +130,9 @@ test('uploads and removes the business logo from the Business tab', async ({ pag
 	await page.getByRole('button', { name: /Remove logo|Quitar logo/i }).click();
 	expect((await removal).status()).toBe(204);
 
-	// After removal the shell falls back to the letter tile again.
+	// After removal the shell falls back to the organox logo mark again.
 	await expect(page.locator('aside .logo-img')).toHaveCount(0);
-	await expect(page.locator('aside .logo')).toBeVisible();
+	await expect(page.locator('aside .logo-mark')).toBeVisible();
 
 	expect(pageErrors).toEqual([]);
 	expect(consoleErrors).toEqual([]);

@@ -2380,6 +2380,192 @@ pub async fn list_group_members(
         .collect())
 }
 
+/// Unlocked preview of `(product_id, group_id)` used to lock involved
+/// `product_groups` rows in ascending order before any `products` row.
+pub struct ProductGroupPreview {
+    pub id: Uuid,
+    pub group_id: Option<Uuid>,
+}
+
+/// Locked group header for bulk pricing (`name` + `share_cost`).
+pub struct BulkLockedGroup {
+    pub id: Uuid,
+    pub name: String,
+    pub share_cost: bool,
+}
+
+/// Locked product pricing row for bulk pricing.
+pub struct BulkLockedProduct {
+    pub id: Uuid,
+    pub cost: Option<Decimal>,
+    pub price: Option<Decimal>,
+    pub group_id: Option<Uuid>,
+}
+
+/// Preview the current `group_id` of every product in `product_ids` without
+/// taking locks.
+pub async fn preview_product_groups<'e, E>(
+    executor: E,
+    product_ids: &[Uuid],
+) -> Result<Vec<ProductGroupPreview>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let rows = sqlx::query!(
+        r#"
+        SELECT id, group_id
+        FROM products
+        WHERE id = ANY($1::uuid[])
+        "#,
+        product_ids
+    )
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| ProductGroupPreview {
+            id: r.id,
+            group_id: r.group_id,
+        })
+        .collect())
+}
+
+/// Lock every listed group in ascending `id` order before any `products` row.
+pub async fn lock_groups_ordered<'e, E>(
+    executor: E,
+    group_ids: &[Uuid],
+) -> Result<Vec<BulkLockedGroup>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    if group_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let rows = sqlx::query!(
+        r#"
+        SELECT id, name, share_cost
+        FROM product_groups
+        WHERE id = ANY($1::uuid[])
+        ORDER BY id ASC
+        FOR UPDATE
+        "#,
+        group_ids
+    )
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| BulkLockedGroup {
+            id: r.id,
+            name: r.name,
+            share_cost: r.share_cost,
+        })
+        .collect())
+}
+
+/// Lock all requested products plus every member of any `share_cost` group
+/// being updated, in a single ascending-`id` statement to preserve global lock
+/// order.
+pub async fn lock_products_for_bulk_pricing<'e, E>(
+    executor: E,
+    product_ids: &[Uuid],
+    share_cost_group_ids: &[Uuid],
+) -> Result<Vec<BulkLockedProduct>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let rows = sqlx::query!(
+        r#"
+        SELECT id, cost, price, group_id
+        FROM products
+        WHERE id = ANY($1::uuid[])
+           OR group_id = ANY($2::uuid[])
+        ORDER BY id ASC
+        FOR UPDATE
+        "#,
+        product_ids,
+        share_cost_group_ids
+    )
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| BulkLockedProduct {
+            id: r.id,
+            cost: r.cost,
+            price: r.price,
+            group_id: r.group_id,
+        })
+        .collect())
+}
+
+/// Per-supplier cost history row recorded for a product from completed purchases.
+pub struct ProductSupplierCostRow {
+    pub supplier_id: Uuid,
+    pub supplier_name: String,
+    pub supplier_is_active: bool,
+    pub current_cost: Decimal,
+    pub previous_cost: Option<Decimal>,
+    pub current_cost_updated_at: DateTime<Utc>,
+    pub last_purchase_id: Uuid,
+}
+
+/// List every supplier with recorded positive-cost purchases for this product,
+/// ordered by most recent cost update first. Returns `NotFound` if the product
+/// does not exist.
+pub async fn list_product_supplier_costs(
+    pool: &PgPool,
+    product_id: Uuid,
+) -> Result<Vec<ProductSupplierCostRow>, RepoError> {
+    let exists = sqlx::query_scalar!(
+        "SELECT EXISTS(SELECT 1 FROM products WHERE id = $1)",
+        product_id
+    )
+    .fetch_one(pool)
+    .await?
+    .unwrap_or(false);
+    if !exists {
+        return Err(RepoError::NotFound);
+    }
+
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            psc.supplier_id,
+            s.name AS supplier_name,
+            s.is_active AS supplier_is_active,
+            psc.current_cost,
+            psc.previous_cost,
+            psc.current_cost_updated_at,
+            psc.last_purchase_id
+        FROM product_supplier_costs psc
+        JOIN suppliers s ON s.id = psc.supplier_id
+        WHERE psc.product_id = $1
+        ORDER BY psc.current_cost_updated_at DESC, s.name ASC, psc.supplier_id ASC
+        "#,
+        product_id
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| ProductSupplierCostRow {
+            supplier_id: row.supplier_id,
+            supplier_name: row.supplier_name,
+            supplier_is_active: row.supplier_is_active,
+            current_cost: row.current_cost,
+            previous_cost: row.previous_cost,
+            current_cost_updated_at: row.current_cost_updated_at,
+            last_purchase_id: row.last_purchase_id,
+        })
+        .collect())
+}
+
 /// Ensure a `ValidationError` arrives with its domain variant.
 /// Used in the service's error mapping.
 impl From<ValidationError> for RepoError {

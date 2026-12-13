@@ -452,3 +452,73 @@ fn user_identity_and_actor_ref_schemas_are_documented() {
         );
     }
 }
+
+#[test]
+fn purchase_cost_updates_and_supplier_costs_paths_and_schemas_are_documented() {
+    let doc = spec_json();
+    let paths = doc["paths"].as_object().expect("paths object");
+
+    for (path, method) in [
+        ("/api/v1/products/{id}/supplier-costs", "get"),
+        ("/api/v1/suppliers/{id}/product-costs", "get"),
+        ("/api/v1/products/bulk-pricing", "post"),
+    ] {
+        let entry = paths
+            .get(path)
+            .unwrap_or_else(|| panic!("missing documented path {path}"));
+        assert!(
+            entry.get(method).is_some(),
+            "missing documented method {method} on {path}"
+        );
+    }
+
+    let schemas = &doc["components"]["schemas"];
+    for (schema_name, fields) in [
+        (
+            "ProductSupplierCostResponse",
+            &["current_cost", "previous_cost", "change_percent"][..],
+        ),
+        (
+            "SupplierProductCostResponse",
+            &["current_cost", "previous_cost", "change_percent"][..],
+        ),
+        (
+            "PurchaseCostChangeResponse",
+            &[
+                "current_cost",
+                "new_cost",
+                "change_percent",
+                "current_price",
+                "suggested_price",
+                "supplier_previous_cost",
+            ][..],
+        ),
+        ("BulkPricingItemRequest", &["cost", "price"][..]),
+    ] {
+        for field in fields {
+            let raw = serde_json::to_string(&schemas[schema_name]["properties"][*field])
+                .unwrap_or_else(|_| panic!("{schema_name}.{field} missing"));
+            assert!(
+                raw.contains("\"string\""),
+                "{schema_name}.{field} must be string: {raw}"
+            );
+            assert!(
+                !raw.contains("\"number\""),
+                "{schema_name}.{field} must not be number: {raw}"
+            );
+        }
+    }
+
+    assert!(
+        schemas["CompletedPurchaseResponse"]["properties"]
+            .get("cost_changes")
+            .is_some(),
+        "CompletedPurchaseResponse.cost_changes missing"
+    );
+    assert!(
+        schemas["PurchaseItemResponse"]["properties"]
+            .get("catalog_cost")
+            .is_some(),
+        "PurchaseItemResponse.catalog_cost missing"
+    );
+}

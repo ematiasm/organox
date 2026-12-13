@@ -336,6 +336,15 @@ export const en = {
 		noMovements: 'No movements recorded yet.',
 		movementsTruncated:
 			'Newest first. The endpoint returns up to 50; older movements may exist.',
+		supplierCosts: 'Supplier costs',
+		noSupplierCosts:
+			'No supplier costs recorded yet. Completed purchases update this history automatically.',
+		loadingSupplierCosts: 'Loading supplier costs…',
+		supplierCostColumn: 'Supplier',
+		previousCost: 'Previous',
+		currentCost: 'Current',
+		costChange: 'Change',
+		costUpdatedAt: 'Updated',
 		notFound: 'Product not found',
 		notFoundDescription: 'This product does not exist. The link may be stale.'
 	},
@@ -496,6 +505,15 @@ export const en = {
 		paymentTermPlaceholder: 'No default (leave empty)',
 		paymentTermHint:
 			'Default days until due on new purchases. Leave empty for no default; enter 0 for same day.',
+		productCosts: 'Product costs',
+		noProductCosts:
+			'No product costs recorded yet. Completed purchases update this history automatically.',
+		loadingProductCosts: 'Loading product costs…',
+		productCostColumn: 'Product',
+		previousCost: 'Previous',
+		currentCost: 'Current',
+		costChange: 'Change',
+		costUpdatedAt: 'Updated',
 		notFound: 'Supplier not found',
 		notFoundDescription: 'This supplier does not exist. The link may be stale.'
 	},
@@ -896,7 +914,52 @@ export const en = {
 		statusCancelled: 'Cancelled',
 		statusDraft: 'Draft',
 		prevShort: 'Prev',
-		selectSupplierToUseAccount: 'Select a supplier and add items to allocate on account.'
+		selectSupplierToUseAccount: 'Select a supplier and add items to allocate on account.',
+		costNew: 'New cost',
+		costDriftTitle: 'Catalog cost: {cost}',
+		costDriftInitialTitle: 'No catalog cost set yet',
+		reviewCostChanges_one: 'Review {count} cost change',
+		reviewCostChanges_other: 'Review {count} cost changes',
+		pricingUpdatedBanner_one: 'Updated catalog pricing for {count} product.',
+		pricingUpdatedBanner_other: 'Updated catalog pricing for {count} products.',
+		pricingUpdatedWithSiblings_one:
+			'Updated catalog pricing for {updated} ({count} shared-cost variant also synced).',
+		pricingUpdatedWithSiblings_other:
+			'Updated catalog pricing for {updated} ({count} shared-cost variants also synced).',
+		costReview: {
+			title: 'Update product prices',
+			description_one:
+				'{count} purchased product has a unit cost that differs from its catalog cost. Review and apply the updates you want.',
+			description_other:
+				'{count} purchased products have a unit cost that differs from their catalog cost. Review and apply the updates you want.',
+			roundUpLabel: 'Round sale prices up',
+			roundUpStep: '↑ {step}',
+			resetSuggested: 'Reset suggested',
+			selectAll: 'Select all',
+			selectNone: 'Select none',
+			selectProduct: 'Include {name}',
+			directionInitial: 'Initial',
+			directionIncrease: 'Increase',
+			directionDecrease: 'Decrease',
+			catalogCost: 'Catalog cost',
+			supplierPrevious: 'Last with this supplier: {cost}',
+			currentPrice: 'Current price: {price}',
+			newSalePrice: 'Sale price',
+			keepSalePrice: 'Keep sale price',
+			groupSyncNotice_one:
+				'Shared-cost group “{group}”: also updates {count} other variant keeping its margin.',
+			groupSyncNotice_other:
+				'Shared-cost group “{group}”: also updates {count} other variants keeping their margins.',
+			groupConflictError:
+				'Selected items in the same shared-cost group have different new costs. Uncheck one of them to continue.',
+			invalidPriceError: 'Enter a valid sale price (up to 2 decimals) for {name}.',
+			selectAtLeastOne: 'Select at least one product to update, or skip.',
+			skip: 'Skip',
+			apply_one: 'Apply {count} update',
+			apply_other: 'Apply {count} updates',
+			applying: 'Applying…',
+			applyFailed: 'Could not update product pricing.'
+		}
 	},
 	purchaseReturn: {
 		title: 'Purchase return',

@@ -654,6 +654,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/products/bulk-pricing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update cost and optionally sale price for multiple products in one atomic
+         *     transaction.
+         * @description Reuses the same margin-ratio and `share_cost` group synchronization rules as
+         *     single-product updates. Rejects conflicting costs within the same
+         *     `share_cost` group (`422`) and unconfirmed sibling rewrites (`409`).
+         */
+        post: operations["catalog_bulk_update_pricing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/products/search": {
         parameters: {
             query?: never;
@@ -760,6 +783,26 @@ export interface paths {
          *     that would leave stock negative is rejected with 409.
          */
         post: operations["catalog_record_movement"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/products/{id}/supplier-costs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List recorded per-supplier cost history (previous and current positive unit
+         *     cost) for this product from completed purchases.
+         */
+        get: operations["catalog_list_product_supplier_costs"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1421,6 +1464,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/suppliers/{id}/product-costs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List recorded per-product cost history (previous and current positive unit
+         *     cost) from this supplier's completed purchases.
+         */
+        get: operations["suppliers_list_product_costs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/users": {
         parameters: {
             query?: never;
@@ -1631,6 +1694,36 @@ export interface components {
          * @enum {string}
          */
         AppTimeFormat: "auto" | "h12" | "h23";
+        BulkPricingItemRequest: {
+            /**
+             * @description Consent to propagate the new cost to siblings in a `share_cost = true`
+             *     group. Defaults to `false`.
+             */
+            confirm_group_sync?: boolean;
+            /**
+             * @description New catalog unit cost (non-negative, at most 2 decimal places).
+             * @example 1200.00
+             */
+            cost: string;
+            /**
+             * @description Optional explicit sale price. Omitted recomputes `price` from the
+             *     product's previous margin ratio (or leaves it unchanged if the product
+             *     had no prior cost). Pass the current sale price to update only `cost`.
+             * @example 1800.00
+             */
+            price?: string | null;
+            /** Format: uuid */
+            product_id: string;
+        };
+        BulkUpdatePricingRequest: {
+            items: components["schemas"]["BulkPricingItemRequest"][];
+        };
+        BulkUpdatePricingResponse: {
+            /** @description Number of additional `share_cost` group siblings synchronized. */
+            synced_sibling_count: number;
+            /** @description Number of requested products updated. */
+            updated_count: number;
+        };
         BusinessProfileResponse: {
             /**
              * @description Store address as free text.
@@ -1856,6 +1949,11 @@ export interface components {
             /** Format: date-time */
             completed_at: string;
             /**
+             * @description Completed lines with positive `unit_cost` whose cost differs from the
+             *     product's current catalog cost (`products.cost`).
+             */
+            cost_changes: components["schemas"]["PurchaseCostChangeResponse"][];
+            /**
              * @description Unapplied supplier advance credit automatically allocated to this
              *     purchase upon completion (`"0.00"` when none applied).
              * @example 0.00
@@ -1888,6 +1986,11 @@ export interface components {
             sale_id: string;
             total: string;
         };
+        /**
+         * @description Direction of a detected cost change between catalog cost and purchase unit cost.
+         * @enum {string}
+         */
+        CostChangeDirection: "initial" | "increase" | "decrease";
         CreateCategoryRequest: {
             description?: string | null;
             name: string;
@@ -2605,6 +2708,31 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        ProductSupplierCostResponse: {
+            /**
+             * @description Percentage change from `previous_cost` to `current_cost`, derived on read.
+             * @example 20.00
+             */
+            change_percent?: string | null;
+            /**
+             * @description Most recent positive unit cost paid to this supplier for this product.
+             * @example 1200.00
+             */
+            current_cost: string;
+            /** Format: date-time */
+            current_cost_updated_at: string;
+            /** Format: uuid */
+            last_purchase_id: string;
+            /**
+             * @description Immediately preceding distinct positive unit cost, or `null` if only one cost has been recorded.
+             * @example 1000.00
+             */
+            previous_cost?: string | null;
+            /** Format: uuid */
+            supplier_id: string;
+            supplier_is_active: boolean;
+            supplier_name: string;
+        };
         ProductUnitResponse: {
             allows_fractional: boolean;
             code: string;
@@ -2629,6 +2757,55 @@ export interface components {
             id: string;
             name: string;
         };
+        /**
+         * @description Group synchronization metadata when a product with a cost change belongs to
+         *     a `share_cost = true` group with at least one sibling.
+         */
+        PurchaseCostChangeGroupSync: {
+            /** Format: uuid */
+            group_id: string;
+            group_name: string;
+            /** Format: int64 */
+            sibling_count: number;
+        };
+        PurchaseCostChangeResponse: {
+            /**
+             * @description Percentage difference between `current_cost` and `new_cost`, or `null` when `current_cost` was absent or zero.
+             * @example 20.00
+             */
+            change_percent?: string | null;
+            /**
+             * @description Catalog cost before this purchase, or `null` when the product had no cost.
+             * @example 100.00
+             */
+            current_cost?: string | null;
+            /**
+             * @description Current catalog sale price before any operator update.
+             * @example 150.00
+             */
+            current_price?: string | null;
+            direction: components["schemas"]["CostChangeDirection"];
+            group_sync?: components["schemas"]["PurchaseCostChangeGroupSync"] | null;
+            /**
+             * @description Positive unit cost recorded on the completed purchase line.
+             * @example 120.00
+             */
+            new_cost: string;
+            /** Format: uuid */
+            product_id: string;
+            product_name: string;
+            product_sku?: string | null;
+            /**
+             * @description Suggested sale price preserving the product's existing margin ratio (unchanged for initial/zero catalog cost).
+             * @example 180.00
+             */
+            suggested_price?: string | null;
+            /**
+             * @description Immediately preceding distinct cost recorded for this product with this supplier, if any.
+             * @example 95.00
+             */
+            supplier_previous_cost?: string | null;
+        };
         PurchaseDraftResponse: {
             /** Format: uuid */
             id: string;
@@ -2636,6 +2813,11 @@ export interface components {
             reused: boolean;
         };
         PurchaseItemResponse: {
+            /**
+             * @description Current catalog unit cost (`products.cost`), or `null` when unset.
+             * @example 100.00
+             */
+            catalog_cost?: string | null;
             /** Format: uuid */
             product_id: string;
             product_name: string;
@@ -3391,6 +3573,32 @@ export interface components {
              *     the wallet.
              */
             wallet_movement_id: string;
+        };
+        SupplierProductCostResponse: {
+            /**
+             * @description Percentage change from `previous_cost` to `current_cost`, derived on read.
+             * @example 20.00
+             */
+            change_percent?: string | null;
+            /**
+             * @description Most recent positive unit cost paid to this supplier for this product.
+             * @example 1200.00
+             */
+            current_cost: string;
+            /** Format: date-time */
+            current_cost_updated_at: string;
+            /** Format: uuid */
+            last_purchase_id: string;
+            /**
+             * @description Immediately preceding distinct positive unit cost, or `null` if only one cost has been recorded.
+             * @example 1000.00
+             */
+            previous_cost?: string | null;
+            /** Format: uuid */
+            product_id: string;
+            product_is_active: boolean;
+            product_name: string;
+            product_sku?: string | null;
         };
         SupplierResponse: {
             /**
@@ -5628,6 +5836,66 @@ export interface operations {
             };
         };
     };
+    catalog_bulk_update_pricing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkUpdatePricingRequest"];
+            };
+        };
+        responses: {
+            /** @description Pricing updated atomically */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkUpdatePricingResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description One or more products were not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unconfirmed share_cost group sync or concurrent group change */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Empty batch, duplicate product, invalid money value, or conflicting group costs */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     catalog_search_products: {
         parameters: {
             query?: {
@@ -5914,6 +6182,47 @@ export interface operations {
             };
             /** @description Invalid input or service without stock */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_list_product_supplier_costs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Per-supplier cost history for this product */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSupplierCostResponse"][];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Product not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7975,6 +8284,47 @@ export interface operations {
                 };
             };
             /** @description Unknown supplier or payment */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    suppliers_list_product_costs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Supplier ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Per-product cost history for this supplier */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupplierProductCostResponse"][];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Supplier not found */
             404: {
                 headers: {
                     [name: string]: unknown;

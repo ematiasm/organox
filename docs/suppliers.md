@@ -135,6 +135,7 @@ catalog and customers. Errors use `application/problem+json` (RFC 7807).
 | GET | `/api/v1/suppliers/{id}` | `200` `SupplierResponse` (with `credit_limit`, `balance`, `available_credit`); `404` unknown id |
 | PATCH | `/api/v1/suppliers/{id}` | `204`; `404` unknown id; `409` tax_id taken, busy account, or deactivating with an open position; `422` invalid input |
 | POST | `/api/v1/suppliers/{id}/deactivate` | `204`, idempotent; `404` unknown id; `409` open balance or unapplied credit, or busy account |
+| GET | `/api/v1/suppliers/{id}/product-costs` | `200` `SupplierProductCostResponse[]` — read-only per-product cost history (`previous_cost`, `current_cost`, `change_percent`, `current_cost_updated_at`, `last_purchase_id`, product name/SKU/status) recorded from completed purchases with `unit_cost > 0`; `404` unknown id |
 | PUT | `/api/v1/purchases/{id}/supplier` | `204`; `404` unknown purchase or supplier; `409` closed purchase or inactive supplier; `422` `supplier_id` omitted |
 
 The payables account routes (`/suppliers/{id}/account`, `/payments`,
@@ -169,10 +170,11 @@ headroom `credit_limit - balance`), `created_at`, `updated_at`.
 
 ## What is missing
 
-- **Per-supplier purchase summary / catalog**: `GET /purchases?supplier_id=...`
-  filters purchases by supplier and `GET /suppliers/{id}/account` reports open
-  payables (`docs/supplier-accounts.md`), but there is no supplier-specific
-  price list or lead-time registry.
+- **Supplier lead times and manual price lists**: `GET /suppliers/{id}/product-costs`
+  exposes per-product previous and current purchase costs derived from completed
+  purchases (`product_supplier_costs`), and `GET /purchases?supplier_id=...`
+  filters purchases by supplier, but there is no manual pre-purchase price list
+  or lead-time registry.
 - **Hard delete**: no route, by decision. A supplier created by mistake is
   deactivated (once its account position is zero), and its document stays taken
   until edited.

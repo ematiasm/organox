@@ -53,6 +53,44 @@ impl FromStr for PurchaseStatus {
     }
 }
 
+/// Direction of a detected cost change between catalog cost and purchase unit cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CostChangeDirection {
+    /// Product had no catalog cost before this purchase (`products.cost IS NULL`).
+    Initial,
+    /// Purchase unit cost is higher than the current catalog cost.
+    Increase,
+    /// Purchase unit cost is lower than the current catalog cost.
+    Decrease,
+}
+
+/// Group synchronization metadata when a product with a cost change belongs to
+/// a `share_cost = true` group with at least one sibling.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct PurchaseCostChangeGroupSync {
+    pub group_id: Uuid,
+    pub group_name: String,
+    pub sibling_count: i64,
+}
+
+/// Detected difference between a completed purchase line's positive `unit_cost`
+/// and the product's current catalog cost (`products.cost`).
+#[derive(Debug, Clone)]
+pub struct PurchaseCostChange {
+    pub product_id: Uuid,
+    pub product_name: String,
+    pub product_sku: Option<String>,
+    pub current_cost: Option<Decimal>,
+    pub new_cost: Decimal,
+    pub change_percent: Option<Decimal>,
+    pub direction: CostChangeDirection,
+    pub current_price: Option<Decimal>,
+    pub suggested_price: Option<Decimal>,
+    pub supplier_previous_cost: Option<Decimal>,
+    pub group_sync: Option<PurchaseCostChangeGroupSync>,
+}
+
 /// One line item in a purchase.
 #[derive(Debug, Clone)]
 pub struct PurchaseItem {
@@ -60,6 +98,8 @@ pub struct PurchaseItem {
     pub product_id: Uuid,
     pub product_name: String,
     pub product_sku: Option<String>,
+    /// Current catalog unit cost (`products.cost`), or `None` if unset.
+    pub catalog_cost: Option<Decimal>,
     pub quantity: Decimal,
     pub unit_cost: Decimal,
 }
@@ -126,6 +166,7 @@ mod tests {
             product_id: Uuid::now_v7(),
             product_name: "Flour".into(),
             product_sku: None,
+            catalog_cost: None,
             quantity: qty,
             unit_cost: cost,
         }

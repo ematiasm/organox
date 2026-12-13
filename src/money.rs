@@ -65,6 +65,19 @@ pub fn format_percent(value: Decimal) -> String {
     format!("{:.2}", round_money(value))
 }
 
+/// Percentage change from `previous` to `current`: `(current - previous) * 100 / previous`.
+///
+/// Returns `None` when `previous` is zero or on checked arithmetic overflow.
+pub fn cost_change_percent(previous: Decimal, current: Decimal) -> Option<Decimal> {
+    if previous.is_zero() {
+        return None;
+    }
+    current
+        .checked_sub(previous)?
+        .checked_mul(Decimal::ONE_HUNDRED)?
+        .checked_div(previous)
+}
+
 /// Quantity without extra zeros: `"12.5"`, not `"12.500"`.
 ///
 /// The column is `numeric(12,3)` and `SUM` returns the full scale; displaying
