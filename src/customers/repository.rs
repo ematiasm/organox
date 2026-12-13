@@ -39,14 +39,20 @@ pub struct NewCustomer<'a> {
 }
 
 pub async fn create_customer(pool: &PgPool, new: NewCustomer<'_>) -> Result<Uuid, RepoError> {
+    let mut tx = pool.begin().await?;
+    let account_id =
+        crate::ledger::create_account(&mut tx, crate::ledger::LedgerAccountKind::CustomerAr)
+            .await?;
     let id = Uuid::now_v7();
 
     sqlx::query!(
         r#"
-        INSERT INTO customers (id, name, tax_id, email, phone, credit_limit, payment_term_days)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        INSERT INTO customers
+            (id, ledger_account_id, name, tax_id, email, phone, credit_limit, payment_term_days)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         "#,
         id,
+        account_id,
         new.name,
         new.tax_id,
         new.email,
@@ -54,7 +60,7 @@ pub async fn create_customer(pool: &PgPool, new: NewCustomer<'_>) -> Result<Uuid
         new.credit_limit,
         new.payment_term_days,
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|err| {
         if is_tax_id_violation(&err) {
@@ -64,6 +70,7 @@ pub async fn create_customer(pool: &PgPool, new: NewCustomer<'_>) -> Result<Uuid
         }
     })?;
 
+    tx.commit().await?;
     Ok(id)
 }
 
@@ -95,6 +102,7 @@ pub async fn list_customers(
         WITH page AS (
             SELECT
                 c.id,
+                c.ledger_account_id,
                 c.name,
                 c.tax_id,
                 c.email,
@@ -129,27 +137,13 @@ pub async fn list_customers(
             p.is_active,
             p.credit_limit AS "credit_limit?: Decimal",
             p.payment_term_days,
-            COALESCE(e.balance, 0)::numeric(14, 2) AS "balance!: Decimal",
-            (COALESCE(e.received, 0) - COALESCE(e.refunded, 0) - COALESCE(a.allocated, 0))
-                ::numeric(14, 2) AS "available_credit!: Decimal",
+            COALESCE(b.balance, 0)::numeric(14, 2) AS "balance!: Decimal",
+            COALESCE(b.available_credit, 0)::numeric(14, 2) AS "available_credit!: Decimal",
             p.created_at,
             p.updated_at,
             p.total AS "total!"
         FROM page p
-        LEFT JOIN LATERAL (
-            SELECT
-                SUM(amount) AS balance,
-                SUM(CASE WHEN kind = 'receipt' THEN -amount ELSE 0 END) AS received,
-                SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END) AS refunded
-            FROM customer_account_entries
-            WHERE customer_id = p.id
-        ) e ON TRUE
-        LEFT JOIN LATERAL (
-            SELECT SUM(al.amount) AS allocated
-            FROM customer_account_allocations al
-            JOIN customer_account_entries en ON en.id = al.entry_id
-            WHERE en.customer_id = p.id
-        ) a ON TRUE
+        LEFT JOIN ledger_party_balances b ON b.account_id = p.ledger_account_id
         ORDER BY lower(p.name), p.id
         "#,
         include_inactive,
@@ -224,26 +218,12 @@ pub async fn find_customer(pool: &PgPool, id: Uuid) -> Result<Option<Customer>, 
             c.is_active,
             c.credit_limit AS "credit_limit?: Decimal",
             c.payment_term_days,
-            COALESCE(e.balance, 0)::numeric(14, 2) AS "balance!: Decimal",
-            (COALESCE(e.received, 0) - COALESCE(e.refunded, 0) - COALESCE(a.allocated, 0))
-                ::numeric(14, 2) AS "available_credit!: Decimal",
+            COALESCE(b.balance, 0)::numeric(14, 2) AS "balance!: Decimal",
+            COALESCE(b.available_credit, 0)::numeric(14, 2) AS "available_credit!: Decimal",
             c.created_at,
             c.updated_at
         FROM customers c
-        LEFT JOIN LATERAL (
-            SELECT
-                SUM(amount) AS balance,
-                SUM(CASE WHEN kind = 'receipt' THEN -amount ELSE 0 END) AS received,
-                SUM(CASE WHEN kind = 'credit_refund' THEN amount ELSE 0 END) AS refunded
-            FROM customer_account_entries
-            WHERE customer_id = c.id
-        ) e ON TRUE
-        LEFT JOIN LATERAL (
-            SELECT SUM(al.amount) AS allocated
-            FROM customer_account_allocations al
-            JOIN customer_account_entries en ON en.id = al.entry_id
-            WHERE en.customer_id = c.id
-        ) a ON TRUE
+        LEFT JOIN ledger_party_balances b ON b.account_id = c.ledger_account_id
         WHERE c.id = $1
         "#,
         id

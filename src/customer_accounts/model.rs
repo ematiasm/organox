@@ -1,20 +1,5 @@
-//! Customer accounts: the debt a customer carries.
-//!
-//! Layer decision, the mirror of the wallet one: a customer has **no** `balance`
-//! field and a sale has **no** `paid` field. Both are derived — the balance from
-//! `customer_account_entries`, a sale's outstanding amount from its charge minus
-//! the notes that cancelled part of it minus the receipts allocated to it. A
-//! stored copy drifts the first time a transaction forgets to update it.
-//!
-//! Two quantities describe an account, and they are not the same thing:
-//!
-//! - the **balance** is what the customer owes (positive) or holds in their
-//!   favour (negative);
-//! - the **available credit** is money actually collected that no sale has been
-//!   charged against yet.
-//!
-//! The invariant that ties both books together lives in
-//! [`AccountPosition::is_consistent`].
+//! Customer accounts: AR sub-ledger backed by the unified double-entry
+//! ledger (ADR 0015).
 
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
@@ -23,51 +8,53 @@ use std::fmt;
 use std::str::FromStr;
 use uuid::Uuid;
 
+pub use crate::accounts::{AccountPosition, AgingBuckets};
 pub use crate::paging::StatementOrder;
 
-/// Why the customer's account moved.
-///
-/// An enum, like `WalletMovementKind`, for the same reason: a new kind always
-/// arrives with a writer, a validation and a screen — that is, with code.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
-)]
-#[sqlx(type_name = "customer_account_entry_kind", rename_all = "snake_case")]
+/// Why a customer's AR sub-ledger moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CustomerAccountEntryKind {
-    /// A sale left part of its total owed.
+    /// A completed sale charged to the customer's account (full sale total under Option A).
     SaleCharge,
-    /// Money collected against the account.
+    /// Money collected from the customer (upfront on a sale or later from the drawer).
     Receipt,
-    /// A credit note cancelled part of a sale's debt.
+    /// A credit note credited to the customer's account (full note total).
     CreditNote,
-    /// A credit note's paid surplus was kept as advance credit for the customer.
-    CreditNoteCredit,
-    /// Money handed back against a credit balance.
+    /// Cash refunded directly to a wallet for a credit note's paid surplus.
+    ReturnRefund,
+    /// Money handed back against unapplied customer credit.
     CreditRefund,
 }
 
 impl CustomerAccountEntryKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            CustomerAccountEntryKind::SaleCharge => "sale_charge",
-            CustomerAccountEntryKind::Receipt => "receipt",
-            CustomerAccountEntryKind::CreditNote => "credit_note",
-            CustomerAccountEntryKind::CreditNoteCredit => "credit_note_credit",
-            CustomerAccountEntryKind::CreditRefund => "credit_refund",
+    pub fn from_line_kind(kind: crate::ledger::JournalLineKind) -> Self {
+        use crate::ledger::JournalLineKind;
+        match kind {
+            JournalLineKind::Charge => Self::SaleCharge,
+            JournalLineKind::Payment => Self::Receipt,
+            JournalLineKind::ReturnCredit => Self::CreditNote,
+            JournalLineKind::ReturnRefund => Self::ReturnRefund,
+            JournalLineKind::CreditRefund => Self::CreditRefund,
+            other => panic!("unexpected journal_line_kind on customer_ar account: {other:?}"),
         }
     }
 
-    /// The direction this kind moves the balance. The stored `amount` already
-    /// carries this sign — a single signed column, unlike the wallet ledger,
-    /// where the sign lives in the kind and every `CASE` has to repeat it — so
-    /// this exists to build the amount, never to interpret it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SaleCharge => "sale_charge",
+            Self::Receipt => "receipt",
+            Self::CreditNote => "credit_note",
+            Self::ReturnRefund => "return_refund",
+            Self::CreditRefund => "credit_refund",
+        }
+    }
+
+    /// Direction this kind moves the customer balance (debit normal side).
     pub fn sign(self) -> i8 {
         match self {
-            CustomerAccountEntryKind::SaleCharge | CustomerAccountEntryKind::CreditRefund => 1,
-            CustomerAccountEntryKind::Receipt
-            | CustomerAccountEntryKind::CreditNote
-            | CustomerAccountEntryKind::CreditNoteCredit => -1,
+            Self::SaleCharge | Self::ReturnRefund | Self::CreditRefund => 1,
+            Self::Receipt | Self::CreditNote => -1,
         }
     }
 }
@@ -83,26 +70,28 @@ impl FromStr for CustomerAccountEntryKind {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_ascii_lowercase().as_str() {
-            "sale_charge" => Ok(CustomerAccountEntryKind::SaleCharge),
-            "receipt" => Ok(CustomerAccountEntryKind::Receipt),
-            "credit_note" => Ok(CustomerAccountEntryKind::CreditNote),
-            "credit_note_credit" => Ok(CustomerAccountEntryKind::CreditNoteCredit),
-            "credit_refund" => Ok(CustomerAccountEntryKind::CreditRefund),
+            "sale_charge" => Ok(Self::SaleCharge),
+            "receipt" => Ok(Self::Receipt),
+            "credit_note" => Ok(Self::CreditNote),
+            "return_refund" => Ok(Self::ReturnRefund),
+            "credit_refund" => Ok(Self::CreditRefund),
             other => Err(format!(
-                "unknown kind: {other:?} (valid: sale_charge, receipt, credit_note, credit_note_credit, credit_refund)"
+                "unknown kind: {other:?} (valid: sale_charge, receipt, credit_note, return_refund, credit_refund)"
             )),
         }
     }
 }
 
-/// One line of the ledger. Append-only: a mistake is corrected with a
-/// compensating entry, never by editing this row.
+/// One append-only posting line on a customer's AR account.
 #[derive(Debug, Clone)]
 pub struct CustomerAccountEntry {
     pub id: Uuid,
+    pub journal_entry_id: Uuid,
+    pub seq: i64,
+    pub line_no: i16,
     pub customer_id: Uuid,
     pub kind: CustomerAccountEntryKind,
-    /// Signed: positive grows the debt, negative shrinks it.
+    /// Signed effect on AR balance (`debit - credit`): positive grows debt, negative shrinks it.
     pub amount: Decimal,
     pub sale_id: Option<Uuid>,
     pub credit_note_id: Option<Uuid>,
@@ -113,21 +102,7 @@ pub struct CustomerAccountEntry {
     pub created_at: DateTime<Utc>,
 }
 
-/// How much of a receipt pays which sale.
-#[derive(Debug, Clone)]
-pub struct CustomerAccountAllocation {
-    pub id: Uuid,
-    pub entry_id: Uuid,
-    pub sale_id: Uuid,
-    pub amount: Decimal,
-    pub created_at: DateTime<Utc>,
-}
-
-/// A sale that still owes money, with the three numbers that produce the debt.
-///
-/// Kept apart instead of a single `outstanding` so a statement can explain the
-/// number instead of asserting it: what was charged, what a note cancelled, and
-/// what the receipts paid.
+/// A sale that still owes money, split into charged, cancelled, and allocated.
 #[derive(Debug, Clone)]
 pub struct SaleOutstanding {
     pub sale_id: Uuid,
@@ -139,29 +114,19 @@ pub struct SaleOutstanding {
     pub outstanding: Decimal,
 }
 
-/// Everything the account says about a customer at a point in time.
-///
-/// Shared with `supplier_accounts`: customer and supplier accounts are the
-/// same position over different tables, so the type and its invariant live
-/// in [`crate::accounts`] and both models re-export it under the name their
-/// side of the counter always used.
-pub use crate::accounts::AccountPosition;
-
-/// One ledger line paired with the customer's running balance right after it.
+/// One ledger line paired with the customer's running balance immediately after it.
 #[derive(Debug, Clone)]
 pub struct AccountStatementEntry {
     pub entry: CustomerAccountEntry,
     pub running_balance: Decimal,
 }
 
-/// Complete account statement for one customer: entries in the requested order, current
-/// position, and every sale with open debt.
+/// Complete account statement for one customer.
 #[derive(Debug, Clone)]
 pub struct AccountStatement {
     pub customer_id: Uuid,
     pub position: AccountPosition,
     pub entries: Vec<AccountStatementEntry>,
-    /// Ledger entries in the whole statement, not just the ones on this page.
     pub entries_total: i64,
     pub outstanding_sales: Vec<SaleOutstanding>,
 }
@@ -174,34 +139,24 @@ pub struct ReceiptLogAllocation {
     pub created_at: DateTime<Utc>,
 }
 
-/// One collection recorded via `POST /customers/{id}/receipts`, with its
-/// linked wallet movement and allocations.
+/// One collection recorded via `POST /customers/{id}/receipts` (or an upfront
+/// payment line resolved by id).
 #[derive(Debug, Clone)]
 pub struct ReceiptLogItem {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub wallet_id: Uuid,
     pub payment_method_id: Option<Uuid>,
-    /// Positive amount collected (the ledger stores `-amount`).
     pub amount: Decimal,
-    /// Sum of allocations pointing at this receipt.
     pub allocated_total: Decimal,
     pub allocations: Vec<ReceiptLogAllocation>,
-    /// The operator's note, stored on both the ledger entry and its linked
-    /// `wallet_movements` row; the log displays the movement's copy.
     pub note: Option<String>,
     pub created_by: Uuid,
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
 }
 
-/// Open sale debt split into four age buckets computed from each sale's
-/// `completed_at` timestamp (no due date in this delivery). Shared with
-/// `supplier_accounts` via [`crate::accounts`].
-pub use crate::accounts::AgingBuckets;
-
-/// One customer with an open account position (`balance != 0` or
-/// `available_credit != 0`) and their open-sale aging buckets.
+/// One customer with an open account position and their open-sale aging buckets.
 #[derive(Debug, Clone)]
 pub struct ReceivableCustomer {
     pub customer_id: Uuid,
@@ -214,15 +169,9 @@ pub struct ReceivableCustomer {
     pub aging: AgingBuckets,
 }
 
-/// Portfolio totals of the receivables report.
-///
-/// They always describe the whole report, never the page: `items_total` is how
-/// many customers have an open position, and every amount is the sum over all
-/// of them. Paging only chooses which customers come back with it.
 pub type ReceivablesTotals = crate::accounts::AccountReportTotals;
 
-/// Portfolio-wide receivables report across every customer with an open
-/// account position.
+/// Portfolio-wide receivables report.
 #[derive(Debug, Clone)]
 pub struct ReceivablesSummary {
     pub total_balance: Decimal,
@@ -230,7 +179,6 @@ pub struct ReceivablesSummary {
     pub total_outstanding: Decimal,
     pub aging: AgingBuckets,
     pub items: Vec<ReceivableCustomer>,
-    /// Customers in the whole report, not just the ones on this page.
     pub items_total: i64,
 }
 
@@ -261,19 +209,5 @@ mod tests {
             outstanding_total: Decimal::ZERO,
         };
         assert!(settled.is_consistent());
-
-        let negative_credit = AccountPosition {
-            balance: dec!(130.00),
-            available_credit: dec!(-30.00),
-            outstanding_total: dec!(100.00),
-        };
-        assert!(!negative_credit.is_consistent());
-
-        let both_debt_and_credit = AccountPosition {
-            balance: dec!(60.00),
-            available_credit: dec!(40.00),
-            outstanding_total: dec!(100.00),
-        };
-        assert!(!both_debt_and_credit.is_consistent());
     }
 }

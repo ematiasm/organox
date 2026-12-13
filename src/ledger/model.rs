@@ -1,0 +1,235 @@
+//! Core domain types for the unified double-entry sub-ledger (ADR 0015).
+
+use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use uuid::{Uuid, uuid};
+
+/// Seeded system control account: sales revenue (normal side: credit).
+pub const SALES_REVENUE_ACCOUNT_ID: Uuid = uuid!("00000000-0000-4000-8000-000000000001");
+
+/// Seeded system control account: purchases / merchandise cost (normal side: debit).
+pub const PURCHASES_COST_ACCOUNT_ID: Uuid = uuid!("00000000-0000-4000-8000-000000000002");
+
+/// Seeded system control account: operating expenses (normal side: debit).
+pub const OPERATING_EXPENSES_ACCOUNT_ID: Uuid = uuid!("00000000-0000-4000-8000-000000000003");
+
+/// Seeded system control account: manual wallet adjustments (normal side: credit).
+pub const MANUAL_ADJUSTMENTS_ACCOUNT_ID: Uuid = uuid!("00000000-0000-4000-8000-000000000004");
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
+)]
+#[sqlx(type_name = "ledger_account_kind", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum LedgerAccountKind {
+    Wallet,
+    CustomerAr,
+    SupplierAp,
+    Revenue,
+    Purchases,
+    Expense,
+    Adjustment,
+}
+
+impl LedgerAccountKind {
+    pub fn normal_side(self) -> PostingSide {
+        match self {
+            Self::Wallet | Self::CustomerAr | Self::Purchases | Self::Expense => PostingSide::Debit,
+            Self::SupplierAp | Self::Revenue | Self::Adjustment => PostingSide::Credit,
+        }
+    }
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
+)]
+#[sqlx(type_name = "posting_side", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum PostingSide {
+    Debit,
+    Credit,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
+)]
+#[sqlx(type_name = "journal_entry_type", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum JournalEntryType {
+    SaleCompletion,
+    PurchaseCompletion,
+    Receipt,
+    Payment,
+    CreditNote,
+    PurchaseReturn,
+    CreditRefund,
+    Expense,
+    WalletAdjustment,
+    Reversal,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
+)]
+#[sqlx(type_name = "journal_line_kind", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum JournalLineKind {
+    Charge,
+    Payment,
+    ReturnCredit,
+    ReturnRefund,
+    CreditRefund,
+    CashLeg,
+    RevenueLeg,
+    PurchasesLeg,
+    ExpenseLeg,
+    AdjustmentLeg,
+    ReversalLeg,
+}
+
+/// Proof that the active database transaction holds the advisory lock for one
+/// `ledger_accounts.id`. Private constructor forces callers through
+/// [`super::lock_account`].
+#[derive(Debug)]
+pub struct AccountLock {
+    account_id: Uuid,
+}
+
+impl AccountLock {
+    pub(crate) fn new(account_id: Uuid) -> Self {
+        Self { account_id }
+    }
+
+    pub fn account_id(&self) -> Uuid {
+        self.account_id
+    }
+}
+
+/// One posting line inside a [`NewJournalEntry`].
+#[derive(Debug, Clone)]
+pub struct NewJournalLine {
+    pub id: Uuid,
+    pub account_id: Uuid,
+    pub line_kind: JournalLineKind,
+    pub debit: Decimal,
+    pub credit: Decimal,
+    pub payment_method_id: Option<Uuid>,
+    pub counterpart_line_id: Option<Uuid>,
+    pub document_id: Option<Uuid>,
+}
+
+impl NewJournalLine {
+    pub fn debit(account_id: Uuid, line_kind: JournalLineKind, amount: Decimal) -> Self {
+        Self {
+            id: Uuid::now_v7(),
+            account_id,
+            line_kind,
+            debit: amount,
+            credit: Decimal::ZERO,
+            payment_method_id: None,
+            counterpart_line_id: None,
+            document_id: None,
+        }
+    }
+
+    pub fn credit(account_id: Uuid, line_kind: JournalLineKind, amount: Decimal) -> Self {
+        Self {
+            id: Uuid::now_v7(),
+            account_id,
+            line_kind,
+            debit: Decimal::ZERO,
+            credit: amount,
+            payment_method_id: None,
+            counterpart_line_id: None,
+            document_id: None,
+        }
+    }
+
+    pub fn with_payment_method(mut self, payment_method_id: Option<Uuid>) -> Self {
+        self.payment_method_id = payment_method_id;
+        self
+    }
+
+    pub fn with_counterpart(mut self, counterpart_line_id: Uuid) -> Self {
+        self.counterpart_line_id = Some(counterpart_line_id);
+        self
+    }
+
+    pub fn with_document(mut self, document_id: Uuid) -> Self {
+        self.document_id = Some(document_id);
+        self
+    }
+}
+
+/// Header and lines for one atomic double-entry journal posting.
+#[derive(Debug, Clone)]
+pub struct NewJournalEntry<'a> {
+    pub id: Uuid,
+    pub entry_type: JournalEntryType,
+    pub source_type: Option<&'a str>,
+    pub source_id: Option<Uuid>,
+    pub reverses_entry_id: Option<Uuid>,
+    pub idempotency_scope: Option<Uuid>,
+    pub idempotency_key: Option<&'a str>,
+    pub idempotency_hash: Option<&'a str>,
+    pub note: Option<&'a str>,
+    pub created_by: Uuid,
+    pub lines: Vec<NewJournalLine>,
+}
+
+/// Metadata returned when a journal entry is persisted.
+#[derive(Debug, Clone)]
+pub struct PostedEntry {
+    pub id: Uuid,
+    pub seq: i64,
+    pub posted_at: DateTime<Utc>,
+}
+
+/// One append-only allocation matching a credit source line to a charge or
+/// refund target line on the same AR/AP ledger account.
+#[derive(Debug, Clone, Copy)]
+pub struct NewAllocation {
+    pub source_line_id: Uuid,
+    pub target_line_id: Uuid,
+    pub amount: Decimal,
+}
+
+/// Existing journal entry matched by scoped idempotency key.
+#[derive(Debug, Clone)]
+pub struct IdempotentEntry {
+    pub id: Uuid,
+    pub seq: i64,
+    pub idempotency_hash: Option<String>,
+}
+
+/// Derived balances for one AR or AP account, read from `ledger_party_balances`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartyBalance {
+    pub balance: Decimal,
+    pub charged_total: Decimal,
+    pub credited_total: Decimal,
+    pub outstanding_total: Decimal,
+    pub available_credit: Decimal,
+}
+
+/// One account-kind aggregate row in the trial balance report.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct TrialBalanceAccountRow {
+    pub kind: LedgerAccountKind,
+    #[schema(value_type = String)]
+    pub total_debit: Decimal,
+    #[schema(value_type = String)]
+    pub total_credit: Decimal,
+}
+
+/// Global double-entry trial balance proving `total_debit == total_credit`.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct TrialBalanceReport {
+    #[schema(value_type = String)]
+    pub total_debit: Decimal,
+    #[schema(value_type = String)]
+    pub total_credit: Decimal,
+    pub is_balanced: bool,
+    pub accounts: Vec<TrialBalanceAccountRow>,
+}

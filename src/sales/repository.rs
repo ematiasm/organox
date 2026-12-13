@@ -11,7 +11,10 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::model::{Sale, SaleItem, SalePaymentInput, SaleStatus};
-use crate::payments::model::WalletMovementKind;
+use crate::ledger::{
+    self, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry, NewJournalLine,
+    SALES_REVENUE_ACCOUNT_ID,
+};
 use crate::payments::repository as payments;
 
 #[derive(Debug, thiserror::Error)]
@@ -647,7 +650,7 @@ pub struct CompletedSale {
 /// amount already rounded to the column's scale.
 struct ResolvedCharge {
     payment_method_id: Uuid,
-    wallet_id: Uuid,
+    wallet_account_id: Uuid,
     amount: Decimal,
 }
 
@@ -698,7 +701,7 @@ async fn resolve_payments(
 
         resolved.push(ResolvedCharge {
             payment_method_id: method.id,
-            wallet_id: method.wallet_id,
+            wallet_account_id: method.wallet_account_id,
             amount,
         });
     }
@@ -748,37 +751,16 @@ fn map_authorize_error(err: crate::customer_accounts::repository::RepoError) -> 
     }
 }
 
-/// `record_charge` re-validates what this transaction already proved — the
-/// sale is completed and belongs to the customer, the amount is cents, and
-/// the ceiling it re-derives is the uncollected remainder — so its typed
-/// refusals name conditions that cannot hold here and surface as internal
-/// errors rather than a misleading typed rejection. The busy lock is the one
-/// reachable refusal: a collection holding the customer's account.
-fn map_charge_error(err: crate::customer_accounts::repository::RepoError) -> RepoError {
-    use crate::customer_accounts::repository::RepoError as ChargeError;
-    match err {
-        ChargeError::Database(sql) => RepoError::Database(sql),
-        ChargeError::CustomerBusy => RepoError::CustomerAccountBusy,
-        other => RepoError::Database(sqlx::Error::Protocol(format!(
-            "record_charge refused a charge the completion had validated: {other}"
-        ))),
-    }
-}
-
 /// `apply_available_credit` spends money this transaction already proved the
 /// account holds, on the sale it just charged, within caps it re-derives from
 /// the same rows: a guard firing inside it means those caps disagree, which is
 /// a bug, so it surfaces as an internal error and the whole completion dies
-/// rather than committing a charge its own payment could not cover. The busy
-/// lock is the one reachable refusal, inherited from the charge above.
+/// rather than committing a charge its own payment could not cover.
 fn map_apply_error(err: crate::customer_accounts::repository::RepoError) -> RepoError {
     use crate::customer_accounts::repository::RepoError as ApplyError;
     match err {
         ApplyError::Database(sql) => RepoError::Database(sql),
         ApplyError::CustomerBusy => RepoError::CustomerAccountBusy,
-        // The caps inside `apply_available_credit` re-derived everything the
-        // ledger's guards check, so this firing is an invariant violation:
-        // internal, never a 4xx the operator could act on.
         ApplyError::CreditApplicationBroken => RepoError::Database(sqlx::Error::Protocol(
             "the credit application disagreed with the ledger's own guards".into(),
         )),
@@ -934,51 +916,31 @@ async fn lock_products_and_check_stock(
     Ok(total)
 }
 
-/// What the credit gate hands the charge it authorized: the lock it took,
-/// plus the balances it read under that lock. One reading serves both writes
-/// below — the charge and the automatic credit application — so a checkout
-/// scans the ledger's sums exactly once.
-struct AuthorizedAccount {
-    lock: crate::customer_accounts::repository::CustomerLock,
-    balances: crate::accounts::AccountBalances,
-}
-
-/// Decide whether this completion charges the customer's account, and when
-/// it does, authorize the charge under the customer's lock. Returns the
-/// proof for the customer to charge — the lock plus the balances the gate
-/// read under it — or `None` when nothing is on account.
-///
-/// An on-account part is debt, and debt is extended only within what the
-/// registry still vouches for: the draft must carry a customer, that
-/// customer must be active, and the exposure the sale would leave must fit
-/// the customer's credit limit. One gate, `authorize_credit`, decides all
-/// three under the customer's lock, before any write, so a rejection
-/// leaves no trace and a deactivation racing the checkout cannot slip
-/// between the gate and the charge. The gate runs ONLY when something is
-/// on account: a customer deactivated mid-draft must not block a sale the
-/// till collects in full.
-///
-/// This is the one place the completion touches the account's advisory lock:
-/// the proof it returns carries the charge and the automatic credit below,
-/// so the whole transaction takes the lock exactly once.
-async fn authorize_on_account(
+/// Acquire the customer's advisory lock whenever a registered customer
+/// completes a positive-total sale (Option A), and run the credit gate
+/// (`is_active` + `credit_limit`) whenever `on_account > 0`.
+async fn lock_and_authorize_customer(
     conn: &mut sqlx::PgConnection,
     customer_id: Option<Uuid>,
+    total: Decimal,
     on_account: Decimal,
-) -> Result<Option<AuthorizedAccount>, RepoError> {
+) -> Result<Option<crate::customer_accounts::repository::CustomerLock>, RepoError> {
     if on_account > Decimal::ZERO {
         let customer_id = customer_id.ok_or(RepoError::OnAccountNeedsCustomer)?;
-
         let lock = crate::customer_accounts::repository::lock_customer(&mut *conn, customer_id)
             .await
             .map_err(map_authorize_error)?;
-
-        let balances =
-            crate::customer_accounts::repository::authorize_credit(&mut *conn, &lock, on_account)
-                .await
-                .map_err(map_authorize_error)?;
-
-        Ok(Some(AuthorizedAccount { lock, balances }))
+        crate::customer_accounts::repository::authorize_credit(&mut *conn, &lock, on_account)
+            .await
+            .map_err(map_authorize_error)?;
+        Ok(Some(lock))
+    } else if total > Decimal::ZERO
+        && let Some(customer_id) = customer_id
+    {
+        let lock = crate::customer_accounts::repository::lock_customer(&mut *conn, customer_id)
+            .await
+            .map_err(map_authorize_error)?;
+        Ok(Some(lock))
     } else {
         Ok(None)
     }
@@ -1018,43 +980,140 @@ async fn insert_stock_movements(
     Ok(movement_ids)
 }
 
-/// Money movements: same transaction as the stock, so a charged sale either
-/// records both sides or neither.
-async fn insert_payment_movements(
+/// Post the balanced double-entry journal entry for a completed sale under
+/// Option A (ADR 0015), allocate upfront payments to the AR charge, and
+/// auto-apply pre-existing customer credit to any remaining `on_account` debt.
+///
+/// Returns `(payment_movement_ids, credit_applied)`.
+#[allow(clippy::too_many_arguments)]
+async fn post_sale_ledger_entry(
     conn: &mut sqlx::PgConnection,
-    charges: &[ResolvedCharge],
+    customer_lock: Option<&crate::customer_accounts::repository::CustomerLock>,
     sale_id: Uuid,
+    total: Decimal,
+    charges: &[ResolvedCharge],
+    on_account: Decimal,
     note: &str,
     actor: Uuid,
-) -> Result<Vec<Uuid>, RepoError> {
-    let mut payment_movement_ids = Vec::with_capacity(charges.len());
-    for charge in charges {
-        let movement_id = payments::insert_movement(
-            &mut *conn,
-            payments::NewWalletMovement {
-                wallet_id: charge.wallet_id,
-                kind: WalletMovementKind::SalePayment,
-                amount: charge.amount,
-                sale_id: Some(sale_id),
-                purchase_id: None,
-                payment_method_id: Some(charge.payment_method_id),
-                credit_note_id: None,
-                purchase_return_id: None,
-                // Till money is never an account payment: the customer link
-                // belongs to the collection endpoint alone.
-                customer_id: None,
-                supplier_id: None,
-                note: Some(note),
-                created_by: Some(actor),
-            },
-        )
-        .await
-        .map_err(map_payment_error)?;
-
-        payment_movement_ids.push(movement_id);
+) -> Result<(Vec<Uuid>, Decimal), RepoError> {
+    if on_account > Decimal::ZERO && customer_lock.is_none() {
+        return Err(RepoError::SettlementWithoutLock);
+    }
+    if total <= Decimal::ZERO {
+        return Ok((Vec::new(), Decimal::ZERO));
     }
 
-    Ok(payment_movement_ids)
+    let mut payment_movement_ids = Vec::with_capacity(charges.len());
+
+    if let Some(lock) = customer_lock {
+        let charge_line = NewJournalLine::debit(lock.account_id(), JournalLineKind::Charge, total)
+            .with_document(sale_id);
+        let charge_line_id = charge_line.id;
+        let revenue_line =
+            NewJournalLine::credit(SALES_REVENUE_ACCOUNT_ID, JournalLineKind::RevenueLeg, total)
+                .with_document(sale_id);
+
+        let mut lines = Vec::with_capacity(2 + charges.len() * 2);
+        lines.push(charge_line);
+        lines.push(revenue_line);
+
+        let mut allocs = Vec::with_capacity(charges.len());
+        for charge in charges {
+            let cash_line = NewJournalLine::debit(
+                charge.wallet_account_id,
+                JournalLineKind::CashLeg,
+                charge.amount,
+            )
+            .with_payment_method(Some(charge.payment_method_id))
+            .with_document(sale_id);
+            let payment_line =
+                NewJournalLine::credit(lock.account_id(), JournalLineKind::Payment, charge.amount)
+                    .with_counterpart(cash_line.id)
+                    .with_document(sale_id);
+
+            payment_movement_ids.push(cash_line.id);
+            allocs.push(NewAllocation {
+                source_line_id: payment_line.id,
+                target_line_id: charge_line_id,
+                amount: charge.amount,
+            });
+            lines.push(cash_line);
+            lines.push(payment_line);
+        }
+
+        ledger::post_entry(
+            &mut *conn,
+            NewJournalEntry {
+                id: Uuid::now_v7(),
+                entry_type: JournalEntryType::SaleCompletion,
+                source_type: Some("sale"),
+                source_id: Some(sale_id),
+                reverses_entry_id: None,
+                idempotency_scope: None,
+                idempotency_key: None,
+                idempotency_hash: None,
+                note: Some(note),
+                created_by: actor,
+                lines,
+            },
+        )
+        .await?;
+
+        ledger::insert_allocations(&mut *conn, &allocs).await?;
+
+        let credit_applied = if on_account > Decimal::ZERO {
+            crate::customer_accounts::repository::apply_available_credit(
+                &mut *conn,
+                lock,
+                charge_line_id,
+                on_account,
+            )
+            .await
+            .map_err(map_apply_error)?
+        } else {
+            Decimal::ZERO
+        };
+
+        Ok((payment_movement_ids, credit_applied))
+    } else {
+        // Anonymous walk-in sale: Dr Wallet(cash_leg) / Cr SalesRevenue(revenue_leg).
+        let mut lines = Vec::with_capacity(charges.len() + 1);
+        for charge in charges {
+            let cash_line = NewJournalLine::debit(
+                charge.wallet_account_id,
+                JournalLineKind::CashLeg,
+                charge.amount,
+            )
+            .with_payment_method(Some(charge.payment_method_id))
+            .with_document(sale_id);
+            payment_movement_ids.push(cash_line.id);
+            lines.push(cash_line);
+        }
+        lines.push(
+            NewJournalLine::credit(SALES_REVENUE_ACCOUNT_ID, JournalLineKind::RevenueLeg, total)
+                .with_document(sale_id),
+        );
+
+        ledger::post_entry(
+            &mut *conn,
+            NewJournalEntry {
+                id: Uuid::now_v7(),
+                entry_type: JournalEntryType::SaleCompletion,
+                source_type: Some("sale"),
+                source_id: Some(sale_id),
+                reverses_entry_id: None,
+                idempotency_scope: None,
+                idempotency_key: None,
+                idempotency_hash: None,
+                note: Some(note),
+                created_by: actor,
+                lines,
+            },
+        )
+        .await?;
+
+        Ok((payment_movement_ids, Decimal::ZERO))
+    }
 }
 
 /// Close the sale: the status flip, the frozen total and the customer-name
@@ -1117,66 +1176,6 @@ async fn close_sale(
     }
 }
 
-/// The account's charge belongs to the same commit as the stock, the
-/// wallets and the status flip: a sale and the debt it creates are written
-/// together or not at all. `record_charge` re-derives its own ceiling — the
-/// total minus what the wallets just collected — from the rows this
-/// transaction wrote, so the charge is by construction exactly the
-/// on-account part. The proof from the credit gate carries the same advisory
-/// lock the gate took, so this write serializes against collections on the
-/// same account without taking the lock a second time.
-///
-/// And the moment the charge exists, the customer's available credit pays
-/// it: the same transaction allocates from their receipts, oldest first,
-/// up to the on-account part. Automatic, not a flag — a customer holding
-/// money the shop already collected must not be asked for cash again for
-/// the same goods — and inside the same commit, so the debt and the credit
-/// that covers it never appear as two states an operator could see apart.
-///
-/// The account-level cap is the gate's own reading, passed down as
-/// `available_credit`: a `sale_charge` is none of the three sums
-/// `available_credit` counts (`received - refunded - allocated`), and
-/// allocations never point at a charge entry, so the reading the gate took
-/// before the charge is still current after it — the completion reads the
-/// balances once, not twice. A decided on-account amount without the proof
-/// is refused, never skipped.
-///
-/// Returns the credit applied, zero when the sale charged no account.
-async fn charge_customer_account(
-    conn: &mut sqlx::PgConnection,
-    authorization: Option<&AuthorizedAccount>,
-    sale_id: Uuid,
-    on_account: Decimal,
-    actor: Uuid,
-) -> Result<Decimal, RepoError> {
-    let mut credit_applied = Decimal::ZERO;
-    if on_account > Decimal::ZERO {
-        let authorization = authorization.ok_or(RepoError::SettlementWithoutLock)?;
-
-        crate::customer_accounts::repository::record_charge(
-            &mut *conn,
-            &authorization.lock,
-            sale_id,
-            on_account,
-            actor,
-        )
-        .await
-        .map_err(map_charge_error)?;
-
-        credit_applied = crate::customer_accounts::repository::apply_available_credit(
-            &mut *conn,
-            &authorization.lock,
-            sale_id,
-            on_account,
-            authorization.balances.available_credit,
-        )
-        .await
-        .map_err(map_apply_error)?;
-    }
-
-    Ok(credit_applied)
-}
-
 /// Complete the sale: validate stock, write movements, charge the account
 /// part and close it.
 ///
@@ -1214,17 +1213,24 @@ pub async fn complete(
     // Checked before any write.
     let charges = resolve_payments(&mut tx, payments_input, on_account, total).await?;
 
-    let charge_account = authorize_on_account(&mut tx, customer_id, on_account).await?;
+    let customer_lock =
+        lock_and_authorize_customer(&mut tx, customer_id, total, on_account).await?;
 
     let note = format!("Sale {}", &sale_id.to_string()[..8]);
 
     let movement_ids = insert_stock_movements(&mut tx, &items, &note, actor).await?;
-    let payment_movement_ids =
-        insert_payment_movements(&mut tx, &charges, sale_id, &note, actor).await?;
     let completed_at = close_sale(&mut tx, sale_id, total, actor, due_date).await?;
-    let credit_applied =
-        charge_customer_account(&mut tx, charge_account.as_ref(), sale_id, on_account, actor)
-            .await?;
+    let (payment_movement_ids, credit_applied) = post_sale_ledger_entry(
+        &mut tx,
+        customer_lock.as_ref(),
+        sale_id,
+        total,
+        &charges,
+        on_account,
+        &note,
+        actor,
+    )
+    .await?;
 
     tx.commit().await?;
 
@@ -1366,10 +1372,18 @@ mod settlement_lock_tests {
     #[sqlx::test]
     async fn a_decided_on_account_charge_without_a_lock_is_refused_not_skipped(pool: sqlx::PgPool) {
         let mut tx = pool.begin().await.unwrap();
-        let err =
-            charge_customer_account(&mut tx, None, Uuid::now_v7(), Decimal::ONE, Uuid::now_v7())
-                .await
-                .unwrap_err();
+        let err = post_sale_ledger_entry(
+            &mut tx,
+            None,
+            Uuid::now_v7(),
+            Decimal::ONE,
+            &[],
+            Decimal::ONE,
+            "Sale test",
+            Uuid::now_v7(),
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, RepoError::SettlementWithoutLock));
         tx.rollback().await.unwrap();
     }

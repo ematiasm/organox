@@ -1,0 +1,538 @@
+//! Database access for the unified double-entry sub-ledger (ADR 0015).
+
+use rust_decimal::Decimal;
+use sqlx::{PgConnection, PgExecutor, PgPool};
+use uuid::Uuid;
+
+use super::model::{
+    AccountLock, IdempotentEntry, JournalEntryType, JournalLineKind, LedgerAccountKind,
+    NewAllocation, NewJournalEntry, PartyBalance, PostedEntry, PostingSide, TrialBalanceAccountRow,
+    TrialBalanceReport,
+};
+use crate::accounts::UnappliedEntry;
+
+/// Domain tag mixed into the advisory lock key so ledger account locks never
+/// collide with unrelated advisory lock namespaces.
+const LEDGER_LOCK_SEED: u64 = 0x4C45_4447_4552_0001;
+
+fn lock_key(account_id: Uuid) -> i64 {
+    let bytes = account_id.as_bytes();
+    let hi = u64::from_be_bytes(bytes[0..8].try_into().expect("8 bytes"));
+    let lo = u64::from_be_bytes(bytes[8..16].try_into().expect("8 bytes"));
+    (hi ^ lo.rotate_left(13) ^ LEDGER_LOCK_SEED) as i64
+}
+
+/// Acquire a transaction-scoped PostgreSQL advisory lock for one ledger
+/// account, serializing all mutations and allocation decisions on that account.
+pub async fn lock_account(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+) -> Result<AccountLock, sqlx::Error> {
+    sqlx::query!("SELECT pg_advisory_xact_lock($1)", lock_key(account_id))
+        .execute(&mut *conn)
+        .await?;
+    Ok(AccountLock::new(account_id))
+}
+
+/// Create a new operational ledger account (`wallet`, `customer_ar`, or
+/// `supplier_ap`) with its canonical normal side.
+pub async fn create_account(
+    conn: &mut PgConnection,
+    kind: LedgerAccountKind,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::now_v7();
+    let normal_side = kind.normal_side();
+    sqlx::query!(
+        r#"
+        INSERT INTO ledger_accounts (id, kind, normal_side)
+        VALUES ($1, $2, $3)
+        "#,
+        id,
+        kind as LedgerAccountKind,
+        normal_side as PostingSide,
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(id)
+}
+
+/// Insert one balanced journal entry header and all its lines with sequential
+/// `line_no = 1..=N`. Commit-time database triggers enforce `>= 2` lines and
+/// `SUM(debit) = SUM(credit)`.
+pub async fn post_entry(
+    conn: &mut PgConnection,
+    entry: NewJournalEntry<'_>,
+) -> Result<PostedEntry, sqlx::Error> {
+    let header = sqlx::query!(
+        r#"
+        INSERT INTO journal_entries
+            (id, entry_type, source_type, source_id, reverses_entry_id,
+             idempotency_scope, idempotency_key, idempotency_hash, note, created_by)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        RETURNING seq, posted_at
+        "#,
+        entry.id,
+        entry.entry_type as JournalEntryType,
+        entry.source_type,
+        entry.source_id,
+        entry.reverses_entry_id,
+        entry.idempotency_scope,
+        entry.idempotency_key,
+        entry.idempotency_hash,
+        entry.note,
+        entry.created_by,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+
+    for (idx, line) in entry.lines.into_iter().enumerate() {
+        let line_no = i16::try_from(idx + 1).expect("journal entry line count fits i16");
+        sqlx::query!(
+            r#"
+            INSERT INTO journal_lines
+                (id, entry_id, line_no, account_id, line_kind, debit, credit,
+                 payment_method_id, counterpart_line_id, document_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            "#,
+            line.id,
+            entry.id,
+            line_no,
+            line.account_id,
+            line.line_kind as JournalLineKind,
+            line.debit,
+            line.credit,
+            line.payment_method_id,
+            line.counterpart_line_id,
+            line.document_id,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+
+    Ok(PostedEntry {
+        id: entry.id,
+        seq: header.seq,
+        posted_at: header.posted_at,
+    })
+}
+
+/// Insert one or more append-only allocations linking credit source lines to
+/// charge or refund target lines on the same AR/AP account.
+pub async fn insert_allocations(
+    conn: &mut PgConnection,
+    allocs: &[NewAllocation],
+) -> Result<(), sqlx::Error> {
+    if allocs.is_empty() {
+        return Ok(());
+    }
+
+    let mut ids = Vec::with_capacity(allocs.len());
+    let mut source_ids = Vec::with_capacity(allocs.len());
+    let mut target_ids = Vec::with_capacity(allocs.len());
+    let mut amounts = Vec::with_capacity(allocs.len());
+
+    for alloc in allocs {
+        ids.push(Uuid::now_v7());
+        source_ids.push(alloc.source_line_id);
+        target_ids.push(alloc.target_line_id);
+        amounts.push(alloc.amount);
+    }
+
+    sqlx::query!(
+        r#"
+        INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+        SELECT * FROM UNNEST($1::uuid[], $2::uuid[], $3::uuid[], $4::numeric[])
+        "#,
+        &ids,
+        &source_ids,
+        &target_ids,
+        &amounts,
+    )
+    .execute(&mut *conn)
+    .await?;
+
+    Ok(())
+}
+
+/// Look up an existing journal entry by `(idempotency_scope, entry_type, key)`.
+pub async fn find_idempotent_entry(
+    conn: &mut PgConnection,
+    scope: Uuid,
+    entry_type: JournalEntryType,
+    key: &str,
+) -> Result<Option<IdempotentEntry>, sqlx::Error> {
+    let row = sqlx::query!(
+        r#"
+        SELECT id, seq, idempotency_hash
+        FROM journal_entries
+        WHERE idempotency_scope = $1
+          AND entry_type = $2
+          AND idempotency_key = $3
+        "#,
+        scope,
+        entry_type as JournalEntryType,
+        key,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    Ok(row.map(|r| IdempotentEntry {
+        id: r.id,
+        seq: r.seq,
+        idempotency_hash: r.idempotency_hash,
+    }))
+}
+
+/// Read derived balances for one AR or AP account from the single-source view
+/// `ledger_party_balances`.
+pub async fn party_balance<'e, E>(
+    executor: E,
+    account_id: Uuid,
+) -> Result<PartyBalance, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
+    let row = sqlx::query!(
+        r#"
+        SELECT balance AS "balance!: Decimal",
+               charged_total AS "charged_total!: Decimal",
+               credited_total AS "credited_total!: Decimal",
+               outstanding_total AS "outstanding_total!: Decimal",
+               available_credit AS "available_credit!: Decimal"
+        FROM ledger_party_balances
+        WHERE account_id = $1
+        "#,
+        account_id,
+    )
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(match row {
+        Some(r) => PartyBalance {
+            balance: r.balance,
+            charged_total: r.charged_total,
+            credited_total: r.credited_total,
+            outstanding_total: r.outstanding_total,
+            available_credit: r.available_credit,
+        },
+        None => PartyBalance {
+            balance: Decimal::ZERO,
+            charged_total: Decimal::ZERO,
+            credited_total: Decimal::ZERO,
+            outstanding_total: Decimal::ZERO,
+            available_credit: Decimal::ZERO,
+        },
+    })
+}
+
+/// Read derived balance for one wallet from `ledger_wallet_balances`.
+pub async fn wallet_balance<'e, E>(executor: E, wallet_id: Uuid) -> Result<Decimal, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
+    let balance = sqlx::query_scalar!(
+        r#"
+        SELECT balance AS "balance!: Decimal"
+        FROM ledger_wallet_balances
+        WHERE wallet_id = $1
+        "#,
+        wallet_id,
+    )
+    .fetch_optional(executor)
+    .await?
+    .unwrap_or(Decimal::ZERO);
+
+    Ok(balance)
+}
+
+/// Unapplied credit sources (`payment` or `return_credit` lines with remaining
+/// allocatable amount > 0) for one AR/AP account.
+///
+/// When `preferred_wallet_account_id` is supplied (used by credit refunds to
+/// preserve physical wallet correspondence), sources backed by that wallet
+/// appear first; ties break strictly by `(je.seq ASC, jl.line_no ASC)`.
+pub async fn unapplied_credit_sources(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    preferred_wallet_account_id: Option<Uuid>,
+) -> Result<Vec<UnappliedEntry>, sqlx::Error> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT jl.id AS entry_id,
+               ((jl.debit + jl.credit) - COALESCE(a.used, 0))::numeric(14,2)
+                   AS "available!: Decimal"
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        LEFT JOIN journal_lines cp ON cp.id = jl.counterpart_line_id
+        LEFT JOIN LATERAL (
+            SELECT SUM(amount) AS used
+            FROM ledger_allocations
+            WHERE source_line_id = jl.id
+        ) a ON TRUE
+        WHERE jl.account_id = $1
+          AND jl.line_kind IN ('payment', 'return_credit')
+          AND (jl.debit + jl.credit) - COALESCE(a.used, 0) > 0
+        ORDER BY
+            CASE
+                WHEN $2::uuid IS NOT NULL AND cp.account_id = $2::uuid THEN 0
+                ELSE 1
+            END ASC,
+            je.seq ASC,
+            jl.line_no ASC
+        "#,
+        account_id,
+        preferred_wallet_account_id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| UnappliedEntry {
+            entry_id: r.entry_id,
+            available: r.available,
+        })
+        .collect())
+}
+
+/// Look up the `charge` line for a completed sale or purchase on an AR/AP
+/// account, returning `(charge_line_id, total_charge, already_allocated)`.
+pub async fn charge_line_for_document<'e, E>(
+    executor: E,
+    account_id: Uuid,
+    document_id: Uuid,
+) -> Result<Option<(Uuid, Decimal, Decimal)>, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
+    let row = sqlx::query!(
+        r#"
+        SELECT jl.id,
+               (jl.debit + jl.credit)::numeric(14,2) AS "charged!: Decimal",
+               COALESCE(a.allocated, 0)::numeric(14,2) AS "allocated!: Decimal"
+        FROM journal_lines jl
+        LEFT JOIN LATERAL (
+            SELECT SUM(amount) AS allocated
+            FROM ledger_allocations
+            WHERE target_line_id = jl.id
+        ) a ON TRUE
+        WHERE jl.account_id = $1
+          AND jl.line_kind = 'charge'
+          AND jl.document_id = $2
+        "#,
+        account_id,
+        document_id,
+    )
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(row.map(|r| (r.id, r.charged, r.allocated)))
+}
+
+/// One cash tender that paid a sale or purchase (upfront or later from the
+/// counterparty drawer — unified under Option A) with its remaining refundable
+/// capacity.
+#[derive(Debug, Clone)]
+pub struct RefundableTender {
+    pub wallet_id: Uuid,
+    pub wallet_account_id: Uuid,
+    pub wallet_name: String,
+    pub payment_method_id: Uuid,
+    pub payment_method_name: String,
+    pub remaining: Decimal,
+}
+
+/// Remaining cash-refundable capacity per `(wallet, payment_method)` for a
+/// registered counterparty's sale or purchase `charge` line.
+///
+/// Under Option A, both upfront payments and later drawer receipts/payments
+/// land as `payment` lines allocated to the `charge` line and linked 1:1 via
+/// `counterpart_line_id` to their wallet `cash_leg`. Prior `return_refund`
+/// cash legs on return documents belonging to the same sale/purchase are
+/// subtracted per tender.
+pub async fn allocated_tenders_for_charge<'e, E>(
+    executor: E,
+    charge_line_id: Uuid,
+    return_document_ids: &[Uuid],
+) -> Result<Vec<RefundableTender>, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
+    let rows = sqlx::query!(
+        r#"
+        WITH paid_by_tender AS (
+            SELECT w.id AS wallet_id,
+                   w.ledger_account_id AS wallet_account_id,
+                   cp.payment_method_id,
+                   SUM(a.amount) AS paid,
+                   MIN(je.seq) AS first_seq,
+                   MIN(jl.line_no) AS first_line_no
+            FROM ledger_allocations a
+            JOIN journal_lines jl ON jl.id = a.source_line_id
+            JOIN journal_entries je ON je.id = jl.entry_id
+            JOIN journal_lines cp ON cp.id = jl.counterpart_line_id
+            JOIN wallets w ON w.ledger_account_id = cp.account_id
+            WHERE a.target_line_id = $1
+              AND jl.line_kind = 'payment'
+              AND cp.payment_method_id IS NOT NULL
+            GROUP BY w.id, w.ledger_account_id, cp.payment_method_id
+        ),
+        refunded_by_tender AS (
+            SELECT w.id AS wallet_id,
+                   jl.payment_method_id,
+                   SUM(jl.debit + jl.credit) AS refunded
+            FROM journal_lines jl
+            JOIN wallets w ON w.ledger_account_id = jl.account_id
+            WHERE jl.line_kind = 'cash_leg'
+              AND jl.document_id = ANY($2::uuid[])
+              AND jl.payment_method_id IS NOT NULL
+            GROUP BY w.id, jl.payment_method_id
+        )
+        SELECT p.wallet_id AS "wallet_id!: Uuid",
+               p.wallet_account_id AS "wallet_account_id!: Uuid",
+               w.name AS "wallet_name!",
+               p.payment_method_id AS "payment_method_id!: Uuid",
+               pm.name AS "payment_method_name!",
+               GREATEST(p.paid - COALESCE(r.refunded, 0), 0)::numeric(14,2)
+                   AS "remaining!: Decimal"
+        FROM paid_by_tender p
+        JOIN wallets w ON w.id = p.wallet_id
+        JOIN payment_methods pm ON pm.id = p.payment_method_id
+        LEFT JOIN refunded_by_tender r
+               ON r.wallet_id = p.wallet_id
+              AND r.payment_method_id = p.payment_method_id
+        WHERE p.paid - COALESCE(r.refunded, 0) > 0
+        ORDER BY p.first_seq ASC, p.first_line_no ASC, p.wallet_id ASC, p.payment_method_id ASC
+        "#,
+        charge_line_id,
+        return_document_ids,
+    )
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| RefundableTender {
+            wallet_id: r.wallet_id,
+            wallet_account_id: r.wallet_account_id,
+            wallet_name: r.wallet_name,
+            payment_method_id: r.payment_method_id,
+            payment_method_name: r.payment_method_name,
+            remaining: r.remaining,
+        })
+        .collect())
+}
+
+/// Remaining cash-refundable capacity per `(wallet, payment_method)` for an
+/// anonymous walk-in sale (no AR `charge` line).
+pub async fn walkin_tenders_for_sale<'e, E>(
+    executor: E,
+    sale_id: Uuid,
+    credit_note_ids: &[Uuid],
+) -> Result<Vec<RefundableTender>, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
+    let rows = sqlx::query!(
+        r#"
+        WITH paid_by_tender AS (
+            SELECT w.id AS wallet_id,
+                   w.ledger_account_id AS wallet_account_id,
+                   jl.payment_method_id,
+                   SUM(jl.debit) AS paid,
+                   MIN(je.seq) AS first_seq,
+                   MIN(jl.line_no) AS first_line_no
+            FROM journal_lines jl
+            JOIN journal_entries je ON je.id = jl.entry_id
+            JOIN wallets w ON w.ledger_account_id = jl.account_id
+            WHERE je.entry_type = 'sale_completion'
+              AND je.source_type = 'sale'
+              AND je.source_id = $1
+              AND jl.line_kind = 'cash_leg'
+              AND jl.payment_method_id IS NOT NULL
+            GROUP BY w.id, w.ledger_account_id, jl.payment_method_id
+        ),
+        refunded_by_tender AS (
+            SELECT w.id AS wallet_id,
+                   jl.payment_method_id,
+                   SUM(jl.credit) AS refunded
+            FROM journal_lines jl
+            JOIN wallets w ON w.ledger_account_id = jl.account_id
+            WHERE jl.line_kind = 'cash_leg'
+              AND jl.document_id = ANY($2::uuid[])
+              AND jl.payment_method_id IS NOT NULL
+            GROUP BY w.id, jl.payment_method_id
+        )
+        SELECT p.wallet_id AS "wallet_id!: Uuid",
+               p.wallet_account_id AS "wallet_account_id!: Uuid",
+               w.name AS "wallet_name!",
+               p.payment_method_id AS "payment_method_id!: Uuid",
+               pm.name AS "payment_method_name!",
+               GREATEST(p.paid - COALESCE(r.refunded, 0), 0)::numeric(14,2)
+                   AS "remaining!: Decimal"
+        FROM paid_by_tender p
+        JOIN wallets w ON w.id = p.wallet_id
+        JOIN payment_methods pm ON pm.id = p.payment_method_id
+        LEFT JOIN refunded_by_tender r
+               ON r.wallet_id = p.wallet_id
+              AND r.payment_method_id = p.payment_method_id
+        WHERE p.paid - COALESCE(r.refunded, 0) > 0
+        ORDER BY p.first_seq ASC, p.first_line_no ASC, p.wallet_id ASC, p.payment_method_id ASC
+        "#,
+        sale_id,
+        credit_note_ids,
+    )
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| RefundableTender {
+            wallet_id: r.wallet_id,
+            wallet_account_id: r.wallet_account_id,
+            wallet_name: r.wallet_name,
+            payment_method_id: r.payment_method_id,
+            payment_method_name: r.payment_method_name,
+            remaining: r.remaining,
+        })
+        .collect())
+}
+
+/// Global trial balance summed by ledger account kind.
+pub async fn trial_balance(pool: &PgPool) -> Result<TrialBalanceReport, sqlx::Error> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT la.kind AS "kind!: LedgerAccountKind",
+               COALESCE(SUM(jl.debit), 0)::numeric(14,2) AS "total_debit!: Decimal",
+               COALESCE(SUM(jl.credit), 0)::numeric(14,2) AS "total_credit!: Decimal"
+        FROM ledger_accounts la
+        LEFT JOIN journal_lines jl ON jl.account_id = la.id
+        GROUP BY la.kind
+        ORDER BY la.kind ASC
+        "#
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut total_debit = Decimal::ZERO;
+    let mut total_credit = Decimal::ZERO;
+    let accounts: Vec<TrialBalanceAccountRow> = rows
+        .into_iter()
+        .map(|r| {
+            total_debit += r.total_debit;
+            total_credit += r.total_credit;
+            TrialBalanceAccountRow {
+                kind: r.kind,
+                total_debit: r.total_debit,
+                total_credit: r.total_credit,
+            }
+        })
+        .collect();
+
+    Ok(TrialBalanceReport {
+        total_debit,
+        total_credit,
+        is_balanced: total_debit == total_credit,
+        accounts,
+    })
+}

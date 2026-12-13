@@ -16,7 +16,10 @@ use super::model::{
     PurchasePaymentInput, PurchaseStatus,
 };
 use crate::catalog::model::ProductKind;
-use crate::payments::model::WalletMovementKind;
+use crate::ledger::{
+    self, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry, NewJournalLine,
+    PURCHASES_COST_ACCOUNT_ID,
+};
 use crate::payments::repository as payments;
 
 #[derive(Debug, thiserror::Error)]
@@ -943,7 +946,7 @@ pub struct CompletedPurchase {
 
 struct ResolvedPayment {
     payment_method_id: Uuid,
-    wallet_id: Uuid,
+    wallet_account_id: Uuid,
     amount: Decimal,
 }
 
@@ -990,7 +993,7 @@ async fn resolve_payments(
 
         resolved.push(ResolvedPayment {
             payment_method_id: method.id,
-            wallet_id: method.wallet_id,
+            wallet_account_id: method.wallet_account_id,
             amount: payment.amount,
         });
     }
@@ -1196,58 +1199,56 @@ async fn lock_products_and_compute_total(
     Ok((total, snapshots))
 }
 
-/// What the credit gate hands the charge it authorized: the lock it took,
-/// plus the balances it read under that lock. One reading serves both writes
-/// below — the charge and the automatic credit application — so a completion
-/// scans the ledger's sums exactly once.
-struct AuthorizedAccount {
-    lock: crate::supplier_accounts::repository::SupplierLock,
-    balances: crate::accounts::AccountBalances,
-}
-
 /// Lock and validate the supplier and payments before any write.
 ///
-/// On the cash path (`on_account == 0`), lock `suppliers FOR UPDATE` and
-/// verify `is_active` before resolving payments so an inactive supplier
-/// keeps its baseline `409 SupplierInactive` precedence over `422` payment
-/// errors. On the on-account path (`on_account > 0`), validate payment
-/// arithmetic and methods first so malformed sums do not acquire the
-/// supplier advisory lock, then take it (`lock_supplier`, advisory seed `1`)
-/// and run `authorize_credit` under the returned proof (-> `suppliers FOR
-/// UPDATE`). Both paths preserve the global lock order `purchases` ->
-/// `products` -> [advisory lock] -> `suppliers`.
-///
-/// Returns the resolved charges, the supplier name to freeze on the
-/// purchase, and the proof for the on-account path — the lock plus the
-/// balances the gate read under it — while the cash path takes no advisory
-/// lock, writes no account entry, and reads no balances, so its proof is
-/// `None`.
+/// Preserves the global lock order `purchases -> products -> [advisory lock] ->
+/// suppliers`, while also preserving the baseline `409 SupplierInactive`
+/// precedence over `422` payment errors on the cash path (`on_account == 0`).
 async fn resolve_supplier_and_payments(
     conn: &mut sqlx::PgConnection,
     supplier_id: Uuid,
     payments_input: &[PurchasePaymentInput],
     on_account: Decimal,
     total: Decimal,
-) -> Result<(Vec<ResolvedPayment>, String, Option<AuthorizedAccount>), RepoError> {
-    let (charges, supplier_name, authorization) = if on_account > Decimal::ZERO {
+) -> Result<
+    (
+        Vec<ResolvedPayment>,
+        String,
+        Option<crate::supplier_accounts::repository::SupplierLock>,
+    ),
+    RepoError,
+> {
+    if on_account > Decimal::ZERO {
         let charges = resolve_payments(&mut *conn, payments_input, on_account, total).await?;
 
         let lock = crate::supplier_accounts::repository::lock_supplier(&mut *conn, supplier_id)
             .await
             .map_err(map_authorize_error)?;
 
-        let balances =
-            crate::supplier_accounts::repository::authorize_credit(&mut *conn, &lock, on_account)
-                .await
-                .map_err(map_authorize_error)?;
+        let supplier = sqlx::query!(
+            "SELECT name, is_active FROM suppliers WHERE id = $1 FOR UPDATE",
+            supplier_id
+        )
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(RepoError::SupplierNotFound)?;
 
-        let name = sqlx::query_scalar!("SELECT name FROM suppliers WHERE id = $1", supplier_id)
-            .fetch_optional(&mut *conn)
-            .await?
-            .ok_or(RepoError::SupplierNotFound)?;
+        if !supplier.is_active {
+            return Err(RepoError::SupplierInactive);
+        }
 
-        (charges, name, Some(AuthorizedAccount { lock, balances }))
+        Ok((charges, supplier.name, Some(lock)))
     } else {
+        let lock = if total > Decimal::ZERO {
+            Some(
+                crate::supplier_accounts::repository::lock_supplier(&mut *conn, supplier_id)
+                    .await
+                    .map_err(map_authorize_error)?,
+            )
+        } else {
+            None
+        };
+
         let supplier = sqlx::query!(
             "SELECT name, is_active FROM suppliers WHERE id = $1 FOR UPDATE",
             supplier_id
@@ -1261,10 +1262,8 @@ async fn resolve_supplier_and_payments(
         }
 
         let charges = resolve_payments(&mut *conn, payments_input, on_account, total).await?;
-        (charges, supplier.name, None)
-    };
-
-    Ok((charges, supplier_name, authorization))
+        Ok((charges, supplier.name, lock))
+    }
 }
 
 /// Pass 2: record stock inflows.
@@ -1298,40 +1297,105 @@ async fn insert_stock_movements(
     Ok(movement_ids)
 }
 
-/// Pass 3: record wallet outflows for the upfront cash legs.
-async fn insert_payment_movements(
+/// Post the balanced double-entry journal entry for a completed purchase under
+/// Option A (ADR 0015), allocate upfront payments to the AP charge, and
+/// auto-apply pre-existing supplier credit to any remaining `on_account` debt.
+///
+/// Returns `(payment_movement_ids, credit_applied)`.
+#[allow(clippy::too_many_arguments)]
+async fn post_purchase_ledger_entry(
     conn: &mut sqlx::PgConnection,
-    charges: &[ResolvedPayment],
+    supplier_lock: Option<&crate::supplier_accounts::repository::SupplierLock>,
     purchase_id: Uuid,
+    total: Decimal,
+    charges: &[ResolvedPayment],
+    on_account: Decimal,
     ledger_note: &str,
     actor: Uuid,
-) -> Result<Vec<Uuid>, RepoError> {
-    let mut payment_movement_ids = Vec::with_capacity(charges.len());
-    for charge in charges {
-        let movement_id = payments::insert_movement(
-            &mut *conn,
-            payments::NewWalletMovement {
-                wallet_id: charge.wallet_id,
-                kind: WalletMovementKind::PurchasePayment,
-                amount: charge.amount,
-                sale_id: None,
-                purchase_id: Some(purchase_id),
-                payment_method_id: Some(charge.payment_method_id),
-                credit_note_id: None,
-                purchase_return_id: None,
-                customer_id: None,
-                supplier_id: None,
-                note: Some(ledger_note),
-                created_by: Some(actor),
-            },
-        )
-        .await
-        .map_err(map_payment_error)?;
-
-        payment_movement_ids.push(movement_id);
+) -> Result<(Vec<Uuid>, Decimal), RepoError> {
+    if on_account > Decimal::ZERO && supplier_lock.is_none() {
+        return Err(RepoError::SettlementWithoutLock);
+    }
+    if total <= Decimal::ZERO {
+        return Ok((Vec::new(), Decimal::ZERO));
     }
 
-    Ok(payment_movement_ids)
+    let lock = supplier_lock.ok_or(RepoError::SettlementWithoutLock)?;
+
+    let cost_line = NewJournalLine::debit(
+        PURCHASES_COST_ACCOUNT_ID,
+        JournalLineKind::PurchasesLeg,
+        total,
+    )
+    .with_document(purchase_id);
+    let charge_line = NewJournalLine::credit(lock.account_id(), JournalLineKind::Charge, total)
+        .with_document(purchase_id);
+    let charge_line_id = charge_line.id;
+
+    let mut lines = Vec::with_capacity(2 + charges.len() * 2);
+    lines.push(cost_line);
+    lines.push(charge_line);
+
+    let mut payment_movement_ids = Vec::with_capacity(charges.len());
+    let mut allocs = Vec::with_capacity(charges.len());
+
+    for charge in charges {
+        let cash_line = NewJournalLine::credit(
+            charge.wallet_account_id,
+            JournalLineKind::CashLeg,
+            charge.amount,
+        )
+        .with_payment_method(Some(charge.payment_method_id))
+        .with_document(purchase_id);
+        let payment_line =
+            NewJournalLine::debit(lock.account_id(), JournalLineKind::Payment, charge.amount)
+                .with_counterpart(cash_line.id)
+                .with_document(purchase_id);
+
+        payment_movement_ids.push(cash_line.id);
+        allocs.push(NewAllocation {
+            source_line_id: payment_line.id,
+            target_line_id: charge_line_id,
+            amount: charge.amount,
+        });
+        lines.push(cash_line);
+        lines.push(payment_line);
+    }
+
+    ledger::post_entry(
+        &mut *conn,
+        NewJournalEntry {
+            id: Uuid::now_v7(),
+            entry_type: JournalEntryType::PurchaseCompletion,
+            source_type: Some("purchase"),
+            source_id: Some(purchase_id),
+            reverses_entry_id: None,
+            idempotency_scope: None,
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: Some(ledger_note),
+            created_by: actor,
+            lines,
+        },
+    )
+    .await?;
+
+    ledger::insert_allocations(&mut *conn, &allocs).await?;
+
+    let credit_applied = if on_account > Decimal::ZERO {
+        crate::supplier_accounts::repository::apply_available_credit(
+            &mut *conn,
+            lock,
+            charge_line_id,
+            on_account,
+        )
+        .await
+        .map_err(map_account_write_error)?
+    } else {
+        Decimal::ZERO
+    };
+
+    Ok((payment_movement_ids, credit_applied))
 }
 
 /// Close the purchase and freeze supplier_name + total in the same statement.
@@ -1411,53 +1475,6 @@ async fn close_purchase(
             })
         }
     }
-}
-
-/// Record the on-account payable and automatically apply any available
-/// unapplied supplier advance credit oldest-first inside the same commit.
-///
-/// The proof comes from the credit gate — the lock it took plus the balances
-/// it read under that lock — so neither write re-takes or re-reads what this
-/// transaction already holds: a `purchase_charge` is none of the three sums
-/// `available_credit` counts (`paid - refunded - allocated`), and allocations
-/// never point at a charge entry, so the gate's reading is still current
-/// after the charge. A decided on-account amount without the proof is
-/// refused, never skipped.
-///
-/// Returns the credit applied, zero when nothing was on account.
-async fn charge_supplier_account(
-    conn: &mut sqlx::PgConnection,
-    authorization: Option<&AuthorizedAccount>,
-    purchase_id: Uuid,
-    on_account: Decimal,
-    actor: Uuid,
-) -> Result<Decimal, RepoError> {
-    let mut credit_applied = Decimal::ZERO;
-    if on_account > Decimal::ZERO {
-        let authorization = authorization.ok_or(RepoError::SettlementWithoutLock)?;
-
-        crate::supplier_accounts::repository::record_charge(
-            &mut *conn,
-            &authorization.lock,
-            purchase_id,
-            on_account,
-            actor,
-        )
-        .await
-        .map_err(map_account_write_error)?;
-
-        credit_applied = crate::supplier_accounts::repository::apply_available_credit(
-            &mut *conn,
-            &authorization.lock,
-            purchase_id,
-            on_account,
-            authorization.balances.available_credit,
-        )
-        .await
-        .map_err(map_account_write_error)?;
-    }
-
-    Ok(credit_applied)
 }
 
 /// Upsert per-supplier cost history for every completed line with positive
@@ -1597,15 +1614,13 @@ pub async fn complete(
         .ok_or(RepoError::SupplierRequired)?;
     let items = load_draft_lines(&mut tx, purchase_id).await?;
     let (total, snapshots) = lock_products_and_compute_total(&mut tx, &items).await?;
-    let (charges, supplier_name, supplier_authorization) =
+    let (charges, supplier_name, supplier_lock) =
         resolve_supplier_and_payments(&mut tx, supplier_id, payments_input, on_account, total)
             .await?;
 
     let ledger_note = format!("Purchase {}", &purchase_id.to_string()[..8]);
 
     let movement_ids = insert_stock_movements(&mut tx, &items, &ledger_note, actor).await?;
-    let payment_movement_ids =
-        insert_payment_movements(&mut tx, &charges, purchase_id, &ledger_note, actor).await?;
     let completed_at = close_purchase(
         &mut tx,
         purchase_id,
@@ -1621,11 +1636,14 @@ pub async fn complete(
     let supplier_prev =
         upsert_product_supplier_costs(&mut tx, supplier_id, purchase_id, completed_at, &items)
             .await?;
-    let credit_applied = charge_supplier_account(
+    let (payment_movement_ids, credit_applied) = post_purchase_ledger_entry(
         &mut tx,
-        supplier_authorization.as_ref(),
+        supplier_lock.as_ref(),
         purchase_id,
+        total,
+        &charges,
         on_account,
+        &ledger_note,
         actor,
     )
     .await?;
@@ -1657,10 +1675,18 @@ mod settlement_lock_tests {
     #[sqlx::test]
     async fn a_decided_on_account_charge_without_a_lock_is_refused_not_skipped(pool: sqlx::PgPool) {
         let mut tx = pool.begin().await.unwrap();
-        let err =
-            charge_supplier_account(&mut tx, None, Uuid::now_v7(), Decimal::ONE, Uuid::now_v7())
-                .await
-                .unwrap_err();
+        let err = post_purchase_ledger_entry(
+            &mut tx,
+            None,
+            Uuid::now_v7(),
+            Decimal::ONE,
+            &[],
+            Decimal::ONE,
+            "Purchase test",
+            Uuid::now_v7(),
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, RepoError::SettlementWithoutLock));
         tx.rollback().await.unwrap();
     }
@@ -1695,8 +1721,15 @@ mod close_guard_tests {
     async fn close_purchase_repeats_the_draft_guard(pool: sqlx::PgPool) {
         let actor = seed_actor(&pool).await;
         let supplier_id = Uuid::now_v7();
-        sqlx::query("INSERT INTO suppliers (id, name) VALUES ($1, 'Close Guard Supplier')")
+        let ledger_account_id = crate::ledger::create_account(
+            &mut *pool.acquire().await.unwrap(),
+            crate::ledger::LedgerAccountKind::SupplierAp,
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO suppliers (id, name, ledger_account_id) VALUES ($1, 'Close Guard Supplier', $2)")
             .bind(supplier_id)
+            .bind(ledger_account_id)
             .execute(&pool)
             .await
             .unwrap();

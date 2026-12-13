@@ -234,23 +234,12 @@ pub async fn record_manual_movement(
 
     Ok(repository::insert_manual_movement(
         pool,
-        repository::NewWalletMovement {
+        repository::NewManualWalletMovement {
             wallet_id,
             kind: input.kind,
             amount,
-            sale_id: None,
-            purchase_id: None,
-            payment_method_id: None,
-            credit_note_id: None,
-            purchase_return_id: None,
-            // Manual movements never belong to a customer's account: the
-            // database constraint refuses a `customer_id` on any kind except
-            // `account_payment` and `account_payment_refund`, which this route
-            // must keep rejecting.
-            customer_id: None,
-            supplier_id: None,
             note: note.as_deref(),
-            created_by: Some(input.actor_id),
+            created_by: input.actor_id,
         },
     )
     .await?)

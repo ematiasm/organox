@@ -12,7 +12,6 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::accounts::{AmountError, IdempotencyKeyError, LIST_MAX_LIMIT, STATEMENT_MAX_LIMIT};
-use crate::payments::model::WalletMovementKind;
 use crate::payments::repository as wallets;
 use crate::supplier_accounts::model::{
     PayablesSummary, StatementOrder, SupplierAccountStatement, SupplierAccountStatementEntry,
@@ -79,7 +78,6 @@ impl From<RepoError> for SupplierAccountError {
             | RepoError::OutstandingExceeded { .. }
             | RepoError::PaymentOverAllocated { .. }
             | RepoError::DuplicateAllocation { .. }
-            | RepoError::MovementOfAnotherSupplier
             | RepoError::CreditRefundExceedsCredit { .. } => SupplierAccountError::Validation(err),
             other => SupplierAccountError::Internal(other),
         }
@@ -227,30 +225,12 @@ pub async fn record_payment(
         return Err(SupplierAccountError::MethodUnavailable);
     }
 
-    let movement_id = wallets::insert_movement(
-        &mut *tx,
-        wallets::NewWalletMovement {
-            wallet_id: method.wallet_id,
-            kind: WalletMovementKind::SupplierAccountPayment,
-            amount: input.amount,
-            sale_id: None,
-            purchase_id: None,
-            payment_method_id: Some(method.id),
-            credit_note_id: None,
-            purchase_return_id: None,
-            customer_id: None,
-            supplier_id: Some(supplier_id),
-            note: input.note,
-            created_by: Some(input.actor),
-        },
-    )
-    .await?;
-
     let recorded = repository::record_payment(
         &mut tx,
         &lock,
         repository::NewSupplierPayment {
-            wallet_movement_id: movement_id,
+            wallet_account_id: method.wallet_account_id,
+            payment_method_id: method.id,
             amount: input.amount,
             allocations: input.allocations,
             idempotency_key,
@@ -272,12 +252,10 @@ pub async fn record_payment(
 
     Ok(RecordedPayment {
         entry_id: recorded.entry_id,
-        wallet_movement_id: movement_id,
+        wallet_movement_id: recorded.wallet_movement_id,
         balance,
         available_credit,
         allocations,
-        // A replay was answered above, before anything was written; a
-        // payment that reached the repository is always fresh.
         replayed: false,
     })
 }
@@ -346,30 +324,12 @@ pub async fn refund_credit(
         return Err(SupplierAccountError::MethodUnavailable);
     }
 
-    let movement_id = wallets::insert_movement(
-        &mut *tx,
-        wallets::NewWalletMovement {
-            wallet_id: method.wallet_id,
-            kind: WalletMovementKind::SupplierAccountRefund,
-            amount: input.amount,
-            sale_id: None,
-            purchase_id: None,
-            payment_method_id: Some(method.id),
-            credit_note_id: None,
-            purchase_return_id: None,
-            customer_id: None,
-            supplier_id: Some(supplier_id),
-            note: Some(note),
-            created_by: Some(input.actor),
-        },
-    )
-    .await?;
-
-    let (entry_id, balances) = repository::record_credit_refund(
+    let (entry_id, wallet_movement_id, balances) = repository::record_credit_refund(
         &mut tx,
         &lock,
         repository::NewSupplierCreditRefund {
-            wallet_movement_id: movement_id,
+            wallet_account_id: method.wallet_account_id,
+            payment_method_id: method.id,
             amount: input.amount,
             idempotency_key,
             idempotency_hash: idempotency_hash.as_deref(),
@@ -379,14 +339,11 @@ pub async fn refund_credit(
     )
     .await?;
 
-    // The refund write returns the post-refund balances it derived from its
-    // own affordability reading, so the response needs no second scan of the
-    // ledger: the whole transaction reads the balances exactly once.
     tx.commit().await?;
 
     Ok(RefundedCredit {
         entry_id,
-        wallet_movement_id: movement_id,
+        wallet_movement_id,
         balance: balances.balance,
         available_credit: balances.available_credit,
         replayed: false,
