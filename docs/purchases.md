@@ -51,6 +51,12 @@ updates in one batch:
   prior `current_cost` and `current_cost_updated_at` advances to `completed_at`;
   when the same cost repeats, `previous_cost` and `current_cost_updated_at` stay
   unchanged while `last_purchase_id` refreshes.
+- **Draft entry prefills the supplier's last cost**: picking a product in the
+  add-item form queries `GET /products/{id}/supplier-costs` and fills the unit
+  cost with that supplier's `current_cost` when one exists, clearing a stale
+  auto-filled cost otherwise. A value the operator typed is never overwritten;
+  changing the draft supplier refreshes an auto-filled cost for the new
+  supplier.
 - **Post-completion cost-change detection (`cost_changes[]`)**:
   `POST /api/v1/purchases/{id}/complete` compares each positive `unit_cost`
   against `products.cost` (`IS DISTINCT FROM`) and returns `cost_changes[]`

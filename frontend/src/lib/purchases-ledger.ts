@@ -68,6 +68,45 @@ export function hasActiveLedgerFilters(params: {
 }
 
 /**
+ * Group the settled per-purchase return lookups by purchase id, newest first.
+ * A rejected lookup or a purchase without returns is omitted, so one failed
+ * request never breaks the ledger. The API array is copied, never sorted in
+ * place.
+ */
+export function ledgerReturnsByPurchaseId<
+	R extends { id: string; purchase_id: string; created_at: string }
+>(
+	results: ReadonlyArray<PromiseSettledResult<{ purchase_id: string; returns: R[] }>>
+): Record<string, R[]> {
+	const byPurchaseId: Record<string, R[]> = {};
+	for (const result of results) {
+		if (result.status !== 'fulfilled') continue;
+		const { purchase_id, returns } = result.value;
+		if (returns.length === 0) continue;
+		byPurchaseId[purchase_id] = [...returns].sort((a, b) =>
+			b.created_at.localeCompare(a.created_at)
+		);
+	}
+	return byPurchaseId;
+}
+
+/**
+ * Key the fulfilled per-purchase return summaries by purchase id. Rejected
+ * lookups are omitted; the caller renders the affected purchase without its
+ * returns instead of breaking the page.
+ */
+export function ledgerSummariesByPurchaseId<S extends { purchase_id: string }>(
+	results: ReadonlyArray<PromiseSettledResult<S>>
+): Record<string, S> {
+	const byPurchaseId: Record<string, S> = {};
+	for (const result of results) {
+		if (result.status !== 'fulfilled') continue;
+		byPurchaseId[result.value.purchase_id] = result.value;
+	}
+	return byPurchaseId;
+}
+
+/**
  * Normalize the supplier's document reference typed in the draft form: trimmed,
  * with a blank input mapping to `null` so it clears the stored reference. The
  * server re-normalizes (and bounds) whatever the UI sends.
