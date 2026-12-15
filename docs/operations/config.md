@@ -47,7 +47,7 @@ stops the process instead of falling back silently, and no secret is defaulted.
 | Any `make` target | `-include .env` plus a bare `export`, so every variable in `.env` is in every recipe's environment | `Makefile:1-11` |
 | Production | `docker compose --env-file .env.prod` interpolates `compose.prod.yaml`, which passes `x-app-env` to both `migrate` and `app` | `compose.prod.yaml:5-7`, `:16-38`, `:71`, `:82` |
 | E2E suite | `scripts/e2e.sh` exports its own values, and sources `.env` only when `DATABASE_URL` is not already set | `scripts/e2e.sh:50-56`, `:141-152` |
-| Build and CI | `SQLX_OFFLINE=true` at compile time, in the image and in both workflows | `Dockerfile:32-35`, `.github/workflows/ci.yml:16-22`, `.github/workflows/e2e.yml:24-29` |
+| Build and CI | `SQLX_OFFLINE=true` at compile time, in the image and in both workflows | `Dockerfile:32-35`, `.github/workflows/ci.yml:25-34`, `.github/workflows/e2e.yml:41-49` |
 
 ## Application variables
 
@@ -89,8 +89,9 @@ Read by `make dev-user` only; documented with the same defaults in
 
 | Variable | Default | Where read | Effect | Who changes it |
 |---|---|---|---|---|
-| `SQLX_OFFLINE` | unset locally; `true` in CI, in the image, and inside `scripts/e2e.sh` | `Makefile:23-24`, `Dockerfile:35`, `.github/workflows/ci.yml:22`, `.github/workflows/e2e.yml:29`, `scripts/e2e.sh:143` | Compiles `sqlx::query!` against the committed `.sqlx/` cache instead of a live database. Also why clippy fails when a query changed without `make prepare` (`Makefile:63-66`) | CI / developer |
-| `CARGO_TERM_COLOR`, `RUST_BACKTRACE` | set by the workflow, not by the code | `.github/workflows/ci.yml:17-18` (and `e2e.yml`) | Compiler output and panic backtraces | CI |
+| `SQLX_OFFLINE` | unset locally; `true` in CI, in the image, and inside `scripts/e2e.sh` | `Makefile:23-24`, `Dockerfile:35`, `.github/workflows/ci.yml:34`, `.github/workflows/e2e.yml:49`, `scripts/e2e.sh:143` | Compiles `sqlx::query!` against the committed `.sqlx/` cache instead of a live database. Also why clippy fails when a query changed without `make prepare` (`Makefile:63-66`) | CI / developer |
+| `CARGO_TERM_COLOR`, `RUST_BACKTRACE` | set by the workflow, not by the code | `.github/workflows/ci.yml:26-27`, `.github/workflows/e2e.yml:42-43` | Compiler output and panic backtraces | CI |
+| `CARGO_PROFILE_DEV_DEBUG` | set by the workflow to `line-tables-only`, not by the code | `.github/workflows/ci.yml:30`, `.github/workflows/e2e.yml:46` | Keeps `file:line` in `RUST_BACKTRACE=1` backtraces while shrinking debuginfo and link time for dev/test builds | CI |
 | `ORGANOX_DEPLOY_TESTS` | unset; `skip` disables the rendered compose assertions | `tests/deploy.rs:34-44` | Without Docker the deploy tests fail rather than skipping silently; `skip` is the deliberate opt-out and prints a message | Developer / CI |
 | `PROBE` | none — runs the whole suite | `Makefile:29-30` (`make e2e PROBE=drawer`) | Names one Playwright spec or legacy probe to run (`README.md:51-52`) | Developer |
 | `PROBE_INPUT` | none | `scripts/e2e.sh:19` | Same target, for calling `scripts/e2e.sh` directly instead of through `make` | Developer |

@@ -3,6 +3,15 @@ name: CI
 on:
   push:
     branches: [main]
+    # A normal code merge already ran all four required checks on its pull
+    # request, so a post-merge run is only needed to refresh the shared
+    # `refs/heads/main` caches when a manifest or this workflow changed.
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - frontend/package-lock.json
+      - .github/workflows/ci.yml
   pull_request:
   workflow_dispatch:
 
@@ -16,6 +25,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # Keep `file:line` in `RUST_BACKTRACE=1` frames while shrinking debuginfo and
+  # link time for dev/test builds.
+  CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
   # Every `sqlx::query!` is verified against the committed `.sqlx/` cache, so
   # no job needs a database to compile. This is also why `clippy` fails when a
   # query changed without regenerating the cache.
@@ -35,14 +47,9 @@ jobs:
         run: rustup show active-toolchain
 
       - name: Cache cargo registry and target
-        uses: actions/cache@v6
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-lint-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-lint-
+          shared-key: lint
 
       - name: cargo fmt
         run: cargo fmt --all --check
@@ -55,6 +62,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
+      # Postgres 18+ keeps PGDATA under `/var/lib/postgresql/<major>/docker`,
+      # so a tmpfs over `/var/lib/postgresql` puts every ephemeral test
+      # database in RAM.
       postgres:
         image: postgres:19-alpine
         env:
@@ -68,6 +78,7 @@ jobs:
           --health-interval 2s
           --health-timeout 5s
           --health-retries 20
+          --tmpfs /var/lib/postgresql:rw,size=1g
     env:
       # Test-only credentials for a throwaway container, never a real secret.
       # `#[sqlx::test]` creates and drops one database per test, so this user
@@ -81,14 +92,9 @@ jobs:
         run: rustup show active-toolchain
 
       - name: Cache cargo registry and target
-        uses: actions/cache@v6
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-test-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-test-
+          shared-key: test
 
       # No migrate step and no sqlx-cli: `#[sqlx::test]` applies ./migrations
       # to each ephemeral database it creates, and SQLX_OFFLINE means the
@@ -135,14 +141,9 @@ jobs:
         run: rustup show active-toolchain
 
       - name: Cache cargo registry and target
-        uses: actions/cache@v6
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-gen-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-gen-
+          shared-key: generated
 
       - uses: actions/setup-node@v7
         with:

@@ -41,3 +41,12 @@ utoipa-swagger-ui = { version = "10", default-features = false, features = ["axu
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rust_decimal_macros = "1"
+
+# Argon2id hashing is deliberately slow and dominates auth tests; optimize the
+# crate and its blake2 backend in dev/test profiles without touching release
+# builds.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
