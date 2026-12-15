@@ -930,10 +930,10 @@ export const en = {
 		costReview: {
 			title: 'Update product prices',
 			description_one:
-				'{count} purchased product has a unit cost that differs from its catalog cost. Review and apply the updates you want.',
+				'{count} purchased product has a unit cost that differs from its catalog cost.',
 			description_other:
-				'{count} purchased products have a unit cost that differs from their catalog cost. Review and apply the updates you want.',
-			roundUpLabel: 'Round sale prices up',
+				'{count} purchased products have a unit cost that differs from their catalog cost.',
+			roundUpLabel: 'Round up',
 			roundUpStep: '↑ {step}',
 			resetSuggested: 'Reset suggested',
 			selectAll: 'Select all',
@@ -946,6 +946,7 @@ export const en = {
 			supplierPrevious: 'Last with this supplier: {cost}',
 			currentPrice: 'Current price: {price}',
 			newSalePrice: 'Sale price',
+			markup: 'Markup',
 			keepSalePrice: 'Keep sale price',
 			groupSyncNotice_one:
 				'Shared-cost group “{group}”: also updates {count} other variant keeping its margin.',

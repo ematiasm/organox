@@ -12,7 +12,13 @@ import type {
 	CostChangeDirection,
 	PurchaseCostChange
 } from './api/client.ts';
-import { formatCents, formatPercent, normalizeDecimalInput, parseCents } from './money.ts';
+import {
+	formatCents,
+	formatPercent,
+	markupFromPrice,
+	normalizeDecimalInput,
+	parseCents
+} from './money.ts';
 
 export interface DraftCostDrift {
 	direction: CostChangeDirection;
@@ -195,6 +201,61 @@ export function buildBulkPricingPayload(rows: CostReviewRow[]): BulkPayloadBuild
 	}
 
 	return { ok: true, items };
+}
+
+/**
+ * Markup percentage of a sale price over its unit cost:
+ * `(price - cost) / cost * 100`, rounded half-away-from-zero to hundredths of a
+ * percent (`"58.42"`, `"-20.00"`). Returns `null` when either value is missing
+ * or invalid, or when `cost` is not positive.
+ */
+export function priceMarkupPercent(
+	cost: string | null | undefined,
+	price: string | null | undefined
+): string | null {
+	if (!cost || !price) return null;
+	const costCents = parseCents(cost);
+	const priceCents = parseCents(price);
+	if (costCents === null || priceCents === null || costCents <= 0n) return null;
+	return formatPercent(markupFromPrice(costCents, priceCents));
+}
+
+/**
+ * Markup the review row ends up with at its new cost, using the sale price the
+ * row will actually apply (the current price while `keepCurrentPrice` is on).
+ */
+export function rowMarkupPercent(row: CostReviewRow): string | null {
+	const price = row.keepCurrentPrice ? row.change.current_price : row.priceInput;
+	return priceMarkupPercent(row.change.new_cost, price);
+}
+
+/**
+ * Toggle `keepCurrentPrice` for one row. Keeping it pins the input to the
+ * current price so the visible price and the markup match what will be sent;
+ * unchecking restores the row's rounding baseline (re-rounded when a quick
+ * step is active).
+ */
+export function setKeepCurrentPrice(
+	rows: CostReviewRow[],
+	productId: string,
+	keep: boolean,
+	activeStepUnits: number | null
+): CostReviewRow[] {
+	return rows.map((row) => {
+		if (row.change.product_id !== productId) return row;
+		if (keep) {
+			return {
+				...row,
+				keepCurrentPrice: true,
+				priceInput: row.change.current_price ?? ''
+			};
+		}
+		const restored =
+			activeStepUnits !== null
+				? (roundUpToStep(row.roundingBasePrice, activeStepUnits) ?? row.roundingBasePrice)
+				: row.roundingBasePrice;
+		return { ...row, keepCurrentPrice: false, priceInput: restored };
+	});
 }
 
 /**

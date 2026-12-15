@@ -937,10 +937,10 @@ export const es = {
 		costReview: {
 			title: 'Actualizar precios de productos',
 			description_one:
-				'{count} producto comprado tiene un costo unitario distinto al de catálogo. Revisa y aplica las actualizaciones que necesites.',
+				'{count} producto comprado tiene un costo unitario distinto al de catálogo.',
 			description_other:
-				'{count} productos comprados tienen un costo unitario distinto al de catálogo. Revisa y aplica las actualizaciones que necesites.',
-			roundUpLabel: 'Redondear precios hacia arriba',
+				'{count} productos comprados tienen un costo unitario distinto al de catálogo.',
+			roundUpLabel: 'Redondear',
 			roundUpStep: '↑ {step}',
 			resetSuggested: 'Restablecer sugeridos',
 			selectAll: 'Seleccionar todo',
@@ -953,6 +953,7 @@ export const es = {
 			supplierPrevious: 'Último con este proveedor: {cost}',
 			currentPrice: 'Precio actual: {price}',
 			newSalePrice: 'Precio de venta',
+			markup: 'Markup',
 			keepSalePrice: 'Mantener precio de venta',
 			groupSyncNotice_one:
 				'Grupo con costo compartido «{group}»: también actualiza {count} variante más conservando su margen.',

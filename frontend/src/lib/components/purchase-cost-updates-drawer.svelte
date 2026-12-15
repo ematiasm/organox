@@ -24,6 +24,8 @@
 		findShareCostGroupConflicts,
 		QUICK_ROUND_STEPS,
 		resetRowsToSuggested,
+		rowMarkupPercent,
+		setKeepCurrentPrice,
 		type CostReviewRow
 	} from '$lib/purchase-cost-updates';
 	import { cn } from '$lib/utils';
@@ -85,6 +87,11 @@
 		row.roundingBasePrice = value;
 	}
 
+	function toggleKeepPrice(row: CostReviewRow, keep: boolean) {
+		error = null;
+		rows = setKeepCurrentPrice(rows, row.change.product_id, keep, activeRoundingStep);
+	}
+
 	function toggleSelectAll() {
 		const nextSelected = !allSelected;
 		rows = rows.map((row) => ({ ...row, selected: nextSelected }));
@@ -144,11 +151,11 @@
 			</SheetDescription>
 		</SheetHeader>
 
-		<div class="border-b border-border bg-muted/25 px-5 py-2.5">
+		<div class="border-b border-border px-5 py-2.5">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<div class="flex flex-wrap items-center gap-1.5">
-					<span class="text-[0.72rem] font-medium text-muted-foreground">
-						{t('purchases.costReview.roundUpLabel')}:
+					<span class="text-xs text-muted-foreground">
+						{t('purchases.costReview.roundUpLabel')}
 					</span>
 					{#each QUICK_ROUND_STEPS as step (step)}
 						<Button
@@ -193,9 +200,10 @@
 				{@const hasConflict = Boolean(
 					row.selected && row.change.group_sync && groupConflicts.has(row.change.group_sync.group_id)
 				)}
+				{@const markup = rowMarkupPercent(row)}
 				<div
 					class={cn(
-						'grid gap-2.5 rounded-lg border p-3.5 transition-colors',
+						'grid gap-3 rounded-lg border p-3.5 transition-colors',
 						hasConflict
 							? 'border-destructive/60 bg-destructive/5'
 							: row.selected
@@ -238,8 +246,8 @@
 						</Badge>
 					</div>
 
-					<div class="flex flex-wrap items-baseline justify-between gap-2 pl-6.5 text-xs">
-						<div class="tabular-nums">
+					<div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 pl-6.5 text-xs tabular-nums">
+						<span>
 							<span class="text-muted-foreground">{t('purchases.costReview.catalogCost')}:</span>
 							<span class="ml-1 text-muted-foreground">
 								{row.change.current_cost !== null && row.change.current_cost !== undefined
@@ -248,10 +256,10 @@
 							</span>
 							<span class="mx-1 text-muted-foreground" aria-hidden="true">→</span>
 							<span class="font-semibold text-foreground">{formatMoney(row.change.new_cost)}</span>
-						</div>
+						</span>
 
 						{#if row.change.supplier_previous_cost}
-							<span class="text-muted-foreground tabular-nums">
+							<span class="text-muted-foreground">
 								{t('purchases.costReview.supplierPrevious', {
 									cost: formatMoney(row.change.supplier_previous_cost)
 								})}
@@ -267,16 +275,31 @@
 							>
 								{t('purchases.costReview.newSalePrice')}
 							</Label>
-							<Input
-								id={`review-price-${row.change.product_id}`}
-								type="text"
-								inputmode="decimal"
-								bind:value={row.priceInput}
-								oninput={(e) => handleManualPriceInput(row, e.currentTarget.value)}
-								disabled={saving || !row.selected || row.keepCurrentPrice}
-								placeholder={t('common.none')}
-								class="h-8 w-36 text-right tabular-nums"
-							/>
+							<div class="flex items-center gap-2">
+								<Input
+									id={`review-price-${row.change.product_id}`}
+									type="text"
+									inputmode="decimal"
+									bind:value={row.priceInput}
+									oninput={(e) => handleManualPriceInput(row, e.currentTarget.value)}
+									disabled={saving || !row.selected || row.keepCurrentPrice}
+									placeholder={t('common.none')}
+									class="h-8 w-32 text-right tabular-nums"
+								/>
+								<span class="inline-flex items-baseline gap-1 text-xs whitespace-nowrap">
+									<span class="text-muted-foreground">{t('purchases.costReview.markup')}</span>
+									<span
+										class={cn(
+											'font-semibold tabular-nums',
+											markup !== null && markup.startsWith('-')
+												? 'text-destructive'
+												: 'text-foreground'
+										)}
+									>
+										{markup !== null ? `${markup}%` : t('common.none')}
+									</span>
+								</span>
+							</div>
 						</div>
 
 						<div class="grid justify-items-end gap-1.5 text-xs">
@@ -294,7 +317,8 @@
 									<input
 										type="checkbox"
 										class="size-3.5 rounded border-input accent-primary"
-										bind:checked={row.keepCurrentPrice}
+										checked={row.keepCurrentPrice}
+										onchange={(e) => toggleKeepPrice(row, e.currentTarget.checked)}
 										disabled={saving || !row.selected}
 									/>
 									<span>{t('purchases.costReview.keepSalePrice')}</span>
