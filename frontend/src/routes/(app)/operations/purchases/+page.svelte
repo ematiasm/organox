@@ -9,12 +9,16 @@
 		type Product,
 		type Purchase,
 		type PurchasePayment,
+		type PurchaseReturn,
+		type PurchaseReturnsSummary,
 		type PurchaseStatus,
 		type Supplier
 	} from '$lib/api/client';
 	import PartyPicker from '$lib/components/party-picker.svelte';
 	import ProductPicker from '$lib/components/product-picker.svelte';
 	import PurchaseCostUpdatesDrawer from '$lib/components/purchase-cost-updates-drawer.svelte';
+	import PurchaseReturnCreateDialog from '$lib/components/purchase-return-create-dialog.svelte';
+	import PurchaseReturnDetailDialog from '$lib/components/purchase-return-detail-dialog.svelte';
 	import {
 		autoOnAccountFromPayments,
 		formatCents,
@@ -25,7 +29,11 @@
 		unitCostFromSubtotalCents
 	} from '$lib/money';
 	import { dueDateOverrideForComplete } from '$lib/dates';
-	import { draftCostDrift, type DraftCostDrift } from '$lib/purchase-cost-updates';
+	import {
+		draftCostDrift,
+		supplierLastCost,
+		type DraftCostDrift
+	} from '$lib/purchase-cost-updates';
 	import {
 		buildPurchasesUrl,
 		externalReferenceOverrideForComplete,
@@ -94,6 +102,10 @@
 	let addQuantity = $state('1');
 	let addUnitCost = $state('');
 	let addSubtotal = $state('');
+	// True while addUnitCost holds an auto-filled supplier last cost, so a
+	// supplier change may refresh it without clobbering a typed value.
+	let addCostAuto = false;
+	let supplierCostLookup = 0;
 	let productSearchInputRef = $state<HTMLInputElement | null>(null);
 	let addQtyInputRef = $state<HTMLInputElement | null>(null);
 
@@ -111,6 +123,33 @@
 
 	// History detail drawer
 	let inspected = $state<Purchase | null>(null);
+
+	// Purchase returns open in place so the workspace (and the draft composer
+	// state) survives; the standalone return page is only a fallback for when
+	// this purchase's summary lookup failed.
+	let selectedReturn = $state<PurchaseReturn | null>(null);
+	let selectedReturnPurchase = $state<Purchase | null>(null);
+	let selectedReturnSummary = $state<PurchaseReturnsSummary | null>(null);
+	let returnFormSummary = $state<PurchaseReturnsSummary | null>(null);
+	let returnFormPurchase = $state<Purchase | null>(null);
+
+	function openReturnDetail(
+		ret: PurchaseReturn,
+		purchase: Purchase | null,
+		summary: PurchaseReturnsSummary | null
+	) {
+		selectedReturn = ret;
+		selectedReturnPurchase = purchase;
+		selectedReturnSummary = summary;
+	}
+
+	function openReturnForm(purchaseId: string) {
+		const summary = data.summariesByPurchaseId[purchaseId];
+		if (summary) {
+			returnFormSummary = summary;
+			returnFormPurchase = data.historyItems.find((item) => item.id === purchaseId) ?? null;
+		} else void goto(`/operations/purchases/${purchaseId}/return`);
+	}
 
 	// Keep local draft, supplier, and date synchronized when navigation reloads the draft.
 	$effect(() => {
@@ -335,6 +374,13 @@
 			dueDateInput = nextDraft.due_date ?? '';
 			onAccountInput = '';
 			resetPaymentRows();
+			if (selectedProduct && (addCostAuto || addUnitCost.trim() === '')) {
+				const seq = ++supplierCostLookup;
+				addUnitCost = '';
+				addSubtotal = '';
+				addCostAuto = false;
+				void fillSupplierLastCost(selectedProduct, seq);
+			}
 		} catch (err) {
 			error = failure(err, t('purchases.supplierUpdateFailed'));
 		} finally {
@@ -441,6 +487,7 @@
 
 	function onAddUnitCostInput(value: string) {
 		addUnitCost = value;
+		addCostAuto = false;
 		const sub = lineSubtotalCents(addQuantity, value);
 		if (sub !== null) {
 			addSubtotal = formatCents(sub);
@@ -451,12 +498,50 @@
 
 	function onAddSubtotalInput(value: string) {
 		addSubtotal = value;
+		addCostAuto = false;
 		const unit = unitCostFromSubtotalCents(value, addQuantity);
 		if (unit !== null) {
 			addUnitCost = formatCents(unit);
 		} else if (value.trim() === '' || !TRAILING_DECIMAL.test(value.trim())) {
 			addUnitCost = '';
 		}
+	}
+
+	/**
+	 * Fill the add-item unit cost with the selected supplier's last cost for
+	 * the picked product. Stale lookups (newer pick or supplier change) and a
+	 * value the operator already typed are ignored.
+	 */
+	async function fillSupplierLastCost(product: Product, seq: number) {
+		const supplierId = draft.supplier_id;
+		if (!supplierId) return;
+		try {
+			const costs = await api.listProductSupplierCosts(product.id);
+			if (seq !== supplierCostLookup || selectedProduct?.id !== product.id) return;
+			if (addUnitCost.trim() !== '') return;
+			const lastCost = supplierLastCost(costs, supplierId);
+			if (lastCost === null) return;
+			addUnitCost = lastCost;
+			addCostAuto = true;
+			const sub = lineSubtotalCents(addQuantity, lastCost);
+			addSubtotal = sub !== null ? formatCents(sub) : '';
+		} catch {
+			// A failed lookup leaves the cost empty so the operator types it.
+		}
+	}
+
+	function onProductPick(product: Product | null) {
+		const seq = ++supplierCostLookup;
+		selectedProduct = product;
+		addUnitCost = '';
+		addSubtotal = '';
+		addCostAuto = false;
+		if (!product) return;
+		void tick().then(() => {
+			addQtyInputRef?.focus();
+			addQtyInputRef?.select();
+		});
+		void fillSupplierLastCost(product, seq);
 	}
 
 	async function onAddItem(event: Event) {
@@ -479,10 +564,12 @@
 		let added = false;
 		try {
 			draft = await api.addPurchaseItem(draft.id, product.id, quantity, unitCost);
+			supplierCostLookup += 1;
 			selectedProduct = null;
 			addQuantity = '1';
 			addUnitCost = '';
 			addSubtotal = '';
+			addCostAuto = false;
 			added = true;
 		} catch (err) {
 			error = failure(err, t('purchases.addItemFailed'));
@@ -842,17 +929,18 @@
 					{/if}
 				</div>
 			{:else}
-				<div class="grid gap-1.5">
+				<div class="grid gap-2">
 					{#each data.historyItems as purchase (purchase.id)}
 						{@const stamp = purchase.completed_at ?? purchase.created_at}
 						{@const isSelected = inspected?.id === purchase.id}
 						{@const matchedNames = matchingProductNames(purchase.items, data.productSearch)}
+						{@const purchaseReturns = data.returnsByPurchaseId[purchase.id] ?? []}
 						<div
 							class={cn(
 								'rounded-lg border px-3 py-2.5 transition-colors',
 								isSelected
 									? 'border-ring bg-card'
-									: 'border-transparent hover:bg-muted/55'
+									: 'border-border bg-card hover:bg-muted/55'
 							)}
 							data-active={isSelected}
 						>
@@ -913,9 +1001,10 @@
 											})}{/if}
 										</span>
 										<Button
+											type="button"
 											variant="ghost"
 											size="xs"
-											href={`/operations/purchases/${purchase.id}/return`}
+											onclick={() => openReturnForm(purchase.id)}
 											class="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
 										>
 											{t('purchases.returnAction')}
@@ -929,6 +1018,49 @@
 											{t('purchases.registeredBy')}
 											<span class="text-foreground">{purchase.operator.display_name}</span>
 										</span>
+									{/if}
+									{#if purchaseReturns.length > 0}
+										<div class="grid gap-1">
+											{#each purchaseReturns as purchaseReturn (purchaseReturn.id)}
+												<button
+													type="button"
+													onclick={() =>
+														openReturnDetail(
+															purchaseReturn,
+															purchase,
+															data.summariesByPurchaseId[purchase.id] ?? null
+														)
+													}
+													class="flex w-full cursor-pointer items-start justify-between gap-2 rounded-md border border-border bg-muted/25 px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/55 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+												>
+													<span class="flex min-w-0 flex-wrap items-center gap-1.5">
+														<span class="font-mono text-muted-foreground" aria-hidden="true">↳</span>
+														<Badge variant="outline" class="text-[10px]">
+															{t('account.purchaseReturn')}
+														</Badge>
+														<span class="text-muted-foreground">
+															{formatDateTime(purchaseReturn.created_at)}
+														</span>
+														{#if purchaseReturn.operator}
+															<span class="text-muted-foreground">
+																· {purchaseReturn.operator.display_name}
+															</span>
+														{/if}
+														{#if purchaseReturn.reason}
+															<span
+																class="truncate text-muted-foreground"
+																title={purchaseReturn.reason}
+															>
+																· {purchaseReturn.reason}
+															</span>
+														{/if}
+													</span>
+													<span class="shrink-0 font-medium text-primary tabular-nums">
+														−{formatMoney(purchaseReturn.total)}
+													</span>
+												</button>
+											{/each}
+										</div>
 									{/if}
 								</div>
 							{/if}
@@ -1172,15 +1304,7 @@
 					label={t('common.product')}
 					selected={selectedProduct}
 					disabled={busy}
-					onPick={(product) => {
-						selectedProduct = product;
-						if (product) {
-							void tick().then(() => {
-								addQtyInputRef?.focus();
-								addQtyInputRef?.select();
-							});
-						}
-					}}
+					onPick={onProductPick}
 				/>
 
 				<div class="grid gap-1.5">
@@ -1649,106 +1773,71 @@
 <Sheet open={inspected !== null} onOpenChange={(open) => !open && (inspected = null)}>
 	<SheetContent side="right" class="gap-0 overflow-hidden p-0 sm:max-w-[580px]">
 		{#if inspected}
-			{@const inspectedStamp = inspected.completed_at ?? inspected.created_at}
-			<SheetHeader class="border-b border-border px-5 py-4 pr-12">
-				<div class="flex flex-wrap items-center gap-2">
-					<SheetTitle class="text-base font-semibold">
-						{t('purchases.purchase')}
-					</SheetTitle>
-					<Badge variant={inspected.status === 'completed' ? 'outline' : 'secondary'}>
-						{statusLabel(inspected.status)}
-					</Badge>
+			{@const inspectedReturns = data.returnsByPurchaseId[inspected.id] ?? []}
+			<SheetHeader class="border-b border-border px-5 py-4 pr-16">
+				<div class="flex items-start justify-between gap-4">
+					<div class="grid min-w-0 gap-0.5">
+						<div class="flex min-w-0 flex-wrap items-center gap-2">
+							<SheetTitle class="min-w-0 truncate text-base font-semibold">
+								{inspected.supplier_name ?? t('purchases.noSupplier')}
+							</SheetTitle>
+							<Badge variant={inspected.status === 'completed' ? 'outline' : 'secondary'}>
+								{statusLabel(inspected.status)}
+							</Badge>
+						</div>
+						<SheetDescription class="text-xs text-muted-foreground">
+							{formatIsoDate(inspected.purchase_date, currentLocale())}{#if inspected.due_date}
+								· {t('purchases.dueOn', {
+									date: formatIsoDate(inspected.due_date, currentLocale())
+								})}{/if}
+						</SheetDescription>
+					</div>
+					<div class="flex-none text-right">
+						<div class="text-[0.68rem] tracking-[0.05em] text-muted-foreground uppercase">
+							{t('common.total')}
+						</div>
+						<div class="text-lg font-semibold tabular-nums">{formatMoney(inspected.total)}</div>
+					</div>
 				</div>
-				<SheetDescription class="text-xs text-muted-foreground">
-					{inspected.supplier_name ?? t('purchases.noSupplier')} · {formatDateTime(inspectedStamp)}
-				</SheetDescription>
 			</SheetHeader>
 
 			<div class="grid flex-1 content-start gap-4 overflow-y-auto px-5 py-4">
-				<!-- 3-metric summary strip -->
-				<div class="summary-strip">
-					<div class="rounded-lg border border-border bg-card px-3.5 py-3">
-						<div class="text-[0.72rem] tracking-[0.05em] text-muted-foreground uppercase">
-							{t('common.total')}
-						</div>
-						<div class="mt-0.5 text-[1.1rem] font-semibold tabular-nums">
-							{formatMoney(inspected.total)}
-						</div>
-					</div>
-					<div class="rounded-lg border border-border bg-card px-3.5 py-3">
-						<div class="text-[0.72rem] tracking-[0.05em] text-muted-foreground uppercase">
-							{t('common.items')}
-						</div>
-						<div class="mt-0.5 text-[1.1rem] font-semibold tabular-nums">
-							{tp('common.itemCount', inspected.item_count)}
-						</div>
-					</div>
-					<div class="rounded-lg border border-border bg-card px-3.5 py-3">
-						<div class="text-[0.72rem] tracking-[0.05em] text-muted-foreground uppercase">
-							{t('purchases.purchaseDate')}
-						</div>
-						<div class="mt-0.5 text-[0.95rem] font-semibold tabular-nums">
-							{formatIsoDate(inspected.purchase_date, currentLocale())}
-						</div>
-					</div>
-				</div>
-
-				<!-- Existing purchase details -->
-				<section aria-labelledby="drawer-meta-heading">
-					<h3 class="mb-2 text-sm font-semibold" id="drawer-meta-heading">
-						{t('purchases.invoiceDetails')}
-					</h3>
-					<dl class="grid gap-2 rounded-lg border border-border bg-background px-4 py-3 text-sm">
-						<div class="flex items-baseline justify-between gap-4">
-							<dt class="text-muted-foreground">{t('purchases.supplier')}</dt>
-							<dd class="text-right font-medium">
-								{inspected.supplier_name ?? t('common.none')}
-							</dd>
-						</div>
-						<div class="flex items-baseline justify-between gap-4">
-							<dt class="text-muted-foreground">{t('purchases.externalReference')}</dt>
-							<dd class="text-right font-medium">
-								{inspected.external_reference ?? t('common.none')}
-							</dd>
-						</div>
-						<div class="flex items-baseline justify-between gap-4">
-							<dt class="text-muted-foreground">{t('common.dueDate')}</dt>
-							<dd class="text-right font-medium tabular-nums">
-								{inspected.due_date
-									? formatIsoDate(inspected.due_date, currentLocale())
-									: t('common.none')}
-							</dd>
-						</div>
-						<div class="flex items-baseline justify-between gap-4">
-							<dt class="text-muted-foreground">{t('common.note')}</dt>
-							<dd class="text-right font-medium">{inspected.note ?? t('common.none')}</dd>
-						</div>
-						<div class="flex items-baseline justify-between gap-4">
-							<dt class="text-muted-foreground">{t('common.created')}</dt>
-							<dd class="text-right font-medium tabular-nums">
-								{formatDateTime(inspected.created_at)}
-							</dd>
-						</div>
-						{#if inspected.completed_at}
-							<div class="flex items-baseline justify-between gap-4">
-								<dt class="text-muted-foreground">{t('purchases.completed')}</dt>
-								<dd class="text-right font-medium tabular-nums">
-									{formatDateTime(inspected.completed_at)}
-								</dd>
-							</div>
-						{/if}
-					</dl>
-				</section>
+				{#if inspected.external_reference || inspected.note}
+					<section aria-labelledby="drawer-meta-heading">
+						<h3 class="mb-2 text-sm font-semibold" id="drawer-meta-heading">
+							{t('purchases.invoiceDetails')}
+						</h3>
+						<dl class="grid divide-y divide-border/60 rounded-lg border border-border text-sm">
+							{#if inspected.external_reference}
+								<div class="flex items-baseline justify-between gap-4 px-4 py-2">
+									<dt class="text-muted-foreground">{t('purchases.externalReference')}</dt>
+									<dd class="text-right font-medium">{inspected.external_reference}</dd>
+								</div>
+							{/if}
+							{#if inspected.note}
+								<div class="flex items-baseline justify-between gap-4 px-4 py-2">
+									<dt class="text-muted-foreground">{t('common.note')}</dt>
+									<dd class="text-right font-medium">{inspected.note}</dd>
+								</div>
+							{/if}
+						</dl>
+					</section>
+				{/if}
 
 				<!-- Received items -->
 				<section aria-labelledby="drawer-items-heading">
-					<h3 class="mb-2 text-sm font-semibold" id="drawer-items-heading">
-						{t('purchases.receivedItems')}
-					</h3>
+					<div class="mb-2 flex items-baseline justify-between gap-2">
+						<h3 class="text-sm font-semibold" id="drawer-items-heading">
+							{t('purchases.receivedItems')}
+						</h3>
+						<span class="text-xs text-muted-foreground tabular-nums">
+							{tp('common.itemCount', inspected.item_count)}
+						</span>
+					</div>
 					{#if inspected.items.length === 0}
 						<p class="text-sm text-muted-foreground">{t('purchases.noItems')}</p>
 					{:else}
-						<div class="overflow-x-auto rounded-lg border border-border bg-background">
+						<div class="overflow-x-auto rounded-lg border border-border">
 							<Table>
 								<TableHeader>
 									<TableRow>
@@ -1785,18 +1874,89 @@
 						</div>
 					{/if}
 				</section>
+
+				<!-- Issued returns, nested like in the ledger and the supplier drawer -->
+				{#if inspectedReturns.length > 0}
+					<section aria-labelledby="drawer-returns-heading">
+						<h3 class="mb-2 text-sm font-semibold" id="drawer-returns-heading">
+							{t('purchaseReturn.issuedTitle')}
+						</h3>
+						<div class="grid gap-1.5">
+							{#each inspectedReturns as purchaseReturn (purchaseReturn.id)}
+								<button
+									type="button"
+									onclick={() => {
+										if (inspected) {
+											openReturnDetail(
+												purchaseReturn,
+												inspected,
+												data.summariesByPurchaseId[inspected.id] ?? null
+											);
+										}
+									}}
+									class="grid w-full cursor-pointer gap-1 rounded-lg border border-border px-3.5 py-2.5 text-left text-xs transition-colors hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+								>
+									<span class="flex items-start justify-between gap-2">
+										<span class="flex min-w-0 flex-wrap items-center gap-1.5">
+											<span class="font-mono text-muted-foreground" aria-hidden="true">↳</span>
+											<Badge variant="outline" class="text-[10px]">
+												{t('account.purchaseReturn')}
+											</Badge>
+											<span class="text-muted-foreground">
+												{formatDateTime(purchaseReturn.created_at)}
+											</span>
+											{#if purchaseReturn.operator}
+												<span class="text-muted-foreground">
+													· {purchaseReturn.operator.display_name}
+												</span>
+											{/if}
+											{#if purchaseReturn.reason}
+												<span
+													class="truncate text-muted-foreground"
+													title={purchaseReturn.reason}
+												>
+													· {purchaseReturn.reason}
+												</span>
+											{/if}
+										</span>
+										<span class="shrink-0 font-medium text-primary tabular-nums">
+											−{formatMoney(purchaseReturn.total)}
+										</span>
+									</span>
+									{#if purchaseReturn.items.length > 0}
+										<span class="truncate text-muted-foreground">
+											{#each purchaseReturn.items as item, index (item.product_id)}
+												{#if index > 0}· {/if}{item.product_name}: {quantityLabel(item.quantity)} × {formatMoney(item.unit_cost)} = {formatMoney(item.subtotal)}
+											{/each}
+										</span>
+									{/if}
+								</button>
+							{/each}
+						</div>
+					</section>
+				{/if}
+
+				<p class="text-xs text-muted-foreground tabular-nums">
+					{t('purchases.createdOn', { date: formatDateTime(inspected.created_at) })}{#if inspected.completed_at}{' · '}{t('purchases.completedOn', {
+							date: formatDateTime(inspected.completed_at)
+						})}{/if}
+				</p>
 			</div>
 
 			<footer
-				class="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3.5"
+				class="flex flex-wrap items-center justify-end gap-3 border-t border-border px-5 py-3.5"
 			>
-				<span class="text-xs text-muted-foreground">{t('purchases.drawerDraftSafe')}</span>
 				<div class="flex items-center gap-2">
 					{#if inspected.status === 'completed'}
 						<Button
 							variant="outline"
 							size="sm"
-							href={`/operations/purchases/${inspected.id}/return`}
+							type="button"
+							onclick={() => {
+								const id = inspected?.id;
+								inspected = null;
+								if (id) openReturnForm(id);
+							}}
 						>
 							{t('purchases.returnGoods')}
 						</Button>
@@ -1815,6 +1975,35 @@
 	changes={completedBanner?.result.cost_changes ?? []}
 	onClose={() => (costReviewOpen = false)}
 	onApplied={handlePricingApplied}
+/>
+
+<PurchaseReturnDetailDialog
+	purchaseReturn={selectedReturn}
+	purchase={selectedReturnPurchase}
+	summary={selectedReturnSummary}
+	onClose={() => {
+		selectedReturn = null;
+		selectedReturnPurchase = null;
+		selectedReturnSummary = null;
+	}}
+/>
+
+<PurchaseReturnCreateDialog
+	purchase={returnFormPurchase}
+	summary={returnFormSummary}
+	onClose={() => {
+		returnFormSummary = null;
+		returnFormPurchase = null;
+	}}
+	onCreated={(ret) => {
+		const createdPurchase =
+			data.historyItems.find((item) => item.id === ret.purchase_id) ?? returnFormPurchase;
+		const createdSummary = returnFormSummary;
+		returnFormSummary = null;
+		returnFormPurchase = null;
+		openReturnDetail(ret, createdPurchase, createdSummary);
+		void invalidateAll();
+	}}
 />
 
 <style>
@@ -1920,12 +2109,6 @@
 		align-items: center;
 	}
 
-	.summary-strip {
-		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 0.75rem;
-	}
-
 	@media (max-width: 1020px) {
 		.purchases-workspace {
 			grid-template-columns: 1fr;
@@ -1943,8 +2126,7 @@
 	}
 
 	@media (max-width: 680px) {
-		.two-col,
-		.summary-strip {
+		.two-col {
 			grid-template-columns: 1fr;
 		}
 		.reference-grid {

@@ -4,15 +4,19 @@
  * Covers:
  * - Seeding a supplier, product, wallet, payment method, and completed mixed
  *   purchase ($50 upfront cash + $100 on account = 6 units @ $25.00).
- * - Navigating from `/operations/purchases` via the Return action button to
- *   `/operations/purchases/{id}/return`.
- * - Verifying KPI cards (purchase total, already returned, open payable,
- *   wallet refund capacity) and returnable line state.
+ * - Filtering `/operations/purchases` to the seeded supplier and opening the
+ *   return form in place from the ledger card's Return action (no navigation
+ *   to `/operations/purchases/{id}/return`).
+ * - Verifying the dialog's purchase origin data, totals, payable, wallet
+ *   capacity and returnable line state.
  * - Recording return #1 (5 units = $125.00) with `supplier_credit` selected:
- *   cancels $100.00 payable and grants $25.00 supplier credit.
+ *   cancels $100.00 payable and grants $25.00 supplier credit in the detail
+ *   dialog, then nests the return under the ledger card.
  * - Recording return #2 (1 unit = $25.00) with `wallet_refund` selected:
- *   refunds $25.00 to the wallet and marks the line as Fully returned.
- * - Reloading to verify persistence of both issued returns and zero console errors.
+ *   refunds $25.00 to the wallet, shows the refund in the detail dialog, and
+ *   marks the line as Fully returned when the form is reopened.
+ * - Reloading to verify persistence of both issued returns in the ledger card
+ *   and zero console errors.
  *
  * Usage:
  *   E2E_BASE=http://localhost:3000 E2E_USERNAME=owner@pyme.com \
@@ -150,11 +154,20 @@ async function login(page) {
 			throw new Error('setup failed');
 		}
 
-		// Navigate to /operations/purchases and click the Return link for our purchase.
-		await page.goto(`${BASE}/operations/purchases`, { waitUntil: 'networkidle' });
-		const returnLink = page.locator(`a[href="/operations/purchases/${purchaseId}/return"]`).first();
+		// Filter the ledger to the seeded supplier so the only card is ours.
+		await page.goto(
+			`${BASE}/operations/purchases?supplier_search=${encodeURIComponent(SUPPLIER)}`,
+			{ waitUntil: 'networkidle' }
+		);
+		const ledgerCard = page.locator('aside.queue .queue-list div.grid.gap-2 > div').first();
+		const returnDialog = page.locator('[data-slot=purchase-return-create-dialog]');
+		const detailDialog = page.locator('[data-slot=purchase-return-detail-dialog]');
+
 		await attempt('S2', 'the purchases history renders no purchase identifier', async () => {
-			await returnLink.waitFor({ state: 'visible', timeout: 10000 });
+			await ledgerCard.getByRole('button', { name: 'Return', exact: true }).waitFor({
+				state: 'visible',
+				timeout: 10000
+			});
 			const leaks = await page.evaluate((id) => {
 				const short = id.slice(0, 8);
 				return {
@@ -169,18 +182,18 @@ async function login(page) {
 				detail: `text=${leaks.text} title=${leaks.title}`
 			};
 		});
-		await attempt('S2', 'purchases history exposes Return link to return screen', async () => {
-			await returnLink.waitFor({ state: 'visible', timeout: 10000 });
-			await returnLink.click();
-			await page.waitForURL(new RegExp(`/operations/purchases/${purchaseId}/return`), {
-				timeout: 10000
-			});
-			return { ok: true };
+		await attempt('S2', 'ledger Return action opens the return form in place', async () => {
+			await ledgerCard.getByRole('button', { name: 'Return', exact: true }).click();
+			await returnDialog.waitFor({ state: 'visible', timeout: 10000 });
+			return {
+				ok: new URL(page.url()).pathname === '/operations/purchases',
+				detail: page.url()
+			};
 		});
 
-		// Verify KPI summary and returnable line.
-		await attempt('S3', 'return screen displays totals, payable, wallet capacity and line', async () => {
-			const text = await page.locator('main').innerText();
+		// Verify the purchase origin card and the returnable line inside the dialog.
+		await attempt('S3', 'return dialog displays totals, payable, wallet capacity and line', async () => {
+			const text = await returnDialog.innerText();
 			const ok =
 				text.includes('150.00') &&
 				text.includes('100.00') &&
@@ -191,77 +204,78 @@ async function login(page) {
 		});
 
 		// Return #1: 5 units ($125.00) with supplier_credit -> cancels $100 debt + $25 supplier credit.
-		await page.locator(`#return-qty-${product.body.id}`).fill('5');
-		await page.locator('#surplus-mode-credit').check();
-		await page.locator('#return-reason').fill(REASON_CREDIT);
-		await page.locator('button[type=submit]').click();
+		await page.locator(`#purchase-return-qty-${product.body.id}`).fill('5');
+		await page.locator('#purchase-return-surplus-credit').check();
+		await page.locator('#purchase-return-reason').fill(REASON_CREDIT);
+		await returnDialog.locator('button[type=submit]').click();
 
 		await attempt('S4', 'return with supplier_credit cancels debt first and grants credit', async () => {
-			const banner = page.locator('.issued');
-			await banner.waitFor({ state: 'visible', timeout: 10000 });
-			const text = await banner.innerText();
+			await detailDialog.waitFor({ state: 'visible', timeout: 10000 });
+			const text = await detailDialog.innerText();
 			const ok =
 				text.includes('125.00') &&
-				text.includes('Payable cancelled: 100.00') &&
-				text.includes('Supplier credit granted: 25.00');
+				text.includes('100.00') &&
+				text.includes('25.00') &&
+				text.includes(REASON_CREDIT);
 			return { ok, detail: ok ? '' : text };
+		});
+
+		await detailDialog.getByRole('button', { name: 'Close' }).last().click();
+		await detailDialog.waitFor({ state: 'hidden', timeout: 10000 });
+		await attempt('S4', 'ledger card nests the issued return after closing the detail', async () => {
+			await page.waitForFunction(
+				(reason) => document.body.innerText.includes(reason),
+				REASON_CREDIT,
+				{ timeout: 10000 }
+			);
+			return { ok: true };
 		});
 
 		// Return #2: remaining 1 unit ($25.00) with wallet_refund -> refunds $25.00 to wallet.
 		await attempt('S5', 'return with wallet_refund refunds wallet and marks line fully returned', async () => {
-			await page.locator(`#return-qty-${product.body.id}`).fill('1');
-			await page.locator('#surplus-mode-wallet').check();
-			await page.locator('#return-reason').fill(REASON_WALLET);
+			await ledgerCard.getByRole('button', { name: 'Return', exact: true }).click();
+			await returnDialog.waitFor({ state: 'visible', timeout: 10000 });
+			await page.locator(`#purchase-return-qty-${product.body.id}`).fill('1');
+			await page.locator('#purchase-return-surplus-wallet').check();
+			await page.locator('#purchase-return-reason').fill(REASON_WALLET);
+			await returnDialog.locator('button[type=submit]').click();
 
-			// The banner is component state: it renders the moment the POST answers,
-			// while the page data still carries the summary from before this return
-			// (`busy` even keeps the quantity input disabled meanwhile). The row below
-			// is therefore read only after the refresh the form issues once the POST
-			// returns has landed, and the history table holding this return's reason is
-			// that refresh rendered.
-			const posted = page.waitForResponse(
-				(response) =>
-					response.url().includes(`/purchases/${purchaseId}/returns`) &&
-					response.request().method() === 'POST',
-				{ timeout: 20000 }
-			);
-			const refreshed = page.waitForResponse(
-				(response) =>
-					response.url().includes(`/purchases/${purchaseId}/returns`) &&
-					response.request().method() === 'GET',
-				{ timeout: 20000 }
-			);
-			await page.locator('button[type=submit]').click();
-			const issued = await posted;
-			if (!issued.ok()) {
-				return { ok: false, detail: `POST answered ${issued.status()}` };
-			}
-			await refreshed;
+			await detailDialog.waitFor({ state: 'visible', timeout: 10000 });
+			const detailText = await detailDialog.innerText();
+			const refunded =
+				detailText.includes('25.00') &&
+				detailText.includes(WALLET) &&
+				detailText.includes(REASON_WALLET);
+			if (!refunded) return { ok: false, detail: detailText };
+
+			await detailDialog.getByRole('button', { name: 'Close' }).last().click();
+			await detailDialog.waitFor({ state: 'hidden', timeout: 10000 });
 			await page.waitForFunction(
-				(reason) =>
-					document.querySelector('#purchase-returns-table')?.textContent?.includes(reason) ===
-					true,
+				(reason) => document.body.innerText.includes(reason),
 				REASON_WALLET,
 				{ timeout: 10000 }
 			);
 
-			const bannerText = await page.locator('.issued').innerText();
-			const disabled = await page.locator(`#return-qty-${product.body.id}`).isDisabled();
-			const rowText = await page.locator(`#return-line-${product.body.id}`).innerText();
-			const ok =
-				bannerText.includes('25.00') &&
-				bannerText.includes(WALLET) &&
-				disabled &&
-				rowText.includes('Fully returned');
-			return { ok, detail: ok ? '' : `${bannerText} | disabled=${disabled} | ${rowText}` };
+			// Reopen the form: the line is fully returned and its input is locked.
+			await ledgerCard.getByRole('button', { name: 'Return', exact: true }).click();
+			await returnDialog.waitFor({ state: 'visible', timeout: 10000 });
+			const disabled = await page.locator(`#purchase-return-qty-${product.body.id}`).isDisabled();
+			const dialogText = await returnDialog.innerText();
+			const fully = dialogText.includes('Fully returned');
+			await returnDialog.getByRole('button', { name: 'Close' }).last().click();
+			await returnDialog.waitFor({ state: 'hidden', timeout: 10000 });
+			return {
+				ok: disabled && fully,
+				detail: `disabled=${disabled} fully=${fully}`
+			};
 		});
 
-		// Reload and verify both issued returns appear in the history table.
+		// Reload and verify both issued returns persist nested in the ledger card.
 		await page.reload({ waitUntil: 'networkidle' });
-		await attempt('S6', 'reload preserves both issued returns in history table', async () => {
-			const tableText = await page.locator('#purchase-returns-table').innerText();
-			const ok = tableText.includes(REASON_CREDIT) && tableText.includes(REASON_WALLET);
-			return { ok, detail: ok ? '' : tableText };
+		await attempt('S6', 'reload preserves both issued returns in the ledger card', async () => {
+			const cardText = await ledgerCard.innerText();
+			const ok = cardText.includes(REASON_CREDIT) && cardText.includes(REASON_WALLET);
+			return { ok, detail: ok ? '' : cardText };
 		});
 
 		check('E2E', 'no console or page errors', errors.length === 0, errors.join(' | '));
