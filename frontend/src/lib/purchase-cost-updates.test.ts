@@ -15,7 +15,8 @@ import {
 	draftCostDrift,
 	findShareCostGroupConflicts,
 	resetRowsToSuggested,
-	roundUpToStep
+	roundUpToStep,
+	supplierLastCost
 } from './purchase-cost-updates.ts';
 
 function sampleChange(overrides: Partial<PurchaseCostChange> = {}): PurchaseCostChange {
@@ -203,3 +204,25 @@ test('applyRoundingStepToRows rounds from base price so stepping down from 100 t
 	assert.equal(rows[0]?.roundingBasePrice, '1031.22');
 });
 
+test('supplierLastCost picks the selected supplier cost and ignores others', () => {
+	const costs = [
+		{ supplier_id: 'sup-a', current_cost: '1200.00' },
+		{ supplier_id: 'sup-b', current_cost: '980.50' }
+	];
+	assert.equal(supplierLastCost(costs, 'sup-b'), '980.50');
+	assert.equal(supplierLastCost(costs, 'sup-missing'), null);
+	assert.equal(supplierLastCost(costs, null), null);
+	assert.equal(supplierLastCost(costs, undefined), null);
+	assert.equal(supplierLastCost([], 'sup-a'), null);
+});
+
+test('supplierLastCost normalizes decimals and rejects non-positive costs', () => {
+	const costs = [
+		{ supplier_id: 'sup-a', current_cost: '1200' },
+		{ supplier_id: 'sup-b', current_cost: '0.00' },
+		{ supplier_id: 'sup-c', current_cost: 'not-a-number' }
+	];
+	assert.equal(supplierLastCost(costs, 'sup-a'), '1200.00');
+	assert.equal(supplierLastCost(costs, 'sup-b'), null);
+	assert.equal(supplierLastCost(costs, 'sup-c'), null);
+});

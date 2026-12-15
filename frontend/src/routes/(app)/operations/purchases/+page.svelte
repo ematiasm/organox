@@ -29,7 +29,11 @@
 		unitCostFromSubtotalCents
 	} from '$lib/money';
 	import { dueDateOverrideForComplete } from '$lib/dates';
-	import { draftCostDrift, type DraftCostDrift } from '$lib/purchase-cost-updates';
+	import {
+		draftCostDrift,
+		supplierLastCost,
+		type DraftCostDrift
+	} from '$lib/purchase-cost-updates';
 	import {
 		buildPurchasesUrl,
 		externalReferenceOverrideForComplete,
@@ -98,6 +102,10 @@
 	let addQuantity = $state('1');
 	let addUnitCost = $state('');
 	let addSubtotal = $state('');
+	// True while addUnitCost holds an auto-filled supplier last cost, so a
+	// supplier change may refresh it without clobbering a typed value.
+	let addCostAuto = false;
+	let supplierCostLookup = 0;
 	let productSearchInputRef = $state<HTMLInputElement | null>(null);
 	let addQtyInputRef = $state<HTMLInputElement | null>(null);
 
@@ -366,6 +374,13 @@
 			dueDateInput = nextDraft.due_date ?? '';
 			onAccountInput = '';
 			resetPaymentRows();
+			if (selectedProduct && (addCostAuto || addUnitCost.trim() === '')) {
+				const seq = ++supplierCostLookup;
+				addUnitCost = '';
+				addSubtotal = '';
+				addCostAuto = false;
+				void fillSupplierLastCost(selectedProduct, seq);
+			}
 		} catch (err) {
 			error = failure(err, t('purchases.supplierUpdateFailed'));
 		} finally {
@@ -472,6 +487,7 @@
 
 	function onAddUnitCostInput(value: string) {
 		addUnitCost = value;
+		addCostAuto = false;
 		const sub = lineSubtotalCents(addQuantity, value);
 		if (sub !== null) {
 			addSubtotal = formatCents(sub);
@@ -482,12 +498,50 @@
 
 	function onAddSubtotalInput(value: string) {
 		addSubtotal = value;
+		addCostAuto = false;
 		const unit = unitCostFromSubtotalCents(value, addQuantity);
 		if (unit !== null) {
 			addUnitCost = formatCents(unit);
 		} else if (value.trim() === '' || !TRAILING_DECIMAL.test(value.trim())) {
 			addUnitCost = '';
 		}
+	}
+
+	/**
+	 * Fill the add-item unit cost with the selected supplier's last cost for
+	 * the picked product. Stale lookups (newer pick or supplier change) and a
+	 * value the operator already typed are ignored.
+	 */
+	async function fillSupplierLastCost(product: Product, seq: number) {
+		const supplierId = draft.supplier_id;
+		if (!supplierId) return;
+		try {
+			const costs = await api.listProductSupplierCosts(product.id);
+			if (seq !== supplierCostLookup || selectedProduct?.id !== product.id) return;
+			if (addUnitCost.trim() !== '') return;
+			const lastCost = supplierLastCost(costs, supplierId);
+			if (lastCost === null) return;
+			addUnitCost = lastCost;
+			addCostAuto = true;
+			const sub = lineSubtotalCents(addQuantity, lastCost);
+			addSubtotal = sub !== null ? formatCents(sub) : '';
+		} catch {
+			// A failed lookup leaves the cost empty so the operator types it.
+		}
+	}
+
+	function onProductPick(product: Product | null) {
+		const seq = ++supplierCostLookup;
+		selectedProduct = product;
+		addUnitCost = '';
+		addSubtotal = '';
+		addCostAuto = false;
+		if (!product) return;
+		void tick().then(() => {
+			addQtyInputRef?.focus();
+			addQtyInputRef?.select();
+		});
+		void fillSupplierLastCost(product, seq);
 	}
 
 	async function onAddItem(event: Event) {
@@ -510,10 +564,12 @@
 		let added = false;
 		try {
 			draft = await api.addPurchaseItem(draft.id, product.id, quantity, unitCost);
+			supplierCostLookup += 1;
 			selectedProduct = null;
 			addQuantity = '1';
 			addUnitCost = '';
 			addSubtotal = '';
+			addCostAuto = false;
 			added = true;
 		} catch (err) {
 			error = failure(err, t('purchases.addItemFailed'));
@@ -1248,15 +1304,7 @@
 					label={t('common.product')}
 					selected={selectedProduct}
 					disabled={busy}
-					onPick={(product) => {
-						selectedProduct = product;
-						if (product) {
-							void tick().then(() => {
-								addQtyInputRef?.focus();
-								addQtyInputRef?.select();
-							});
-						}
-					}}
+					onPick={onProductPick}
 				/>
 
 				<div class="grid gap-1.5">

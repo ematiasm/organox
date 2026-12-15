@@ -196,3 +196,20 @@ export function buildBulkPricingPayload(rows: CostReviewRow[]): BulkPayloadBuild
 
 	return { ok: true, items };
 }
+
+/**
+ * The last positive unit cost this supplier charged for the picked product,
+ * formatted for the draft unit-cost input (`"1200.00"`). Returns `null` when
+ * no supplier is selected or the supplier has no recorded cost for the product.
+ */
+export function supplierLastCost(
+	costs: ReadonlyArray<{ supplier_id: string; current_cost: string }>,
+	supplierId: string | null | undefined
+): string | null {
+	if (!supplierId) return null;
+	const match = costs.find((cost) => cost.supplier_id === supplierId);
+	if (!match) return null;
+	const cents = parseCents(match.current_cost);
+	if (cents === null || cents <= 0n) return null;
+	return formatCents(cents);
+}
