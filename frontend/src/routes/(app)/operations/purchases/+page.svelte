@@ -873,7 +873,7 @@
 					{/if}
 				</div>
 			{:else}
-				<div class="grid gap-1.5">
+				<div class="grid gap-2">
 					{#each data.historyItems as purchase (purchase.id)}
 						{@const stamp = purchase.completed_at ?? purchase.created_at}
 						{@const isSelected = inspected?.id === purchase.id}
@@ -884,7 +884,7 @@
 								'rounded-lg border px-3 py-2.5 transition-colors',
 								isSelected
 									? 'border-ring bg-card'
-									: 'border-transparent hover:bg-muted/55'
+									: 'border-border bg-card hover:bg-muted/55'
 							)}
 							data-active={isSelected}
 						>
@@ -964,7 +964,7 @@
 										</span>
 									{/if}
 									{#if purchaseReturns.length > 0}
-										<div class="grid">
+										<div class="grid gap-1">
 											{#each purchaseReturns as purchaseReturn (purchaseReturn.id)}
 												<button
 													type="button"
@@ -975,7 +975,7 @@
 															data.summariesByPurchaseId[purchase.id] ?? null
 														)
 													}
-													class="flex w-full cursor-pointer items-start justify-between gap-2 rounded-sm px-1 -mx-1 py-1 text-left text-xs transition-colors hover:bg-muted/55 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+													class="flex w-full cursor-pointer items-start justify-between gap-2 rounded-md border border-border bg-muted/25 px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/55 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
 												>
 													<span class="flex min-w-0 flex-wrap items-center gap-1.5">
 														<span class="font-mono text-muted-foreground" aria-hidden="true">↳</span>
@@ -1725,107 +1725,71 @@
 <Sheet open={inspected !== null} onOpenChange={(open) => !open && (inspected = null)}>
 	<SheetContent side="right" class="gap-0 overflow-hidden p-0 sm:max-w-[580px]">
 		{#if inspected}
-			{@const inspectedStamp = inspected.completed_at ?? inspected.created_at}
 			{@const inspectedReturns = data.returnsByPurchaseId[inspected.id] ?? []}
-			<SheetHeader class="border-b border-border px-5 py-4 pr-12">
-				<div class="flex flex-wrap items-center gap-2">
-					<SheetTitle class="text-base font-semibold">
-						{t('purchases.purchase')}
-					</SheetTitle>
-					<Badge variant={inspected.status === 'completed' ? 'outline' : 'secondary'}>
-						{statusLabel(inspected.status)}
-					</Badge>
+			<SheetHeader class="border-b border-border px-5 py-4 pr-16">
+				<div class="flex items-start justify-between gap-4">
+					<div class="grid min-w-0 gap-0.5">
+						<div class="flex min-w-0 flex-wrap items-center gap-2">
+							<SheetTitle class="min-w-0 truncate text-base font-semibold">
+								{inspected.supplier_name ?? t('purchases.noSupplier')}
+							</SheetTitle>
+							<Badge variant={inspected.status === 'completed' ? 'outline' : 'secondary'}>
+								{statusLabel(inspected.status)}
+							</Badge>
+						</div>
+						<SheetDescription class="text-xs text-muted-foreground">
+							{formatIsoDate(inspected.purchase_date, currentLocale())}{#if inspected.due_date}
+								· {t('purchases.dueOn', {
+									date: formatIsoDate(inspected.due_date, currentLocale())
+								})}{/if}
+						</SheetDescription>
+					</div>
+					<div class="flex-none text-right">
+						<div class="text-[0.68rem] tracking-[0.05em] text-muted-foreground uppercase">
+							{t('common.total')}
+						</div>
+						<div class="text-lg font-semibold tabular-nums">{formatMoney(inspected.total)}</div>
+					</div>
 				</div>
-				<SheetDescription class="text-xs text-muted-foreground">
-					{inspected.supplier_name ?? t('purchases.noSupplier')} · {formatDateTime(inspectedStamp)}
-				</SheetDescription>
 			</SheetHeader>
 
 			<div class="grid flex-1 content-start gap-4 overflow-y-auto px-5 py-4">
-				<!-- 3-metric summary strip -->
-				<div class="summary-strip">
-					<div class="rounded-lg border border-border bg-card px-3.5 py-3">
-						<div class="text-[0.72rem] tracking-[0.05em] text-muted-foreground uppercase">
-							{t('common.total')}
-						</div>
-						<div class="mt-0.5 text-[1.1rem] font-semibold tabular-nums">
-							{formatMoney(inspected.total)}
-						</div>
-					</div>
-					<div class="rounded-lg border border-border bg-card px-3.5 py-3">
-						<div class="text-[0.72rem] tracking-[0.05em] text-muted-foreground uppercase">
-							{t('common.items')}
-						</div>
-						<div class="mt-0.5 text-[1.1rem] font-semibold tabular-nums">
-							{tp('common.itemCount', inspected.item_count)}
-						</div>
-					</div>
-					<div class="rounded-lg border border-border bg-card px-3.5 py-3">
-						<div class="text-[0.72rem] tracking-[0.05em] text-muted-foreground uppercase">
-							{t('purchases.purchaseDate')}
-						</div>
-						<div class="mt-0.5 text-[0.95rem] font-semibold tabular-nums">
-							{formatIsoDate(inspected.purchase_date, currentLocale())}
-						</div>
-					</div>
-				</div>
-
-				<!-- Existing purchase details -->
-				<section aria-labelledby="drawer-meta-heading">
-					<h3 class="mb-2 text-sm font-semibold" id="drawer-meta-heading">
-						{t('purchases.invoiceDetails')}
-					</h3>
-					<dl class="grid gap-2 rounded-lg border border-border bg-background px-4 py-3 text-sm">
-						<div class="flex items-baseline justify-between gap-4">
-							<dt class="text-muted-foreground">{t('purchases.supplier')}</dt>
-							<dd class="text-right font-medium">
-								{inspected.supplier_name ?? t('common.none')}
-							</dd>
-						</div>
-						<div class="flex items-baseline justify-between gap-4">
-							<dt class="text-muted-foreground">{t('purchases.externalReference')}</dt>
-							<dd class="text-right font-medium">
-								{inspected.external_reference ?? t('common.none')}
-							</dd>
-						</div>
-						<div class="flex items-baseline justify-between gap-4">
-							<dt class="text-muted-foreground">{t('common.dueDate')}</dt>
-							<dd class="text-right font-medium tabular-nums">
-								{inspected.due_date
-									? formatIsoDate(inspected.due_date, currentLocale())
-									: t('common.none')}
-							</dd>
-						</div>
-						<div class="flex items-baseline justify-between gap-4">
-							<dt class="text-muted-foreground">{t('common.note')}</dt>
-							<dd class="text-right font-medium">{inspected.note ?? t('common.none')}</dd>
-						</div>
-						<div class="flex items-baseline justify-between gap-4">
-							<dt class="text-muted-foreground">{t('common.created')}</dt>
-							<dd class="text-right font-medium tabular-nums">
-								{formatDateTime(inspected.created_at)}
-							</dd>
-						</div>
-						{#if inspected.completed_at}
-							<div class="flex items-baseline justify-between gap-4">
-								<dt class="text-muted-foreground">{t('purchases.completed')}</dt>
-								<dd class="text-right font-medium tabular-nums">
-									{formatDateTime(inspected.completed_at)}
-								</dd>
-							</div>
-						{/if}
-					</dl>
-				</section>
+				{#if inspected.external_reference || inspected.note}
+					<section aria-labelledby="drawer-meta-heading">
+						<h3 class="mb-2 text-sm font-semibold" id="drawer-meta-heading">
+							{t('purchases.invoiceDetails')}
+						</h3>
+						<dl class="grid divide-y divide-border/60 rounded-lg border border-border text-sm">
+							{#if inspected.external_reference}
+								<div class="flex items-baseline justify-between gap-4 px-4 py-2">
+									<dt class="text-muted-foreground">{t('purchases.externalReference')}</dt>
+									<dd class="text-right font-medium">{inspected.external_reference}</dd>
+								</div>
+							{/if}
+							{#if inspected.note}
+								<div class="flex items-baseline justify-between gap-4 px-4 py-2">
+									<dt class="text-muted-foreground">{t('common.note')}</dt>
+									<dd class="text-right font-medium">{inspected.note}</dd>
+								</div>
+							{/if}
+						</dl>
+					</section>
+				{/if}
 
 				<!-- Received items -->
 				<section aria-labelledby="drawer-items-heading">
-					<h3 class="mb-2 text-sm font-semibold" id="drawer-items-heading">
-						{t('purchases.receivedItems')}
-					</h3>
+					<div class="mb-2 flex items-baseline justify-between gap-2">
+						<h3 class="text-sm font-semibold" id="drawer-items-heading">
+							{t('purchases.receivedItems')}
+						</h3>
+						<span class="text-xs text-muted-foreground tabular-nums">
+							{tp('common.itemCount', inspected.item_count)}
+						</span>
+					</div>
 					{#if inspected.items.length === 0}
 						<p class="text-sm text-muted-foreground">{t('purchases.noItems')}</p>
 					{:else}
-						<div class="overflow-x-auto rounded-lg border border-border bg-background">
+						<div class="overflow-x-auto rounded-lg border border-border">
 							<Table>
 								<TableHeader>
 									<TableRow>
@@ -1882,7 +1846,7 @@
 											);
 										}
 									}}
-									class="grid w-full cursor-pointer gap-1 rounded-lg border border-border bg-background px-3.5 py-2.5 text-left text-xs transition-colors hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+									class="grid w-full cursor-pointer gap-1 rounded-lg border border-border px-3.5 py-2.5 text-left text-xs transition-colors hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
 								>
 									<span class="flex items-start justify-between gap-2">
 										<span class="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -1923,12 +1887,17 @@
 						</div>
 					</section>
 				{/if}
+
+				<p class="text-xs text-muted-foreground tabular-nums">
+					{t('purchases.createdOn', { date: formatDateTime(inspected.created_at) })}{#if inspected.completed_at}{' · '}{t('purchases.completedOn', {
+							date: formatDateTime(inspected.completed_at)
+						})}{/if}
+				</p>
 			</div>
 
 			<footer
-				class="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3.5"
+				class="flex flex-wrap items-center justify-end gap-3 border-t border-border px-5 py-3.5"
 			>
-				<span class="text-xs text-muted-foreground">{t('purchases.drawerDraftSafe')}</span>
 				<div class="flex items-center gap-2">
 					{#if inspected.status === 'completed'}
 						<Button
@@ -2092,12 +2061,6 @@
 		align-items: center;
 	}
 
-	.summary-strip {
-		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 0.75rem;
-	}
-
 	@media (max-width: 1020px) {
 		.purchases-workspace {
 			grid-template-columns: 1fr;
@@ -2115,8 +2078,7 @@
 	}
 
 	@media (max-width: 680px) {
-		.two-col,
-		.summary-strip {
+		.two-col {
 			grid-template-columns: 1fr;
 		}
 		.reference-grid {
