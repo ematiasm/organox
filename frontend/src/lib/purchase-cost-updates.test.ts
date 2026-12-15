@@ -14,8 +14,12 @@ import {
 	buildCostReviewRows,
 	draftCostDrift,
 	findShareCostGroupConflicts,
+	priceMarkupPercent,
 	resetRowsToSuggested,
-	roundUpToStep
+	roundUpToStep,
+	rowMarkupPercent,
+	setKeepCurrentPrice,
+	supplierLastCost
 } from './purchase-cost-updates.ts';
 
 function sampleChange(overrides: Partial<PurchaseCostChange> = {}): PurchaseCostChange {
@@ -203,3 +207,66 @@ test('applyRoundingStepToRows rounds from base price so stepping down from 100 t
 	assert.equal(rows[0]?.roundingBasePrice, '1031.22');
 });
 
+test('supplierLastCost picks the selected supplier cost and ignores others', () => {
+	const costs = [
+		{ supplier_id: 'sup-a', current_cost: '1200.00' },
+		{ supplier_id: 'sup-b', current_cost: '980.50' }
+	];
+	assert.equal(supplierLastCost(costs, 'sup-b'), '980.50');
+	assert.equal(supplierLastCost(costs, 'sup-missing'), null);
+	assert.equal(supplierLastCost(costs, null), null);
+	assert.equal(supplierLastCost(costs, undefined), null);
+	assert.equal(supplierLastCost([], 'sup-a'), null);
+});
+
+test('supplierLastCost normalizes decimals and rejects non-positive costs', () => {
+	const costs = [
+		{ supplier_id: 'sup-a', current_cost: '1200' },
+		{ supplier_id: 'sup-b', current_cost: '0.00' },
+		{ supplier_id: 'sup-c', current_cost: 'not-a-number' }
+	];
+	assert.equal(supplierLastCost(costs, 'sup-a'), '1200.00');
+	assert.equal(supplierLastCost(costs, 'sup-b'), null);
+	assert.equal(supplierLastCost(costs, 'sup-c'), null);
+});
+test('priceMarkupPercent computes markup over cost with exact two-decimal rounding', () => {
+	assert.equal(priceMarkupPercent('500.00', '750.00'), '50.00');
+	assert.equal(priceMarkupPercent('505.00', '800.00'), '58.42');
+	assert.equal(priceMarkupPercent('500.00', '400.00'), '-20.00');
+	assert.equal(priceMarkupPercent('505.00', '505.00'), '0.00');
+	assert.equal(priceMarkupPercent('0.00', '750.00'), null);
+	assert.equal(priceMarkupPercent(null, '750.00'), null);
+	assert.equal(priceMarkupPercent('500.00', null), null);
+	assert.equal(priceMarkupPercent('500.00', ''), null);
+	assert.equal(priceMarkupPercent('500.00', 'not-a-price'), null);
+});
+
+test('rowMarkupPercent uses the current price when keeping it', () => {
+	const [row] = buildCostReviewRows([
+		sampleChange({
+			current_cost: '500.00',
+			new_cost: '505.00',
+			current_price: '750.00',
+			suggested_price: '800.00'
+		})
+	]);
+	assert.ok(row);
+	assert.equal(rowMarkupPercent(row), priceMarkupPercent('505.00', '800.00'));
+
+	const kept = setKeepCurrentPrice([row], 'prod-1', true, null)[0];
+	assert.ok(kept);
+	assert.equal(kept.priceInput, '750.00');
+	assert.equal(rowMarkupPercent(kept), priceMarkupPercent('505.00', '750.00'));
+});
+
+test('setKeepCurrentPrice restores the rounding base with the active step when unchecked', () => {
+	const [row] = buildCostReviewRows([
+		sampleChange({ current_price: '750.00', suggested_price: '1015.50' })
+	]);
+	assert.ok(row);
+	const kept = setKeepCurrentPrice([row], 'prod-1', true, 100);
+	assert.equal(kept[0]?.priceInput, '750.00');
+	const restored = setKeepCurrentPrice(kept, 'prod-1', false, 100);
+	assert.equal(restored[0]?.keepCurrentPrice, false);
+	assert.equal(restored[0]?.priceInput, '1100.00');
+});

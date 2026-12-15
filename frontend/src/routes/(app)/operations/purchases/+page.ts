@@ -3,9 +3,12 @@ import {
 	ApiError,
 	type PaymentMethod,
 	type Purchase,
+	type PurchaseReturn,
+	type PurchaseReturnsSummary,
 	type PurchaseStatus,
 	type Supplier
 } from '$lib/api/client';
+import { ledgerReturnsByPurchaseId, ledgerSummariesByPurchaseId } from '$lib/purchases-ledger';
 
 const PAGE_SIZE = 25;
 
@@ -38,6 +41,18 @@ export async function load({ url }: { url: URL }) {
 
 	const draft = await api.getPurchase(draftRef.id);
 	const total = history.total ?? 0;
+	const historyItems = history.items ?? [];
+
+	// Issued returns nested under their purchase in the ledger, mirroring the
+	// supplier drawer. Only completed purchases can have returns; a failed
+	// lookup omits that purchase instead of breaking the page.
+	const returnResults = await Promise.allSettled(
+		historyItems
+			.filter((purchase) => purchase.status === 'completed')
+			.map((purchase) => api.purchaseReturns(purchase.id))
+	);
+	const returnsByPurchaseId = ledgerReturnsByPurchaseId(returnResults);
+	const summariesByPurchaseId = ledgerSummariesByPurchaseId(returnResults);
 
 	let selectedSupplier: Supplier | null = null;
 	if (draft.supplier_id) {
@@ -58,7 +73,9 @@ export async function load({ url }: { url: URL }) {
 		supplierSearch,
 		productSearch,
 		page,
-		historyItems: history.items ?? [],
+		historyItems,
+		returnsByPurchaseId,
+		summariesByPurchaseId,
 		limit: history.limit ?? PAGE_SIZE,
 		offset: history.offset ?? 0,
 		total,
@@ -73,6 +90,8 @@ export async function load({ url }: { url: URL }) {
 		productSearch: string;
 		page: number;
 		historyItems: Purchase[];
+		returnsByPurchaseId: Record<string, PurchaseReturn[]>;
+		summariesByPurchaseId: Record<string, PurchaseReturnsSummary>;
 		limit: number;
 		offset: number;
 		total: number;
