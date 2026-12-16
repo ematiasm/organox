@@ -76,23 +76,38 @@ same rule by running `target/debug/migrate` before `target/debug/organox`
 
 ### `.github/workflows/ci.yml`
 
-Runs on every push to `main`, every pull request, and by hand
-(`ci.yml:3-7`). Four jobs, all compiled with `SQLX_OFFLINE=true` so no job needs
-a database to build (`ci.yml:17-22`):
+Runs on every pull request and by hand, and on pushes to `main` only when a
+dependency/toolchain manifest or the workflow itself changed (`ci.yml:3-16`);
+the manifest filter lets normal code merges skip the duplicate post-merge run
+while manifest and workflow merges still refresh the shared `refs/heads/main`
+caches. Four jobs, all compiled with `SQLX_OFFLINE=true` and
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only` (`ci.yml:25-34`), so no job needs a
+database to build and dev/test debuginfo keeps `file:line` without full DWARF:
 
 | Job | What it proves | Source |
 |---|---|---|
-| `lint` | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` | `ci.yml:25-51` |
-| `test` | `cargo test` against a `postgres:19-alpine` service; `#[sqlx::test]` creates and drops one database per test, so there is no migrate step | `ci.yml:53-97` |
-| `frontend` | `npm ci`, `npm test`, `npm run check` (`svelte-check`), `npm run build` | `ci.yml:99-125` |
-| `generated` | Regenerates with `make fe-schema`, then fails if `openapi.json` or `frontend/src/lib/api/schema.d.ts` changed | `ci.yml:127-169` |
+| `lint` | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` | `ci.yml:37-58` |
+| `test` | `cargo test` against a `postgres:19-alpine` service whose `/var/lib/postgresql` is mounted as tmpfs; `#[sqlx::test]` creates and drops one database per test, so there is no migrate step | `ci.yml:60-103` |
+| `frontend` | `npm ci`, `npm test`, `npm run check` (`svelte-check`), `npm run build` | `ci.yml:105-131` |
+| `generated` | Regenerates with `make fe-schema`, then fails if `openapi.json` or `frontend/src/lib/api/schema.d.ts` changed | `ci.yml:133-170` |
+
+Each Cargo job installs the pinned toolchain and then restores
+`Swatinem/rust-cache@v2` with its own `shared-key` (`lint`, `test`,
+`generated`), instead of a raw `actions/cache` entry for `target`
+(`ci.yml:46-52`, `ci.yml:91-97`, `ci.yml:140-146`).
 
 ### `.github/workflows/e2e.yml`
 
-Browser probes only, and only on demand: `workflow_dispatch` with an optional
-`probe` input, a 45-minute timeout, Chromium installed and cached, then
-`scripts/e2e.sh` (`e2e.yml:9-17`, `e2e.yml:32-110`). It is deliberately not part
-of `make check`, which stays fast and browser-free (`e2e.yml:3-7`). The same
+Browser probes run on pull requests that touch code (`docs/**`, `odd/**`,
+`design/**`, and `**/*.md` are ignored because `Browser probes` is not a
+required ruleset check), on pushes to `main` limited to the manifest paths plus
+`.github/workflows/e2e.yml`, and on demand via `workflow_dispatch` with an
+optional `probe` input (`e2e.yml:12-32`). Stale runs are cancelled on pull
+requests only (`e2e.yml:37-39`). The 45-minute job mounts the Postgres data
+directory on tmpfs, installs the pinned toolchain before restoring
+`Swatinem/rust-cache@v2` (`shared-key: e2e`), caches and installs Chromium, then
+runs `scripts/e2e.sh` (`e2e.yml:51-132`). It is deliberately not part of
+`make check`, which stays fast and browser-free (`e2e.yml:3-10`). The same
 script runs locally through `make e2e`, using an ephemeral database on the
 running Postgres instance and port `3001` so it can run beside `make dev`
 (`scripts/e2e.sh:1-14`, `README.md:55`).

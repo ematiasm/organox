@@ -3,8 +3,8 @@ name: Browser probes
 # Browser E2E checks under `frontend/e2e/` (`*.spec.ts` via `@playwright/test`
 # and legacy `*.cjs` probes) are the only automated proof of behaviour that
 # needs a real browser. They are not part of `make check`, which stays fast and
-# browser-free, so they run here on every pull request and on `main`, through
-# the same `scripts/e2e.sh` harness used locally (`make e2e`).
+# browser-free, so they run here on pull requests that touch code and on `main`,
+# through the same `scripts/e2e.sh` harness used locally (`make e2e`).
 #
 # They used to run on demand only, and a merged change shipped with a red suite
 # nobody saw (#260 added a nav entry the `nav-shell` probe still rejected).
@@ -12,7 +12,18 @@ name: Browser probes
 on:
   push:
     branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - frontend/package-lock.json
+      - .github/workflows/e2e.yml
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'odd/**'
+      - 'design/**'
+      - '**/*.md'
   workflow_dispatch:
     inputs:
       probe:
@@ -25,11 +36,14 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # Keep `file:line` in `RUST_BACKTRACE=1` frames while shrinking debuginfo and
+  # link time for dev/test builds.
+  CARGO_PROFILE_DEV_DEBUG: 'line-tables-only'
   # Compile from the committed `.sqlx/` cache, like the other jobs: the database
   # below is for the server the probes talk to, not for the build.
   SQLX_OFFLINE: 'true'
@@ -41,6 +55,9 @@ jobs:
     # The suite is slow by design: browser specs and probes driving real screens.
     timeout-minutes: 45
     services:
+      # Postgres 18+ keeps PGDATA under `/var/lib/postgresql/<major>/docker`,
+      # so a tmpfs over `/var/lib/postgresql` keeps every ephemeral test
+      # database in RAM.
       postgres:
         image: postgres:19-alpine
         env:
@@ -54,6 +71,7 @@ jobs:
           --health-interval 2s
           --health-timeout 5s
           --health-retries 20
+          --tmpfs /var/lib/postgresql:rw,size=1g
     env:
       # Test-only credentials for a throwaway container, never a real secret.
       # `scripts/e2e.sh` derives an ephemeral database on this instance and
@@ -62,15 +80,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain
+
       - name: Cache cargo registry and target
-        uses: actions/cache@v6
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-e2e-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-e2e-
+          shared-key: e2e
 
       - uses: actions/setup-node@v7
         with:
