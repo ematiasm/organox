@@ -10,7 +10,7 @@
 //! - `GET /api/v1/customers` and `GET /api/v1/customers/{id}` expose `balance`,
 //!   `available_credit`, and `credit_limit`.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

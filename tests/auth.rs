@@ -3,7 +3,7 @@
 //! Each test runs against an ephemeral database created by `#[sqlx::test]`
 //! and exercises the in-memory `Router` without a port or server process.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

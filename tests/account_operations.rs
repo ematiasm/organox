@@ -9,7 +9,7 @@
 //!   with `is_active: false`) refuses to deactivate a customer while `balance != 0`
 //!   or `available_credit != 0`, naming the balance in a `409` conflict.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

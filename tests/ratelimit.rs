@@ -8,7 +8,7 @@
 //!  * 429 includes `Retry-After`;
 //!  * the IP limit does not penalize other IPs.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::extract::ConnectInfo;

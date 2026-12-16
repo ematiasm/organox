@@ -4,6 +4,18 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 default-run = "organox"
+autotests = false
+
+# Every integration test target is explicit: `tests/config.rs` mutates
+# process-global environment variables and must stay in its own process, while
+# the rest share one compiled binary (`tests/integration.rs`).
+[[test]]
+name = "config"
+path = "tests/config.rs"
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
 
 [dependencies]
 axum = { version = "0.8", features = ["multipart"] }

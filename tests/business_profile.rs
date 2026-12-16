@@ -1,7 +1,7 @@
 //! End-to-end HTTP and repository tests for the owner-only business profile
 //! (`/api/v1/business-profile`) and its first-run setup persistence.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};

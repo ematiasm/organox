@@ -80,21 +80,30 @@ Runs on every pull request and by hand, and on pushes to `main` only when a
 dependency/toolchain manifest or the workflow itself changed (`ci.yml:3-16`);
 the manifest filter lets normal code merges skip the duplicate post-merge run
 while manifest and workflow merges still refresh the shared `refs/heads/main`
-caches. Four jobs, all compiled with `SQLX_OFFLINE=true` and
-`CARGO_PROFILE_DEV_DEBUG=line-tables-only` (`ci.yml:25-34`), so no job needs a
-database to build and dev/test debuginfo keeps `file:line` without full DWARF:
+caches. Pull requests stay unfiltered because Ruleset `#26649011` requires the
+exact check names `Format and lints`, `Tests`, `Frontend`, and `Generated files
+are current`; a lightweight `changes` job classifies the pull-request diff and
+the four heavy jobs are skipped per job when their bucket is untouched
+(`ci.yml:37-58`, `scripts/ci-changes.sh`). Docs-only changes skip all four,
+pure frontend changes run only `Frontend`, and the classifier fails safe (all
+jobs enabled) on non-pull-request events, a missing merge parent, or an empty
+diff. The workflow env sets `SQLX_OFFLINE=true` and
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only` for every job (`ci.yml:25-34`), so no
+job needs a database to build and dev/test debuginfo keeps `file:line` without
+full DWARF:
 
 | Job | What it proves | Source |
 |---|---|---|
-| `lint` | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` | `ci.yml:37-58` |
-| `test` | `cargo test` against a `postgres:19-alpine` service whose `/var/lib/postgresql` is mounted as tmpfs; `#[sqlx::test]` creates and drops one database per test, so there is no migrate step | `ci.yml:60-103` |
-| `frontend` | `npm ci`, `npm test`, `npm run check` (`svelte-check`), `npm run build` | `ci.yml:105-131` |
-| `generated` | Regenerates with `make fe-schema`, then fails if `openapi.json` or `frontend/src/lib/api/schema.d.ts` changed | `ci.yml:133-170` |
+| `changes` | Classifies the PR diff into `rust`, `frontend`, and `generated` outputs with `scripts/ci-changes.sh` (`fetch-depth: 2`) | `ci.yml:37-58` |
+| `lint` | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings`, gated on `rust` | `ci.yml:60-83` |
+| `test` | `cargo test` against a `postgres:19-alpine` service whose `/var/lib/postgresql` is mounted as tmpfs; `#[sqlx::test]` creates and drops one database per test, so there is no migrate step; gated on `rust` | `ci.yml:85-130` |
+| `frontend` | `npm ci`, `npm test`, `npm run check` (`svelte-check`), `npm run build`; gated on `frontend` | `ci.yml:132-160` |
+| `generated` | Regenerates with `make fe-schema`, then fails if `openapi.json` or `frontend/src/lib/api/schema.d.ts` changed; gated on `generated` | `ci.yml:162-201` |
 
 Each Cargo job installs the pinned toolchain and then restores
 `Swatinem/rust-cache@v2` with its own `shared-key` (`lint`, `test`,
 `generated`), instead of a raw `actions/cache` entry for `target`
-(`ci.yml:46-52`, `ci.yml:91-97`, `ci.yml:140-146`).
+(`ci.yml:71-77`, `ci.yml:118-124`, `ci.yml:171-177`).
 
 ### `.github/workflows/e2e.yml`
 

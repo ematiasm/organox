@@ -42,7 +42,7 @@ the operational sequence, the checklist, and the rollback decision.
 
 There is **no deployment workflow**. The two workflows build and test only:
 `ci.yml` runs fmt, clippy, tests, frontend checks, and a "generated files are
-current" guard (`.github/workflows/ci.yml:25-169`); `.github/workflows/e2e.yml` runs the browser suite on demand
+current" guard (`.github/workflows/ci.yml:25-201`); `.github/workflows/e2e.yml` runs the browser suite on demand
 (`README.md:55`). Publishing the image and restarting the stack are manual steps
 on the host (`README.md:99-112`).
 

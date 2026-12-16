@@ -1,6 +1,6 @@
 //! Integration tests for purchase cost-change detection (S4) and bulk pricing updates (S5).
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

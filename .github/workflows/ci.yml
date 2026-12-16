@@ -34,8 +34,33 @@ env:
   SQLX_OFFLINE: "true"
 
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.changes.outputs.rust }}
+      frontend: ${{ steps.changes.outputs.frontend }}
+      generated: ${{ steps.changes.outputs.generated }}
+    steps:
+      # `fetch-depth: 2` makes `HEAD^1` and `HEAD^2` available on a pull
+      # request merge commit so the classifier can diff the proposed changes.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      # The classifier is fail-safe: a non-pull-request event, a missing merge
+      # parent, or an empty diff enables every job. Skipping happens per job
+      # instead of via `paths-ignore`, so the required ruleset check names stay
+      # present on every pull request.
+      - name: Classify changed paths
+        id: changes
+        run: scripts/ci-changes.sh >> "$GITHUB_OUTPUT"
+
   lint:
     name: Format and lints
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -59,6 +84,8 @@ jobs:
 
   test:
     name: Tests
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -104,6 +131,8 @@ jobs:
 
   frontend:
     name: Frontend
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -132,6 +161,8 @@ jobs:
 
   generated:
     name: Generated files are current
+    needs: changes
+    if: needs.changes.outputs.generated == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

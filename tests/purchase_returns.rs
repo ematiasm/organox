@@ -1,6 +1,6 @@
 //! Purchase returns (supplier returns) HTTP & concurrency integration tests.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

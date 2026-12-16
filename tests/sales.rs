@@ -7,7 +7,7 @@
 //!  3. An abandoned draft never touches the stock ledger.
 //!  4. The server calculates the total.
 
-mod common;
+use crate::common;
 
 use common::{app, seed_user_with_password, test_password};
 use organox::auth::model::Role;

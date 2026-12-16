@@ -4,7 +4,7 @@
 //! and business rules that cannot be delegated to the engine: negative stock,
 //! services without movements, and deletion with history.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
