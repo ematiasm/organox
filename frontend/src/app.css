@@ -4,6 +4,9 @@
 
 /*
   Theme: vega preset + olive base color (shadcn-svelte).
+  Light theme uses the "yerba mate fresca" identity palette (hue 124, primary
+  600 oklch(0.550 0.110 124)); the neutrals are tinted with the same hue.
+  Dark theme keeps the neutral olive base.
   Official registry colors are exposed as Tailwind utilities by `@theme inline`.
   Use shadcn tokens: `--primary` for brand green, `--destructive` for zero
   stock and `--chart-4`/amber for stock alerts.
@@ -12,24 +15,26 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
-	--background: oklch(1 0 0);
-	--foreground: oklch(0.153 0.006 107.1);
-	--card: oklch(1 0 0);
-	--card-foreground: oklch(0.153 0.006 107.1);
-	--popover: oklch(1 0 0);
-	--popover-foreground: oklch(0.153 0.006 107.1);
-	--primary: oklch(0.228 0.013 107.4);
-	--primary-foreground: oklch(0.988 0.003 106.5);
-	--secondary: oklch(0.966 0.005 106.5);
-	--secondary-foreground: oklch(0.228 0.013 107.4);
-	--muted: oklch(0.966 0.005 106.5);
-	--muted-foreground: oklch(0.58 0.031 107.3);
-	--accent: oklch(0.966 0.005 106.5);
-	--accent-foreground: oklch(0.228 0.013 107.4);
+	/* Light identity palette: "yerba mate fresca" (hue 124, primary = step 600).
+	   Neutrals share the hue so surfaces, borders and controls read as one green. */
+	--background: oklch(0.987 0.014 124);
+	--foreground: oklch(0.245 0.022 124);
+	--card: oklch(0.997 0.006 124);
+	--card-foreground: oklch(0.245 0.022 124);
+	--popover: oklch(0.997 0.006 124);
+	--popover-foreground: oklch(0.245 0.022 124);
+	--primary: oklch(0.550 0.110 124);
+	--primary-foreground: oklch(0.997 0.004 124);
+	--secondary: oklch(0.945 0.028 124);
+	--secondary-foreground: oklch(0.245 0.022 124);
+	--muted: oklch(0.955 0.018 124);
+	--muted-foreground: oklch(0.490 0.033 124);
+	--accent: oklch(0.945 0.024 124);
+	--accent-foreground: oklch(0.245 0.022 124);
 	--destructive: oklch(0.577 0.245 27.325);
-	--border: oklch(0.93 0.007 106.5);
-	--input: oklch(0.93 0.007 106.5);
-	--ring: oklch(0.737 0.021 106.9);
+	--border: oklch(0.905 0.022 124);
+	--input: oklch(0.905 0.022 124);
+	--ring: oklch(0.550 0.110 124);
 	--chart-1: oklch(0.87 0 0);
 	--chart-2: oklch(0.556 0 0);
 	--chart-3: oklch(0.439 0 0);
@@ -42,14 +47,14 @@
 	--warn: oklch(0.68 0.15 70);
 	/* Brand olive sampled from the organox logo artwork (the olive X). */
 	--brand: oklch(0.53 0.065 132);
-	--sidebar: oklch(0.988 0.003 106.5);
-	--sidebar-foreground: oklch(0.153 0.006 107.1);
-	--sidebar-primary: oklch(0.228 0.013 107.4);
-	--sidebar-primary-foreground: oklch(0.988 0.003 106.5);
-	--sidebar-accent: oklch(0.966 0.005 106.5);
-	--sidebar-accent-foreground: oklch(0.228 0.013 107.4);
-	--sidebar-border: oklch(0.93 0.007 106.5);
-	--sidebar-ring: oklch(0.737 0.021 106.9);
+	--sidebar: oklch(0.972 0.018 124);
+	--sidebar-foreground: oklch(0.245 0.022 124);
+	--sidebar-primary: oklch(0.550 0.110 124);
+	--sidebar-primary-foreground: oklch(0.997 0.004 124);
+	--sidebar-accent: oklch(0.945 0.020 124);
+	--sidebar-accent-foreground: oklch(0.245 0.022 124);
+	--sidebar-border: oklch(0.905 0.022 124);
+	--sidebar-ring: oklch(0.550 0.110 124);
 }
 
 .dark {

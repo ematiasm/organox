@@ -6,7 +6,10 @@ and shadcn-svelte components under `frontend/src/lib/components/ui/`.
 No values are invented: every token below exists verbatim in those files.
 
 Stack: **Tailwind v4** via `@tailwindcss/vite`, shadcn-svelte **vega** preset
-with **olive** base color. Raw tokens live in `:root` (light) and `.dark`;
+with **olive** base color. The light theme is tuned to the **yerba mate fresca**
+identity palette: hue 124°, primary `oklch(0.550 0.110 124)` (`#647c2c`), with
+neutrals tinted by the same hue; the dark theme keeps the neutral olive base.
+Raw tokens live in `:root` (light) and `.dark`;
 `@theme inline` exposes them as utilities (`bg-card`, `text-muted-foreground`,
 `rounded-lg`, `text-warn`, etc.). **Inter Variable** is self-hosted via
 `@fontsource-variable/inter` in `frontend/src/routes/+layout.svelte`.
@@ -18,34 +21,34 @@ variables. The only project-specific color token is `--warn`.
 
 | Token | Light | Dark | Usage | Source |
 |---|---|---|---|---|
-| `--background` | `oklch(1 0 0)` | `oklch(0.153 0.006 107.1)` | App background (`bg-background`) | `frontend/src/app.css` |
-| `--foreground` | `oklch(0.153 0.006 107.1)` | `oklch(0.988 0.003 106.5)` | Primary text (`text-foreground`) | `frontend/src/app.css` |
-| `--card` | `oklch(1 0 0)` | `oklch(0.228 0.013 107.4)` | Cards, tables, drawers, elevated panels (`bg-card`) | `frontend/src/app.css` |
-| `--card-foreground` | `oklch(0.153 0.006 107.1)` | `oklch(0.988 0.003 106.5)` | Text on cards (`text-card-foreground`) | `frontend/src/app.css` |
-| `--popover` | `oklch(1 0 0)` | `oklch(0.228 0.013 107.4)` | Menus, dialogs, sheets (`bg-popover`) | `frontend/src/app.css` |
-| `--popover-foreground` | `oklch(0.153 0.006 107.1)` | `oklch(0.988 0.003 106.5)` | Text on popovers and sheets (`text-popover-foreground`) | `frontend/src/app.css` |
-| `--primary` | `oklch(0.228 0.013 107.4)` | `oklch(0.93 0.007 106.5)` | Primary actions, active accents (`bg-primary`) | `frontend/src/app.css` |
-| `--primary-foreground` | `oklch(0.988 0.003 106.5)` | `oklch(0.228 0.013 107.4)` | Text on primary surfaces (`text-primary-foreground`) | `frontend/src/app.css` |
-| `--secondary` | `oklch(0.966 0.005 106.5)` | `oklch(0.286 0.016 107.4)` | Secondary buttons and badges (`bg-secondary`) | `frontend/src/app.css` |
-| `--secondary-foreground` | `oklch(0.228 0.013 107.4)` | `oklch(0.988 0.003 106.5)` | Text on secondary surfaces (`text-secondary-foreground`) | `frontend/src/app.css` |
-| `--muted` | `oklch(0.966 0.005 106.5)` | `oklch(0.286 0.016 107.4)` | Soft backgrounds, tab tracks, subtle fills (`bg-muted`) | `frontend/src/app.css` |
-| `--muted-foreground` | `oklch(0.58 0.031 107.3)` | `oklch(0.737 0.021 106.9)` | Secondary text, labels, metadata, SKUs (`text-muted-foreground`) | `frontend/src/app.css` |
-| `--accent` | `oklch(0.966 0.005 106.5)` | `oklch(0.286 0.016 107.4)` | Hover and active focus fill (`bg-accent`) | `frontend/src/app.css` |
-| `--accent-foreground` | `oklch(0.228 0.013 107.4)` | `oklch(0.988 0.003 106.5)` | Text on accent fill (`text-accent-foreground`) | `frontend/src/app.css` |
+| `--background` | `oklch(0.987 0.014 124)` | `oklch(0.153 0.006 107.1)` | App background (`bg-background`) | `frontend/src/app.css` |
+| `--foreground` | `oklch(0.245 0.022 124)` | `oklch(0.988 0.003 106.5)` | Primary text (`text-foreground`) | `frontend/src/app.css` |
+| `--card` | `oklch(0.997 0.006 124)` | `oklch(0.228 0.013 107.4)` | Cards, tables, drawers, elevated panels (`bg-card`) | `frontend/src/app.css` |
+| `--card-foreground` | `oklch(0.245 0.022 124)` | `oklch(0.988 0.003 106.5)` | Text on cards (`text-card-foreground`) | `frontend/src/app.css` |
+| `--popover` | `oklch(0.997 0.006 124)` | `oklch(0.228 0.013 107.4)` | Menus, dialogs, sheets (`bg-popover`) | `frontend/src/app.css` |
+| `--popover-foreground` | `oklch(0.245 0.022 124)` | `oklch(0.988 0.003 106.5)` | Text on popovers and sheets (`text-popover-foreground`) | `frontend/src/app.css` |
+| `--primary` | `oklch(0.550 0.110 124)` | `oklch(0.93 0.007 106.5)` | Primary actions, active accents (`bg-primary`) | `frontend/src/app.css` |
+| `--primary-foreground` | `oklch(0.997 0.004 124)` | `oklch(0.228 0.013 107.4)` | Text on primary surfaces (`text-primary-foreground`) | `frontend/src/app.css` |
+| `--secondary` | `oklch(0.945 0.028 124)` | `oklch(0.286 0.016 107.4)` | Secondary buttons and badges (`bg-secondary`) | `frontend/src/app.css` |
+| `--secondary-foreground` | `oklch(0.245 0.022 124)` | `oklch(0.988 0.003 106.5)` | Text on secondary surfaces (`text-secondary-foreground`) | `frontend/src/app.css` |
+| `--muted` | `oklch(0.955 0.018 124)` | `oklch(0.286 0.016 107.4)` | Soft backgrounds, tab tracks, subtle fills (`bg-muted`) | `frontend/src/app.css` |
+| `--muted-foreground` | `oklch(0.490 0.033 124)` | `oklch(0.737 0.021 106.9)` | Secondary text, labels, metadata, SKUs (`text-muted-foreground`) | `frontend/src/app.css` |
+| `--accent` | `oklch(0.945 0.024 124)` | `oklch(0.286 0.016 107.4)` | Hover and active focus fill (`bg-accent`) | `frontend/src/app.css` |
+| `--accent-foreground` | `oklch(0.245 0.022 124)` | `oklch(0.988 0.003 106.5)` | Text on accent fill (`text-accent-foreground`) | `frontend/src/app.css` |
 | `--destructive` | `oklch(0.577 0.245 27.325)` | `oklch(0.704 0.191 22.216)` | Errors, over-limit warnings, destructive actions (`text-destructive`) | `frontend/src/app.css` |
-| `--border` | `oklch(0.93 0.007 106.5)` | `oklch(1 0 0 / 10%)` | 1px structural borders (`border-border`) | `frontend/src/app.css` |
-| `--input` | `oklch(0.93 0.007 106.5)` | `oklch(1 0 0 / 15%)` | Input borders and dark input fill (`border-input`, `dark:bg-input/30`) | `frontend/src/app.css` |
-| `--ring` | `oklch(0.737 0.021 106.9)` | `oklch(0.58 0.031 107.3)` | Keyboard focus ring (`ring-ring`) | `frontend/src/app.css` |
+| `--border` | `oklch(0.905 0.022 124)` | `oklch(1 0 0 / 10%)` | 1px structural borders (`border-border`) | `frontend/src/app.css` |
+| `--input` | `oklch(0.905 0.022 124)` | `oklch(1 0 0 / 15%)` | Input borders and dark input fill (`border-input`, `dark:bg-input/30`) | `frontend/src/app.css` |
+| `--ring` | `oklch(0.550 0.110 124)` | `oklch(0.58 0.031 107.3)` | Keyboard focus ring (`ring-ring`) | `frontend/src/app.css` |
 | `--warn` | `oklch(0.68 0.15 70)` | `oklch(0.78 0.14 75)` | Project-specific warning token (`text-warn`) | `frontend/src/app.css` |
-| `--brand` | `oklch(0.53 0.065 132)` | `oklch(0.63 0.07 132)` | Brand olive sampled from the organox logo artwork (the olive X in `LogoMark`); lightened on dark (`text-brand`, `bg-brand`) | `frontend/src/app.css` |
-| `--sidebar` | `oklch(0.988 0.003 106.5)` | `oklch(0.228 0.013 107.4)` | Navigation rail surface (`bg-sidebar`) | `frontend/src/app.css` |
-| `--sidebar-foreground` | `oklch(0.153 0.006 107.1)` | `oklch(0.988 0.003 106.5)` | Navigation rail text (`text-sidebar-foreground`) | `frontend/src/app.css` |
-| `--sidebar-primary` | `oklch(0.228 0.013 107.4)` | `oklch(0.488 0.243 264.376)` | Sidebar primary accent (`bg-sidebar-primary`) | `frontend/src/app.css` |
-| `--sidebar-primary-foreground` | `oklch(0.988 0.003 106.5)` | `oklch(0.988 0.003 106.5)` | Text on sidebar primary (`text-sidebar-primary-foreground`) | `frontend/src/app.css` |
-| `--sidebar-accent` | `oklch(0.966 0.005 106.5)` | `oklch(0.286 0.016 107.4)` | Sidebar hover fill (`bg-sidebar-accent`) | `frontend/src/app.css` |
-| `--sidebar-accent-foreground` | `oklch(0.228 0.013 107.4)` | `oklch(0.988 0.003 106.5)` | Sidebar hover text (`text-sidebar-accent-foreground`) | `frontend/src/app.css` |
-| `--sidebar-border` | `oklch(0.93 0.007 106.5)` | `oklch(1 0 0 / 10%)` | Sidebar divider (`border-sidebar-border`) | `frontend/src/app.css` |
-| `--sidebar-ring` | `oklch(0.737 0.021 106.9)` | `oklch(0.58 0.031 107.3)` | Sidebar focus ring (`ring-sidebar-ring`) | `frontend/src/app.css` |
+| `--brand` | `oklch(0.53 0.065 132)` | `oklch(0.63 0.07 132)` | Brand olive for the logo mark (the olive X in `LogoMark`); lightened on dark (`text-brand`, `bg-brand`) | `frontend/src/app.css` |
+| `--sidebar` | `oklch(0.972 0.018 124)` | `oklch(0.228 0.013 107.4)` | Navigation rail surface (`bg-sidebar`) | `frontend/src/app.css` |
+| `--sidebar-foreground` | `oklch(0.245 0.022 124)` | `oklch(0.988 0.003 106.5)` | Navigation rail text (`text-sidebar-foreground`) | `frontend/src/app.css` |
+| `--sidebar-primary` | `oklch(0.550 0.110 124)` | `oklch(0.488 0.243 264.376)` | Sidebar primary accent (`bg-sidebar-primary`) | `frontend/src/app.css` |
+| `--sidebar-primary-foreground` | `oklch(0.997 0.004 124)` | `oklch(0.988 0.003 106.5)` | Text on sidebar primary (`text-sidebar-primary-foreground`) | `frontend/src/app.css` |
+| `--sidebar-accent` | `oklch(0.945 0.020 124)` | `oklch(0.286 0.016 107.4)` | Sidebar hover fill (`bg-sidebar-accent`) | `frontend/src/app.css` |
+| `--sidebar-accent-foreground` | `oklch(0.245 0.022 124)` | `oklch(0.988 0.003 106.5)` | Sidebar hover text (`text-sidebar-accent-foreground`) | `frontend/src/app.css` |
+| `--sidebar-border` | `oklch(0.905 0.022 124)` | `oklch(1 0 0 / 10%)` | Sidebar divider (`border-sidebar-border`) | `frontend/src/app.css` |
+| `--sidebar-ring` | `oklch(0.550 0.110 124)` | `oklch(0.58 0.031 107.3)` | Sidebar focus ring (`ring-sidebar-ring`) | `frontend/src/app.css` |
 | `--chart-1` | `oklch(0.87 0 0)` | `oklch(0.87 0 0)` | Grayscale chart series 1 | `frontend/src/app.css` |
 | `--chart-2` | `oklch(0.556 0 0)` | `oklch(0.556 0 0)` | Grayscale chart series 2 | `frontend/src/app.css` |
 | `--chart-3` | `oklch(0.439 0 0)` | `oklch(0.439 0 0)` | Grayscale chart series 3 | `frontend/src/app.css` |
@@ -54,11 +57,12 @@ variables. The only project-specific color token is `--warn`.
 
 ### Verified contrast notes (WCAG AA)
 
-- `--foreground` on `--background`: **19.6:1** (light) / **18.9:1** (dark).
-- `--primary-foreground` on `--primary`: **16.4:1** (light) / **13.8:1** (dark).
-- `--destructive` on `--background`: **4.8:1** (light) / **6.8:1** (dark).
-- `--muted-foreground` on `--card`: **4.25:1** (light, borderline for normal text) / **7.3:1** (dark).
-- `--warn` in light mode (`oklch(0.68 0.15 70)`) yields **2.96:1** on white: use it for borders, dots, or soft fills in light mode rather than standalone small text; in dark mode (`oklch(0.78 0.14 75)`) it reaches strong AA contrast on `--background` and `--card`.
+- `--foreground` on `--background`: **15.6:1** (light) / **18.9:1** (dark).
+- `--primary-foreground` on `--primary`: **4.67:1** (light) / **13.8:1** (dark).
+- `--primary` on `--background`: **4.55:1** (light) — AA for brand-green text and icons.
+- `--destructive` on `--background`: **4.72:1** (light) / **6.8:1** (dark).
+- `--muted-foreground` on `--card`: **6.15:1** (light) / **7.3:1** (dark); on `--background` **5.99:1** (light).
+- `--warn` in light mode (`oklch(0.68 0.15 70)`) yields **2.87:1** on `--background`: use it for borders, dots, or soft fills in light mode rather than standalone small text; in dark mode (`oklch(0.78 0.14 75)`) it reaches strong AA contrast on `--background` and `--card`.
 
 ## Typography
 
