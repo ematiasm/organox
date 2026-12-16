@@ -4,9 +4,9 @@
 
 /*
   Theme: vega preset + olive base color (shadcn-svelte).
-  Light theme uses the "yerba mate fresca" identity palette (hue 124, primary
-  600 oklch(0.550 0.110 124)); the neutrals are tinted with the same hue.
-  Dark theme keeps the neutral olive base.
+  Both themes use the "yerba mate fresca" identity palette (hue 124): light
+  primary is step 600 oklch(0.550 0.110 124); dark primary is step 400
+  oklch(0.740 0.105 124). Neutrals are tinted with the same hue in both.
   Official registry colors are exposed as Tailwind utilities by `@theme inline`.
   Use shadcn tokens: `--primary` for brand green, `--destructive` for zero
   stock and `--chart-4`/amber for stock alerts.
@@ -58,39 +58,41 @@
 }
 
 .dark {
-	--background: oklch(0.153 0.006 107.1);
-	--foreground: oklch(0.988 0.003 106.5);
-	--card: oklch(0.228 0.013 107.4);
-	--card-foreground: oklch(0.988 0.003 106.5);
-	--popover: oklch(0.228 0.013 107.4);
-	--popover-foreground: oklch(0.988 0.003 106.5);
-	--primary: oklch(0.93 0.007 106.5);
-	--primary-foreground: oklch(0.228 0.013 107.4);
-	--secondary: oklch(0.286 0.016 107.4);
-	--secondary-foreground: oklch(0.988 0.003 106.5);
-	--muted: oklch(0.286 0.016 107.4);
-	--muted-foreground: oklch(0.737 0.021 106.9);
-	--accent: oklch(0.286 0.016 107.4);
-	--accent-foreground: oklch(0.988 0.003 106.5);
-	--destructive: oklch(0.704 0.191 22.216);
-	--border: oklch(1 0 0 / 10%);
-	--input: oklch(1 0 0 / 15%);
-	--ring: oklch(0.58 0.031 107.3);
+	/* Dark identity palette: same "yerba mate fresca" hue 124; the primary is
+	   step 400 so it reads bright on dark surfaces with dark text on top. */
+	--background: oklch(0.165 0.014 124);
+	--foreground: oklch(0.965 0.014 124);
+	--card: oklch(0.225 0.020 124);
+	--card-foreground: oklch(0.965 0.014 124);
+	--popover: oklch(0.225 0.020 124);
+	--popover-foreground: oklch(0.965 0.014 124);
+	--primary: oklch(0.740 0.105 124);
+	--primary-foreground: oklch(0.200 0.030 124);
+	--secondary: oklch(0.285 0.024 124);
+	--secondary-foreground: oklch(0.965 0.014 124);
+	--muted: oklch(0.270 0.020 124);
+	--muted-foreground: oklch(0.760 0.032 124);
+	--accent: oklch(0.290 0.028 124);
+	--accent-foreground: oklch(0.965 0.014 124);
+	--destructive: oklch(0.680 0.135 28);
+	--border: oklch(0.950 0.030 124 / 12%);
+	--input: oklch(0.950 0.030 124 / 18%);
+	--ring: oklch(0.740 0.105 124);
 	--chart-1: oklch(0.87 0 0);
 	--chart-2: oklch(0.556 0 0);
 	--chart-3: oklch(0.439 0 0);
 	--chart-4: oklch(0.371 0 0);
 	--chart-5: oklch(0.269 0 0);
-	--warn: oklch(0.78 0.14 75);
+	--warn: oklch(0.750 0.105 76);
 	--brand: oklch(0.63 0.07 132);
-	--sidebar: oklch(0.228 0.013 107.4);
-	--sidebar-foreground: oklch(0.988 0.003 106.5);
-	--sidebar-primary: oklch(0.488 0.243 264.376);
-	--sidebar-primary-foreground: oklch(0.988 0.003 106.5);
-	--sidebar-accent: oklch(0.286 0.016 107.4);
-	--sidebar-accent-foreground: oklch(0.988 0.003 106.5);
-	--sidebar-border: oklch(1 0 0 / 10%);
-	--sidebar-ring: oklch(0.58 0.031 107.3);
+	--sidebar: oklch(0.195 0.018 124);
+	--sidebar-foreground: oklch(0.965 0.014 124);
+	--sidebar-primary: oklch(0.740 0.105 124);
+	--sidebar-primary-foreground: oklch(0.200 0.030 124);
+	--sidebar-accent: oklch(0.285 0.024 124);
+	--sidebar-accent-foreground: oklch(0.965 0.014 124);
+	--sidebar-border: oklch(0.950 0.030 124 / 12%);
+	--sidebar-ring: oklch(0.740 0.105 124);
 }
 
 @theme inline {
