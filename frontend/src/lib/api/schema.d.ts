@@ -687,8 +687,10 @@ export interface paths {
          * Update cost and optionally sale price for multiple products in one atomic
          *     transaction.
          * @description Reuses the same margin-ratio and `share_cost` group synchronization rules as
-         *     single-product updates. Rejects conflicting costs within the same
-         *     `share_cost` group (`422`) and unconfirmed sibling rewrites (`409`).
+         *     single-product updates. When the requested items of a shared-cost group
+         *     name one sale price, every member of the group receives it; otherwise each
+         *     sibling keeps its own margin ratio. Rejects conflicting costs within the
+         *     same `share_cost` group (`422`) and unconfirmed sibling rewrites (`409`).
          */
         post: operations["catalog_bulk_update_pricing"];
         delete?: never;
@@ -1720,8 +1722,8 @@ export interface components {
         AppTimeFormat: "auto" | "h12" | "h23";
         BulkPricingItemRequest: {
             /**
-             * @description Consent to propagate the new cost to siblings in a `share_cost = true`
-             *     group. Defaults to `false`.
+             * @description Consent to propagate the new cost (and a chosen sale price) to siblings
+             *     in a `share_cost = true` group. Defaults to `false`.
              */
             confirm_group_sync?: boolean;
             /**
@@ -1733,6 +1735,9 @@ export interface components {
              * @description Optional explicit sale price. Omitted recomputes `price` from the
              *     product's previous margin ratio (or leaves it unchanged if the product
              *     had no prior cost). Pass the current sale price to update only `cost`.
+             *     When the requested items of a shared-cost group name one sale price,
+             *     every member of the group receives it; otherwise each sibling keeps its
+             *     own margin ratio.
              * @example 1800.00
              */
             price?: string | null;

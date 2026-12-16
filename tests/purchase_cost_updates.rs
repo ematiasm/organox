@@ -512,7 +512,7 @@ async fn bulk_pricing_updates_products_atomically_and_handles_share_cost_groups(
                     json!({
                         "items": [
                             { "product_id": p_ratio, "cost": "130.00" },
-                            { "product_id": ga, "cost": "120.00" }
+                            { "product_id": ga, "cost": "120.00", "price": "180.00" }
                         ]
                     })
                     .to_string(),
@@ -530,6 +530,17 @@ async fn bulk_pricing_updates_products_atomically_and_handles_share_cost_groups(
             .cost,
         Some(dec!(120.00))
     );
+    for (pid, expected) in [
+        (ga, (Some(dec!(100.00)), Some(dec!(150.00)))),
+        (gb, (Some(dec!(100.00)), Some(dec!(200.00)))),
+    ] {
+        let p = catalog::get_product(&pool, pid).await.unwrap().product;
+        assert_eq!(
+            (p.cost, p.price),
+            expected,
+            "a rejected 409 must not rewrite {pid}"
+        );
+    }
 
     // Two items in the same share_cost group with conflicting costs -> 422.
     let res = app
@@ -597,6 +608,156 @@ async fn bulk_pricing_updates_products_atomically_and_handles_share_cost_groups(
         (rc.cost, rc.price),
         (Some(dec!(120.00)), Some(dec!(360.00)))
     );
+
+    // A named price on an unchanged cost is local: no confirmation, no sibling rewrite.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/products/bulk-pricing")
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "items": [
+                            { "product_id": ga, "cost": "120.00", "price": "205.00" }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    assert_eq!(body["synced_sibling_count"], 0);
+    let ra = catalog::get_product(&pool, ga).await.unwrap().product;
+    let rc = catalog::get_product(&pool, gc).await.unwrap().product;
+    assert_eq!(
+        (ra.cost, ra.price),
+        (Some(dec!(120.00)), Some(dec!(205.00)))
+    );
+    assert_eq!(
+        (rc.cost, rc.price),
+        (Some(dec!(120.00)), Some(dec!(360.00)))
+    );
+}
+
+#[sqlx::test]
+async fn bulk_pricing_propagates_the_chosen_sale_price_to_share_cost_siblings(pool: PgPool) {
+    let (_actor, password) = seed_user(&pool, "bulk_price_owner", Role::Owner).await;
+    let app = app(pool.clone());
+    let cookie = login_cookie(&app, "bulk_price_owner", &password).await;
+
+    // Shared-cost group with two active variants and one inactive variant.
+    // Every variant starts with the shared cost but its own sale price.
+    let grp = catalog::create_group(
+        &pool,
+        CreateGroupInput {
+            name: "Mogul".to_string(),
+            description: None,
+            share_cost: true,
+            share_category: false,
+        },
+    )
+    .await
+    .unwrap()
+    .group
+    .id;
+    let oso = seed_product(
+        &pool,
+        "Mogul Oso 30g",
+        Some(dec!(100.00)),
+        Some(dec!(150.00)),
+    )
+    .await;
+    let extreme = seed_product(
+        &pool,
+        "Mogul Oso Extreme 30g",
+        Some(dec!(100.00)),
+        Some(dec!(200.00)),
+    )
+    .await;
+    let inactive = seed_product(
+        &pool,
+        "Mogul Oso Discontinued",
+        Some(dec!(100.00)),
+        Some(dec!(300.00)),
+    )
+    .await;
+    for pid in [oso, extreme, inactive] {
+        catalog::update_product_with_group(
+            &pool,
+            pid,
+            UpdateProductInput {
+                sku: None,
+                barcode: None,
+                name: None,
+                description: None,
+                cost: None,
+                price: None,
+                markup_percent: None,
+                min_stock: None,
+                is_active: None,
+            },
+            Some(Some(grp)),
+            false,
+        )
+        .await
+        .unwrap();
+    }
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/products/{inactive}/deactivate"))
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    // Updating one member with a chosen sale price (as the purchase cost-review
+    // drawer does after rounding) updates that price on every group member,
+    // inactive ones included.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/products/bulk-pricing")
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "items": [
+                            { "product_id": oso, "cost": "120.00", "price": "190.00", "confirm_group_sync": true }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    assert_eq!(body["updated_count"], 1);
+    assert_eq!(body["synced_sibling_count"], 2);
+
+    for pid in [oso, extreme, inactive] {
+        let product = catalog::get_product(&pool, pid).await.unwrap().product;
+        assert_eq!(
+            (product.cost, product.price),
+            (Some(dec!(120.00)), Some(dec!(190.00))),
+            "sibling {pid} must share the chosen price"
+        );
+    }
 }
 
 #[sqlx::test]

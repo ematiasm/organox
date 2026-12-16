@@ -1215,7 +1215,11 @@ pub fn suggest_price_for_cost_change(
 /// Reuses [`resolve_cost_and_price`] and `share_cost` group propagation while
 /// preserving global lock order (`product_groups` ASC -> `products` ASC).
 /// Rejects conflicting costs within the same `share_cost` group (`422`) and
-/// unconfirmed `share_cost` sibling rewrites (`409`).
+/// unconfirmed `share_cost` sibling rewrites (`409`). When the requested items
+/// of a shared-cost group name one sale price, every member of the group,
+/// inactive ones included, receives that price as part of the confirmed cost
+/// change; a price-only or same-cost request never rewrites siblings.
+/// Otherwise each sibling keeps its own margin ratio.
 pub async fn bulk_update_pricing(
     pool: &PgPool,
     items: Vec<BulkPricingItemInput>,
@@ -1312,9 +1316,12 @@ pub async fn bulk_update_pricing(
 
     // (4) Validate share_cost group consistency and confirmation.
     let mut group_target_cost: HashMap<Uuid, Decimal> = HashMap::new();
+    let mut group_target_price: HashMap<Uuid, Decimal> = HashMap::new();
     for (&gid, members) in &members_by_group {
         let group = &locked_group_map[&gid];
         let mut chosen_cost: Option<Decimal> = None;
+        let mut chosen_price: Option<Decimal> = None;
+        let mut conflicting_prices = false;
         let mut any_cost_changed = false;
         let mut all_confirmed = true;
 
@@ -1329,6 +1336,13 @@ pub async fn bulk_update_pricing(
                         .into());
                     }
                     Some(_) => {}
+                }
+                if let Some(price) = req.price {
+                    match chosen_price {
+                        None => chosen_price = Some(price),
+                        Some(prev) if prev != price => conflicting_prices = true,
+                        Some(_) => {}
+                    }
                 }
                 if Some(req.cost) != member.cost {
                     any_cost_changed = true;
@@ -1346,6 +1360,12 @@ pub async fn bulk_update_pricing(
             }
             if let Some(target) = chosen_cost {
                 group_target_cost.insert(gid, target);
+                // The sale price spreads only with the same confirmed cost
+                // change; a price-only or same-cost request never rewrites
+                // siblings.
+                if let (Some(price), false) = (chosen_price, conflicting_prices) {
+                    group_target_price.insert(gid, price);
+                }
             }
         }
     }
@@ -1356,8 +1376,16 @@ pub async fn bulk_update_pricing(
         let Some(req) = item_by_id.get(&product.id) else {
             continue;
         };
-        let (cost, price) =
-            resolve_cost_and_price(product.cost, product.price, Some(req.cost), req.price, None)?;
+        let group_price = product
+            .group_id
+            .and_then(|gid| group_target_price.get(&gid).copied());
+        let (cost, price) = resolve_cost_and_price(
+            product.cost,
+            product.price,
+            Some(req.cost),
+            req.price.or(group_price),
+            None,
+        )?;
         repository::update_product(
             &mut *tx,
             product.id,
@@ -1396,8 +1424,13 @@ pub async fn bulk_update_pricing(
         let Some(&target_cost) = group_target_cost.get(&gid) else {
             continue;
         };
-        let (_, price) =
-            resolve_cost_and_price(product.cost, product.price, Some(target_cost), None, None)?;
+        let (_, price) = resolve_cost_and_price(
+            product.cost,
+            product.price,
+            Some(target_cost),
+            group_target_price.get(&gid).copied(),
+            None,
+        )?;
         repository::update_product(
             &mut *tx,
             product.id,

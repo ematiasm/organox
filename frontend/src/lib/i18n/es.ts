@@ -956,9 +956,9 @@ export const es = {
 			markup: 'Markup',
 			keepSalePrice: 'Mantener precio de venta',
 			groupSyncNotice_one:
-				'Grupo con costo compartido «{group}»: también actualiza {count} variante más conservando su margen.',
+				'Grupo con costo compartido «{group}»: también actualiza {count} variante más al mismo precio de venta.',
 			groupSyncNotice_other:
-				'Grupo con costo compartido «{group}»: también actualiza {count} variantes más conservando sus márgenes.',
+				'Grupo con costo compartido «{group}»: también actualiza {count} variantes más al mismo precio de venta.',
 			groupConflictError:
 				'Los artículos seleccionados de un mismo grupo con costo compartido tienen costos nuevos distintos. Desmarca uno de ellos para continuar.',
 			invalidPriceError: 'Ingresa un precio de venta válido (hasta 2 decimales) para {name}.',

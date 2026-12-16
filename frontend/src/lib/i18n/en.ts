@@ -949,9 +949,9 @@ export const en = {
 			markup: 'Markup',
 			keepSalePrice: 'Keep sale price',
 			groupSyncNotice_one:
-				'Shared-cost group “{group}”: also updates {count} other variant keeping its margin.',
+				'Shared-cost group “{group}”: also updates {count} other variant to the same sale price.',
 			groupSyncNotice_other:
-				'Shared-cost group “{group}”: also updates {count} other variants keeping their margins.',
+				'Shared-cost group “{group}”: also updates {count} other variants to the same sale price.',
 			groupConflictError:
 				'Selected items in the same shared-cost group have different new costs. Uncheck one of them to continue.',
 			invalidPriceError: 'Enter a valid sale price (up to 2 decimals) for {name}.',

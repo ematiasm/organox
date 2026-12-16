@@ -2585,7 +2585,7 @@
           "catalog"
         ],
         "summary": "Update cost and optionally sale price for multiple products in one atomic\ntransaction.",
-        "description": "Reuses the same margin-ratio and `share_cost` group synchronization rules as\nsingle-product updates. Rejects conflicting costs within the same\n`share_cost` group (`422`) and unconfirmed sibling rewrites (`409`).",
+        "description": "Reuses the same margin-ratio and `share_cost` group synchronization rules as\nsingle-product updates. When the requested items of a shared-cost group\nname one sale price, every member of the group receives it; otherwise each\nsibling keeps its own margin ratio. Rejects conflicting costs within the\nsame `share_cost` group (`422`) and unconfirmed sibling rewrites (`409`).",
         "operationId": "catalog_bulk_update_pricing",
         "requestBody": {
           "content": {
@@ -6765,7 +6765,7 @@
         "properties": {
           "confirm_group_sync": {
             "type": "boolean",
-            "description": "Consent to propagate the new cost to siblings in a `share_cost = true`\ngroup. Defaults to `false`."
+            "description": "Consent to propagate the new cost (and a chosen sale price) to siblings\nin a `share_cost = true` group. Defaults to `false`."
           },
           "cost": {
             "type": "string",
@@ -6777,7 +6777,7 @@
               "string",
               "null"
             ],
-            "description": "Optional explicit sale price. Omitted recomputes `price` from the\nproduct's previous margin ratio (or leaves it unchanged if the product\nhad no prior cost). Pass the current sale price to update only `cost`.",
+            "description": "Optional explicit sale price. Omitted recomputes `price` from the\nproduct's previous margin ratio (or leaves it unchanged if the product\nhad no prior cost). Pass the current sale price to update only `cost`.\nWhen the requested items of a shared-cost group name one sale price,\nevery member of the group receives it; otherwise each sibling keeps its\nown margin ratio.",
             "example": "1800.00"
           },
           "product_id": {

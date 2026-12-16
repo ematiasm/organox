@@ -321,10 +321,13 @@ pub struct BulkPricingItemRequest {
     /// Optional explicit sale price. Omitted recomputes `price` from the
     /// product's previous margin ratio (or leaves it unchanged if the product
     /// had no prior cost). Pass the current sale price to update only `cost`.
+    /// When the requested items of a shared-cost group name one sale price,
+    /// every member of the group receives it; otherwise each sibling keeps its
+    /// own margin ratio.
     #[schema(value_type = Option<String>, example = "1800.00")]
     pub price: Option<Decimal>,
-    /// Consent to propagate the new cost to siblings in a `share_cost = true`
-    /// group. Defaults to `false`.
+    /// Consent to propagate the new cost (and a chosen sale price) to siblings
+    /// in a `share_cost = true` group. Defaults to `false`.
     #[serde(default)]
     pub confirm_group_sync: bool,
 }
@@ -846,8 +849,10 @@ async fn record_movement(
 /// transaction.
 ///
 /// Reuses the same margin-ratio and `share_cost` group synchronization rules as
-/// single-product updates. Rejects conflicting costs within the same
-/// `share_cost` group (`422`) and unconfirmed sibling rewrites (`409`).
+/// single-product updates. When the requested items of a shared-cost group
+/// name one sale price, every member of the group receives it; otherwise each
+/// sibling keeps its own margin ratio. Rejects conflicting costs within the
+/// same `share_cost` group (`422`) and unconfirmed sibling rewrites (`409`).
 #[utoipa::path(
     post,
     operation_id = "catalog_bulk_update_pricing",

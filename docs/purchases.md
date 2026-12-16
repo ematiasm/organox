@@ -66,7 +66,11 @@ updates in one batch:
   margin ratio, or untouched when the product had no prior cost),
   `supplier_previous_cost`, and optional `group_sync` when the product belongs
   to a `share_cost` group. The operator can then apply selected updates
-  atomically via `POST /api/v1/products/bulk-pricing`.
+  atomically via `POST /api/v1/products/bulk-pricing`; when the requested items
+  of a shared-cost group name one sale price (for example after rounding), that
+  price is written to every member of the group as part of the confirmed cost
+  change, while a price-only or same-cost request never rewrites siblings and,
+  without a single named price, each sibling keeps its own margin ratio.
 
 Zero-cost lines (`unit_cost = 0`) are valid (for example, promotional or bonus
 units received from a supplier), so a purchase total can be `"0.00"`; when the

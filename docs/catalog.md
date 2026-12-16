@@ -239,7 +239,11 @@ Rules that follow from it:
   reuses `resolve_cost_and_price`, propagates `share_cost` groups under the
   same global lock order (`product_groups` ASC → `products` ASC), rejects
   conflicting costs within the same `share_cost` group (`422`), and requires
-  `confirm_group_sync: true` (`409` otherwise).
+  `confirm_group_sync: true` (`409` otherwise). When the requested items of a
+  shared-cost group name one sale price, every member receives that price as
+  part of the confirmed cost change, inactive ones included; a price-only or
+  same-cost request never rewrites siblings, and without a single named price
+  each sibling keeps its own margin ratio.
 - Rounding is half-away-from-zero to cents, the same rule as Postgres
   `ROUND(..., 2)` (`src/money.rs`).
 
@@ -554,7 +558,7 @@ operational work: `owner` and `manager` can do it.
 | GET | `/api/v1/products` | List with calculated stock. Filters: `kind`, `search`, `include_inactive`, `group_id`, `category_id`, `limit`, `offset` |
 | GET | `/api/v1/products/search` | Group-aware search: a group name, variant name, SKU, or barcode returns the group with its equivalents (`search`, `kind`, `include_inactive`, `limit`, `offset`) |
 | POST | `/api/v1/products` | Create |
-| POST | `/api/v1/products/bulk-pricing` | Atomically updates `cost` (and optional `price`) for a batch of products (`1..=500`), reusing `resolve_cost_and_price` and `share_cost` propagation; `409` if unconfirmed group sync, `422` on duplicate products or conflicting costs within one `share_cost` group |
+| POST | `/api/v1/products/bulk-pricing` | Atomically updates `cost` (and optional `price`) for a batch of products (`1..=500`), reusing `resolve_cost_and_price` and `share_cost` propagation; a single named sale price spreads to every member of the shared-cost group; `409` if unconfirmed group sync, `422` on duplicate products or conflicting costs within one `share_cost` group |
 | GET | `/api/v1/products/{id}` | Details with stock |
 | PATCH | `/api/v1/products/{id}` | Updates only the fields supplied |
 | POST | `/api/v1/products/{id}/deactivate` | Soft-deactivate, idempotent |
