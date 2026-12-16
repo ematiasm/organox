@@ -6,7 +6,7 @@
 //!  3. Repointing a method never moves money that was already collected.
 //!  4. The ledger cannot be rewritten.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

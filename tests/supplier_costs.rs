@@ -1,6 +1,6 @@
 //! Integration tests for per-supplier product cost history (S1, S2, S3).
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

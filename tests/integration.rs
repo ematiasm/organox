@@ -1,0 +1,43 @@
+//! Single integration-test binary for every test module except `config`.
+//!
+//! `tests/config.rs` stays its own `[[test]]` target because it mutates
+//! process-global environment variables; running it beside `#[sqlx::test]`
+//! in one process would race with `DATABASE_URL` reads. Every other test file
+//! is declared here instead of being discovered as its own crate, so Cargo
+//! compiles and links one integration binary rather than one per file.
+//! `autotests = false` in `Cargo.toml` makes these explicit targets the only
+//! test targets; `tests/e2e_workflow.rs` guards that no test file is orphaned.
+
+mod common;
+
+mod account_operations;
+mod account_reads;
+mod auth;
+mod business_profile;
+mod catalog;
+mod contracts;
+mod credit_notes;
+mod customer_accounts;
+mod customers;
+mod db_invariants;
+mod deploy;
+mod e2e_workflow;
+mod health;
+mod http_errors;
+mod http_limits;
+mod ledger_double_entry;
+mod openapi;
+mod payments;
+mod purchase_cost_updates;
+mod purchase_returns;
+mod purchases;
+mod ratelimit;
+mod receipts;
+mod sales;
+mod schema_baseline;
+mod security;
+mod settings;
+mod supplier_accounts;
+mod supplier_accounts_ledger;
+mod supplier_costs;
+mod suppliers;

@@ -45,7 +45,7 @@ the crate version, so it tracks `Cargo.toml` automatically
 
 CI fails when either file is stale: the `generated` job runs `make fe-schema`
 and then fails on any diff in those two paths
-(`.github/workflows/ci.yml:157-169`).
+(`.github/workflows/ci.yml:189-201`).
 
 **Never copy the spec into this document.** Read `openapi.json`, or run the app
 with docs enabled and open Swagger UI.

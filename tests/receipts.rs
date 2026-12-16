@@ -8,7 +8,7 @@
 //! what only HTTP can prove is the status codes, the JSON contract and the
 //! 201/200 replay split.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

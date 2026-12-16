@@ -99,7 +99,7 @@ Everything below is deliberately outside; the system has no code for any of it.
   exposes a port and trusts whatever reaches it (`compose.prod.yaml:84-86`).
 - **CI.** It formats, lints, tests and type-checks the code and checks the
   generated files; it never builds the image, and there is no container registry
-  here (`.github/workflows/ci.yml:1-168`). The image is built on the host at
+  here (`.github/workflows/ci.yml:1-201`). The image is built on the host at
   release time (`deployment.md`).
 
 ## Open questions

@@ -1,7 +1,7 @@
 //! End-to-end HTTP and repository tests for general store settings
 //! (`/api/v1/settings`) and initial setup timezone/locale persistence.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};

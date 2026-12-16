@@ -10,7 +10,7 @@
 //! 4. Global zero-sum trial balance (`GET /api/v1/ledger/trial-balance`) after
 //!    exercising every financial flow across all domains.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

@@ -6,7 +6,7 @@
 //! total so the screen cannot truncate silently (the defect issue #22 fixed for
 //! products).
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

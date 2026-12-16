@@ -8,7 +8,7 @@
 //!     movement.
 //!  4. The refund leaves the wallets that received the payment.
 
-mod common;
+use crate::common;
 
 use common::{app, seed_user_with_password};
 use organox::auth::model::Role;

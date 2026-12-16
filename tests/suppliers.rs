@@ -4,7 +4,7 @@
 //! blank strings normalized away, deactivation instead of deletion, honest page
 //! totals, LIKE wildcard escaping, and RFC 7807 HTTP contract.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

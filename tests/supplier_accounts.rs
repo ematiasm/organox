@@ -9,7 +9,7 @@
 //! - `GET /api/v1/suppliers/{id}/adjustments`
 //! - `GET /api/v1/accounts/payables`
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

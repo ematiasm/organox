@@ -4,7 +4,7 @@
 //! through HTTP, and the Spanish aliases in `ProductKind`/`MovementReason` are
 //! accepted input that callers may still send.
 
-mod common;
+use crate::common;
 
 use std::str::FromStr;
 
