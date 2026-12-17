@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto, invalidateAll } from '$app/navigation';
+	import CategoryDrawer from '$lib/components/category-drawer.svelte';
 	import CategoryPanel from '$lib/components/category-panel.svelte';
 	import ProductDrawer from '$lib/components/product-drawer.svelte';
 	import ProductGroupDrawer from '$lib/components/product-group-drawer.svelte';
@@ -68,10 +69,10 @@
 	 * omission is what lets the drawer open and close without moving the list
 	 * underneath it.
 	 *
-	 * `new`, `id` and `group` are mutually exclusive drawer states; search, page and
-	 * include-inactive changes drop them, because a new result set closes the peek.
-	 * Switching tabs drops them as well, so a drawer never floats over another
-	 * panel, while the product filters survive the trip.
+	 * `new`, `id`, `group` and `category` are mutually exclusive drawer states;
+	 * search, page and include-inactive changes drop them, because a new result set
+	 * closes the peek. Switching tabs drops them as well, so a drawer never floats
+	 * over another panel, while the product filters survive the trip.
 	 */
 	function productsUrl(params: {
 		search?: string;
@@ -81,6 +82,7 @@
 		id?: string | null;
 		new?: boolean;
 		group?: string | null;
+		category?: string | null;
 		tab?: Tab;
 	}): string {
 		const query = new URLSearchParams();
@@ -96,6 +98,7 @@
 		if (params.new) query.set('new', '1');
 		else if (params.id) query.set('id', params.id);
 		else if (params.group) query.set('group', params.group);
+		else if (params.category) query.set('category', params.category);
 
 		const qs = query.toString();
 		return qs ? `/products?${qs}` : '/products';
@@ -144,6 +147,15 @@
 
 	function closeGroupDrawer() {
 		goto(productsUrl({ new: false, group: null }), { replace: true });
+	}
+
+	// The categories panel uses the same side drawer, selected by `?category=<id>`.
+	function openCategory(id: string) {
+		goto(productsUrl({ category: id }));
+	}
+
+	function closeCategoryDrawer() {
+		goto(productsUrl({ new: false, category: null }), { replace: true });
 	}
 
 	// The page has one create state (`?new=1`) and the tab says which panel owns
@@ -364,6 +376,8 @@
 			categories={data.categories}
 			total={data.categoriesTotal}
 			onChanged={invalidateAll}
+			onOpen={openCategory}
+			onCreate={startCreate}
 		/>
 	</TabsContent>
 
@@ -391,5 +405,14 @@
 	open={data.tab === 'groups' && (data.group !== null || data.creating)}
 	group={data.group}
 	onClose={closeGroupDrawer}
+	onSaved={invalidateAll}
+/>
+
+<!-- The categories panel edits in the same side sheet, selected by `?category=<id>`
+     on its own tab. -->
+<CategoryDrawer
+	open={data.tab === 'categories' && (data.category !== null || data.creating)}
+	category={data.category}
+	onClose={closeCategoryDrawer}
 	onSaved={invalidateAll}
 />

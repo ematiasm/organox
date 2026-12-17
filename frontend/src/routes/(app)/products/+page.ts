@@ -79,6 +79,7 @@ export async function load({ url }: { url: URL }) {
 	const id = url.searchParams.get('id') ?? '';
 	const creating = url.searchParams.get('new') === '1';
 	const groupId = url.searchParams.get('group') ?? '';
+	const categoryRef = url.searchParams.get('category') ?? '';
 
 	// A stale `?id=` (removed elsewhere, hand-typed URL) must not take the whole
 	// list down: the drawer says "not found" and the list stays usable. Any
@@ -120,6 +121,25 @@ export async function load({ url }: { url: URL }) {
 		}
 	}
 
+	// Same contract for the categories panel: the list is capped, so a category
+	// beyond it (or a shared link to one) resolves through the detail endpoint. A
+	// stale id leaves the drawer closed and the list usable.
+	let category: Category | null = null;
+	if (categoryRef) {
+		category = (categories.items ?? []).find((item) => item.id === categoryRef) ?? null;
+		if (!category) {
+			try {
+				category = await api.getCategory(categoryRef);
+			} catch (error) {
+				if (error instanceof ApiError && error.status === 404) {
+					category = null;
+				} else {
+					throw error;
+				}
+			}
+		}
+	}
+
 	return {
 		search,
 		categoryId,
@@ -131,6 +151,7 @@ export async function load({ url }: { url: URL }) {
 		product,
 		movements,
 		group,
+		category,
 		items: list.items ?? [],
 		limit: list.limit ?? PAGE_SIZE,
 		// The offset the server actually used, not the one requested: the screen
@@ -161,6 +182,7 @@ export async function load({ url }: { url: URL }) {
 		lastPage: number;
 		groups: ProductGroup[];
 		group: ProductGroup | null;
+		category: Category | null;
 		groupsTotal: number;
 		categories: Category[];
 		categoriesTotal: number;

@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { api, ApiError, type Category } from '$lib/api/client';
-	import CategoryDialog from '$lib/components/category-dialog.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import {
@@ -17,7 +16,9 @@
 	let {
 		categories,
 		total,
-		onChanged
+		onChanged,
+		onOpen,
+		onCreate
 	}: {
 		/** The first page of categories, inactive ones included so their state is visible. */
 		categories: Category[];
@@ -25,23 +26,18 @@
 		total: number;
 		/** A write landed: the page invalidates its load data. */
 		onChanged: () => Promise<void>;
+		/** A row asks the page to open that category in the drawer (URL state). */
+		onOpen: (id: string) => void;
+		/** The header asks the page to open the drawer for a new category. */
+		onCreate: () => void;
 	} = $props();
 
-	let dialogOpen = $state(false);
-	let editing = $state<Category | null>(null);
+	/** The pending confirmation is transient component state: it is not shareable,
+	 * and reopening the page must not restore it. The editing surface is the page's
+	 * drawer, driven by the URL like the product and group ones. */
 	let confirmId = $state<string | null>(null);
 	let deactivating = $state<string | null>(null);
 	let error = $state<string | null>(null);
-
-	function startCreate() {
-		editing = null;
-		dialogOpen = true;
-	}
-
-	function startEdit(category: Category) {
-		editing = category;
-		dialogOpen = true;
-	}
 
 	/** The server is the only validator; its `problem.detail` is the message. */
 	function failure(cause: unknown): string {
@@ -76,7 +72,7 @@
 		</div>
 		<div class="flex items-center gap-3">
 			<span class="text-xs text-muted-foreground">{tp('categories.total', total)}</span>
-			<Button size="sm" onclick={startCreate}>
+			<Button size="sm" onclick={onCreate}>
 				{t('categories.new')}
 			</Button>
 		</div>
@@ -103,9 +99,11 @@
 				</TableHeader>
 				<TableBody>
 					{#each categories as category (category.id)}
-						<TableRow>
+						<TableRow class="cursor-pointer" onclick={() => onOpen(category.id)}>
 							<TableCell class="font-medium">
-								{category.name}
+								<!-- A real button so the row is reachable by keyboard; the click bubbles
+								     to the row handler. -->
+								<button type="button" class="text-left">{category.name}</button>
 								{#if category.description}
 									<p class="max-w-md truncate text-xs font-normal text-muted-foreground">
 										{category.description}
@@ -122,7 +120,14 @@
 							</TableCell>
 							<TableCell class="text-right">
 								<div class="flex flex-wrap justify-end gap-1.5">
-									<Button variant="outline" size="xs" onclick={() => startEdit(category)}>
+									<Button
+										variant="outline"
+										size="xs"
+										onclick={(event) => {
+											event.stopPropagation();
+											onOpen(category.id);
+										}}
+									>
 										{t('common.edit')}
 									</Button>
 									{#if category.is_active}
@@ -131,20 +136,33 @@
 												variant="destructive"
 												size="xs"
 												disabled={deactivating === category.id}
-												onclick={() => deactivate(category)}
+												onclick={(event) => {
+													event.stopPropagation();
+													deactivate(category);
+												}}
 											>
 												{deactivating === category.id
 													? t('common.deactivating')
 													: t('common.confirmDeactivation')}
 											</Button>
-											<Button variant="ghost" size="xs" onclick={() => (confirmId = null)}>
+											<Button
+												variant="ghost"
+												size="xs"
+												onclick={(event) => {
+													event.stopPropagation();
+													confirmId = null;
+												}}
+											>
 												{t('common.cancel')}
 											</Button>
 										{:else}
 											<Button
 												variant="destructive"
 												size="xs"
-												onclick={() => (confirmId = category.id)}
+												onclick={(event) => {
+													event.stopPropagation();
+													confirmId = category.id;
+												}}
 											>
 												{t('common.deactivate')}
 											</Button>
@@ -165,10 +183,3 @@
 		{/if}
 	{/if}
 </section>
-
-<CategoryDialog
-	open={dialogOpen}
-	category={editing}
-	onClose={() => (dialogOpen = false)}
-	onSaved={onChanged}
-/>
