@@ -53,6 +53,7 @@ erDiagram
         text name
         text description
         boolean share_cost
+        boolean share_price
         boolean share_category
         boolean is_active
         timestamptz created_at
@@ -356,7 +357,7 @@ to `users` so failed login tracking cannot enumerate accounts.
 |---|---|---|---|---|
 | `products` | The sellable or stockable unit; the atomic SKU | `id uuid PK`, `kind product_kind`, `sku text` (partial unique), `barcode text` (partial unique), `price numeric(12,2)`, `cost numeric(12,2)`, `min_stock numeric(12,3)`, `group_id`, `category_id`, `unit_id NOT NULL` | `catalog::service` | No — mutable; deactivation is a flag |
 | `product_units` | Editable units of measure (`unit`, `g`, `kg`, `ml`, `l`, `m`, plus shop-defined); `code` and `allows_fractional` are immutable | `id uuid PK`, `code text`, `name text`, `allows_fractional boolean`, `is_active boolean` | `catalog::service` | No — `name`/`is_active` only |
-| `product_groups` | Named variant groups with `share_cost` and `share_category` flags | `id uuid PK`, `name text`, `share_cost boolean`, `share_category boolean` | `catalog::service` | No |
+| `product_groups` | Named variant groups with `share_cost`, `share_price` and `share_category` flags | `id uuid PK`, `name text`, `share_cost boolean`, `share_price boolean`, `share_category boolean` | `catalog::service` | No |
 | `categories` | Flat 1:N taxonomy above products and services | `id uuid PK`, `name text` (case-insensitive unique) | `catalog::service` | No |
 | `stock_movements` | The stock ledger; stock is derived from it, never stored | `id uuid PK`, `product_id`, `reason movement_reason`, `quantity numeric(12,3) > 0`, `unit_cost numeric(12,2)` | `catalog`, `sales`, `purchases`, `credit_notes`, `purchase_returns` | **Yes** — `stock_movements_no_update` |
 | `customers` | Counterparty with optional credit limit, payment terms, and 1:1 `customer_ar` account | `id uuid PK`, `name`, `tax_id`, `credit_limit numeric(14,2)`, `payment_term_days`, `ledger_account_id uuid UNIQUE` | `customers::service` | No |

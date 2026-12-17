@@ -34,7 +34,7 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Unit of measure | The editable row in `product_units` that says how a product or service is measured (`unit`, `g`, `kg`, `ml`, `l`, `m`, or a shop-created code); `products.unit_id` points at it and defaults to the seeded `unit` | An enum, or `allows_fractional` on its own | `product_units`, `products.unit_id`, `migrations/0001_init.sql` |
 | Measured unit | A unit with `allows_fractional = true` (`g`, `kg`, `ml`, `l`, `m` as seeded): its products record fractional quantities | Whole unit | `product_units.allows_fractional` |
 | Whole quantity | A quantity with no fractional part, as required for a product whose unit does not allow fractions. `1.000` is whole: the test is a zero fractional part, not the written scale | A quantity written without decimals, or one rounded to a whole number | `is_whole`, `ValidationError::QuantityNotWhole`, `src/catalog/validation.rs` |
-| Shared cost / shared category | Group flags: every member carries one cost, and one category. The shared value is **never stored on the group** — it is derived from the members | A group-level column | `share_cost`, `share_category` |
+| Shared cost / shared price / shared category | Group flags: every member carries one cost, one sale price, and one category. The shared value is **never stored on the group** — it is derived from the members, and propagation keeps the members in step | A group-level column | `share_cost`, `share_price`, `share_category` |
 | Stock movement | One signed append-only row that changed stock, with a reason | Stock (the sum) | `stock_movements`, `movement_reason` |
 | Movement reason | Why stock moved: `purchase`, `sale`, `adjustment`, `loss`, `return`, `purchase_return` | Any status field | `movement_reason`, `migrations/0001_init.sql` |
 | Stock | The signed sum of a product's movements. `products` has no stock column | Stock movement | `docs/catalog.md` |
@@ -100,7 +100,7 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Term | Meaning | Not to be confused with | In code |
 |---|---|---|---|
 | Ledger | An append-only table whose rows can never be updated or deleted; corrections use compensating entries (`reverses_entry_id`) | An ordinary mutable table | Triggers in `migrations/0001_init.sql`, ADR 0006 & ADR 0015 |
-| Derive, don't store | The house rule for anything computable (stock, markup, group category, wallet balance, account position): compute it from the rows that own the fact | Caching | ADRs `0005`, `0015`, `ledger_party_balances`, `ledger_wallet_balances` |
+| Derive, don't store | The house rule for anything computable (stock, markup, group cost/price/category, wallet balance, account position): compute it from the rows that own the fact | Caching | ADRs `0005`, `0015`, `ledger_party_balances`, `ledger_wallet_balances` |
 | Problem document | The RFC 7807 JSON body every error returns, with `type: about:blank` | An error code (there are none) | `src/error.rs` |
 | Offline SQLx | Building without a live database by trusting the committed `.sqlx/` query cache | Migrations | `SQLX_OFFLINE`, `Makefile` |
 | Probe | A browser end-to-end target selected by `PROBE` in the E2E suite | A unit test | `scripts/e2e.sh`, `Makefile` |
