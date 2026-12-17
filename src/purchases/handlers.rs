@@ -130,7 +130,8 @@ pub struct PurchaseCostChangeResponse {
     /// Immediately preceding distinct cost recorded for this product with this supplier, if any.
     #[schema(example = "95.00")]
     pub supplier_previous_cost: Option<String>,
-    /// Present when updating this product's cost synchronizes siblings in a `share_cost` group.
+    /// Present when updating this product's cost synchronizes siblings in a
+    /// group with `share_cost` or `share_price` on.
     pub group_sync: Option<PurchaseCostChangeGroupSync>,
 }
 

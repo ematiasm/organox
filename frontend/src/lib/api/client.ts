@@ -55,6 +55,7 @@ export type PurchaseDraft = components['schemas']['PurchaseDraftResponse'];
 export type CompletedPurchase = components['schemas']['CompletedPurchaseResponse'];
 export type PurchaseCostChange = components['schemas']['PurchaseCostChangeResponse'];
 export type CostChangeDirection = components['schemas']['CostChangeDirection'];
+/** Group metadata for a purchase cost change, naming both `share_cost` and `share_price`. */
 export type PurchaseCostChangeGroupSync = components['schemas']['PurchaseCostChangeGroupSync'];
 export type PurchasePayment = components['schemas']['PurchasePaymentRequest'];
 export type PurchaseReturnsSummary = components['schemas']['PurchaseReturnsSummaryResponse'];
@@ -356,8 +357,8 @@ export const api = {
 	// the distinction survives to the wire; never coerce `null` into an omission.
 	//
 	// `confirm_group_sync` is the operator's consent to rewrite every sibling's
-	// cost: it is sent only when that consent was given, because omitted means
-	// `false` and an unconfirmed grouped cost edit is a 409.
+	// cost, sale price and/or category: it is sent only when that consent was
+	// given, because omitted means `false` and an unconfirmed grouped edit is a 409.
 	updateProduct: (
 		id: string,
 		body: {
@@ -385,11 +386,11 @@ export const api = {
 
 	// --- Product groups ---
 	//
-	// A group sits above the variants: one name, an optional shared cost and one
-	// active flag. Membership is written through `updateProduct`'s tri-state
-	// `group_id`, never through a group endpoint. The server is the only
-	// validator; its `problem.detail` is the message (422 for divergent costs, 409
-	// for an unconfirmed shared-cost edit).
+	// A group sits above the variants: one name, optional shared cost, sale price
+	// and category policies, and one active flag. Membership is written through
+	// `updateProduct`'s tri-state `group_id`, never through a group endpoint. The
+	// server is the only validator; its `problem.detail` is the message (422 for
+	// divergent costs, prices or categories, 409 for an unconfirmed shared edit).
 
 	listProductGroups: (params: {
 		search?: string;
@@ -410,25 +411,29 @@ export const api = {
 		name: string;
 		description?: string;
 		share_cost?: boolean;
+		share_price?: boolean;
 		share_category?: boolean;
 	}) => request<ProductGroup>('/api/v1/product-groups', { method: 'POST', body }),
 
 	getProductGroup: (id: string) =>
 		request<ProductGroupDetail>(`/api/v1/product-groups/${encodeURIComponent(id)}`),
 
-	// `cost` and `category_id` only travel while the resulting `share_cost` and
-	// `share_category` are true: a value with no policy has no rule to keep the
-	// members in step, and the server answers 422 for that pair. The unifying
-	// category must also be active, which a cost has no way to be.
+	// `cost`, `price` and `category_id` only travel while the resulting
+	// `share_cost`, `share_price` and `share_category` are true: a value with no
+	// policy has no rule to keep the members in step, and the server answers 422
+	// for that pair. The unifying category must also be active, which a cost or
+	// a price has no way to be.
 	updateProductGroup: (
 		id: string,
 		body: {
 			name?: string;
 			description?: string;
 			share_cost?: boolean;
+			share_price?: boolean;
 			share_category?: boolean;
 			is_active?: boolean;
 			cost?: string;
+			price?: string;
 			category_id?: string;
 		}
 	) =>

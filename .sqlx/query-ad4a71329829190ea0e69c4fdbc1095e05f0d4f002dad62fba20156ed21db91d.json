@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            g.id,\n            g.name,\n            g.description,\n            g.share_cost,\n            g.share_category,\n            g.is_active,\n            g.created_at,\n            g.updated_at,\n            (\n                SELECT COUNT(*) FROM products p WHERE p.group_id = g.id\n            ) AS \"member_count!\"\n        FROM product_groups g\n        WHERE g.id = $1\n        ",
+  "query": "\n        SELECT\n            g.id,\n            g.name,\n            g.description,\n            g.share_cost,\n            g.share_price,\n            g.share_category,\n            g.is_active,\n            g.created_at,\n            g.updated_at,\n            (\n                SELECT COUNT(*) FROM products p WHERE p.group_id = g.id\n            ) AS \"member_count!\",\n            COUNT(*) OVER () AS \"total!\"\n        FROM product_groups g\n        WHERE ($1::bool OR g.is_active)\n          AND ($2::text IS NULL OR g.name ILIKE $2::text ESCAPE E'\\\\')\n        ORDER BY g.name, g.id\n        LIMIT $3 OFFSET $4\n        ",
   "describe": {
     "columns": [
       {
@@ -49,6 +49,17 @@
       },
       {
         "ordinal": 4,
+        "name": "share_price",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "product_groups",
+            "name": "share_price"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
         "name": "share_category",
         "type_info": "Bool",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "is_active",
         "type_info": "Bool",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -92,15 +103,24 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "member_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "total!",
         "type_info": "Int8",
         "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Bool",
+        "Text",
+        "Int8",
+        "Int8"
       ]
     },
     "nullable": [
@@ -112,8 +132,10 @@
       false,
       false,
       false,
+      false,
+      null,
       null
     ]
   },
-  "hash": "0792ec818c0a589fe4bc7c9fd99d6120a0103d75ffb29afd8d179a7ec4d1acf4"
+  "hash": "ad4a71329829190ea0e69c4fdbc1095e05f0d4f002dad62fba20156ed21db91d"
 }

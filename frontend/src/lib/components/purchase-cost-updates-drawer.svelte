@@ -22,6 +22,7 @@
 		buildBulkPricingPayload,
 		buildCostReviewRows,
 		findShareCostGroupConflicts,
+		findSharePriceGroupConflicts,
 		QUICK_ROUND_STEPS,
 		resetRowsToSuggested,
 		rowMarkupPercent,
@@ -56,7 +57,19 @@
 
 	const selectedCount = $derived(rows.filter((row) => row.selected).length);
 	const allSelected = $derived(rows.length > 0 && selectedCount === rows.length);
-	const groupConflicts = $derived(findShareCostGroupConflicts(rows));
+	const costGroupConflicts = $derived(findShareCostGroupConflicts(rows));
+	const priceGroupConflicts = $derived(findSharePriceGroupConflicts(rows));
+
+	function groupSyncNotice(sync: NonNullable<PurchaseCostChange['group_sync']>): string {
+		const params = { group: sync.group_name };
+		if (sync.share_cost && sync.share_price) {
+			return tp('purchases.costReview.groupSyncNoticeBoth', sync.sibling_count, params);
+		}
+		if (sync.share_price) {
+			return tp('purchases.costReview.groupSyncNoticePrice', sync.sibling_count, params);
+		}
+		return tp('purchases.costReview.groupSyncNotice', sync.sibling_count, params);
+	}
 
 	function formatChangeBadge(change: PurchaseCostChange): string {
 		if (change.direction === 'initial') return t('purchases.costReview.directionInitial');
@@ -110,8 +123,12 @@
 			error = t('purchases.costReview.selectAtLeastOne');
 			return;
 		}
-		if (groupConflicts.size > 0) {
+		if (costGroupConflicts.size > 0) {
 			error = t('purchases.costReview.groupConflictError');
+			return;
+		}
+		if (priceGroupConflicts.size > 0) {
+			error = t('purchases.costReview.priceGroupConflictError');
 			return;
 		}
 
@@ -187,7 +204,7 @@
 		</div>
 
 		<div class="grid flex-1 content-start gap-3 overflow-y-auto px-5 py-4">
-			{#if groupConflicts.size > 0}
+			{#if costGroupConflicts.size > 0}
 				<div
 					class="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
 					role="alert"
@@ -195,10 +212,23 @@
 					{t('purchases.costReview.groupConflictError')}
 				</div>
 			{/if}
+			{#if priceGroupConflicts.size > 0}
+				<div
+					class="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
+					role="alert"
+				>
+					{t('purchases.costReview.priceGroupConflictError')}
+				</div>
+			{/if}
 
 			{#each rows as row (row.change.product_id)}
 				{@const hasConflict = Boolean(
-					row.selected && row.change.group_sync && groupConflicts.has(row.change.group_sync.group_id)
+					row.selected &&
+						row.change.group_sync &&
+						((row.change.group_sync.share_cost &&
+							costGroupConflicts.has(row.change.group_sync.group_id)) ||
+							(row.change.group_sync.share_price &&
+								priceGroupConflicts.has(row.change.group_sync.group_id)))
 				)}
 				{@const markup = rowMarkupPercent(row)}
 				<div
@@ -334,9 +364,7 @@
 								hasConflict ? 'font-medium text-destructive' : 'text-muted-foreground'
 							)}
 						>
-							{tp('purchases.costReview.groupSyncNotice', row.change.group_sync.sibling_count, {
-								group: row.change.group_sync.group_name
-							})}
+							{groupSyncNotice(row.change.group_sync)}
 						</p>
 					{/if}
 				</div>
@@ -356,7 +384,10 @@
 			<Button
 				type="button"
 				size="sm"
-				disabled={saving || selectedCount === 0 || groupConflicts.size > 0}
+				disabled={saving ||
+					selectedCount === 0 ||
+					costGroupConflicts.size > 0 ||
+					priceGroupConflicts.size > 0}
 				onclick={applyUpdates}
 			>
 				{saving

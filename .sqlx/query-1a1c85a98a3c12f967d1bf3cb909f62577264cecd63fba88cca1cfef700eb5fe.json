@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                p.kind AS \"kind: ProductKind\",\n                p.is_active,\n                p.name,\n                p.sku,\n                p.cost,\n                p.price,\n                p.group_id,\n                g.name AS \"group_name?\",\n                g.share_cost AS \"group_share_cost?\",\n                (\n                    SELECT COUNT(*)\n                    FROM products s\n                    WHERE s.group_id = p.group_id\n                      AND s.id <> p.id\n                ) AS \"sibling_count!\"\n            FROM products p\n            LEFT JOIN product_groups g ON g.id = p.group_id\n            WHERE p.id = $1\n            FOR UPDATE OF p\n            ",
+  "query": "\n            SELECT\n                p.kind AS \"kind: ProductKind\",\n                p.is_active,\n                p.name,\n                p.sku,\n                p.cost,\n                p.price,\n                p.group_id,\n                g.name AS \"group_name?\",\n                g.share_cost AS \"group_share_cost?\",\n                g.share_price AS \"group_share_price?\",\n                (\n                    SELECT COUNT(*)\n                    FROM products s\n                    WHERE s.group_id = p.group_id\n                      AND s.id <> p.id\n                ) AS \"sibling_count!\"\n            FROM products p\n            LEFT JOIN product_groups g ON g.id = p.group_id\n            WHERE p.id = $1\n            FOR UPDATE OF p\n            ",
   "describe": {
     "columns": [
       {
@@ -114,6 +114,17 @@
       },
       {
         "ordinal": 9,
+        "name": "group_share_price?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "product_groups",
+            "name": "share_price"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
         "name": "sibling_count!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -134,8 +145,9 @@
       true,
       false,
       false,
+      false,
       null
     ]
   },
-  "hash": "4634a6146822ebc224bfea8ec6646747c57e797e62e5c2734bf9a495c4b5f21e"
+  "hash": "1a1c85a98a3c12f967d1bf3cb909f62577264cecd63fba88cca1cfef700eb5fe"
 }

@@ -360,6 +360,97 @@
 	}
 
 	/**
+	 * The sale price the request will resolve to, mirroring the server's
+	 * `resolve_cost_and_price`: an explicit `price` wins, `markup_percent`
+	 * derives it from the cost the request writes (or the stored one), and a
+	 * cost-only edit keeps the stored ratio. `undefined` means the request names
+	 * no pricing change.
+	 */
+	function resolvedNextPrice(prices: {
+		cost?: string;
+		price?: string;
+		markup_percent?: string;
+	}): string | undefined {
+		if (prices.price !== undefined) return prices.price;
+		if (prices.markup_percent !== undefined) {
+			const cost = parseCents(prices.cost ?? product?.cost ?? '');
+			const markup = parsePercent(prices.markup_percent);
+			if (cost === null || cost <= 0n || markup === null) return undefined;
+			return formatCents(priceFromMarkup(cost, markup));
+		}
+		if (prices.cost !== undefined) {
+			const nextCost = parseCents(prices.cost);
+			const storedCost = parseCents(product?.cost ?? '');
+			const storedPrice = parseCents(product?.price ?? '');
+			if (
+				nextCost !== null &&
+				storedCost !== null &&
+				storedCost > 0n &&
+				storedPrice !== null
+			) {
+				return formatCents(scalePrice(nextCost, storedCost, storedPrice));
+			}
+			return product?.price ?? undefined;
+		}
+		return undefined;
+	}
+
+	/**
+	 * The warning title and body for the pending policies, named in server guard
+	 * order (cost, then price, then category).
+	 */
+	function pendingSyncCopy(pending: GroupSyncPending): { title: string; warning: string } {
+		const params = {
+			price: formatMoney(form.price),
+			category: categoryLabel(form.category_id)
+		};
+		const { policies, siblings } = pending;
+		const hasCost = policies.includes('cost');
+		const hasPrice = policies.includes('price');
+		const hasCategory = policies.includes('category');
+		if (hasCost && hasPrice && hasCategory) {
+			return {
+				title: t('productGroups.allSyncTitle'),
+				warning: tp('productGroups.allSyncWarning', siblings, params)
+			};
+		}
+		if (hasCost && hasPrice) {
+			return {
+				title: t('productGroups.costPriceSyncTitle'),
+				warning: tp('productGroups.costPriceSyncWarning', siblings, params)
+			};
+		}
+		if (hasCost && hasCategory) {
+			return {
+				title: t('productGroups.bothSyncTitle'),
+				warning: tp('productGroups.bothSyncWarning', siblings, params)
+			};
+		}
+		if (hasPrice && hasCategory) {
+			return {
+				title: t('productGroups.priceCategorySyncTitle'),
+				warning: tp('productGroups.priceCategorySyncWarning', siblings, params)
+			};
+		}
+		if (hasCost) {
+			return {
+				title: t('productGroups.costSyncTitle'),
+				warning: tp('productGroups.costSyncWarning', siblings)
+			};
+		}
+		if (hasPrice) {
+			return {
+				title: t('productGroups.priceSyncTitle'),
+				warning: tp('productGroups.priceSyncWarning', siblings, params)
+			};
+		}
+		return {
+			title: t('productGroups.categorySyncTitle'),
+			warning: tp('productGroups.categorySyncWarning', siblings, params)
+		};
+	}
+
+	/**
 	 * The minimum stock the request names, canonicalized to a dot decimal. A
 	 * service tracks none and an empty input leaves the row unchanged; `null`
 	 * means the operator typed something that is not a three-decimal quantity.
@@ -561,7 +652,8 @@
 	);
 
 	/**
-	 * How many variants a shared-cost or shared-category edit would rewrite.
+	 * How many variants a shared-cost, shared-price or shared-category edit would
+	 * rewrite.
 	 *
 	 * The group detail is authoritative (it includes inactive members). Until it
 	 * arrives, the group's `member_count` from the list answers the same question;
@@ -587,16 +679,20 @@
 		const membership = groupMembership(product.kind);
 		const category = categoryAssignment();
 
-		// A cost or a category edit inside a group that shares that value rewrites
-		// its siblings too, so the operator sees how many before anything is sent
-		// (S23, S5). The rule lives in `product-groups.ts`, where the unit tests pin
-		// it for both policies.
+		// A cost, sale-price or category edit inside a group that shares that value
+		// rewrites its siblings too, so the operator sees how many before anything
+		// is sent (S23; shared-price S7). The rule lives in `product-groups.ts`,
+		// where the unit tests pin it for every policy.
+		const nextPrice = resolvedNextPrice(prices);
 		const pending = groupSyncConfirmation({
 			shareCost: product.group?.share_cost,
+			sharePrice: product.group?.share_price,
 			shareCategory: product.group?.share_category,
 			siblingCount,
 			storedCost: product.cost ?? null,
 			nextCost: prices.cost,
+			storedPrice: product.price ?? null,
+			nextPrice,
 			storedCategory: product.category_id ?? null,
 			nextCategory: category,
 			staysInGroup: membership === undefined,
@@ -943,31 +1039,12 @@
 
 				{#if pendingGroupSync !== null}
 					<!-- One block, one Confirm button: the server has one consent flag, so
-					     a save that changes both values is still one consent. The copy names
-					     every policy it rewrites, cost first: that is the one that also moves
-					     a sale price. -->
-					{@const costFirst = pendingGroupSync.policies[0] === 'cost'}
-					{@const both = pendingGroupSync.policies.length > 1}
-					{@const targetCategory = categoryLabel(form.category_id)}
+					     a save that changes several values is still one consent. The copy names
+					     every policy it rewrites in cost -> price -> category order. -->
+					{@const syncCopy = pendingSyncCopy(pendingGroupSync)}
 					<div class="rounded-lg border border-destructive/40 bg-destructive/5 p-3" role="alert">
-						<p class="text-sm font-medium">
-							{both
-								? t('productGroups.bothSyncTitle')
-								: costFirst
-									? t('productGroups.costSyncTitle')
-									: t('productGroups.categorySyncTitle')}
-						</p>
-						<p class="mt-1 text-xs">
-							{both
-								? tp('productGroups.bothSyncWarning', pendingGroupSync.siblings, {
-										category: targetCategory
-									})
-								: costFirst
-									? tp('productGroups.costSyncWarning', pendingGroupSync.siblings)
-									: tp('productGroups.categorySyncWarning', pendingGroupSync.siblings, {
-											category: targetCategory
-										})}
-						</p>
+						<p class="text-sm font-medium">{syncCopy.title}</p>
+						<p class="mt-1 text-xs">{syncCopy.warning}</p>
 						<div class="mt-2.5 flex justify-end gap-2">
 							<Button
 								type="button"
@@ -982,9 +1059,7 @@
 								disabled={saving}
 								onclick={() => saveEdit(true)}
 							>
-								{costFirst
-									? t('productGroups.costSyncConfirm')
-									: t('productGroups.categorySyncConfirm')}
+								{t('productGroups.syncConfirm')}
 							</Button>
 						</div>
 					</div>
@@ -1120,6 +1195,11 @@
 										{product.group.share_cost
 											? t('productGroups.costShared')
 											: t('productGroups.costIndependent')}
+									</Badge>
+									<Badge variant={product.group.share_price ? 'outline' : 'secondary'}>
+										{product.group.share_price
+											? t('productGroups.priceShared')
+											: t('productGroups.priceIndependent')}
 									</Badge>
 									<Badge variant={product.group.share_category ? 'outline' : 'secondary'}>
 										{product.group.share_category

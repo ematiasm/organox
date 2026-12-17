@@ -97,12 +97,14 @@ fn group_summary(
     id: Option<Uuid>,
     name: Option<String>,
     share_cost: Option<bool>,
+    share_price: Option<bool>,
     share_category: Option<bool>,
 ) -> Option<ProductGroupSummary> {
     Some(ProductGroupSummary {
         id: id?,
         name: name?,
         share_cost: share_cost?,
+        share_price: share_price?,
         share_category: share_category?,
     })
 }
@@ -261,6 +263,7 @@ pub async fn list_products(
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
+            g.share_price AS "group_share_price?",
             g.share_category AS "group_share_category?",
             p.category_id,
             c.name AS "category_name?",
@@ -350,6 +353,7 @@ pub async fn list_products(
                 r.group_id,
                 r.group_name,
                 r.group_share_cost,
+                r.group_share_price,
                 r.group_share_category,
             );
             let category = category_summary(r.category_id, r.category_name);
@@ -482,6 +486,7 @@ pub async fn search_catalog(
                 pg.id AS item_id,
                 pg.name AS item_name,
                 pg.share_cost,
+                pg.share_price,
                 pg.share_category,
                 -- The member the operator's text hit, so the client can point
                 -- at the variant it searched for. `NULL` when only the group
@@ -529,6 +534,7 @@ pub async fn search_catalog(
                 p.id AS item_id,
                 p.name AS item_name,
                 false AS share_cost,
+                false AS share_price,
                 false AS share_category,
                 NULL::uuid AS matched_product_id
             FROM products p
@@ -547,6 +553,7 @@ pub async fn search_catalog(
             item_id AS "item_id!",
             item_name AS "item_name!",
             share_cost AS "share_cost!",
+            share_price AS "share_price!",
             share_category AS "share_category!",
             matched_product_id,
             COUNT(*) OVER () AS "total!"
@@ -602,6 +609,7 @@ pub async fn search_catalog(
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
+            g.share_price AS "group_share_price?",
             g.share_category AS "group_share_category?",
             p.category_id,
             c.name AS "category_name?",
@@ -662,6 +670,7 @@ pub async fn search_catalog(
             row.group_id,
             row.group_name,
             row.group_share_cost,
+            row.group_share_price,
             row.group_share_category,
         );
         let category = category_summary(row.category_id, row.category_name);
@@ -716,6 +725,7 @@ pub async fn search_catalog(
                         id: row.item_id,
                         name: row.item_name,
                         share_cost: row.share_cost,
+                        share_price: row.share_price,
                         share_category: row.share_category,
                     }),
                     product: None,
@@ -815,6 +825,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
+            g.share_price AS "group_share_price?",
             g.share_category AS "group_share_category?",
             p.category_id,
             c.name AS "category_name?",
@@ -866,6 +877,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             r.group_id,
             r.group_name,
             r.group_share_cost,
+            r.group_share_price,
             r.group_share_category,
         );
         let category = category_summary(r.category_id, r.category_name);
@@ -1322,6 +1334,7 @@ pub struct NewGroup<'a> {
     pub name: &'a str,
     pub description: Option<&'a str>,
     pub share_cost: bool,
+    pub share_price: bool,
     pub share_category: bool,
 }
 
@@ -1330,13 +1343,14 @@ pub async fn create_group(pool: &PgPool, new: NewGroup<'_>) -> Result<Uuid, Repo
 
     sqlx::query!(
         r#"
-        INSERT INTO product_groups (id, name, description, share_cost, share_category)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO product_groups (id, name, description, share_cost, share_price, share_category)
+        VALUES ($1, $2, $3, $4, $5, $6)
         "#,
         id,
         new.name,
         new.description,
         new.share_cost,
+        new.share_price,
         new.share_category,
     )
     .execute(pool)
@@ -1366,6 +1380,7 @@ pub async fn list_groups(
             g.name,
             g.description,
             g.share_cost,
+            g.share_price,
             g.share_category,
             g.is_active,
             g.created_at,
@@ -1398,6 +1413,7 @@ pub async fn list_groups(
                 name: r.name,
                 description: r.description,
                 share_cost: r.share_cost,
+                share_price: r.share_price,
                 share_category: r.share_category,
                 is_active: r.is_active,
                 created_at: r.created_at,
@@ -1445,6 +1461,7 @@ pub async fn find_group(
             g.name,
             g.description,
             g.share_cost,
+            g.share_price,
             g.share_category,
             g.is_active,
             g.created_at,
@@ -1466,6 +1483,7 @@ pub async fn find_group(
             name: r.name,
             description: r.description,
             share_cost: r.share_cost,
+            share_price: r.share_price,
             share_category: r.share_category,
             is_active: r.is_active,
             created_at: r.created_at,
@@ -1477,24 +1495,25 @@ pub async fn find_group(
 
 /// The policy and state of a group, read under its row lock.
 ///
-/// `share_cost` and `share_category` are the whole group policy: neither the
-/// cost nor the category is ever stored on the group, both are derived from its
-/// members (D4, S3).
+/// `share_cost`, `share_price` and `share_category` are the whole group policy:
+/// none of the shared values is ever stored on the group, all are derived from
+/// its members (D4, S3).
 pub struct LockedGroup {
     pub is_active: bool,
     pub share_cost: bool,
+    pub share_price: bool,
     pub share_category: bool,
 }
 
 /// Lock a group row until commit, returning `None` when no group has that id.
 ///
-/// Every write that can read or change a member's cost or its membership calls
-/// this **before any `products` row** (S13, S33), and at most one group row is
-/// taken per transaction: the group the product belongs to after the write
-/// (S34). It is the one serialization point for a group's cost: two
-/// transactions that both want to write the same group's costs queue here
-/// instead of meeting later on its product rows in an arbitrary order, which is
-/// what would deadlock them.
+/// Every write that can read or change a member's shared cost, price, category
+/// or membership calls this **before any `products` row** (S13, S33), and at
+/// most one group row is taken per transaction: the group the product belongs
+/// to after the write (S34). It is the one serialization point for a group's
+/// shared values: two transactions that both want to write the same group's
+/// values queue here instead of meeting later on its product rows in an
+/// arbitrary order, which is what would deadlock them.
 ///
 /// A move takes the destination only. PostgreSQL keeps a row lock until commit,
 /// so holding the group being left as well would freeze a cost edit on the
@@ -1506,7 +1525,7 @@ where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let row = sqlx::query!(
-        r#"SELECT is_active, share_cost, share_category FROM product_groups WHERE id = $1 FOR UPDATE"#,
+        r#"SELECT is_active, share_cost, share_price, share_category FROM product_groups WHERE id = $1 FOR UPDATE"#,
         id
     )
     .fetch_optional(executor)
@@ -1515,6 +1534,7 @@ where
     Ok(row.map(|r| LockedGroup {
         is_active: r.is_active,
         share_cost: r.share_cost,
+        share_price: r.share_price,
         share_category: r.share_category,
     }))
 }
@@ -1612,6 +1632,33 @@ where
     .await?;
 
     Ok(costs.into_iter().map(|r| r.cost).collect())
+}
+
+/// The distinct non-null sale prices of a group's members, ascending.
+///
+/// One value means the members agree and the group has a shared price;
+/// zero means no member has one; two or more means the members diverge, which
+/// S4 rejects when `share_price` is being enabled.
+pub async fn distinct_group_prices<'e, E>(
+    executor: E,
+    group_id: Uuid,
+) -> Result<Vec<Decimal>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let prices = sqlx::query!(
+        r#"
+        SELECT DISTINCT price AS "price!"
+        FROM products
+        WHERE group_id = $1 AND price IS NOT NULL
+        ORDER BY price
+        "#,
+        group_id,
+    )
+    .fetch_all(executor)
+    .await?;
+
+    Ok(prices.into_iter().map(|r| r.price).collect())
 }
 
 /// One of the categories a group's members carry, as the divergence message
@@ -1727,10 +1774,43 @@ where
     Ok(rows.into_iter().map(|r| r.id).collect())
 }
 
+/// Lock a group's member rows in ascending id order, inactive ones included,
+/// for a shared-price rewrite.
+///
+/// Same order and same absence of an `is_active` filter as
+/// [`lock_group_member_costs`]: a deactivated variant is rewritten too, so
+/// reactivating it cannot resurrect a stale price.
+pub async fn lock_group_member_prices<'e, E>(
+    executor: E,
+    group_id: Uuid,
+    exclude: Option<Uuid>,
+) -> Result<Vec<Uuid>, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let rows = sqlx::query!(
+        r#"
+        SELECT id
+        FROM products
+        WHERE group_id = $1
+          AND ($2::uuid IS NULL OR id <> $2::uuid)
+        ORDER BY id
+        FOR UPDATE
+        "#,
+        group_id,
+        exclude,
+    )
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows.into_iter().map(|r| r.id).collect())
+}
+
 pub struct GroupUpdate<'a> {
     pub name: Option<&'a str>,
     pub description: Option<&'a str>,
     pub share_cost: Option<bool>,
+    pub share_price: Option<bool>,
     pub share_category: Option<bool>,
     pub is_active: Option<bool>,
 }
@@ -1752,7 +1832,8 @@ where
             description     = COALESCE($3, description),
             share_cost      = COALESCE($4, share_cost),
             is_active       = COALESCE($5, is_active),
-            share_category  = COALESCE($6, share_category)
+            share_category  = COALESCE($6, share_category),
+            share_price     = COALESCE($7, share_price)
         WHERE id = $1
         "#,
         id,
@@ -1761,6 +1842,7 @@ where
         update.share_cost,
         update.is_active,
         update.share_category,
+        update.share_price,
     )
     .execute(executor)
     .await?;
@@ -2286,6 +2368,7 @@ pub async fn list_group_members(
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
+            g.share_price AS "group_share_price?",
             g.share_category AS "group_share_category?",
             p.category_id,
             c.name AS "category_name?",
@@ -2340,6 +2423,7 @@ pub async fn list_group_members(
                 r.group_id,
                 r.group_name,
                 r.group_share_cost,
+                r.group_share_price,
                 r.group_share_category,
             );
             let category = category_summary(r.category_id, r.category_name);
@@ -2387,11 +2471,12 @@ pub struct ProductGroupPreview {
     pub group_id: Option<Uuid>,
 }
 
-/// Locked group header for bulk pricing (`name` + `share_cost`).
+/// Locked group header for bulk pricing (`name` + shared policies).
 pub struct BulkLockedGroup {
     pub id: Uuid,
     pub name: String,
     pub share_cost: bool,
+    pub share_price: bool,
 }
 
 /// Locked product pricing row for bulk pricing.
@@ -2445,7 +2530,7 @@ where
 
     let rows = sqlx::query!(
         r#"
-        SELECT id, name, share_cost
+        SELECT id, name, share_cost, share_price
         FROM product_groups
         WHERE id = ANY($1::uuid[])
         ORDER BY id ASC
@@ -2462,17 +2547,18 @@ where
             id: r.id,
             name: r.name,
             share_cost: r.share_cost,
+            share_price: r.share_price,
         })
         .collect())
 }
 
-/// Lock all requested products plus every member of any `share_cost` group
-/// being updated, in a single ascending-`id` statement to preserve global lock
-/// order.
+/// Lock all requested products plus every member of any `share_cost` or
+/// `share_price` group being updated, in a single ascending-`id` statement to
+/// preserve global lock order.
 pub async fn lock_products_for_bulk_pricing<'e, E>(
     executor: E,
     product_ids: &[Uuid],
-    share_cost_group_ids: &[Uuid],
+    sync_group_ids: &[Uuid],
 ) -> Result<Vec<BulkLockedProduct>, RepoError>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
@@ -2487,7 +2573,7 @@ where
         FOR UPDATE
         "#,
         product_ids,
-        share_cost_group_ids
+        sync_group_ids
     )
     .fetch_all(executor)
     .await?;

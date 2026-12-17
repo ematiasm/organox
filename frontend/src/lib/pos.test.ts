@@ -48,7 +48,7 @@ function group(
 ): CatalogItem {
 	return {
 		kind: 'group',
-		group: { id, name, share_cost: false },
+		group: { id, name, share_cost: false, share_price: false, share_category: false },
 		matched_product_id: matchedProductId,
 		members
 	} as unknown as CatalogItem;

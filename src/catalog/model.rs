@@ -148,8 +148,9 @@ impl FromStr for MovementReason {
 /// One row above `products` (1:N), so variants of one retail item or the
 /// cross-reference equivalents of one part share a name without a variant
 /// table: `products` stays the atomic sellable/stockable SKU. The group policies
-/// are [`ProductGroup::share_cost`] and [`ProductGroup::share_category`]; the
-/// sale price stays per product.
+/// are [`ProductGroup::share_cost`], [`ProductGroup::share_price`] and
+/// [`ProductGroup::share_category`]; the shared values themselves stay derived
+/// from the members.
 #[derive(Debug, Clone)]
 pub struct ProductGroup {
     pub id: Uuid,
@@ -158,6 +159,9 @@ pub struct ProductGroup {
     /// When true the group's members share one cost. Enforced by the cost
     /// propagation rules, never by a stored cost on this row.
     pub share_cost: bool,
+    /// When true the group's members share one sale price. Enforced by the
+    /// price propagation rules, never by a stored price on this row.
+    pub share_price: bool,
     /// When true the group's members share one category. Enforced by the
     /// category propagation rules, never by a stored category on this row.
     pub share_category: bool,
@@ -178,13 +182,14 @@ pub struct ProductGroupWithMemberCount {
 
 /// The group a product belongs to, in the shape a product response carries it.
 ///
-/// Deliberately small: enough to render membership (and the shared-cost and
-/// shared-category badges) without a second request.
+/// Deliberately small: enough to render membership (and the shared-cost,
+/// shared-price and shared-category badges) without a second request.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct ProductGroupSummary {
     pub id: Uuid,
     pub name: String,
     pub share_cost: bool,
+    pub share_price: bool,
     pub share_category: bool,
 }
 

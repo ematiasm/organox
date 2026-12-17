@@ -350,7 +350,7 @@ export const es = {
 	productGroups: {
 		title: 'Grupos de productos',
 		description:
-			'Las variantes de un mismo artículo comparten nombre. Un grupo puede compartir un costo y una categoría; los precios de venta siguen siendo independientes.',
+			'Las variantes de un mismo artículo comparten nombre. Un grupo puede compartir un costo, un precio de venta y una categoría; cada política pertenece al grupo solo cuando su interruptor está activado.',
 		new: 'Grupo nuevo',
 		create: 'Crear grupo',
 		edit: 'Editar grupo',
@@ -366,12 +366,20 @@ export const es = {
 		memberCount: 'Variantes',
 		shareCost: 'Costo compartido',
 		shareCostHint:
-			'Cada variante mantiene su precio de venta. El costo compartido significa que el grupo manda ese número.',
+			'El costo compartido significa que el grupo manda ese número; un cambio de costo se propaga tras confirmarlo. Por sí solo no comparte el precio de venta.',
 		costShared: 'Costo compartido',
 		costIndependent: 'Costo independiente',
 		unifyingCost: 'Costo unificador',
 		unifyingCostHint:
 			'Cada variante, incluidas las inactivas, recibe este costo y mantiene su propio margen en el precio de venta. Déjalo vacío cuando los miembros ya comparten un costo; un grupo con costos distintos lo necesita.',
+		sharePrice: 'Precio de venta compartido',
+		sharePriceHint:
+			'El precio de venta compartido significa que el grupo manda ese número; un cambio de precio se propaga tras confirmarlo.',
+		priceShared: 'Precio compartido',
+		priceIndependent: 'Precio independiente',
+		unifyingPrice: 'Precio unificador',
+		unifyingPriceHint:
+			'Cada variante, incluidas las inactivas, recibe este precio de venta. Déjalo vacío cuando los miembros ya comparten un precio; un grupo con precios distintos lo necesita.',
 		shareCategory: 'Categoría compartida',
 		shareCategoryHint:
 			'La categoría compartida significa que el grupo manda en qué categoría se archivan sus variantes.',
@@ -400,18 +408,37 @@ export const es = {
 			'El grupo comparte un costo: al guardar también se fija el costo de {count} variante más y su precio de venta se recalcula con su propio margen.',
 		costSyncWarning_other:
 			'El grupo comparte un costo: al guardar también se fija el costo de {count} variantes más y sus precios de venta se recalculan con su propio margen.',
-		costSyncConfirm: 'Actualizar todas las variantes',
+		priceSyncTitle: 'Este precio de venta es de todo el grupo',
+		priceSyncWarning_one:
+			'El grupo comparte un precio de venta: al guardar también se fija el precio de venta de {count} variante más en {price}.',
+		priceSyncWarning_other:
+			'El grupo comparte un precio de venta: al guardar también se fija el precio de venta de {count} variantes más en {price}.',
 		categorySyncTitle: 'Esta categoría es de todo el grupo',
 		categorySyncWarning_one:
 			'El grupo comparte una categoría: al guardar también se archiva {count} variante más en {category}.',
 		categorySyncWarning_other:
 			'El grupo comparte una categoría: al guardar también se archivan {count} variantes más en {category}.',
-		categorySyncConfirm: 'Actualizar todas las variantes',
+		costPriceSyncTitle: 'Este costo y este precio de venta son de todo el grupo',
+		costPriceSyncWarning_one:
+			'El grupo comparte un costo y un precio de venta: al guardar también se fijan el costo y el precio de venta ({price}) de {count} variante más.',
+		costPriceSyncWarning_other:
+			'El grupo comparte un costo y un precio de venta: al guardar también se fijan el costo y el precio de venta ({price}) de {count} variantes más.',
 		bothSyncTitle: 'Este costo y esta categoría son de todo el grupo',
 		bothSyncWarning_one:
 			'El grupo comparte un costo y una categoría: al guardar también se fija el costo de {count} variante más, se recalcula su precio de venta con su propio margen y queda archivada en {category}.',
 		bothSyncWarning_other:
-			'El grupo comparte un costo y una categoría: al guardar también se fija el costo de {count} variantes más, se recalculan sus precios de venta con sus propios márgenes y quedan archivadas en {category}.'
+			'El grupo comparte un costo y una categoría: al guardar también se fija el costo de {count} variantes más, se recalculan sus precios de venta con sus propios márgenes y quedan archivadas en {category}.',
+		priceCategorySyncTitle: 'Este precio de venta y esta categoría son de todo el grupo',
+		priceCategorySyncWarning_one:
+			'El grupo comparte un precio de venta y una categoría: al guardar también se fijan el precio de venta y la categoría de {count} variante más en {price} y {category}, respectivamente.',
+		priceCategorySyncWarning_other:
+			'El grupo comparte un precio de venta y una categoría: al guardar también se fijan el precio de venta y la categoría de {count} variantes más en {price} y {category}, respectivamente.',
+		allSyncTitle: 'Este costo, este precio de venta y esta categoría son de todo el grupo',
+		allSyncWarning_one:
+			'El grupo comparte un costo, un precio de venta y una categoría: al guardar también se fijan el costo, el precio de venta ({price}) y la categoría ({category}) de {count} variante más.',
+		allSyncWarning_other:
+			'El grupo comparte un costo, un precio de venta y una categoría: al guardar también se fijan el costo, el precio de venta ({price}) y la categoría ({category}) de {count} variantes más.',
+		syncConfirm: 'Actualizar todas las variantes'
 	},
 	categories: {
 		title: 'Categorías',
@@ -931,9 +958,9 @@ export const es = {
 		pricingUpdatedBanner_one: 'Se actualizaron los precios de catálogo de {count} producto.',
 		pricingUpdatedBanner_other: 'Se actualizaron los precios de catálogo de {count} productos.',
 		pricingUpdatedWithSiblings_one:
-			'Se actualizaron los precios de catálogo de {updated} (también se sincronizó {count} variante con costo compartido).',
+			'Se actualizaron los precios de catálogo de {updated} (también se sincronizó {count} variante del grupo).',
 		pricingUpdatedWithSiblings_other:
-			'Se actualizaron los precios de catálogo de {updated} (también se sincronizaron {count} variantes con costo compartido).',
+			'Se actualizaron los precios de catálogo de {updated} (también se sincronizaron {count} variantes del grupo).',
 		costReview: {
 			title: 'Actualizar precios de productos',
 			description_one:
@@ -956,11 +983,21 @@ export const es = {
 			markup: 'Markup',
 			keepSalePrice: 'Mantener precio de venta',
 			groupSyncNotice_one:
-				'Grupo con costo compartido «{group}»: también actualiza {count} variante más conservando su margen.',
+				'Grupo con costo compartido «{group}»: también actualiza {count} variante más al mismo precio de venta.',
 			groupSyncNotice_other:
-				'Grupo con costo compartido «{group}»: también actualiza {count} variantes más conservando sus márgenes.',
+				'Grupo con costo compartido «{group}»: también actualiza {count} variantes más al mismo precio de venta.',
+			groupSyncNoticePrice_one:
+				'Grupo con precio compartido «{group}»: también fija el precio de venta de {count} variante más en el precio ingresado aquí.',
+			groupSyncNoticePrice_other:
+				'Grupo con precio compartido «{group}»: también fija el precio de venta de {count} variantes más en el precio ingresado aquí.',
+			groupSyncNoticeBoth_one:
+				'Grupo con costo y precio compartidos «{group}»: también fija el costo y el precio de venta de {count} variante más en los valores ingresados aquí.',
+			groupSyncNoticeBoth_other:
+				'Grupo con costo y precio compartidos «{group}»: también fija el costo y el precio de venta de {count} variantes más en los valores ingresados aquí.',
 			groupConflictError:
 				'Los artículos seleccionados de un mismo grupo con costo compartido tienen costos nuevos distintos. Desmarca uno de ellos para continuar.',
+			priceGroupConflictError:
+				'Los artículos seleccionados de un mismo grupo con precio compartido tienen precios de venta nuevos distintos. Desmarca uno de ellos o iguala sus precios para continuar.',
 			invalidPriceError: 'Ingresa un precio de venta válido (hasta 2 decimales) para {name}.',
 			selectAtLeastOne: 'Selecciona al menos un producto para actualizar u omite.',
 			skip: 'Omitir',

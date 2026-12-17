@@ -11,6 +11,7 @@ sources:
   - migrations/0007_add_categories.up.sql
   - migrations/0014_add_product_group_share_category.up.sql
   - migrations/0016_add_product_units.up.sql
+  - migrations/0002_add_product_group_share_price.up.sql
   - tests/catalog.rs
 verified: b60b781
 status: current
@@ -236,10 +237,21 @@ Rules that follow from it:
   `POST /api/v1/purchases/{id}/complete` returns `cost_changes[]` with suggested
   prices computed through `resolve_cost_and_price`. The operator can apply
   selected updates atomically via `POST /api/v1/products/bulk-pricing`, which
-  reuses `resolve_cost_and_price`, propagates `share_cost` groups under the
-  same global lock order (`product_groups` ASC → `products` ASC), rejects
-  conflicting costs within the same `share_cost` group (`422`), and requires
-  `confirm_group_sync: true` (`409` otherwise).
+  reuses `resolve_cost_and_price`, propagates `share_cost` and `share_price`
+  groups under the same global lock order (`product_groups` ASC → `products`
+  ASC), rejects conflicting costs within the same `share_cost` group and
+  conflicting prices within the same `share_price` group (`422`), and requires
+  `confirm_group_sync: true` (`409` otherwise) for sibling cost or price
+  rewrites. A `share_price` group expands, locks and updates every member,
+  inactive ones included: one named sale price is written to every member
+  (including requested items without a price) even when only the price changes
+  relative to cost; with no named price the group's current shared price is
+  preserved (falling back to the margin-ratio rule only when the group has no
+  shared price yet), and a `share_cost` propagation carries that shared price
+  to every member instead of recomputing ratio-derived sibling prices. A
+  `share_cost`-only group keeps its baseline rule: a single named sale price
+  spreads only with the confirmed cost change, while conflicting prices or no
+  named price keep each sibling's own margin ratio.
 - Rounding is half-away-from-zero to cents, the same rule as Postgres
   `ROUND(..., 2)` (`src/money.rs`).
 
@@ -254,10 +266,12 @@ catalog deletion cannot be undone by definition.
 ## Product groups
 
 `product_groups` sits **above** `products`, one group to N products. `products`
-stays the atomic sellable/stockable SKU: every variant keeps its own SKU, sale
-price, stock ledger and `min_stock`, and `stock_movements`, `sale_items`,
+stays the atomic sellable/stockable SKU: every variant keeps its own row, SKU,
+stock ledger and `min_stock`, and `stock_movements`, `sale_items`,
 `purchase_items`, `credit_note_items` and `purchase_return_items` are untouched.
-The group only names the relationship and states its policies.
+The group only names the relationship and states its policies: `share_cost`,
+`share_price` and `share_category` keep the corresponding member values in step
+by propagation instead of storing a shared value on the group row.
 
 ```sql
 CREATE TABLE public.product_groups (
@@ -265,6 +279,7 @@ CREATE TABLE public.product_groups (
     name           text NOT NULL CHECK (btrim(name) <> ''),
     description    text,
     share_cost     boolean NOT NULL DEFAULT false,
+    share_price    boolean NOT NULL DEFAULT false,
     share_category boolean NOT NULL DEFAULT false,
     is_active      boolean NOT NULL DEFAULT true,
     created_at     timestamptz NOT NULL DEFAULT now(),
@@ -308,21 +323,20 @@ leading wildcard turns every search into a sequential scan.
 
 ### `share_cost`
 
-The only group policies are `share_cost` and `share_category`, both default
-`false`. The sale `price` is
-**always** independent per variant; there is no `share_price`. `products.cost`
-stays the read contract, so no read uses `COALESCE` to look up a group cost:
-a group's shared cost is derived from its members (the single distinct non-null
-member cost when they agree), never stored on the group row.
+The three group policies are `share_cost`, `share_price` and `share_category`,
+all default `false`. None of the shared values is stored on the group row:
+`products.cost`, `products.price` and `products.category_id` stay the read
+contracts, and each shared value is derived from the members (the single
+distinct non-null member value when they agree).
 
 | Rule | Behavior |
 |---|---|
 | `share_cost = false` | Cost edits stay on the edited product, exactly as before groups existed |
 | `share_cost = true`, edit with `confirm_group_sync: false` | `409 Conflict`; the detail names how many other variants would change |
 | `share_cost = true`, edit with `confirm_group_sync: true` | The new cost is written to every member, inactive ones included |
-| Editing only `price` or `markup_percent` | Never propagates: only a cost is shared |
+| Editing only `price` or `markup_percent` | Never propagates through `share_cost`; it is a group write only when `share_price` is on |
 | Enabling on divergent members, no `cost` | `422`: there is no single cost to agree on |
-| Enabling with `cost` | Every member receives it atomically, inactive ones included, each keeping its own margin ratio |
+| Enabling with `cost` | Every member receives it atomically, inactive ones included, each keeping its own margin ratio; when `share_price` is also on, the group's shared sale price is preserved instead of recomputing each member's ratio |
 | Creating/joining a shared-cost group with no `cost` | The group's cost is inherited and the pricing rule is applied to that product |
 | Creating/joining with a conflicting `cost` | `422`: a create or an assign cannot propagate, only a confirmed PATCH can |
 
@@ -330,10 +344,39 @@ Propagation reaches **inactive members too**, so reactivating a variant never
 resurrects a stale cost. A member without a prior cost keeps its price: there is
 no ratio to preserve.
 
+### `share_price`
+
+The third policy, default `false`, mirrors `share_cost` for the sale price. The
+group stores **no** price either: the shared price is derived from the members
+(the single distinct non-null member price when they agree), and the computed
+`products.price` stays the stored column.
+
+| Rule | Behavior |
+|---|---|
+| `share_price = false` | Price edits stay on the edited product |
+| `share_price = true`, edit with `confirm_group_sync: false` | `409 Conflict`; the detail names how many other variants would change price. This covers a supplied `price`, a price derived by `markup_percent`, and a price moved by a cost edit's ratio |
+| `share_price = true`, edit with `confirm_group_sync: true` | The resolved sale price is written to every member, inactive ones included |
+| Editing something that keeps the stored price | Needs no confirmation and does not propagate |
+| Enabling on divergent non-null prices, no `price` | `422`: there is no single price to agree on, and the detail names the divergent prices |
+| Enabling with `price` | Every member receives it atomically, inactive ones included; members with no prior price adopt it |
+| Disabling `share_price` | Rewrites nothing: members keep the price they already share |
+| `price` on a group whose resulting `share_price` is `false` | `422`: a price nothing keeps in step is not a policy |
+| Creating in a group that shares a price, no `price` | The group's price is inherited by the new product |
+| Creating in a group that shares a price, conflicting `price` | `422`: a create cannot propagate |
+| Joining a group that shares a price, no `price` | The group's price is inherited by the moved product |
+| Joining a group that shares a price, conflicting `price` | `422` without confirmation; a confirmed PATCH unifies the whole target group to that price |
+| Leaving a group | Never rewrites the group left behind |
+| `share_cost` and `share_price` both on | Cost propagation carries the group's shared sale price instead of recomputing each sibling's margin ratio, so the shared-price invariant holds |
+| Bulk pricing a member | Expands, locks and updates every member, inactive ones included; one named price reaches every member even on an unchanged cost, conflicting named prices are `422`, unconfirmed sibling rewrites are `409`, and no named price preserves the group's current shared price (falling back to ratios only when it has none) |
+
+When several policies change in one save, one `confirm_group_sync` covers all of
+them and the server guards them in cost -> price -> category order, matching the
+UI warning order.
+
 ### `share_category`
 
-The second policy, default `false`, mirrors `share_cost` in every rule that does
-not depend on what a cost is. The group stores **no** category either: the
+The category policy, default `false`, mirrors `share_cost` in every rule that
+does not depend on what a cost is. The group stores **no** category either: the
 shared category is derived from the members (the category they all carry), so
 `products.category_id` stays the read contract.
 
@@ -377,9 +420,9 @@ cost is sent, because an absent cost is not a value the members can disagree on
 
 ### Lock ordering: one group row, then the product rows by id
 
-A transaction that can read or change a group's shared cost or shared category
-takes the single
-`product_groups` row the product will belong to **before any `products` row**:
+A transaction that can read or change a group's shared cost, sale price or
+category takes the single `product_groups` row the product will belong to
+**before any `products` row**:
 
 ```sql
 SELECT ... FROM product_groups WHERE id = $1 FOR UPDATE;
@@ -391,31 +434,30 @@ stays where it is. A request that clears membership (`group_id: null`) takes no
 group row at all, because the product ends up standalone. At most one
 `product_groups` row is ever locked by one transaction.
 
-That is exactly four cases: a product edit that supplies a `cost`, a product
-edit that supplies `category_id`, a product edit that assigns or moves
-`group_id`, and `PATCH /api/v1/product-groups/{id}` (the policy patch). Any
-other product edit — a rename, a SKU, a barcode, a
-description, a `min_stock` or `is_active` toggle, a price-only or markup-only
-change — locks only its own `products` row. It has no shared-cost or
-shared-category decision to take, so it never
-queues behind an in-flight shared write of its group.
+That is exactly four cases: a product edit that supplies a `cost`, `price` or
+`markup_percent`, a product edit that supplies `category_id`, a product edit
+that assigns or moves `group_id`, and `PATCH /api/v1/product-groups/{id}` (the
+policy patch). Any other product edit — a rename, a SKU, a barcode, a
+description, or a `min_stock` or `is_active` toggle — locks only its own
+`products` row. It has no shared-cost, shared-price or shared-category decision
+to take, so it never queues behind an in-flight shared write of its group.
 
 Then come the product rows, in **one** statement ordered by `id`: the edited row
-plus, only when that group has `share_cost = true` or `share_category = true`
-(the cases where the member set decides an inheritance or a rewrite), every
-member of the group.
+plus, only when that group has `share_cost = true`, `share_price = true` or
+`share_category = true` (the cases where the member set decides an inheritance
+or a rewrite), every member of the group.
 
 ```sql
 SELECT ... FROM products WHERE id = $1 OR group_id = $2 ORDER BY id FOR UPDATE;
 ```
 
-A group that shares neither policy locks the edited row alone. The ascending
-order is global: two products crossing between two `share_cost` groups ask for
-their rows in the same order, so one waits at the first shared row instead of
-each holding a row the other needs, which is the `40P01` the order exists to
-prevent. Two cost edits that arrive from different variants of one group queue
-on that group row instead of meeting later on each other's product rows in an
-order neither controls.
+A group that shares none of the three policies locks the edited row alone. The
+ascending order is global: two products crossing between two `share_cost`
+groups ask for their rows in the same order, so one waits at the first shared
+row instead of each holding a row the other needs, which is the `40P01` the
+order exists to prevent. Two shared-value edits that arrive from different
+variants of one group queue on that group row instead of meeting later on each
+other's product rows in an order neither controls.
 
 A move therefore never holds the group it leaves. PostgreSQL cannot release a
 row lock before commit, so a move that also took its source group would freeze
@@ -427,19 +469,19 @@ move in and a group policy write all take that row first, and a member that
 leaves during the wait no longer matches the predicate (READ COMMITTED re-checks
 the row after the wait), so the group it left never rewrites it again.
 
-A shared-cost or shared-category write still serializes its one group for the
-length of its member rewrite, and that wait is bounded by the group size — an
-operator who shares a cost or a category across 40 variants serializes those 40
-rows — and deliberately
-uncapped: there is no invented member limit, because the group size is the cost
-of the feature, not a runaway loop.
+A shared-cost, shared-price or shared-category write still serializes its one
+group for the length of its member rewrite, and that wait is bounded by the
+group size — an operator who shares a cost, price or category across 40 variants
+serializes those 40 rows — and deliberately uncapped: there is no invented
+member limit, because the group size is the cost of the feature, not a runaway
+loop.
 
 The membership is read before the lock and can change while the transaction
 waits for it. After taking the lock the handler re-reads `group_id`; if it no
-longer matches, a request that supplies `cost` or `category_id` or states a
-membership is aborted
-with `409 Conflict` ("the product group changed concurrently; retry the request")
-instead of retrying in a loop. A request that does neither depends on no group:
+longer matches, a request that supplies `cost`, `price` or `markup_percent`, or
+`category_id`, or states a membership is aborted with `409 Conflict` ("the
+product group changed concurrently; retry the request") instead of retrying in a
+loop. A request that does neither depends on no group:
 it writes its one row, the repository keeps `group_id` untouched when the request
 does not assign it, and it succeeds with the membership the concurrent write
 left behind.
@@ -459,7 +501,7 @@ list, with `total` counting every matching variant.
 ```json
 {"items": [{"kind": "group",
              "group": {"id": "...", "name": "Oil Filter VW/Audi", "share_cost": false,
-                       "share_category": true},
+                       "share_price": false, "share_category": true},
              "product": null,
              "matched_product_id": "...",
              "members": [/* ProductResponse, the equivalents */]}],
@@ -511,9 +553,9 @@ stale page link reports the real number of matches instead of `0`.
 | Method | Route | Description |
 |---|---|---|
 | GET | `/api/v1/product-groups` | Paginated list (`search`, `include_inactive`, `limit`, `offset`) with `member_count` and `total` |
-| POST | `/api/v1/product-groups` | Create a group (`name`, `description`, `share_cost`, `share_category`); `201`, `422` on invalid input |
+| POST | `/api/v1/product-groups` | Create a group (`name`, `description`, `share_cost`, `share_price`, `share_category`); `201`, `422` on invalid input |
 | GET | `/api/v1/product-groups/{id}` | Group plus its members with stock and last purchase cost; `404` when unknown |
-| PATCH | `/api/v1/product-groups/{id}` | Update `name`, `description`, `share_cost`, `share_category`, `is_active` and the optional unifying `cost` and `category_id`; `204`, `404`, `422` on divergent costs or categories without a unifying value, and on an inactive unifying category |
+| PATCH | `/api/v1/product-groups/{id}` | Update `name`, `description`, `share_cost`, `share_price`, `share_category`, `is_active` and the optional unifying `cost`, `price` and `category_id`; `204`, `404`, `422` on divergent costs, prices or categories without a unifying value, on a unifying value whose policy is off, and on an inactive unifying category |
 | POST | `/api/v1/product-groups/{id}/deactivate` | Idempotent soft-deactivate; `204`, `404` |
 | GET | `/api/v1/products/search` | Group-aware search (`search`, `kind`, `include_inactive`, `limit`, `offset`); `200` |
 
@@ -554,7 +596,7 @@ operational work: `owner` and `manager` can do it.
 | GET | `/api/v1/products` | List with calculated stock. Filters: `kind`, `search`, `include_inactive`, `group_id`, `category_id`, `limit`, `offset` |
 | GET | `/api/v1/products/search` | Group-aware search: a group name, variant name, SKU, or barcode returns the group with its equivalents (`search`, `kind`, `include_inactive`, `limit`, `offset`) |
 | POST | `/api/v1/products` | Create |
-| POST | `/api/v1/products/bulk-pricing` | Atomically updates `cost` (and optional `price`) for a batch of products (`1..=500`), reusing `resolve_cost_and_price` and `share_cost` propagation; `409` if unconfirmed group sync, `422` on duplicate products or conflicting costs within one `share_cost` group |
+| POST | `/api/v1/products/bulk-pricing` | Atomically updates `cost` (and optional `price`) for a batch of products (`1..=500`), reusing `resolve_cost_and_price` and `share_cost` / `share_price` propagation; a named sale price reaches every member of a `share_price` group even when only the price changes, no named price preserves its shared price, and a `share_cost`-only group keeps its baseline price-spreading rule; `409` if unconfirmed group sync, `422` on duplicate products or conflicting costs or prices within one shared group |
 | GET | `/api/v1/products/{id}` | Details with stock |
 | PATCH | `/api/v1/products/{id}` | Updates only the fields supplied |
 | POST | `/api/v1/products/{id}/deactivate` | Soft-deactivate, idempotent |
