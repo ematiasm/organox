@@ -548,6 +548,12 @@ export interface paths {
          *     unless the request also sends the `cost` that unifies them. Members with no
          *     cost recorded are unified by that cost and never block it.
          *
+         *     `share_price` mirrors that rule with the unifying `price`: divergent
+         *     non-null member prices reject enabling with `422`, a unifying price
+         *     rewrites every member including inactive ones, and members with no prior
+         *     price adopt it. Disabling `share_price` rewrites nothing. A `price` without
+         *     the resulting `share_price` is `422`.
+         *
          *     `share_category` works the same way with the unifying `category_id`, which
          *     must name an active category, with one difference: a member that carries no
          *     category does not agree with one that does, so `[A, none]` needs the target
@@ -748,19 +754,21 @@ export interface paths {
         head?: never;
         /**
          * Update only the fields sent.
-         * @description A cost edit inside a group with `share_cost = true` is a group write: every
-         *     other variant shares that cost, so it needs `confirm_group_sync`. Without
-         *     it the request is rejected with `409` and a detail naming how many variants
-         *     would be updated. The same guard applies to a category edit inside a group
-         *     with `share_category = true`. Editing only `price` or `markup_percent` always
-         *     stays on this variant.
+         * @description A cost edit inside a group with `share_cost = true`, a sale price change
+         *     (supplied by `price`, derived by `markup_percent`, or moved by a cost edit's
+         *     ratio) inside a group with `share_price = true`, or a category edit inside a
+         *     group with `share_category = true` is a group write: it needs
+         *     `confirm_group_sync`. Without it the request is rejected with `409` and a
+         *     detail naming how many variants would be updated. When several policies
+         *     change in one save, one confirmation covers all of them and the guards run
+         *     in cost -> price -> category order.
          *
-         *     Moving the product into a group that already shares a cost (or a category)
-         *     inherits it when the field is omitted, and rejects a conflicting one with
-         *     `422` unless `confirm_group_sync` unifies the whole target group. A group that
-         *     shares no category is one of those values: joining it with a category
-         *     diverges, and an explicit `category_id: null` states a clear rather than the
-         *     omission that would inherit.
+         *     Moving the product into a group that already shares a cost, a price or a
+         *     category inherits it when the field is omitted, and rejects a conflicting
+         *     explicit value with `422` unless `confirm_group_sync` unifies the whole
+         *     target group. A group that shares no category is one of those values:
+         *     joining it with a category diverges, and an explicit `category_id: null`
+         *     states a clear rather than the omission that would inherit.
          */
         patch: operations["catalog_update_product"];
         trace?: never;
@@ -2073,6 +2081,7 @@ export interface components {
             name: string;
             share_category?: boolean;
             share_cost?: boolean;
+            share_price?: boolean;
         };
         CreateProductRequest: {
             /**
@@ -2631,18 +2640,23 @@ export interface components {
              */
             share_category: boolean;
             /**
-             * @description When true the group's variants share one cost. The sale price stays
-             *     independent per variant.
+             * @description When true the group's variants share one cost, enforced by propagation
+             *     to every member.
              */
             share_cost: boolean;
+            /**
+             * @description When true the group's variants share one sale price, enforced by
+             *     propagation to every member.
+             */
+            share_price: boolean;
             /** Format: date-time */
             updated_at: string;
         };
         /**
          * @description The group a product belongs to, in the shape a product response carries it.
          *
-         *     Deliberately small: enough to render membership (and the shared-cost and
-         *     shared-category badges) without a second request.
+         *     Deliberately small: enough to render membership (and the shared-cost,
+         *     shared-price and shared-category badges) without a second request.
          */
         ProductGroupSummary: {
             /** Format: uuid */
@@ -2650,6 +2664,7 @@ export interface components {
             name: string;
             share_category: boolean;
             share_cost: boolean;
+            share_price: boolean;
         };
         /**
          * @description A catalog item may or may not track stock.
@@ -3763,9 +3778,10 @@ export interface components {
             category_id?: string | null;
             /**
              * @description Optional unifying cost. Every member, inactive ones included, receives
-             *     it and keeps its own margin ratio in its sale price. Rejected with `422`
-             *     when the resulting `share_cost` is `false`: a cost nothing keeps in step
-             *     is not a policy.
+             *     it and keeps its own margin ratio in its sale price, unless the group
+             *     also has `share_price` on, in which case the shared sale price is
+             *     preserved. Rejected with `422` when the resulting `share_cost` is
+             *     `false`: a cost nothing keeps in step is not a policy.
              * @example 1000.00
              */
             cost?: string | null;
@@ -3773,8 +3789,16 @@ export interface components {
             description?: string | null;
             is_active?: boolean | null;
             name?: string | null;
+            /**
+             * @description Optional unifying sale price. Every member, inactive ones included,
+             *     receives it. Rejected with `422` when the resulting `share_price` is
+             *     `false`: a price nothing keeps in step is not a policy.
+             * @example 1500.00
+             */
+            price?: string | null;
             share_category?: boolean | null;
             share_cost?: boolean | null;
+            share_price?: boolean | null;
         };
         UpdateProductRequest: {
             /**
@@ -3791,10 +3815,12 @@ export interface components {
             category_id?: string | null;
             /**
              * @description Consent to rewriting every other variant of the group. A product in a
-             *     group with `share_cost = true` shares one cost, so changing that cost
-             *     changes its siblings' price too: without this flag the request is
-             *     rejected with `409` and a detail naming how many variants would change.
-             *     Omitted means `false`.
+             *     group with `share_cost`, `share_price` or `share_category` shares one
+             *     cost, sale price or category, so changing it changes its siblings too:
+             *     without this flag the request is rejected with `409` and a detail
+             *     naming how many variants would change. One confirmation covers every
+             *     changing policy (guarded in cost -> price -> category order). Omitted
+             *     means `false`.
              */
             confirm_group_sync?: boolean;
             /**
@@ -6112,7 +6138,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description SKU or barcode is already in use, a shared cost or category change needs confirm_group_sync, or the group changed concurrently */
+            /** @description SKU or barcode is already in use, a shared cost, price or category change needs confirm_group_sync, or the group changed concurrently */
             409: {
                 headers: {
                     [name: string]: unknown;

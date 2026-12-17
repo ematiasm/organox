@@ -10,7 +10,7 @@ use organox::auth::repository::{self as auth_repo, NewUser};
 use organox::auth::{password, validation};
 use organox::catalog::model::ProductKind;
 use organox::catalog::service::{
-    self as catalog, CreateGroupInput, CreateProductInput, UpdateProductInput,
+    self as catalog, CreateGroupInput, CreateProductInput, UpdateGroupInput, UpdateProductInput,
 };
 use organox::payments::service::{self as payments, CreateMethodInput, CreateWalletInput};
 use organox::purchases::service as purchases;
@@ -136,6 +136,80 @@ async fn seed_supplier(pool: &PgPool, name: &str) -> Uuid {
     )
     .await
     .expect("supplier")
+}
+
+#[sqlx::test]
+async fn moving_into_a_group_sharing_cost_and_price_resolves_markup_from_inherited_cost(
+    pool: PgPool,
+) {
+    let group = catalog::create_group(
+        &pool,
+        CreateGroupInput {
+            name: "Shared Both".to_string(),
+            description: None,
+            share_cost: false,
+            share_price: false,
+            share_category: false,
+        },
+    )
+    .await
+    .unwrap()
+    .group
+    .id;
+    let a = seed_product(&pool, "A", Some(dec!(100.00)), Some(dec!(150.00))).await;
+    let b = seed_product(&pool, "B", Some(dec!(100.00)), Some(dec!(150.00))).await;
+    let blank_update = || UpdateProductInput {
+        sku: None,
+        barcode: None,
+        name: None,
+        description: None,
+        cost: None,
+        price: None,
+        markup_percent: None,
+        min_stock: None,
+        is_active: None,
+    };
+    for pid in [a, b] {
+        catalog::update_product_with_group(&pool, pid, blank_update(), Some(Some(group)), false)
+            .await
+            .unwrap();
+    }
+    catalog::update_group(
+        &pool,
+        group,
+        UpdateGroupInput {
+            name: None,
+            description: None,
+            share_cost: Some(true),
+            share_price: Some(true),
+            share_category: None,
+            is_active: None,
+            cost: None,
+            price: None,
+            category_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Old cost 200 * 1.5 = 300; inherited cost 100 * 1.5 = shared 150.
+    let c = seed_product(&pool, "C", Some(dec!(200.00)), Some(dec!(300.00))).await;
+    let markup_move = UpdateProductInput {
+        markup_percent: Some(dec!(50.00)),
+        ..blank_update()
+    };
+    catalog::update_product_with_group(&pool, c, markup_move, Some(Some(group)), false)
+        .await
+        .unwrap();
+
+    for pid in [a, b, c] {
+        let p = catalog::get_product(&pool, pid).await.unwrap().product;
+        assert_eq!(
+            (p.cost, p.price),
+            (Some(dec!(100.00)), Some(dec!(150.00))),
+            "every member keeps the shared pair"
+        );
+    }
 }
 
 #[sqlx::test]
@@ -315,6 +389,7 @@ async fn complete_purchase_reports_share_cost_group_sync_only_when_siblings_exis
             name: "Gummies".to_string(),
             description: None,
             share_cost: true,
+            share_price: false,
             share_category: false,
         },
     )
@@ -328,6 +403,7 @@ async fn complete_purchase_reports_share_cost_group_sync_only_when_siblings_exis
             name: "Solo Shared".to_string(),
             description: None,
             share_cost: true,
+            share_price: false,
             share_category: false,
         },
     )
@@ -467,6 +543,7 @@ async fn bulk_pricing_updates_products_atomically_and_handles_share_cost_groups(
             name: "Filters".to_string(),
             description: None,
             share_cost: true,
+            share_price: false,
             share_category: false,
         },
     )
@@ -659,6 +736,7 @@ async fn bulk_pricing_propagates_the_chosen_sale_price_to_share_cost_siblings(po
             name: "Mogul".to_string(),
             description: None,
             share_cost: true,
+            share_price: false,
             share_category: false,
         },
     )
@@ -924,6 +1002,7 @@ async fn bulk_pricing_single_item_share_cost_propagates_to_all_siblings(pool: Pg
             name: "Single Sync Group".to_string(),
             description: None,
             share_cost: true,
+            share_price: false,
             share_category: false,
         },
     )

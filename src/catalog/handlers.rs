@@ -294,10 +294,12 @@ pub struct UpdateProductRequest {
     #[schema(value_type = Option<Uuid>)]
     pub unit_id: Option<Option<Uuid>>,
     /// Consent to rewriting every other variant of the group. A product in a
-    /// group with `share_cost = true` shares one cost, so changing that cost
-    /// changes its siblings' price too: without this flag the request is
-    /// rejected with `409` and a detail naming how many variants would change.
-    /// Omitted means `false`.
+    /// group with `share_cost`, `share_price` or `share_category` shares one
+    /// cost, sale price or category, so changing it changes its siblings too:
+    /// without this flag the request is rejected with `409` and a detail
+    /// naming how many variants would change. One confirmation covers every
+    /// changing policy (guarded in cost -> price -> category order). Omitted
+    /// means `false`.
     #[serde(default)]
     pub confirm_group_sync: bool,
 }
@@ -374,9 +376,12 @@ pub struct ProductGroupResponse {
     pub id: Uuid,
     pub name: String,
     pub description: Option<String>,
-    /// When true the group's variants share one cost. The sale price stays
-    /// independent per variant.
+    /// When true the group's variants share one cost, enforced by propagation
+    /// to every member.
     pub share_cost: bool,
+    /// When true the group's variants share one sale price, enforced by
+    /// propagation to every member.
+    pub share_price: bool,
     /// When true the group's variants share one category, enforced by
     /// propagation to every member.
     pub share_category: bool,
@@ -417,6 +422,8 @@ pub struct CreateProductGroupRequest {
     #[serde(default)]
     pub share_cost: bool,
     #[serde(default)]
+    pub share_price: bool,
+    #[serde(default)]
     pub share_category: bool,
 }
 
@@ -426,14 +433,21 @@ pub struct UpdateProductGroupRequest {
     /// `null` leaves the description as it is, never clears it.
     pub description: Option<String>,
     pub share_cost: Option<bool>,
+    pub share_price: Option<bool>,
     pub share_category: Option<bool>,
     pub is_active: Option<bool>,
     /// Optional unifying cost. Every member, inactive ones included, receives
-    /// it and keeps its own margin ratio in its sale price. Rejected with `422`
-    /// when the resulting `share_cost` is `false`: a cost nothing keeps in step
-    /// is not a policy.
+    /// it and keeps its own margin ratio in its sale price, unless the group
+    /// also has `share_price` on, in which case the shared sale price is
+    /// preserved. Rejected with `422` when the resulting `share_cost` is
+    /// `false`: a cost nothing keeps in step is not a policy.
     #[schema(value_type = Option<String>, example = "1000.00")]
     pub cost: Option<Decimal>,
+    /// Optional unifying sale price. Every member, inactive ones included,
+    /// receives it. Rejected with `422` when the resulting `share_price` is
+    /// `false`: a price nothing keeps in step is not a policy.
+    #[schema(value_type = Option<String>, example = "1500.00")]
+    pub price: Option<Decimal>,
     /// Optional unifying category. Every member, inactive ones included,
     /// receives it. Rejected with `422` when the resulting `share_category` is
     /// `false` (a category nothing keeps in step is not a policy) and when the
@@ -713,19 +727,21 @@ async fn get_product(
 
 /// Update only the fields sent.
 ///
-/// A cost edit inside a group with `share_cost = true` is a group write: every
-/// other variant shares that cost, so it needs `confirm_group_sync`. Without
-/// it the request is rejected with `409` and a detail naming how many variants
-/// would be updated. The same guard applies to a category edit inside a group
-/// with `share_category = true`. Editing only `price` or `markup_percent` always
-/// stays on this variant.
+/// A cost edit inside a group with `share_cost = true`, a sale price change
+/// (supplied by `price`, derived by `markup_percent`, or moved by a cost edit's
+/// ratio) inside a group with `share_price = true`, or a category edit inside a
+/// group with `share_category = true` is a group write: it needs
+/// `confirm_group_sync`. Without it the request is rejected with `409` and a
+/// detail naming how many variants would be updated. When several policies
+/// change in one save, one confirmation covers all of them and the guards run
+/// in cost -> price -> category order.
 ///
-/// Moving the product into a group that already shares a cost (or a category)
-/// inherits it when the field is omitted, and rejects a conflicting one with
-/// `422` unless `confirm_group_sync` unifies the whole target group. A group that
-/// shares no category is one of those values: joining it with a category
-/// diverges, and an explicit `category_id: null` states a clear rather than the
-/// omission that would inherit.
+/// Moving the product into a group that already shares a cost, a price or a
+/// category inherits it when the field is omitted, and rejects a conflicting
+/// explicit value with `422` unless `confirm_group_sync` unifies the whole
+/// target group. A group that shares no category is one of those values:
+/// joining it with a category diverges, and an explicit `category_id: null`
+/// states a clear rather than the omission that would inherit.
 #[utoipa::path(
     patch,
     operation_id = "catalog_update_product",
@@ -739,7 +755,7 @@ async fn get_product(
          content_type = "application/problem+json"),
         (status = 404, description = "Not found", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "SKU or barcode is already in use, a shared cost or category change needs confirm_group_sync, or the group changed concurrently", body = crate::openapi::Problem,
+        (status = 409, description = "SKU or barcode is already in use, a shared cost, price or category change needs confirm_group_sync, or the group changed concurrently", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 422, description = "Invalid input", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -1040,6 +1056,7 @@ async fn create_product_group(
             name: body.name,
             description: body.description,
             share_cost: body.share_cost,
+            share_price: body.share_price,
             share_category: body.share_category,
         },
     )
@@ -1085,6 +1102,12 @@ async fn get_product_group(
 /// unless the request also sends the `cost` that unifies them. Members with no
 /// cost recorded are unified by that cost and never block it.
 ///
+/// `share_price` mirrors that rule with the unifying `price`: divergent
+/// non-null member prices reject enabling with `422`, a unifying price
+/// rewrites every member including inactive ones, and members with no prior
+/// price adopt it. Disabling `share_price` rewrites nothing. A `price` without
+/// the resulting `share_price` is `422`.
+///
 /// `share_category` works the same way with the unifying `category_id`, which
 /// must name an active category, with one difference: a member that carries no
 /// category does not agree with one that does, so `[A, none]` needs the target
@@ -1120,9 +1143,11 @@ async fn update_product_group(
             name: body.name,
             description: body.description,
             share_cost: body.share_cost,
+            share_price: body.share_price,
             share_category: body.share_category,
             is_active: body.is_active,
             cost: body.cost,
+            price: body.price,
             category_id: body.category_id,
         },
     )
@@ -1535,6 +1560,7 @@ fn to_group_response(item: &model::ProductGroupWithMemberCount) -> ProductGroupR
         name: item.group.name.clone(),
         description: item.group.description.clone(),
         share_cost: item.group.share_cost,
+        share_price: item.group.share_price,
         share_category: item.group.share_category,
         is_active: item.group.is_active,
         member_count: item.member_count,
@@ -1629,6 +1655,10 @@ impl From<CatalogError> for AppError {
             )),
             CatalogError::GroupSyncNotConfirmed { siblings } => AppError::Conflict(format!(
                 "this edit changes the shared cost of {siblings} other group variant(s): \
+                 resend with confirm_group_sync to update them all"
+            )),
+            CatalogError::GroupPriceSyncNotConfirmed { siblings } => AppError::Conflict(format!(
+                "this edit changes the shared price of {siblings} other group variant(s): \
                  resend with confirm_group_sync to update them all"
             )),
             CatalogError::GroupCategorySyncNotConfirmed { siblings } => {

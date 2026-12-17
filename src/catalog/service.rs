@@ -61,6 +61,11 @@ pub enum CatalogError {
     #[error("the edit also updates {siblings} other variant(s) in the group")]
     GroupSyncNotConfirmed { siblings: i64 },
 
+    /// The guard for the shared sale price: a price edit that would spread to
+    /// the group needs the operator's consent (S5).
+    #[error("the edit also updates the price of {siblings} other variant(s) in the group")]
+    GroupPriceSyncNotConfirmed { siblings: i64 },
+
     /// The same guard for the shared category: a category edit that would
     /// spread to the group needs the operator's consent (S5).
     #[error("the edit also updates the category of {siblings} other variant(s) in the group")]
@@ -157,7 +162,7 @@ pub async fn create_product_with_relations_and_unit(
     let name = validation::validate_name(&input.name)?;
     let sku = validation::validate_sku(input.sku.as_deref())?;
     let barcode = validation::validate_barcode(input.barcode.as_deref())?;
-    let price = validation::validate_price(input.price)?;
+    let mut price = validation::validate_price(input.price)?;
     let mut cost = validation::validate_cost(input.cost)?;
     let markup_percent = validation::validate_markup_percent(input.markup_percent)?;
     let min_stock = validation::validate_min_stock(input.min_stock)?;
@@ -183,6 +188,27 @@ pub async fn create_product_with_relations_and_unit(
                 Some(explicit) if explicit == shared => {}
                 Some(_) => {
                     return Err(ValidationError::GroupSharedCost { cost: shared }.into());
+                }
+            }
+        }
+        // Resolve the sale price from the final cost before the price policy
+        // runs: a markup states the price just like `price` does, so both are
+        // checked against the group's shared price.
+        let (resolved_cost, resolved_price) =
+            resolve_cost_and_price(None, None, cost, price, markup_percent)?;
+        cost = resolved_cost;
+        price = resolved_price;
+        // The same inheritance for the shared sale price (S5, S18). A create
+        // never propagates, so a price that disagrees with the group's is
+        // rejected instead of unifying the target group.
+        if group.share_price
+            && let Some(shared) = shared_group_price(&mut tx, target).await?
+        {
+            match price {
+                None => price = Some(shared),
+                Some(explicit) if explicit == shared => {}
+                Some(_) => {
+                    return Err(ValidationError::GroupSharedPrice { price: shared }.into());
                 }
             }
         }
@@ -238,7 +264,12 @@ pub async fn create_product_with_relations_and_unit(
     )?;
 
     // A new row has nothing stored, so only the request can drive the pair.
-    let (cost, price) = resolve_cost_and_price(None, None, cost, price, markup_percent)?;
+    // The group branch already resolved it after inheriting the shared cost.
+    let (cost, price) = if group_id.is_some() {
+        (cost, price)
+    } else {
+        resolve_cost_and_price(None, None, cost, price, markup_percent)?
+    };
 
     let id = repository::create_product(
         &mut *tx,
@@ -416,9 +447,11 @@ pub async fn update_product(
 /// untouched, `Some(None)` removes the product from its group, and
 /// `Some(Some(id))` assigns or moves it.
 ///
-/// `confirm_group_sync` is the operator's consent to a grouped cost edit: in a
-/// `share_cost` group one number belongs to every variant, so changing it
-/// rewrites the siblings too (S15, S16).
+/// `confirm_group_sync` is the operator's consent to a grouped write: in a
+/// `share_cost`, `share_price` or `share_category` group the value belongs to
+/// every variant, so changing it rewrites the siblings too (S5, S15, S16). One
+/// confirmation covers every changing policy, guarded in cost -> price ->
+/// category order.
 ///
 /// Lock order, which is the whole point of this function: the (unlocked) read
 /// that learns the group, then the single **group** row the write belongs to,
@@ -426,10 +459,10 @@ pub async fn update_product(
 /// from the other side and deadlock, so the group lock is taken before any
 /// `products` row (S13, S34).
 ///
-/// Only a cost write or a membership assignment takes it at all: a rename, a
-/// SKU, a `min_stock` or `is_active` toggle and a price or markup edit write one
-/// product row and never queue behind an in-flight shared-cost write (S32,
-/// S33).
+/// A cost, price or markup write, a category write and a membership assignment
+/// take the group row: any of them can depend on a group policy. A rename, a
+/// SKU, a `min_stock` or `is_active` toggle writes one product row and never
+/// queues behind an in-flight shared write (S32, S33).
 pub async fn update_product_with_group(
     pool: &PgPool,
     id: Uuid,
@@ -543,13 +576,14 @@ pub async fn update_product_with_relations_and_unit(
         None => preview.group_id,
     };
 
-    // A supplied cost, a supplied category and a stated membership are the only
-    // things whose meaning depends on the group, and the only ones that can read
-    // or rewrite its shared cost or category (S32, S33). Everything else is one
-    // product row.
+    // A supplied cost or price, a supplied category and a stated membership
+    // are the things whose meaning depends on the group, and the ones that can
+    // read or rewrite its shared cost, price or category (S5, S32, S33).
+    // Everything else is one product row.
     let cost_write = input_cost.is_some() || assigning;
+    let price_write = input_price.is_some() || input_markup.is_some();
     let category_write = category_id.is_some();
-    let group_write = cost_write || category_write;
+    let group_write = cost_write || price_write || category_write;
 
     // (2) ONE group row FIRST (S13, S34), and it is always the group the
     // product belongs to *after* the write: the destination when the request
@@ -581,9 +615,10 @@ pub async fn update_product_with_relations_and_unit(
     };
 
     // (3) The product rows in ONE statement ordered by id: the edited row plus,
-    // only when the locked group shares its cost or its category (the cases
-    // where the member set decides an inheritance or a rewrite), every member of
-    // that group. The ascending order is the global order (S13, S34): two
+    // only when the locked group shares its cost, its price or its category
+    // (the cases where the member set decides an inheritance or a rewrite),
+    // every member of that group. The ascending order is the global order
+    // (S13, S34): two
     // crossing moves ask for their rows the same way and one waits at the first
     // shared row instead of forming a cycle. Locking the edited row on its own
     // first would break it.
@@ -596,7 +631,7 @@ pub async fn update_product_with_relations_and_unit(
     // the group at all: it writes this one row and leaves `group_id` untouched
     // (S32).
     let locked = match &locked_group {
-        Some((gid, group)) if group.share_cost || group.share_category => {
+        Some((gid, group)) if group.share_cost || group.share_price || group.share_category => {
             repository::lock_product_cost_state_and_members(&mut *tx, id, *gid)
                 .await
                 .map_err(map_repo_error)?
@@ -663,14 +698,17 @@ pub async fn update_product_with_relations_and_unit(
 
     // The policy that applies after the write, read from the one group this
     // transaction locked: it is always the post-write group, so no lock means
-    // neither a shared cost nor a shared category. `None` when the product ends
-    // up standalone (a clear leaves a group whose siblings are never rewritten)
+    // no shared cost, price or category. `None` when the product ends up
+    // standalone (a clear leaves a group whose siblings are never rewritten)
     // and `None` when this transaction took no group lock: with no group row
     // there is no policy decision, no confirmation guard and no propagation
     // (S33).
     let shares_cost = locked_group
         .as_ref()
         .is_some_and(|(gid, group)| Some(*gid) == new_group_id && group.share_cost);
+    let shares_price = locked_group
+        .as_ref()
+        .is_some_and(|(gid, group)| Some(*gid) == new_group_id && group.share_price);
     let shares_category = locked_group
         .as_ref()
         .is_some_and(|(gid, group)| Some(*gid) == new_group_id && group.share_category);
@@ -689,6 +727,7 @@ pub async fn update_product_with_relations_and_unit(
     // The one cost every member of the destination group is about to carry, if
     // this edit spreads.
     let mut unify = None;
+    let price_stated = input_price.is_some() || input_markup.is_some();
     if shares_cost {
         let destination = new_group_id.expect("a shared-cost destination is a group");
         if moved {
@@ -717,8 +756,8 @@ pub async fn update_product_with_relations_and_unit(
                 }
             }
         } else if input_cost.is_some() && cost != locked.cost {
-            // An edit on a product that stays where it is (S15, S16). Only the
-            // cost spreads: a price or a markup is a per-variant decision.
+            // An edit on a product that stays where it is (S15, S16). The cost
+            // spreads; a price or markup is handled by the price policy below.
             let siblings = repository::count_group_siblings(&mut *tx, destination, id)
                 .await
                 .map_err(map_repo_error)?;
@@ -727,6 +766,61 @@ pub async fn update_product_with_relations_and_unit(
                     return Err(CatalogError::GroupSyncNotConfirmed { siblings });
                 }
                 unify = cost;
+            }
+        }
+    }
+
+    // The same guard for the shared sale price (S5). A member of a
+    // `share_price` group states one price for every variant, so joining
+    // inherits it, a conflicting explicit price is rejected unless the operator
+    // accepts unifying the target group, and a price that actually changes on a
+    // member with siblings needs confirmation. A markup edit and a cost edit
+    // whose ratio moves the price reach this guard through the same resolved
+    // `price`. Some(price) below is the value every member will carry.
+    let mut unify_price = None;
+    if shares_price {
+        let destination = new_group_id.expect("a shared-price destination is a group");
+        if moved {
+            // Resolve a stated price or markup from the final cost after any
+            // shared-cost inheritance above, so a move is judged against the
+            // destination's cost rather than the mover's old cost.
+            if price_stated {
+                let (_, resolved_price) = resolve_cost_and_price(
+                    locked.cost,
+                    locked.price,
+                    cost,
+                    input_price,
+                    input_markup,
+                )?;
+                price = resolved_price;
+            }
+            if let Some(shared) = shared_group_price(&mut tx, destination).await? {
+                if price_stated {
+                    if let Some(explicit) = price
+                        && explicit != shared
+                    {
+                        if !confirm_group_sync {
+                            return Err(ValidationError::GroupSharedPrice { price: shared }.into());
+                        }
+                        unify_price = Some(explicit);
+                    }
+                } else {
+                    // Inherit: joining a group that states one sale price adopts
+                    // it instead of keeping a ratio derived from the old row.
+                    price = Some(shared);
+                }
+            }
+        } else if let Some(new_price) = price
+            && Some(new_price) != locked.price
+        {
+            let siblings = repository::count_group_siblings(&mut *tx, destination, id)
+                .await
+                .map_err(map_repo_error)?;
+            if siblings > 0 {
+                if !confirm_group_sync {
+                    return Err(CatalogError::GroupPriceSyncNotConfirmed { siblings });
+                }
+                unify_price = Some(new_price);
             }
         }
     }
@@ -858,7 +952,31 @@ pub async fn update_product_with_relations_and_unit(
         // group stays serialized for the whole member rewrite, bounded by the
         // group size and deliberately uncapped.
         let destination = new_group_id.expect("a shared-cost destination is a group");
-        propagate_group_cost(&mut tx, destination, Some(id), target_cost).await?;
+        // When the group also shares its sale price, the cost propagation
+        // carries the shared price instead of recomputing each sibling's old
+        // margin ratio (S5).
+        let propagation_price = if shares_price {
+            match unify_price.or(price).or(locked.price) {
+                Some(price) => Some(price),
+                None => shared_group_price(&mut tx, destination).await?,
+            }
+        } else {
+            None
+        };
+        propagate_group_cost(
+            &mut tx,
+            destination,
+            Some(id),
+            target_cost,
+            propagation_price,
+        )
+        .await?;
+    }
+
+    if let Some(target_price) = unify_price {
+        // Same rewrite for the sale price, on the same locked group row (S5).
+        let destination = new_group_id.expect("a shared-price destination is a group");
+        propagate_group_price(&mut tx, destination, Some(id), target_price).await?;
     }
 
     if let Some(target_category) = unify_category {
@@ -946,24 +1064,51 @@ async fn shared_group_cost(
     }
 }
 
+/// A group's shared sale price.
+///
+/// Derived, never stored, exactly like the shared cost: the single distinct
+/// non-null member price when every priced member agrees, and `None` when they
+/// disagree or nobody has recorded one.
+async fn shared_group_price(
+    conn: &mut PgConnection,
+    group_id: Uuid,
+) -> Result<Option<Decimal>, CatalogError> {
+    let prices = repository::distinct_group_prices(&mut *conn, group_id)
+        .await
+        .map_err(map_repo_error)?;
+    match prices.as_slice() {
+        [only] => Ok(Some(*only)),
+        _ => Ok(None),
+    }
+}
+
 /// Give every member of a group the same cost, keeping each one's own margin.
 ///
 /// The per-member price comes from [`resolve_cost_and_price`] with the member's
 /// stored pair, and `COALESCE` keeps a member that had no cost on its existing
-/// price (D5): a first cost is data entry, not a repricing.
+/// price (D5): a first cost is data entry, not a repricing. When the group also
+/// shares its price, `shared_price` is carried to every member instead of
+/// recomputing each sibling's old margin ratio, so the shared-price invariant
+/// holds (S5).
 async fn propagate_group_cost(
     conn: &mut PgConnection,
     group_id: Uuid,
     exclude: Option<Uuid>,
     target_cost: Decimal,
+    shared_price: Option<Decimal>,
 ) -> Result<(), CatalogError> {
     let members = repository::lock_group_member_costs(&mut *conn, group_id, exclude)
         .await
         .map_err(map_repo_error)?;
 
     for member in members {
-        let (_, price) =
-            resolve_cost_and_price(member.cost, member.price, Some(target_cost), None, None)?;
+        let (_, price) = resolve_cost_and_price(
+            member.cost,
+            member.price,
+            Some(target_cost),
+            shared_price,
+            None,
+        )?;
         repository::update_product(
             &mut *conn,
             member.id,
@@ -990,6 +1135,15 @@ async fn propagate_group_cost(
     }
 
     Ok(())
+}
+
+/// The sale prices of a group, as the divergence message names them.
+fn format_prices(prices: &[Decimal]) -> String {
+    prices
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The costs of a group, as the divergence message names them.
@@ -1045,6 +1199,50 @@ fn format_categories(categories: &[repository::GroupCategory]) -> String {
         .map(|category| category.name.as_str())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Give every member of a group the same sale price, inactive ones included.
+///
+/// Same lock order and same absence of an `is_active` filter as
+/// [`propagate_group_cost`]: a deactivated variant is rewritten too, so
+/// reactivating it cannot resurrect a stale price.
+async fn propagate_group_price(
+    conn: &mut PgConnection,
+    group_id: Uuid,
+    exclude: Option<Uuid>,
+    target_price: Decimal,
+) -> Result<(), CatalogError> {
+    let members = repository::lock_group_member_prices(&mut *conn, group_id, exclude)
+        .await
+        .map_err(map_repo_error)?;
+
+    for member in members {
+        repository::update_product(
+            &mut *conn,
+            member,
+            ProductUpdate {
+                sku: None,
+                barcode_changed: false,
+                barcode_value: None,
+                name: None,
+                description: None,
+                cost: None,
+                price: Some(target_price),
+                min_stock: None,
+                is_active: None,
+                group_id_changed: false,
+                group_id_value: None,
+                category_id_changed: false,
+                category_id_value: None,
+                unit_id_changed: false,
+                unit_id_value: None,
+            },
+        )
+        .await
+        .map_err(map_repo_error)?;
+    }
+
+    Ok(())
 }
 
 /// Give every member of a group the same category, or clear it on all of them.
@@ -1105,6 +1303,7 @@ pub struct CreateGroupInput {
     pub name: String,
     pub description: Option<String>,
     pub share_cost: bool,
+    pub share_price: bool,
     pub share_category: bool,
 }
 
@@ -1123,6 +1322,7 @@ pub async fn create_group(
             name: &name,
             description: input.description.as_deref(),
             share_cost: input.share_cost,
+            share_price: input.share_price,
             share_category: input.share_category,
         },
     )
@@ -1495,24 +1695,29 @@ pub struct UpdateGroupInput {
     pub name: Option<String>,
     pub description: Option<String>,
     pub share_cost: Option<bool>,
+    pub share_price: Option<bool>,
     pub share_category: Option<bool>,
     pub is_active: Option<bool>,
     /// The optional unifying cost: every member receives it when `share_cost`
     /// is, or becomes, `true` (S17).
     pub cost: Option<Decimal>,
+    /// The optional unifying sale price: every member receives it when
+    /// `share_price` is, or becomes, `true` (S4).
+    pub price: Option<Decimal>,
     /// The optional unifying category: every member receives it when
     /// `share_category` is, or becomes, `true` (S4).
     pub category_id: Option<Uuid>,
 }
 
-/// Update only the fields sent, and unify the members when a cost or a category
-/// is sent.
+/// Update only the fields sent, and unify the members when a cost, a price or a
+/// category is sent.
 ///
-/// Enabling `share_cost` (or `share_category`) on members that disagree is the
-/// one case a flag alone cannot settle: there is no single cost (or category) to
-/// agree on, so it is rejected unless the request names the value that unifies
-/// them (S17, S4). Locking the group row first serializes this with every other
-/// write of its members' costs and categories (S13).
+/// Enabling `share_cost`, `share_price` or `share_category` on members that
+/// disagree is the one case a flag alone cannot settle: there is no single
+/// value to agree on, so it is rejected unless the request names the value that
+/// unifies them (S4, S17). Locking the group row first serializes this with
+/// every other write of its members' shared values (S13). The guards run in
+/// cost -> price -> category order, matching the product write order.
 pub async fn update_group(
     pool: &PgPool,
     id: Uuid,
@@ -1524,11 +1729,12 @@ pub async fn update_group(
         .map(validation::validate_name)
         .transpose()?;
     let cost = validation::validate_cost(input.cost)?;
+    let price = validation::validate_price(input.price)?;
 
     let mut tx = pool.begin().await.map_err(RepoError::Database)?;
 
-    // The group row FIRST (S13): the member costs read and rewritten below
-    // cannot move while this transaction holds it.
+    // The group row FIRST (S13): the members read and rewritten below cannot
+    // move while this transaction holds it.
     let group = repository::lock_group(&mut *tx, id)
         .await
         .map_err(map_repo_error)?
@@ -1540,14 +1746,6 @@ pub async fn update_group(
     if cost.is_some() && !share_cost {
         return Err(ValidationError::CostRequiresShareCost.into());
     }
-
-    let share_category = input.share_category.unwrap_or(group.share_category);
-    // The same contradiction for the category: one category nothing keeps in
-    // step is not a policy.
-    if input.category_id.is_some() && !share_category {
-        return Err(ValidationError::CategoryRequiresShareCategory.into());
-    }
-
     // Enabling the policy on members that disagree needs a target. Members with
     // no cost do not block it: they are unified by one, they never conflict.
     if !group.share_cost && share_cost && cost.is_none() {
@@ -1562,6 +1760,29 @@ pub async fn update_group(
         }
     }
 
+    let share_price = input.share_price.unwrap_or(group.share_price);
+    // The same contradiction and divergence rules for the shared sale price.
+    if price.is_some() && !share_price {
+        return Err(ValidationError::PriceRequiresSharePrice.into());
+    }
+    if !group.share_price && share_price && price.is_none() {
+        let divergent = repository::distinct_group_prices(&mut *tx, id)
+            .await
+            .map_err(map_repo_error)?;
+        if divergent.len() > 1 {
+            return Err(ValidationError::GroupPricesDiverge {
+                prices: format_prices(&divergent),
+            }
+            .into());
+        }
+    }
+
+    let share_category = input.share_category.unwrap_or(group.share_category);
+    // The same contradiction for the category: one category nothing keeps in
+    // step is not a policy.
+    if input.category_id.is_some() && !share_category {
+        return Err(ValidationError::CategoryRequiresShareCategory.into());
+    }
     // The same for the category, with one difference S9 makes explicit: a
     // member with no category does not agree with one that has a category, so
     // `[A, none]` diverges. `[none, none]` is still an agreement and needs no
@@ -1593,6 +1814,7 @@ pub async fn update_group(
             name: name.as_deref(),
             description: input.description.as_deref(),
             share_cost: input.share_cost,
+            share_price: input.share_price,
             share_category: input.share_category,
             is_active: input.is_active,
         },
@@ -1601,7 +1823,23 @@ pub async fn update_group(
     .map_err(map_repo_error)?;
 
     if let Some(target_cost) = cost {
-        propagate_group_cost(&mut tx, id, None, target_cost).await?;
+        // When the group also shares its sale price, carry its shared price
+        // through the cost rewrite instead of recomputing each sibling's old
+        // margin ratio (S5). A price supplied with the patch wins; otherwise
+        // the group's current shared price is preserved.
+        let propagation_price = if share_price {
+            match price {
+                Some(price) => Some(price),
+                None => shared_group_price(&mut tx, id).await?,
+            }
+        } else {
+            None
+        };
+        propagate_group_cost(&mut tx, id, None, target_cost, propagation_price).await?;
+    }
+
+    if let Some(target_price) = price {
+        propagate_group_price(&mut tx, id, None, target_price).await?;
     }
 
     if let Some(target_category) = input.category_id {

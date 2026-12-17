@@ -133,6 +133,9 @@ pub enum ValidationError {
     #[error("a unifying cost requires share_cost: enable it to give every member the same cost")]
     CostRequiresShareCost,
 
+    #[error("a unifying price requires share_price: enable it to give every member the same price")]
+    PriceRequiresSharePrice,
+
     #[error(
         "a unifying category requires share_category: enable it to give every member the same category"
     )]
@@ -140,6 +143,9 @@ pub enum ValidationError {
 
     #[error("the group members have different costs: {costs}. Send a cost to unify them")]
     GroupCostsDiverge { costs: String },
+
+    #[error("the group members have different prices: {prices}. Send a price to unify them")]
+    GroupPricesDiverge { prices: String },
 
     /// `[A, none]` is a divergence too: a member with no category does not agree
     /// with one that has a category (S9).
@@ -156,6 +162,11 @@ pub enum ValidationError {
         "the group shares the cost {cost}: send that cost, or update the product with confirm_group_sync to unify the group"
     )]
     GroupSharedCost { cost: Decimal },
+
+    #[error(
+        "the group shares the price {price}: send that price, or update the product with confirm_group_sync to unify the group"
+    )]
+    GroupSharedPrice { price: Decimal },
 
     #[error(
         "the group shares the category {category}: send that category, or update the product with confirm_group_sync to unify the group"
