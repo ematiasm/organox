@@ -29,10 +29,13 @@
 	let name = $state('');
 	let description = $state('');
 	let shareCost = $state(false);
+	let sharePrice = $state(false);
 	let shareCategory = $state(false);
 	let isActive = $state(true);
 	/** The optional unifying cost: only meaningful while the policy is on. */
 	let cost = $state('');
+	/** The optional unifying sale price: only meaningful while the policy is on. */
+	let price = $state('');
 	/** The optional unifying category: only meaningful while that policy is on. */
 	let categoryId = $state(NO_UNIFYING);
 	/** The categories the selector offers: active ones only, since a group cannot
@@ -49,9 +52,11 @@
 		name = group?.name ?? '';
 		description = group?.description ?? '';
 		shareCost = group?.share_cost ?? false;
+		sharePrice = group?.share_price ?? false;
 		shareCategory = group?.share_category ?? false;
 		isActive = group?.is_active ?? true;
 		cost = '';
+		price = '';
 		categoryId = NO_UNIFYING;
 		formError = null;
 	});
@@ -111,6 +116,26 @@
 	}
 
 	/**
+	 * The unifying sale price the request names, canonicalized to a dot decimal.
+	 *
+	 * Empty means "no price": the group keeps the price its members already agree
+	 * on, and the server answers 422 when they do not agree. `null` means the
+	 * operator typed something that is not a two-decimal amount, so nothing is
+	 * sent. A price never travels with the policy off: that pair is a 422. A new
+	 * group has no members to unify, so it never travels either.
+	 */
+	function unifyingPrice(): string | undefined | null {
+		if (!group) return undefined;
+		if (!sharePrice || !price.trim()) return undefined;
+		const normalized = normalizeDecimalInput(price, 2);
+		if (normalized === null) {
+			formError = t('validation.decimal', { decimals: 2 });
+			return null;
+		}
+		return normalized;
+	}
+
+	/**
 	 * The unifying category the request names, or `undefined` for "no category".
 	 *
 	 * Empty means the group keeps the category its members already agree on, and
@@ -128,6 +153,8 @@
 		formError = null;
 		const parsedCost = unifyingCost();
 		if (parsedCost === null) return;
+		const parsedPrice = unifyingPrice();
+		if (parsedPrice === null) return;
 		const parsedCategory = unifyingCategory();
 		saving = true;
 		try {
@@ -136,9 +163,11 @@
 					name,
 					description: description || undefined,
 					share_cost: shareCost,
+					share_price: sharePrice,
 					share_category: shareCategory,
 					is_active: isActive,
 					...(parsedCost === undefined ? {} : { cost: parsedCost }),
+					...(parsedPrice === undefined ? {} : { price: parsedPrice }),
 					...(parsedCategory === undefined ? {} : { category_id: parsedCategory })
 				});
 			} else {
@@ -147,6 +176,7 @@
 					name,
 					description: description || undefined,
 					share_cost: shareCost,
+					share_price: sharePrice,
 					share_category: shareCategory
 				});
 			}
@@ -161,7 +191,7 @@
 </script>
 
 <Dialog.Root {open} onOpenChange={(o) => !o && onClose()}>
-	<Dialog.Content class="sm:max-w-md">
+	<Dialog.Content class="max-h-[90dvh] overflow-y-auto sm:max-w-md">
 		<Dialog.Header>
 			<Dialog.Title>{group ? t('productGroups.edit') : t('productGroups.new')}</Dialog.Title>
 			<Dialog.Description>
@@ -218,6 +248,31 @@
 						placeholder={t('common.optional')}
 					/>
 					<p class="text-xs text-muted-foreground">{t('productGroups.unifyingCostHint')}</p>
+				</div>
+			{/if}
+
+			<div class="grid gap-2">
+				<label class="flex items-center gap-2 text-sm">
+					<input
+						type="checkbox"
+						class="size-4 accent-primary"
+						bind:checked={sharePrice}
+					/>
+					{t('productGroups.sharePrice')}
+				</label>
+				<p class="text-xs text-muted-foreground">{t('productGroups.sharePriceHint')}</p>
+			</div>
+
+			{#if sharePrice && group}
+				<div class="grid gap-2">
+					<Label for="group-price">{t('productGroups.unifyingPrice')}</Label>
+					<Input
+						id="group-price"
+						bind:value={price}
+						inputmode="decimal"
+						placeholder={t('common.optional')}
+					/>
+					<p class="text-xs text-muted-foreground">{t('productGroups.unifyingPriceHint')}</p>
 				</div>
 			{/if}
 

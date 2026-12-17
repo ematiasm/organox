@@ -351,7 +351,7 @@ export const en = {
 	productGroups: {
 		title: 'Product groups',
 		description:
-			'Variants of one item share a name. A group can share one cost and one category; sale prices stay independent.',
+			'Variants of one item share a name. A group can share one cost, one sale price and one category; each policy belongs to the group only when its switch is on.',
 		new: 'New group',
 		create: 'Create group',
 		edit: 'Edit group',
@@ -366,12 +366,20 @@ export const en = {
 		memberCount: 'Members',
 		shareCost: 'Shared cost',
 		shareCostHint:
-			'Each variant keeps its own sale price. A shared cost means the group owns the number.',
+			'A shared cost means the group owns the number; a cost edit propagates after confirmation. It does not by itself share the sale price.',
 		costShared: 'Cost shared',
 		costIndependent: 'Cost independent',
 		unifyingCost: 'Unifying cost',
 		unifyingCostHint:
 			'Every variant, inactive ones included, receives this cost and keeps its own margin in its sale price. Leave it empty when the members already share one cost; a group whose member costs differ needs it.',
+		sharePrice: 'Shared sale price',
+		sharePriceHint:
+			'A shared sale price means the group owns the number; a price edit propagates after confirmation.',
+		priceShared: 'Price shared',
+		priceIndependent: 'Price independent',
+		unifyingPrice: 'Unifying price',
+		unifyingPriceHint:
+			'Every variant, inactive ones included, receives this sale price. Leave it empty when the members already share one price; a group whose member prices differ needs it.',
 		shareCategory: 'Shared category',
 		shareCategoryHint:
 			'A shared category means the group owns which category its variants are filed under.',
@@ -400,18 +408,37 @@ export const en = {
 			'The group shares one cost: saving also sets the cost of {count} other variant and recalculates its sale price from its own margin.',
 		costSyncWarning_other:
 			'The group shares one cost: saving also sets the cost of {count} other variants and recalculates their sale prices from their own margins.',
-		costSyncConfirm: 'Update every variant',
+		priceSyncTitle: 'This sale price belongs to the whole group',
+		priceSyncWarning_one:
+			'The group shares one sale price: saving also sets the sale price of {count} other variant to {price}.',
+		priceSyncWarning_other:
+			'The group shares one sale price: saving also sets the sale price of {count} other variants to {price}.',
 		categorySyncTitle: 'This category belongs to the whole group',
 		categorySyncWarning_one:
 			'The group shares one category: saving also files {count} other variant under {category}.',
 		categorySyncWarning_other:
 			'The group shares one category: saving also files {count} other variants under {category}.',
-		categorySyncConfirm: 'Update every variant',
+		costPriceSyncTitle: 'This cost and this sale price belong to the whole group',
+		costPriceSyncWarning_one:
+			'The group shares one cost and one sale price: saving also sets the cost and the sale price ({price}) of {count} other variant.',
+		costPriceSyncWarning_other:
+			'The group shares one cost and one sale price: saving also sets the cost and the sale price ({price}) of {count} other variants.',
 		bothSyncTitle: 'This cost and this category belong to the whole group',
 		bothSyncWarning_one:
 			'The group shares one cost and one category: saving also sets the cost of {count} other variant, recalculates its sale price from its own margin and files it under {category}.',
 		bothSyncWarning_other:
-			'The group shares one cost and one category: saving also sets the cost of {count} other variants, recalculates their sale prices from their own margins and files them under {category}.'
+			'The group shares one cost and one category: saving also sets the cost of {count} other variants, recalculates their sale prices from their own margins and files them under {category}.',
+		priceCategorySyncTitle: 'This sale price and this category belong to the whole group',
+		priceCategorySyncWarning_one:
+			'The group shares one sale price and one category: saving also sets the sale price of {count} other variant to {price} and files it under {category}.',
+		priceCategorySyncWarning_other:
+			'The group shares one sale price and one category: saving also sets the sale price of {count} other variants to {price} and files them under {category}.',
+		allSyncTitle: 'This cost, this sale price and this category belong to the whole group',
+		allSyncWarning_one:
+			'The group shares one cost, one sale price and one category: saving also sets the cost and the sale price ({price}) of {count} other variant and files it under {category}.',
+		allSyncWarning_other:
+			'The group shares one cost, one sale price and one category: saving also sets the cost and the sale price ({price}) of {count} other variants and files them under {category}.',
+		syncConfirm: 'Update every variant'
 	},
 	categories: {
 		title: 'Categories',
@@ -924,9 +951,9 @@ export const en = {
 		pricingUpdatedBanner_one: 'Updated catalog pricing for {count} product.',
 		pricingUpdatedBanner_other: 'Updated catalog pricing for {count} products.',
 		pricingUpdatedWithSiblings_one:
-			'Updated catalog pricing for {updated} ({count} shared-cost variant also synced).',
+			'Updated catalog pricing for {updated} ({count} group sibling also synced).',
 		pricingUpdatedWithSiblings_other:
-			'Updated catalog pricing for {updated} ({count} shared-cost variants also synced).',
+			'Updated catalog pricing for {updated} ({count} group siblings also synced).',
 		costReview: {
 			title: 'Update product prices',
 			description_one:
@@ -952,8 +979,18 @@ export const en = {
 				'Shared-cost group “{group}”: also updates {count} other variant to the same sale price.',
 			groupSyncNotice_other:
 				'Shared-cost group “{group}”: also updates {count} other variants to the same sale price.',
+			groupSyncNoticePrice_one:
+				'Shared-price group “{group}”: also sets the sale price of {count} other variant to the price entered here.',
+			groupSyncNoticePrice_other:
+				'Shared-price group “{group}”: also sets the sale price of {count} other variants to the price entered here.',
+			groupSyncNoticeBoth_one:
+				'Shared-cost and shared-price group “{group}”: also sets the cost and the sale price of {count} other variant to the values entered here.',
+			groupSyncNoticeBoth_other:
+				'Shared-cost and shared-price group “{group}”: also sets the cost and the sale price of {count} other variants to the values entered here.',
 			groupConflictError:
 				'Selected items in the same shared-cost group have different new costs. Uncheck one of them to continue.',
+			priceGroupConflictError:
+				'Selected items in the same shared-price group have different new sale prices. Uncheck one of them or match their prices to continue.',
 			invalidPriceError: 'Enter a valid sale price (up to 2 decimals) for {name}.',
 			selectAtLeastOne: 'Select at least one product to update, or skip.',
 			skip: 'Skip',

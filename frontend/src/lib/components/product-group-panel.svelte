@@ -102,6 +102,7 @@
 						<TableHead>{t('common.name')}</TableHead>
 						<TableHead class="text-right">{t('productGroups.memberCount')}</TableHead>
 						<TableHead>{t('productGroups.shareCost')}</TableHead>
+						<TableHead>{t('productGroups.sharePrice')}</TableHead>
 						<TableHead>{t('productGroups.shareCategory')}</TableHead>
 						<TableHead>{t('common.status')}</TableHead>
 						<TableHead class="text-right">{t('common.actions')}</TableHead>
@@ -126,6 +127,13 @@
 									{group.share_cost
 										? t('productGroups.costShared')
 										: t('productGroups.costIndependent')}
+								</Badge>
+							</TableCell>
+							<TableCell>
+								<Badge variant={group.share_price ? 'outline' : 'secondary'}>
+									{group.share_price
+										? t('productGroups.priceShared')
+										: t('productGroups.priceIndependent')}
 								</Badge>
 							</TableCell>
 							<TableCell>

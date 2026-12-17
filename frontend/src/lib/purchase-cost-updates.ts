@@ -150,12 +150,62 @@ export function findShareCostGroupConflicts(rows: CostReviewRow[]): Set<string> 
 	const conflicts = new Set<string>();
 
 	for (const row of rows) {
-		if (!row.selected || !row.change.group_sync) continue;
+		if (!row.selected || !row.change.group_sync?.share_cost) continue;
 		const gid = row.change.group_sync.group_id;
 		const existing = costByGroup.get(gid);
 		if (existing === undefined) {
 			costByGroup.set(gid, row.change.new_cost);
 		} else if (existing !== row.change.new_cost) {
+			conflicts.add(gid);
+		}
+	}
+
+	return conflicts;
+}
+
+function canonicalPrice(raw: string | null | undefined): string | null {
+	const trimmed = raw?.trim() ?? '';
+	if (trimmed === '') return null;
+	const normalized = normalizeDecimalInput(trimmed, 2);
+	const cents = normalized !== null ? parseCents(normalized) : null;
+	return normalized === null || cents === null ? null : formatCents(cents);
+}
+
+/**
+ * The effective sale price a row proposes, canonicalized to two decimals.
+ * `keepCurrentPrice` pins the stored price; a blank input is a cost-only
+ * request whose effective price resolves from the new cost via the row's
+ * `suggested_price` (falling back to its current price), so two blank rows or
+ * a blank mixed with a different explicit price still participate in conflict
+ * detection. `null` means the row has no comparable price or is invalid, which
+ * the payload builder reports on its own.
+ */
+function effectiveSalePrice(row: CostReviewRow): string | null {
+	if (row.keepCurrentPrice) return canonicalPrice(row.change.current_price);
+	const trimmed = row.priceInput.trim();
+	if (trimmed !== '') return canonicalPrice(trimmed);
+	return canonicalPrice(row.change.suggested_price ?? row.change.current_price);
+}
+
+/**
+ * Return the set of `group_id`s that have two or more selected rows proposing
+ * different effective sale prices inside the same `share_price` group. One
+ * selected row is enough to send its price: the backend propagates it to every
+ * member, so a single row never conflicts by itself.
+ */
+export function findSharePriceGroupConflicts(rows: CostReviewRow[]): Set<string> {
+	const priceByGroup = new Map<string, string>();
+	const conflicts = new Set<string>();
+
+	for (const row of rows) {
+		if (!row.selected || !row.change.group_sync?.share_price) continue;
+		const price = effectiveSalePrice(row);
+		if (price === null) continue;
+		const gid = row.change.group_sync.group_id;
+		const existing = priceByGroup.get(gid);
+		if (existing === undefined) {
+			priceByGroup.set(gid, price);
+		} else if (existing !== price) {
 			conflicts.add(gid);
 		}
 	}

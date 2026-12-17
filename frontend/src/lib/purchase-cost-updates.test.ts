@@ -14,6 +14,7 @@ import {
 	buildCostReviewRows,
 	draftCostDrift,
 	findShareCostGroupConflicts,
+	findSharePriceGroupConflicts,
 	priceMarkupPercent,
 	resetRowsToSuggested,
 	roundUpToStep,
@@ -103,7 +104,13 @@ test('buildCostReviewRows pre-selects increases and initial costs and unchecks d
 });
 
 test('findShareCostGroupConflicts flags only selected rows in the same group with differing costs', () => {
-	const group = { group_id: 'g-1', group_name: 'Gummies', sibling_count: 2 };
+	const group = {
+		group_id: 'g-1',
+		group_name: 'Gummies',
+		sibling_count: 2,
+		share_cost: true,
+		share_price: false
+	};
 	const rows = buildCostReviewRows([
 		sampleChange({ product_id: 'p-1', new_cost: '120.00', group_sync: group }),
 		sampleChange({ product_id: 'p-2', new_cost: '135.00', group_sync: group })
@@ -123,6 +130,138 @@ test('findShareCostGroupConflicts flags only selected rows in the same group wit
 	assert.equal(findShareCostGroupConflicts(rows).size, 0);
 });
 
+test('findShareCostGroupConflicts ignores groups that only share their price', () => {
+	const group = {
+		group_id: 'g-price',
+		group_name: 'Shared price',
+		sibling_count: 2,
+		share_cost: false,
+		share_price: true
+	};
+	const rows = buildCostReviewRows([
+		sampleChange({ product_id: 'p-1', new_cost: '120.00', group_sync: group }),
+		sampleChange({ product_id: 'p-2', new_cost: '135.00', group_sync: group })
+	]);
+	assert.equal(findShareCostGroupConflicts(rows).size, 0);
+});
+
+test('findSharePriceGroupConflicts flags differing effective sale prices in one shared-price group', () => {
+	const group = {
+		group_id: 'g-price',
+		group_name: 'Shared price',
+		sibling_count: 2,
+		share_cost: false,
+		share_price: true
+	};
+	const rows = buildCostReviewRows([
+		sampleChange({
+			product_id: 'p-1',
+			new_cost: '120.00',
+			current_price: '180.00',
+			suggested_price: '190.00',
+			group_sync: group
+		}),
+		sampleChange({
+			product_id: 'p-2',
+			new_cost: '135.00',
+			current_price: '180.00',
+			suggested_price: '195.00',
+			group_sync: group
+		})
+	]);
+	assert.deepEqual([...findSharePriceGroupConflicts(rows)], ['g-price']);
+
+	const first = rows[0];
+	const second = rows[1];
+	assert.ok(first && second);
+
+	// The same price typed differently is not a conflict.
+	second.priceInput = '190';
+	assert.equal(findSharePriceGroupConflicts(rows).size, 0);
+	second.priceInput = '190,00';
+	assert.equal(findSharePriceGroupConflicts(rows).size, 0);
+
+	// Editing one row to a different price conflicts again; unchecking resolves it.
+	second.priceInput = '190.50';
+	assert.deepEqual([...findSharePriceGroupConflicts(rows)], ['g-price']);
+	second.selected = false;
+	assert.equal(findSharePriceGroupConflicts(rows).size, 0);
+
+	// A blank input resolves from the new cost: mixing it with a different
+	// explicit price conflicts, as do two blanks whose cost-only prices differ.
+	second.selected = true;
+	second.priceInput = '190.50';
+	first.priceInput = '';
+	assert.deepEqual([...findSharePriceGroupConflicts(rows)], ['g-price']);
+	second.priceInput = '';
+	assert.deepEqual([...findSharePriceGroupConflicts(rows)], ['g-price']);
+	second.priceInput = '190.00';
+	assert.equal(findSharePriceGroupConflicts(rows).size, 0);
+	first.priceInput = '195.00';
+	second.priceInput = '195,00';
+	assert.equal(findSharePriceGroupConflicts(rows).size, 0);
+});
+
+test('findSharePriceGroupConflicts honours keepCurrentPrice and ignores non-price groups', () => {
+	const priceGroup = {
+		group_id: 'g-price',
+		group_name: 'Shared price',
+		sibling_count: 2,
+		share_cost: false,
+		share_price: true
+	};
+	const costGroup = {
+		group_id: 'g-cost',
+		group_name: 'Shared cost',
+		sibling_count: 2,
+		share_cost: true,
+		share_price: false
+	};
+	const rows = buildCostReviewRows([
+		sampleChange({
+			product_id: 'p-1',
+			current_price: '180.00',
+			suggested_price: '190.00',
+			group_sync: priceGroup
+		}),
+		sampleChange({
+			product_id: 'p-2',
+			current_price: '180.00',
+			suggested_price: '195.00',
+			group_sync: priceGroup
+		}),
+		sampleChange({
+			product_id: 'p-3',
+			current_price: '180.00',
+			suggested_price: '190.00',
+			group_sync: costGroup
+		}),
+		sampleChange({
+			product_id: 'p-4',
+			current_price: '180.00',
+			suggested_price: '195.00',
+			group_sync: costGroup
+		})
+	]);
+	const first = rows[0];
+	const second = rows[1];
+	const third = rows[2];
+	const fourth = rows[3];
+	assert.ok(first && second && third && fourth);
+	// Keeping the shared current price keeps the pair aligned.
+	first.keepCurrentPrice = true;
+	first.priceInput = '180.00';
+	second.keepCurrentPrice = true;
+	second.priceInput = '180.00';
+	assert.equal(findSharePriceGroupConflicts(rows).size, 0);
+	// The cost-only group never reports a price conflict.
+	assert.equal(findSharePriceGroupConflicts(rows).has('g-cost'), false);
+	// A blank price is omitted from the request and is not a differing price.
+	third.priceInput = '';
+	fourth.priceInput = '';
+	assert.equal(findSharePriceGroupConflicts(rows).size, 0);
+});
+
 test('buildBulkPricingPayload supports suggested prices, manual edits, keepCurrentPrice, and group sync', () => {
 	const rows = buildCostReviewRows([
 		sampleChange({
@@ -130,7 +269,13 @@ test('buildBulkPricingPayload supports suggested prices, manual edits, keepCurre
 			new_cost: '120.00',
 			current_price: '150.00',
 			suggested_price: '180.00',
-			group_sync: { group_id: 'g-1', group_name: 'Oils', sibling_count: 1 }
+			group_sync: {
+				group_id: 'g-1',
+				group_name: 'Oils',
+				sibling_count: 1,
+				share_cost: true,
+				share_price: false
+			}
 		}),
 		sampleChange({
 			product_id: 'p-2',
@@ -166,6 +311,36 @@ test('buildBulkPricingPayload supports suggested prices, manual edits, keepCurre
 				cost: '130.00',
 				price: '150.00',
 				confirm_group_sync: false
+			}
+		]);
+	}
+});
+
+test('one selected row in a shared-price group sends its price with sync consent', () => {
+	const rows = buildCostReviewRows([
+		sampleChange({
+			product_id: 'p-1',
+			new_cost: '120.00',
+			current_price: '150.00',
+			suggested_price: '180.00',
+			group_sync: {
+				group_id: 'g-price',
+				group_name: 'Shared price',
+				sibling_count: 2,
+				share_cost: false,
+				share_price: true
+			}
+		})
+	]);
+	const payload = buildBulkPricingPayload(rows);
+	assert.equal(payload.ok, true);
+	if (payload.ok) {
+		assert.deepEqual(payload.items, [
+			{
+				product_id: 'p-1',
+				cost: '120.00',
+				price: '180.00',
+				confirm_group_sync: true
 			}
 		]);
 	}

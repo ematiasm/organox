@@ -17,10 +17,13 @@ import { groupSyncConfirmation, type GroupSyncCheck } from './product-groups.ts'
 /** A cost save that would rewrite the group: every condition satisfied. */
 const CHECK: GroupSyncCheck = {
 	shareCost: true,
+	sharePrice: false,
 	shareCategory: false,
 	siblingCount: 2,
 	storedCost: '12.50',
 	nextCost: '14.00',
+	storedPrice: '20.00',
+	nextPrice: undefined,
 	storedCategory: null,
 	nextCategory: undefined,
 	staysInGroup: true,
@@ -35,6 +38,16 @@ const CATEGORY_CHECK: GroupSyncCheck = {
 	nextCost: undefined,
 	storedCategory: 'category-a',
 	nextCategory: 'category-b'
+};
+
+/** A price save that would rewrite the group. */
+const PRICE_CHECK: GroupSyncCheck = {
+	...CHECK,
+	shareCost: false,
+	sharePrice: true,
+	nextCost: undefined,
+	storedPrice: '20.00',
+	nextPrice: '25.00'
 };
 
 test('a changed cost in a shared-cost group asks once, naming the sibling count', () => {
@@ -149,4 +162,81 @@ test('one consent covers both policies of the same save', () => {
 	// The server has one `confirm_group_sync` flag, so a single consent authorizes
 	// every propagation of that save and a second prompt would be a second consent.
 	assert.equal(groupSyncConfirmation({ ...BOTH_CHECK, confirmed: true }), null);
+});
+
+test('a changed price in a shared-price group asks once, naming the sibling count', () => {
+	assert.deepEqual(groupSyncConfirmation(PRICE_CHECK), { policies: ['price'], siblings: 2 });
+	assert.deepEqual(groupSyncConfirmation({ ...PRICE_CHECK, siblingCount: 1 }), {
+		policies: ['price'],
+		siblings: 1
+	});
+});
+
+test('the same price written differently is not a change', () => {
+	assert.equal(groupSyncConfirmation({ ...PRICE_CHECK, nextPrice: '20' }), null);
+	assert.equal(groupSyncConfirmation({ ...PRICE_CHECK, nextPrice: '20.000' }), null);
+});
+
+test('a first price on a variant with none is a change', () => {
+	assert.deepEqual(groupSyncConfirmation({ ...PRICE_CHECK, storedPrice: null }), {
+		policies: ['price'],
+		siblings: 2
+	});
+});
+
+test('an edit that does not name a price never asks', () => {
+	assert.equal(groupSyncConfirmation({ ...PRICE_CHECK, nextPrice: undefined }), null);
+});
+
+test('a group that does not share the price never asks', () => {
+	assert.equal(groupSyncConfirmation({ ...PRICE_CHECK, sharePrice: false }), null);
+});
+
+test('a price edit with no sibling or an unknown count never asks', () => {
+	assert.equal(groupSyncConfirmation({ ...PRICE_CHECK, siblingCount: 0 }), null);
+	assert.equal(groupSyncConfirmation({ ...PRICE_CHECK, siblingCount: null }), null);
+});
+
+test('a save that moves the product out of the group never asks for its price', () => {
+	assert.equal(groupSyncConfirmation({ ...PRICE_CHECK, staysInGroup: false }), null);
+});
+
+test('one save that changes cost and price names both policies, cost before price', () => {
+	const check: GroupSyncCheck = {
+		...PRICE_CHECK,
+		shareCost: true,
+		nextCost: '14.00'
+	};
+	assert.deepEqual(groupSyncConfirmation(check), {
+		policies: ['cost', 'price'],
+		siblings: 2
+	});
+});
+
+test('one save that changes price and category names both policies, price before category', () => {
+	const check: GroupSyncCheck = {
+		...PRICE_CHECK,
+		shareCategory: true,
+		storedCategory: 'category-a',
+		nextCategory: 'category-b'
+	};
+	assert.deepEqual(groupSyncConfirmation(check), {
+		policies: ['price', 'category'],
+		siblings: 2
+	});
+});
+
+test('one save that changes all three policies orders cost, price, then category', () => {
+	const all: GroupSyncCheck = {
+		...BOTH_CHECK,
+		sharePrice: true,
+		storedPrice: '20.00',
+		nextPrice: '25.00'
+	};
+	assert.deepEqual(groupSyncConfirmation(all), {
+		policies: ['cost', 'price', 'category'],
+		siblings: 2
+	});
+	// One consent covers every changing policy of the same save.
+	assert.equal(groupSyncConfirmation({ ...all, confirmed: true }), null);
 });

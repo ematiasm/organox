@@ -19,6 +19,14 @@
  *      Declining leaves both members where they were; confirming moves the
  *      whole group. A save that changes both values warns once, naming both,
  *      under a single consent.
+ * SP1: the edit dialog adds a shared-price toggle and a unifying price input;
+ *      enabling it on divergent members answers 422 until a price arrives, and
+ *      the unifying price reaches every member, inactive ones included.
+ * SP2: the product drawer names the shared-price badge; editing the price or
+ *      its markup warns before rewriting the sibling, declining leaves both
+ *      prices untouched, and confirming writes the shared price to both.
+ *      Purchase review drawer conflict/notice helpers are pinned by the unit
+ *      tests (`frontend/src/lib/purchase-cost-updates.test.ts`).
  *
  * Usage: E2E_BASE=http://localhost:3000 E2E_USERNAME=owner@example.com \
  *   E2E_PASSWORD=... node e2e/product-groups.cjs
@@ -160,6 +168,18 @@ async function selectOption(page, triggerId, optionText) {
 				return { ok: selects === 0, detail: `selects=${selects}` };
 			}
 		);
+		await attempt(
+			'PG1',
+			'a new group hides the unifying price even with the policy on',
+			async () => {
+				await dialog.getByLabel('Shared sale price', { exact: true }).check();
+				const inputs = await page.locator('#group-price').count();
+				// Create has no members to unify: keep the baseline group cost-only so the
+				// price policy is enabled later with its unifying value.
+				await dialog.getByLabel('Shared sale price', { exact: true }).uncheck();
+				return { ok: inputs === 0, detail: `inputs=${inputs}` };
+			}
+		);
 		await attempt('PG1', 'the group is created with the shared cost policy', async () => {
 			await page.fill('#group-name', GROUP);
 			await dialog.locator('button[type=submit]').click();
@@ -170,7 +190,10 @@ async function selectOption(page, triggerId, optionText) {
 			await row.waitFor({ state: 'visible', timeout: 15000 });
 			const text = await row.innerText();
 			return {
-				ok: text.includes('Cost shared') && text.includes('Category independent'),
+				ok:
+					text.includes('Cost shared') &&
+					text.includes('Price independent') &&
+					text.includes('Category independent'),
 				detail: text
 			};
 		});
@@ -551,20 +574,161 @@ async function selectOption(page, triggerId, optionText) {
 		});
 		await page.screenshot({ path: '/tmp/e2e-product-groups-both-warning.png' });
 
+		// --- SP1: the group owns one sale price -------------------------------
+		// The members now carry different prices because each kept its own margin
+		// through the earlier cost edits (A=14.00, B=21.00), and B is inactive:
+		// the state the server refuses to unify without a price.
+		await page.goto(`${BASE}/products?tab=groups`, { waitUntil: 'networkidle' });
+		await attempt('SP1', 'the edit dialog reveals the unifying price with the policy on', async () => {
+			const row = page.locator('tbody tr', { hasText: GROUP }).first();
+			await row.waitFor({ state: 'visible', timeout: 15000 });
+			await row.getByRole('button', { name: 'Edit', exact: true }).click();
+			await dialog.waitFor({ state: 'visible', timeout: 5000 });
+			const hiddenBeforeToggle = await page.locator('#group-price').count();
+			await dialog.getByLabel('Shared sale price', { exact: true }).check();
+			await page.locator('#group-price').waitFor({ state: 'visible', timeout: 5000 });
+			return {
+				ok: hiddenBeforeToggle === 0,
+				detail: `hiddenBeforeToggle=${hiddenBeforeToggle}`
+			};
+		});
+		await attempt('SP1', 'a divergent group answers 422 until a unifying price arrives', async () => {
+			await dialog.locator('button[type=submit]').click();
+			const alert = dialog.locator('[role=alert]');
+			await alert.waitFor({ state: 'visible', timeout: 8000 });
+			const text = (await alert.innerText()).replace(/\s+/g, ' ').trim();
+			const stillOpen = await dialog.isVisible();
+			return {
+				ok: stillOpen && text.includes('different prices'),
+				detail: `dialogOpen=${stillOpen} alert=${text}`
+			};
+		});
+		await attempt(
+			'SP1',
+			'the unifying price reaches every member, inactive ones included',
+			async () => {
+				await page.fill('#group-price', '19.50');
+				await dialog.locator('button[type=submit]').click();
+				await dialog.waitFor({ state: 'hidden', timeout: 8000 });
+				const [storedA, storedB, reloaded] = await Promise.all([
+					readProduct(page, idA),
+					readProduct(page, idB),
+					api(
+						page,
+						`/api/v1/product-groups?search=${encodeURIComponent(GROUP)}&include_inactive=true&limit=200`
+					)
+				]);
+				const updated = reloaded.body?.items?.find((item) => item.id === group.id) ?? null;
+				return {
+					ok:
+						updated?.share_price === true &&
+						money(storedA?.price) === 19.5 &&
+						money(storedB?.price) === 19.5 &&
+						storedB?.is_active === false,
+					detail: `group=${JSON.stringify(updated)} A=${JSON.stringify(storedA)} B=${JSON.stringify(storedB)}`
+				};
+			}
+		);
+		await attempt('SP1', 'the groups panel names the shared price policy', async () => {
+			const row = page.locator('tbody tr', { hasText: GROUP }).first();
+			await row.waitFor({ state: 'visible', timeout: 15000 });
+			const text = await row.innerText();
+			return {
+				ok:
+					text.includes('Cost shared') &&
+					text.includes('Price shared') &&
+					text.includes('Category shared'),
+				detail: text
+			};
+		});
+		await page.screenshot({ path: '/tmp/e2e-product-groups-price.png' });
+
+		// --- SP2: price warning and confirmation in the product drawer --------
+		await page.goto(`${BASE}/products?id=${idA}`, { waitUntil: 'networkidle' });
+		await attempt('SP2', 'the drawer names the shared price badge', async () => {
+			await sheet.waitFor({ state: 'visible', timeout: 5000 });
+			const cost = await sheet.getByText('Cost shared', { exact: true }).count();
+			const price = await sheet.getByText('Price shared', { exact: true }).count();
+			const category = await sheet.getByText('Category shared', { exact: true }).count();
+			return {
+				ok: cost === 1 && price === 1 && category === 1,
+				detail: `cost=${cost} price=${price} category=${category}`
+			};
+		});
+		await attempt('SP2', 'the drawer offers the price edit', async () => {
+			await sheet.getByRole('button', { name: 'Edit', exact: true }).click();
+			await page.waitForSelector('#price', { timeout: 5000 });
+			return { ok: true, detail: '' };
+		});
+
+		const savePrice = async (value) => {
+			await page.fill('#price', value);
+			await sheet.locator('button[type=submit]').click();
+			await warning.waitFor({ state: 'visible', timeout: 8000 });
+			return (await warning.innerText()).replace(/\s+/g, ' ').trim();
+		};
+
+		await attempt('SP2', 'a shared-price edit warns before it rewrites the sibling', async () => {
+			const text = await savePrice('22.00');
+			return {
+				ok:
+					text.includes('1 other variant') &&
+					text.includes('sale price') &&
+					text.includes('22.00') &&
+					!text.includes('{count}'),
+				detail: text
+			};
+		});
+		await attempt('SP2', 'declining leaves both shared prices untouched', async () => {
+			await warning.getByRole('button', { name: 'Cancel', exact: true }).click();
+			await warning.waitFor({ state: 'hidden', timeout: 5000 });
+			const [storedA, storedB] = [await readProduct(page, idA), await readProduct(page, idB)];
+			return {
+				ok: money(storedA?.price) === 19.5 && money(storedB?.price) === 19.5,
+				detail: `A=${JSON.stringify(storedA)} B=${JSON.stringify(storedB)}`
+			};
+		});
+		await attempt('SP2', 'a markup-derived price also triggers the shared-price warning', async () => {
+			await page.fill('#markup', '100');
+			await sheet.locator('button[type=submit]').click();
+			await warning.waitFor({ state: 'visible', timeout: 8000 });
+			const text = (await warning.innerText()).replace(/\s+/g, ' ').trim();
+			await warning.getByRole('button', { name: 'Cancel', exact: true }).click();
+			await warning.waitFor({ state: 'hidden', timeout: 5000 });
+			return {
+				ok: text.includes('1 other variant') && text.includes('14.00') && text.includes('sale price'),
+				detail: text
+			};
+		});
+		await attempt('SP2', 'confirming writes the shared price to every member', async () => {
+			const text = await savePrice('22.00');
+			if (!text.includes('22.00')) {
+				return { ok: false, detail: `warning=${text}` };
+			}
+			await warning.getByRole('button', { name: 'Update every variant', exact: true }).click();
+			await page.waitForSelector('#price', { state: 'hidden', timeout: 15000 });
+			const [storedA, storedB] = [await readProduct(page, idA), await readProduct(page, idB)];
+			return {
+				ok: money(storedA?.price) === 22 && money(storedB?.price) === 22,
+				detail: `A=${JSON.stringify(storedA)} B=${JSON.stringify(storedB)}`
+			};
+		});
+		await page.screenshot({ path: '/tmp/e2e-product-groups-price-synced.png' });
+
 	} finally {
 		await browser.close();
 	}
 
-	// The divergent-group probe asks the API for a 422 on purpose, and the browser
-	// logs every refused request it made. Exactly one such line is expected: a
-	// second one would be a refusal the page itself can trip, so the count is
-	// pinned instead of ignored.
+	// The divergent category (API) and price (dialog) probes ask for a 422 on
+	// purpose, and the browser logs every refused request it made. Exactly two
+	// such lines are expected: a third would be a refusal the page itself can
+	// trip, so the count is pinned instead of ignored.
 	const refusals = errors.filter((line) => line.includes('status of 422'));
 	const unexpectedErrors = errors.filter((line) => !line.includes('status of 422'));
 	check(
 		'PROBE',
-		'the only refused request is the one the divergent probe asks for',
-		refusals.length === 1,
+		'the only refused requests are the two divergent probes that ask for them',
+		refusals.length === 2,
 		`refusals=${refusals.length}`
 	);
 
@@ -572,7 +736,7 @@ async function selectOption(page, triggerId, optionText) {
 		console.log('\nbrowser errors:');
 		for (const line of unexpectedErrors) console.log('  ' + line);
 	} else {
-		console.log('\nbrowser errors: none (besides the requested refusal)');
+		console.log('\nbrowser errors: none (besides the two requested refusals)');
 	}
 
 	const failed = results.filter((result) => !result.ok).length;
