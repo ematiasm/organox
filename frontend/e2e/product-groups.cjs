@@ -2,7 +2,7 @@
  * UI verification for product groups (odd/tasks/product-groups.md, T6, S23/S28;
  * odd/tasks/product-group-shared-category.md, T2, S7/S8, S9, T5).
  *
- * PG1: "New group" opens the dialog; the two policy toggles are offered but the
+ * PG1: "New group" opens the drawer; the two policy toggles are offered but the
  *      unifying cost and category stay hidden while creating, because a new
  *      group has no members to unify; the created group names both policies
  *      instead of showing two bare "Shared"/"Independent" badges.
@@ -10,7 +10,7 @@
  *      before saving. Declining leaves the sibling's cost and margin-linked
  *      price untouched; confirming rewrites both. Joining the group without a
  *      cost inherits the group's cost instead of overwriting it.
- * PG2: the edit dialog reveals both unifying fields; a group whose members sit
+ * PG2: the edit drawer reveals both unifying fields; a group whose members sit
  *      in different categories answers 422 through the API until a unifying
  *      category arrives, and enabling `share_category` with one files every
  *      member under it, a deactivated one included.
@@ -19,7 +19,7 @@
  *      Declining leaves both members where they were; confirming moves the
  *      whole group. A save that changes both values warns once, naming both,
  *      under a single consent.
- * SP1: the edit dialog adds a shared-price toggle and a unifying price input;
+ * SP1: the edit drawer adds a shared-price toggle and a unifying price input;
  *      enabling it on divergent members answers 422 until a price arrives, and
  *      the unifying price reaches every member, inactive ones included.
  * SP2: the product drawer names the shared-price badge; editing the price or
@@ -134,22 +134,22 @@ async function selectOption(page, triggerId, optionText) {
 	try {
 		await login(page);
 		// The catalog posts three panels behind one tab list, and the groups one is the
-		// only one that mounts the group dialog.
+		// only one that mounts the group drawer.
 		await page.goto(`${BASE}/products?tab=groups`, { waitUntil: 'networkidle' });
 
 		// --- PG1: create a shared-cost group from the catalog ----------------
-		const dialog = page.locator('[data-slot="dialog-content"]');
+		const groupDrawer = page.locator('[data-slot="sheet-content"]');
 		await attempt('PG1', 'the catalog offers a new group', async () => {
 			await page.getByRole('button', { name: 'New group', exact: true }).click();
-			await dialog.waitFor({ state: 'visible', timeout: 5000 });
-			const title = await page.locator('[data-slot="dialog-title"]').first().textContent();
+			await groupDrawer.waitFor({ state: 'visible', timeout: 5000 });
+			const title = await page.locator('[data-slot="sheet-title"]').first().textContent();
 			return { ok: title === 'New group', detail: `title=${title}` };
 		});
 		await attempt(
 			'PG1',
 			'a new group hides the unifying cost even with the policy on',
 			async () => {
-				await dialog.getByLabel('Shared cost', { exact: true }).check();
+				await groupDrawer.getByLabel('Shared cost', { exact: true }).check();
 				// A create has no members to unify, so the field is not offered and its value
 				// is never sent: `createProductGroup` carries the policy alone.
 				const inputs = await page.locator('#group-cost').count();
@@ -160,11 +160,11 @@ async function selectOption(page, triggerId, optionText) {
 			'PG1',
 			'a new group hides the unifying category even with the policy on',
 			async () => {
-				await dialog.getByLabel('Shared category', { exact: true }).check();
+				await groupDrawer.getByLabel('Shared category', { exact: true }).check();
 				const selects = await page.locator('#group-category').count();
 				// A category nothing keeps in step is a 422 on the server, so this policy is
 				// off again before the group is created: PG2 enables it with its value.
-				await dialog.getByLabel('Shared category', { exact: true }).uncheck();
+				await groupDrawer.getByLabel('Shared category', { exact: true }).uncheck();
 				return { ok: selects === 0, detail: `selects=${selects}` };
 			}
 		);
@@ -172,18 +172,18 @@ async function selectOption(page, triggerId, optionText) {
 			'PG1',
 			'a new group hides the unifying price even with the policy on',
 			async () => {
-				await dialog.getByLabel('Shared sale price', { exact: true }).check();
+				await groupDrawer.getByLabel('Shared sale price', { exact: true }).check();
 				const inputs = await page.locator('#group-price').count();
 				// Create has no members to unify: keep the baseline group cost-only so the
 				// price policy is enabled later with its unifying value.
-				await dialog.getByLabel('Shared sale price', { exact: true }).uncheck();
+				await groupDrawer.getByLabel('Shared sale price', { exact: true }).uncheck();
 				return { ok: inputs === 0, detail: `inputs=${inputs}` };
 			}
 		);
 		await attempt('PG1', 'the group is created with the shared cost policy', async () => {
 			await page.fill('#group-name', GROUP);
-			await dialog.locator('button[type=submit]').click();
-			await dialog.waitFor({ state: 'hidden', timeout: 8000 });
+			await groupDrawer.locator('button[type=submit]').click();
+			await groupDrawer.waitFor({ state: 'hidden', timeout: 8000 });
 			// The page reloads its load data after the write; the new row is the
 			// proof that the panel read it back instead of trusting local state.
 			const row = page.locator('tbody tr', { hasText: GROUP }).first();
@@ -418,13 +418,13 @@ async function selectOption(page, triggerId, optionText) {
 			const row = page.locator('tbody tr', { hasText: GROUP }).first();
 			await row.waitFor({ state: 'visible', timeout: 15000 });
 			await row.getByRole('button', { name: 'Edit', exact: true }).click();
-			await dialog.waitFor({ state: 'visible', timeout: 5000 });
+			await groupDrawer.waitFor({ state: 'visible', timeout: 5000 });
 			return { ok: true, detail: '' };
 		});
-		await attempt('PG2', 'the edit dialog reveals both unifying fields', async () => {
+		await attempt('PG2', 'the edit drawer reveals both unifying fields', async () => {
 			// The reveal rules still apply on edit, where the group has members to unify.
 			await page.locator('#group-cost').waitFor({ state: 'visible', timeout: 5000 });
-			await dialog.getByLabel('Shared category', { exact: true }).check();
+			await groupDrawer.getByLabel('Shared category', { exact: true }).check();
 			await page.locator('#group-category').waitFor({ state: 'visible', timeout: 5000 });
 			return { ok: true, detail: '' };
 		});
@@ -433,8 +433,8 @@ async function selectOption(page, triggerId, optionText) {
 			'enabling the shared category files every member under the unifying one',
 			async () => {
 				await selectOption(page, 'group-category', CATEGORY_ONE);
-				await dialog.locator('button[type=submit]').click();
-				await dialog.waitFor({ state: 'hidden', timeout: 8000 });
+				await groupDrawer.locator('button[type=submit]').click();
+				await groupDrawer.waitFor({ state: 'hidden', timeout: 8000 });
 				const [storedA, storedB, reloaded] = await Promise.all([
 					readProduct(page, idA),
 					readProduct(page, idB),
@@ -579,13 +579,13 @@ async function selectOption(page, triggerId, optionText) {
 		// through the earlier cost edits (A=14.00, B=21.00), and B is inactive:
 		// the state the server refuses to unify without a price.
 		await page.goto(`${BASE}/products?tab=groups`, { waitUntil: 'networkidle' });
-		await attempt('SP1', 'the edit dialog reveals the unifying price with the policy on', async () => {
+		await attempt('SP1', 'the edit drawer reveals the unifying price with the policy on', async () => {
 			const row = page.locator('tbody tr', { hasText: GROUP }).first();
 			await row.waitFor({ state: 'visible', timeout: 15000 });
 			await row.getByRole('button', { name: 'Edit', exact: true }).click();
-			await dialog.waitFor({ state: 'visible', timeout: 5000 });
+			await groupDrawer.waitFor({ state: 'visible', timeout: 5000 });
 			const hiddenBeforeToggle = await page.locator('#group-price').count();
-			await dialog.getByLabel('Shared sale price', { exact: true }).check();
+			await groupDrawer.getByLabel('Shared sale price', { exact: true }).check();
 			await page.locator('#group-price').waitFor({ state: 'visible', timeout: 5000 });
 			return {
 				ok: hiddenBeforeToggle === 0,
@@ -593,14 +593,14 @@ async function selectOption(page, triggerId, optionText) {
 			};
 		});
 		await attempt('SP1', 'a divergent group answers 422 until a unifying price arrives', async () => {
-			await dialog.locator('button[type=submit]').click();
-			const alert = dialog.locator('[role=alert]');
+			await groupDrawer.locator('button[type=submit]').click();
+			const alert = groupDrawer.locator('[role=alert]');
 			await alert.waitFor({ state: 'visible', timeout: 8000 });
 			const text = (await alert.innerText()).replace(/\s+/g, ' ').trim();
-			const stillOpen = await dialog.isVisible();
+			const stillOpen = await groupDrawer.isVisible();
 			return {
 				ok: stillOpen && text.includes('different prices'),
-				detail: `dialogOpen=${stillOpen} alert=${text}`
+				detail: `drawerOpen=${stillOpen} alert=${text}`
 			};
 		});
 		await attempt(
@@ -608,8 +608,8 @@ async function selectOption(page, triggerId, optionText) {
 			'the unifying price reaches every member, inactive ones included',
 			async () => {
 				await page.fill('#group-price', '19.50');
-				await dialog.locator('button[type=submit]').click();
-				await dialog.waitFor({ state: 'hidden', timeout: 8000 });
+				await groupDrawer.locator('button[type=submit]').click();
+				await groupDrawer.waitFor({ state: 'hidden', timeout: 8000 });
 				const [storedA, storedB, reloaded] = await Promise.all([
 					readProduct(page, idA),
 					readProduct(page, idB),
@@ -719,7 +719,7 @@ async function selectOption(page, triggerId, optionText) {
 		await browser.close();
 	}
 
-	// The divergent category (API) and price (dialog) probes ask for a 422 on
+	// The divergent category (API) and price (drawer) probes ask for a 422 on
 	// purpose, and the browser logs every refused request it made. Exactly two
 	// such lines are expected: a third would be a refusal the page itself can
 	// trip, so the count is pinned instead of ignored.

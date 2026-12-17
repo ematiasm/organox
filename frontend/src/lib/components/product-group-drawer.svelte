@@ -1,10 +1,16 @@
 <script lang="ts">
 	import { api, ApiError, type Category, type ProductGroup } from '$lib/api/client';
 	import { Button } from '$lib/components/ui/button';
-	import * as Dialog from '$lib/components/ui/dialog';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import * as Select from '$lib/components/ui/select';
+	import {
+		Sheet,
+		SheetContent,
+		SheetDescription,
+		SheetHeader,
+		SheetTitle
+	} from '$lib/components/ui/sheet';
 	import { normalizeDecimalInput } from '$lib/money';
 	import { t } from '$lib/i18n/index.svelte.ts';
 
@@ -17,7 +23,8 @@
 		onClose,
 		onSaved
 	}: {
-		/** The dialog is transient state of the panel, not URL state: it is not shareable. */
+		/** The drawer is URL state of the groups panel: Back closes it and a link to a
+		 * group is shareable, exactly like the product, supplier and customer drawers. */
 		open: boolean;
 		/** `null` creates a group; a row edits that one. */
 		group: ProductGroup | null;
@@ -61,7 +68,7 @@
 		formError = null;
 	});
 
-	// The unifying candidate is chosen from the active categories. The dialog owns
+	// The unifying candidate is chosen from the active categories. The drawer owns
 	// the fetch because the groups panel does not: nothing else in it names a
 	// category. Only the edit mode asks for one (a new group has no members to
 	// unify, so the field is hidden and nothing is sent), and every open reloads
@@ -190,17 +197,17 @@
 	}
 </script>
 
-<Dialog.Root {open} onOpenChange={(o) => !o && onClose()}>
-	<Dialog.Content class="max-h-[90dvh] overflow-y-auto sm:max-w-md">
-		<Dialog.Header>
-			<Dialog.Title>{group ? t('productGroups.edit') : t('productGroups.new')}</Dialog.Title>
-			<Dialog.Description>
+<Sheet {open} onOpenChange={(o) => !o && onClose()}>
+	<SheetContent side="right" class="overflow-y-auto sm:max-w-md">
+		<SheetHeader class="border-b border-border">
+			<SheetTitle>{group ? t('productGroups.edit') : t('productGroups.new')}</SheetTitle>
+			<SheetDescription>
 				{group ? t('productGroups.editDescription') : t('productGroups.createDescription')}
-			</Dialog.Description>
-		</Dialog.Header>
+			</SheetDescription>
+		</SheetHeader>
 
 		<form
-			class="grid gap-4"
+			class="grid gap-4 px-4 pb-6"
 			onsubmit={(event) => {
 				event.preventDefault();
 				submit();
@@ -344,12 +351,12 @@
 				<p role="alert" class="text-sm text-destructive">{formError}</p>
 			{/if}
 
-			<Dialog.Footer>
+			<div class="flex justify-end gap-2">
 				<Button type="button" variant="outline" onclick={onClose}>{t('common.cancel')}</Button>
 				<Button type="submit" disabled={saving}>
 					{saving ? t('common.saving') : group ? t('common.save') : t('productGroups.create')}
 				</Button>
-			</Dialog.Footer>
+			</div>
 		</form>
-	</Dialog.Content>
-</Dialog.Root>
+	</SheetContent>
+</Sheet>
