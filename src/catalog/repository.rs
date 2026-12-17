@@ -2471,11 +2471,12 @@ pub struct ProductGroupPreview {
     pub group_id: Option<Uuid>,
 }
 
-/// Locked group header for bulk pricing (`name` + `share_cost`).
+/// Locked group header for bulk pricing (`name` + shared policies).
 pub struct BulkLockedGroup {
     pub id: Uuid,
     pub name: String,
     pub share_cost: bool,
+    pub share_price: bool,
 }
 
 /// Locked product pricing row for bulk pricing.
@@ -2529,7 +2530,7 @@ where
 
     let rows = sqlx::query!(
         r#"
-        SELECT id, name, share_cost
+        SELECT id, name, share_cost, share_price
         FROM product_groups
         WHERE id = ANY($1::uuid[])
         ORDER BY id ASC
@@ -2546,17 +2547,18 @@ where
             id: r.id,
             name: r.name,
             share_cost: r.share_cost,
+            share_price: r.share_price,
         })
         .collect())
 }
 
-/// Lock all requested products plus every member of any `share_cost` group
-/// being updated, in a single ascending-`id` statement to preserve global lock
-/// order.
+/// Lock all requested products plus every member of any `share_cost` or
+/// `share_price` group being updated, in a single ascending-`id` statement to
+/// preserve global lock order.
 pub async fn lock_products_for_bulk_pricing<'e, E>(
     executor: E,
     product_ids: &[Uuid],
-    share_cost_group_ids: &[Uuid],
+    sync_group_ids: &[Uuid],
 ) -> Result<Vec<BulkLockedProduct>, RepoError>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
@@ -2571,7 +2573,7 @@ where
         FOR UPDATE
         "#,
         product_ids,
-        share_cost_group_ids
+        sync_group_ids
     )
     .fetch_all(executor)
     .await?;

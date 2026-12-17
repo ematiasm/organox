@@ -65,12 +65,20 @@ updates in one batch:
   `suggested_price` (derived via `resolve_cost_and_price` preserving exact
   margin ratio, or untouched when the product had no prior cost),
   `supplier_previous_cost`, and optional `group_sync` when the product belongs
-  to a `share_cost` group. The operator can then apply selected updates
-  atomically via `POST /api/v1/products/bulk-pricing`; when the requested items
-  of a shared-cost group name one sale price (for example after rounding), that
-  price is written to every member of the group as part of the confirmed cost
-  change, while a price-only or same-cost request never rewrites siblings and,
-  without a single named price, each sibling keeps its own margin ratio.
+  to a group with `share_cost` or `share_price` on and at least one sibling.
+  `group_sync` reports `group_id`, `group_name`, `sibling_count` and the
+  `share_cost` and `share_price` booleans so the review drawer knows which
+  policies the product's group has. The operator can then apply selected
+  updates atomically via `POST /api/v1/products/bulk-pricing`. In a
+  `share_price` group one named sale price is written to every member,
+  inactive ones included, even when only the price changes relative to cost;
+  conflicting named prices in one request are `422`, unconfirmed sibling cost
+  or price rewrites are `409`, and no named price preserves the group's current
+  shared price; when `share_cost` is also on, cost propagation carries the same
+  shared price to every member instead of ratio-derived sibling prices. A
+  `share_cost`-only group keeps its baseline rule: a single named price spreads
+  only with a confirmed cost change (for example after rounding), while
+  conflicting prices or no named price keep each sibling's own margin ratio.
 
 Zero-cost lines (`unit_cost = 0`) are valid (for example, promotional or bonus
 units received from a supplier), so a purchase total can be `"0.00"`; when the

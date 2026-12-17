@@ -322,14 +322,21 @@ pub struct BulkPricingItemRequest {
     pub cost: Decimal,
     /// Optional explicit sale price. Omitted recomputes `price` from the
     /// product's previous margin ratio (or leaves it unchanged if the product
-    /// had no prior cost). Pass the current sale price to update only `cost`.
-    /// When the requested items of a shared-cost group name one sale price,
-    /// every member of the group receives it; otherwise each sibling keeps its
-    /// own margin ratio.
+    /// had no prior cost), except in a `share_price = true` group where an
+    /// omitted price preserves the group's shared sale price (falling back to
+    /// the ratio rule only when the group has no shared price yet). Pass the
+    /// current sale price to update only `cost`. In a `share_price` group one
+    /// named price is written to every member, including requested items
+    /// without a price and inactive members; two requested items naming
+    /// different prices are rejected with `422`. In a `share_cost`-only group,
+    /// a single named sale price spreads only with the confirmed cost change;
+    /// otherwise each sibling keeps its own margin ratio.
     #[schema(value_type = Option<String>, example = "1800.00")]
     pub price: Option<Decimal>,
-    /// Consent to propagate the new cost (and a chosen sale price) to siblings
-    /// in a `share_cost = true` group. Defaults to `false`.
+    /// Consent to rewrite group siblings: a cost change in a
+    /// `share_cost = true` group and/or a sale-price change in a
+    /// `share_price = true` group. One confirmation covers both. Defaults to
+    /// `false`.
     #[serde(default)]
     pub confirm_group_sync: bool,
 }
@@ -343,7 +350,8 @@ pub struct BulkUpdatePricingRequest {
 pub struct BulkUpdatePricingResponse {
     /// Number of requested products updated.
     pub updated_count: usize,
-    /// Number of additional `share_cost` group siblings synchronized.
+    /// Number of additional group siblings synchronized (`share_cost` and/or
+    /// `share_price`).
     pub synced_sibling_count: usize,
 }
 
@@ -864,11 +872,18 @@ async fn record_movement(
 /// Update cost and optionally sale price for multiple products in one atomic
 /// transaction.
 ///
-/// Reuses the same margin-ratio and `share_cost` group synchronization rules as
-/// single-product updates. When the requested items of a shared-cost group
-/// name one sale price, every member of the group receives it; otherwise each
-/// sibling keeps its own margin ratio. Rejects conflicting costs within the
-/// same `share_cost` group (`422`) and unconfirmed sibling rewrites (`409`).
+/// Reuses the same margin-ratio and shared-policy group synchronization rules
+/// as single-product updates. A `share_price` group expands and updates every
+/// member, inactive ones included: one named sale price reaches every member
+/// even when only the price changes relative to cost, no named price preserves
+/// the group's current shared price (falling back to the margin-ratio rule only
+/// when the group has no shared price yet), and a `share_cost` propagation
+/// carries that shared price instead of recomputing sibling margins. A
+/// `share_cost`-only group keeps the baseline rule: a single named price
+/// spreads with a confirmed cost change, while conflicting prices or no named
+/// price keep each sibling's margin ratio. Rejects conflicting costs or prices
+/// within the same shared group (`422`) and unconfirmed sibling price or cost
+/// rewrites (`409`).
 #[utoipa::path(
     post,
     operation_id = "catalog_bulk_update_pricing",
@@ -881,9 +896,9 @@ async fn record_movement(
          content_type = "application/problem+json"),
         (status = 404, description = "One or more products were not found", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "Unconfirmed share_cost group sync or concurrent group change", body = crate::openapi::Problem,
+        (status = 409, description = "Unconfirmed group sync or concurrent group change", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 422, description = "Empty batch, duplicate product, invalid money value, or conflicting group costs", body = crate::openapi::Problem,
+        (status = 422, description = "Empty batch, duplicate product, invalid money value, or conflicting group costs or prices", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
     )
 )]

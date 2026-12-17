@@ -692,11 +692,18 @@ export interface paths {
         /**
          * Update cost and optionally sale price for multiple products in one atomic
          *     transaction.
-         * @description Reuses the same margin-ratio and `share_cost` group synchronization rules as
-         *     single-product updates. When the requested items of a shared-cost group
-         *     name one sale price, every member of the group receives it; otherwise each
-         *     sibling keeps its own margin ratio. Rejects conflicting costs within the
-         *     same `share_cost` group (`422`) and unconfirmed sibling rewrites (`409`).
+         * @description Reuses the same margin-ratio and shared-policy group synchronization rules
+         *     as single-product updates. A `share_price` group expands and updates every
+         *     member, inactive ones included: one named sale price reaches every member
+         *     even when only the price changes relative to cost, no named price preserves
+         *     the group's current shared price (falling back to the margin-ratio rule only
+         *     when the group has no shared price yet), and a `share_cost` propagation
+         *     carries that shared price instead of recomputing sibling margins. A
+         *     `share_cost`-only group keeps the baseline rule: a single named price
+         *     spreads with a confirmed cost change, while conflicting prices or no named
+         *     price keep each sibling's margin ratio. Rejects conflicting costs or prices
+         *     within the same shared group (`422`) and unconfirmed sibling price or cost
+         *     rewrites (`409`).
          */
         post: operations["catalog_bulk_update_pricing"];
         delete?: never;
@@ -1730,8 +1737,10 @@ export interface components {
         AppTimeFormat: "auto" | "h12" | "h23";
         BulkPricingItemRequest: {
             /**
-             * @description Consent to propagate the new cost (and a chosen sale price) to siblings
-             *     in a `share_cost = true` group. Defaults to `false`.
+             * @description Consent to rewrite group siblings: a cost change in a
+             *     `share_cost = true` group and/or a sale-price change in a
+             *     `share_price = true` group. One confirmation covers both. Defaults to
+             *     `false`.
              */
             confirm_group_sync?: boolean;
             /**
@@ -1742,10 +1751,15 @@ export interface components {
             /**
              * @description Optional explicit sale price. Omitted recomputes `price` from the
              *     product's previous margin ratio (or leaves it unchanged if the product
-             *     had no prior cost). Pass the current sale price to update only `cost`.
-             *     When the requested items of a shared-cost group name one sale price,
-             *     every member of the group receives it; otherwise each sibling keeps its
-             *     own margin ratio.
+             *     had no prior cost), except in a `share_price = true` group where an
+             *     omitted price preserves the group's shared sale price (falling back to
+             *     the ratio rule only when the group has no shared price yet). Pass the
+             *     current sale price to update only `cost`. In a `share_price` group one
+             *     named price is written to every member, including requested items
+             *     without a price and inactive members; two requested items naming
+             *     different prices are rejected with `422`. In a `share_cost`-only group,
+             *     a single named sale price spreads only with the confirmed cost change;
+             *     otherwise each sibling keeps its own margin ratio.
              * @example 1800.00
              */
             price?: string | null;
@@ -1756,7 +1770,10 @@ export interface components {
             items: components["schemas"]["BulkPricingItemRequest"][];
         };
         BulkUpdatePricingResponse: {
-            /** @description Number of additional `share_cost` group siblings synchronized. */
+            /**
+             * @description Number of additional group siblings synchronized (`share_cost` and/or
+             *     `share_price`).
+             */
             synced_sibling_count: number;
             /** @description Number of requested products updated. */
             updated_count: number;
@@ -2802,12 +2819,16 @@ export interface components {
         };
         /**
          * @description Group synchronization metadata when a product with a cost change belongs to
-         *     a `share_cost = true` group with at least one sibling.
+         *     a group with `share_cost` or `share_price` on and at least one sibling.
          */
         PurchaseCostChangeGroupSync: {
             /** Format: uuid */
             group_id: string;
             group_name: string;
+            /** @description Whether the group shares its cost. */
+            share_cost: boolean;
+            /** @description Whether the group shares its sale price. */
+            share_price: boolean;
             /** Format: int64 */
             sibling_count: number;
         };
@@ -5988,7 +6009,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Unconfirmed share_cost group sync or concurrent group change */
+            /** @description Unconfirmed group sync or concurrent group change */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5997,7 +6018,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Empty batch, duplicate product, invalid money value, or conflicting group costs */
+            /** @description Empty batch, duplicate product, invalid money value, or conflicting group costs or prices */
             422: {
                 headers: {
                     [name: string]: unknown;

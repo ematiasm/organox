@@ -1412,14 +1412,25 @@ pub fn suggest_price_for_cost_change(
 
 /// Apply multiple product cost/price updates in a single atomic transaction.
 ///
-/// Reuses [`resolve_cost_and_price`] and `share_cost` group propagation while
-/// preserving global lock order (`product_groups` ASC -> `products` ASC).
-/// Rejects conflicting costs within the same `share_cost` group (`422`) and
-/// unconfirmed `share_cost` sibling rewrites (`409`). When the requested items
-/// of a shared-cost group name one sale price, every member of the group,
-/// inactive ones included, receives that price as part of the confirmed cost
-/// change; a price-only or same-cost request never rewrites siblings.
-/// Otherwise each sibling keeps its own margin ratio.
+/// Reuses [`resolve_cost_and_price`] and `share_cost` / `share_price` group
+/// propagation while preserving global lock order (`product_groups` ASC ->
+/// `products` ASC). Rejects conflicting costs within the same `share_cost`
+/// group and conflicting prices within the same `share_price` group (`422`).
+/// Unconfirmed rewrites of `share_cost` siblings or a `share_price` group's
+/// sale price answer `409` without writing anything; one `confirm_group_sync`
+/// covers both.
+///
+/// A `share_price` group expands and locks every member, inactive ones
+/// included. One named sale price is written to every member, including
+/// requested items without a price and even when the cost is unchanged. When
+/// no price is named, the group's current shared sale price is preserved
+/// (falling back to the margin-ratio rule only when the group has no shared
+/// price yet), and when `share_cost` is also on, the cost propagation carries
+/// that same price to every member instead of ratio-derived sibling prices.
+///
+/// A `share_cost`-only group keeps the baseline behavior: a single named price
+/// spreads only with a confirmed cost change, and conflicting prices or no
+/// named price keep each sibling's own margin ratio.
 pub async fn bulk_update_pricing(
     pool: &PgPool,
     items: Vec<BulkPricingItemInput>,
@@ -1475,16 +1486,16 @@ pub async fn bulk_update_pricing(
         .map_err(map_repo_error)?;
     let locked_group_map: HashMap<Uuid, repository::BulkLockedGroup> =
         locked_groups.into_iter().map(|g| (g.id, g)).collect();
-    let share_cost_group_ids: Vec<Uuid> = locked_group_map
+    let sync_group_ids: Vec<Uuid> = locked_group_map
         .values()
-        .filter(|g| g.share_cost)
+        .filter(|g| g.share_cost || g.share_price)
         .map(|g| g.id)
         .collect();
 
-    // (3) Lock every requested product and every member of any share_cost group
-    // in one ascending-id statement.
+    // (3) Lock every requested product and every member of any shared-policy
+    // group in one ascending-id statement.
     let locked_products =
-        repository::lock_products_for_bulk_pricing(&mut *tx, &product_ids, &share_cost_group_ids)
+        repository::lock_products_for_bulk_pricing(&mut *tx, &product_ids, &sync_group_ids)
             .await
             .map_err(map_repo_error)?;
     let locked_by_id: HashMap<Uuid, &repository::BulkLockedProduct> =
@@ -1504,29 +1515,34 @@ pub async fn bulk_update_pricing(
         }
     }
 
-    // Group members by share_cost group id for conflict & confirmation checks.
+    // Group members by shared-policy group id for conflict & confirmation checks.
     let mut members_by_group: HashMap<Uuid, Vec<&repository::BulkLockedProduct>> = HashMap::new();
     for product in &locked_products {
         if let Some(gid) = product.group_id
-            && locked_group_map.get(&gid).is_some_and(|g| g.share_cost)
+            && locked_group_map
+                .get(&gid)
+                .is_some_and(|g| g.share_cost || g.share_price)
         {
             members_by_group.entry(gid).or_default().push(product);
         }
     }
 
-    // (4) Validate share_cost group consistency and confirmation.
+    // (4) Validate group consistency and confirmation.
     let mut group_target_cost: HashMap<Uuid, Decimal> = HashMap::new();
     let mut group_target_price: HashMap<Uuid, Decimal> = HashMap::new();
     for (&gid, members) in &members_by_group {
         let group = &locked_group_map[&gid];
+        let siblings = members.len().saturating_sub(1) as i64;
+
+        // Conflicts are 422 for every requested item of the group.
         let mut chosen_cost: Option<Decimal> = None;
         let mut chosen_price: Option<Decimal> = None;
         let mut conflicting_prices = false;
-        let mut any_cost_changed = false;
-        let mut all_confirmed = true;
-
         for member in members {
-            if let Some(req) = item_by_id.get(&member.id) {
+            let Some(req) = item_by_id.get(&member.id) else {
+                continue;
+            };
+            if group.share_cost {
                 match chosen_cost {
                     None => chosen_cost = Some(req.cost),
                     Some(prev) if prev != req.cost => {
@@ -1537,35 +1553,92 @@ pub async fn bulk_update_pricing(
                     }
                     Some(_) => {}
                 }
-                if let Some(price) = req.price {
-                    match chosen_price {
-                        None => chosen_price = Some(price),
-                        Some(prev) if prev != price => conflicting_prices = true,
-                        Some(_) => {}
-                    }
-                }
-                if Some(req.cost) != member.cost {
-                    any_cost_changed = true;
-                    if !req.confirm_group_sync {
-                        all_confirmed = false;
-                    }
+            }
+            if let Some(price) = req.price {
+                match chosen_price {
+                    None => chosen_price = Some(price),
+                    Some(prev) if prev != price => conflicting_prices = true,
+                    Some(_) => {}
                 }
             }
         }
-
-        if any_cost_changed {
-            let siblings = (members.len().saturating_sub(1)) as i64;
-            if siblings > 0 && !all_confirmed {
-                return Err(CatalogError::GroupSyncNotConfirmed { siblings });
+        if group.share_price && conflicting_prices {
+            return Err(ValidationError::BulkPricingGroupPriceConflict {
+                group_name: group.name.clone(),
             }
-            if let Some(target) = chosen_cost {
-                group_target_cost.insert(gid, target);
-                // The sale price spreads only with the same confirmed cost
-                // change; a price-only or same-cost request never rewrites
-                // siblings.
-                if let (Some(price), false) = (chosen_price, conflicting_prices) {
-                    group_target_price.insert(gid, price);
+            .into());
+        }
+
+        let mut any_cost_changed = false;
+        let mut all_cost_confirmed = true;
+        let mut all_named_price_confirmed = true;
+        let mut all_requests_confirmed = true;
+        for member in members {
+            let Some(req) = item_by_id.get(&member.id) else {
+                continue;
+            };
+            if group.share_cost && Some(req.cost) != member.cost {
+                any_cost_changed = true;
+                if !req.confirm_group_sync {
+                    all_cost_confirmed = false;
                 }
+            }
+            if group.share_price && req.price.is_some() && !req.confirm_group_sync {
+                all_named_price_confirmed = false;
+            }
+            if !req.confirm_group_sync {
+                all_requests_confirmed = false;
+            }
+        }
+
+        // Guard order mirrors product writes: cost, then price.
+        if group.share_cost && any_cost_changed && siblings > 0 && !all_cost_confirmed {
+            return Err(CatalogError::GroupSyncNotConfirmed { siblings });
+        }
+
+        let mut share_price_target: Option<Decimal> = None;
+        if group.share_price {
+            // The shared price is derived from the members: one distinct
+            // non-null price when they agree, none when they diverge or carry
+            // no price yet.
+            let distinct_prices: BTreeSet<Decimal> =
+                members.iter().filter_map(|member| member.price).collect();
+            let existing_shared_price = if distinct_prices.len() == 1 {
+                distinct_prices.into_iter().next()
+            } else {
+                None
+            };
+            let target = chosen_price.or(existing_shared_price);
+            let price_rewrite = target
+                .is_some_and(|price| members.iter().any(|member| member.price != Some(price)));
+            if price_rewrite && siblings > 0 {
+                let confirmed = if chosen_price.is_some() {
+                    all_named_price_confirmed
+                } else {
+                    all_requests_confirmed
+                };
+                if !confirmed {
+                    return Err(CatalogError::GroupPriceSyncNotConfirmed { siblings });
+                }
+            }
+            share_price_target = target;
+        }
+        if let Some(target) = share_price_target {
+            group_target_price.insert(gid, target);
+        }
+
+        if group.share_cost
+            && any_cost_changed
+            && let Some(target) = chosen_cost
+        {
+            group_target_cost.insert(gid, target);
+            // A share_price group already planned its price above;
+            // a share_cost-only group keeps the baseline rule where a
+            // single named price spreads only with this cost change.
+            if !group.share_price
+                && let (Some(price), false) = (chosen_price, conflicting_prices)
+            {
+                group_target_price.insert(gid, price);
             }
         }
     }
@@ -1612,7 +1685,7 @@ pub async fn bulk_update_pricing(
         updated_count += 1;
     }
 
-    // (6) Sync remaining siblings in any affected share_cost group.
+    // (6) Sync remaining siblings in any affected shared group.
     let mut synced_sibling_count = 0usize;
     for product in &locked_products {
         if item_by_id.contains_key(&product.id) {
@@ -1621,40 +1694,77 @@ pub async fn bulk_update_pricing(
         let Some(gid) = product.group_id else {
             continue;
         };
-        let Some(&target_cost) = group_target_cost.get(&gid) else {
+        let target_cost = group_target_cost.get(&gid).copied();
+        let target_price = group_target_price.get(&gid).copied();
+        if target_cost.is_none() && target_price.is_none() {
             continue;
-        };
-        let (_, price) = resolve_cost_and_price(
-            product.cost,
-            product.price,
-            Some(target_cost),
-            group_target_price.get(&gid).copied(),
-            None,
-        )?;
-        repository::update_product(
-            &mut *tx,
-            product.id,
-            ProductUpdate {
-                sku: None,
-                barcode_changed: false,
-                barcode_value: None,
-                name: None,
-                description: None,
-                cost: Some(target_cost),
-                price,
-                min_stock: None,
-                is_active: None,
-                group_id_changed: false,
-                group_id_value: None,
-                category_id_changed: false,
-                category_id_value: None,
-                unit_id_changed: false,
-                unit_id_value: None,
-            },
-        )
-        .await
-        .map_err(map_repo_error)?;
-        synced_sibling_count += 1;
+        }
+        if let Some(target_cost) = target_cost {
+            // Cost propagation rewrites every sibling; when the group also
+            // shares its price, the same shared price rides along instead of
+            // recomputing each sibling's margin ratio.
+            let (_, price) = resolve_cost_and_price(
+                product.cost,
+                product.price,
+                Some(target_cost),
+                target_price,
+                None,
+            )?;
+            repository::update_product(
+                &mut *tx,
+                product.id,
+                ProductUpdate {
+                    sku: None,
+                    barcode_changed: false,
+                    barcode_value: None,
+                    name: None,
+                    description: None,
+                    cost: Some(target_cost),
+                    price,
+                    min_stock: None,
+                    is_active: None,
+                    group_id_changed: false,
+                    group_id_value: None,
+                    category_id_changed: false,
+                    category_id_value: None,
+                    unit_id_changed: false,
+                    unit_id_value: None,
+                },
+            )
+            .await
+            .map_err(map_repo_error)?;
+            synced_sibling_count += 1;
+        } else if let Some(target_price) = target_price {
+            // A share_price-only rewrite: keep the sibling's cost and only
+            // write a price that actually changes.
+            if product.price == Some(target_price) {
+                continue;
+            }
+            repository::update_product(
+                &mut *tx,
+                product.id,
+                ProductUpdate {
+                    sku: None,
+                    barcode_changed: false,
+                    barcode_value: None,
+                    name: None,
+                    description: None,
+                    cost: None,
+                    price: Some(target_price),
+                    min_stock: None,
+                    is_active: None,
+                    group_id_changed: false,
+                    group_id_value: None,
+                    category_id_changed: false,
+                    category_id_value: None,
+                    unit_id_changed: false,
+                    unit_id_value: None,
+                },
+            )
+            .await
+            .map_err(map_repo_error)?;
+            synced_sibling_count += 1;
+        }
     }
 
     tx.commit().await.map_err(RepoError::Database)?;

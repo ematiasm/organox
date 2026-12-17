@@ -237,14 +237,21 @@ Rules that follow from it:
   `POST /api/v1/purchases/{id}/complete` returns `cost_changes[]` with suggested
   prices computed through `resolve_cost_and_price`. The operator can apply
   selected updates atomically via `POST /api/v1/products/bulk-pricing`, which
-  reuses `resolve_cost_and_price`, propagates `share_cost` groups under the
-  same global lock order (`product_groups` ASC → `products` ASC), rejects
-  conflicting costs within the same `share_cost` group (`422`), and requires
-  `confirm_group_sync: true` (`409` otherwise). When the requested items of a
-  shared-cost group name one sale price, every member receives that price as
-  part of the confirmed cost change, inactive ones included; a price-only or
-  same-cost request never rewrites siblings, and without a single named price
-  each sibling keeps its own margin ratio.
+  reuses `resolve_cost_and_price`, propagates `share_cost` and `share_price`
+  groups under the same global lock order (`product_groups` ASC → `products`
+  ASC), rejects conflicting costs within the same `share_cost` group and
+  conflicting prices within the same `share_price` group (`422`), and requires
+  `confirm_group_sync: true` (`409` otherwise) for sibling cost or price
+  rewrites. A `share_price` group expands, locks and updates every member,
+  inactive ones included: one named sale price is written to every member
+  (including requested items without a price) even when only the price changes
+  relative to cost; with no named price the group's current shared price is
+  preserved (falling back to the margin-ratio rule only when the group has no
+  shared price yet), and a `share_cost` propagation carries that shared price
+  to every member instead of recomputing ratio-derived sibling prices. A
+  `share_cost`-only group keeps its baseline rule: a single named sale price
+  spreads only with the confirmed cost change, while conflicting prices or no
+  named price keep each sibling's own margin ratio.
 - Rounding is half-away-from-zero to cents, the same rule as Postgres
   `ROUND(..., 2)` (`src/money.rs`).
 
@@ -360,6 +367,7 @@ group stores **no** price either: the shared price is derived from the members
 | Joining a group that shares a price, conflicting `price` | `422` without confirmation; a confirmed PATCH unifies the whole target group to that price |
 | Leaving a group | Never rewrites the group left behind |
 | `share_cost` and `share_price` both on | Cost propagation carries the group's shared sale price instead of recomputing each sibling's margin ratio, so the shared-price invariant holds |
+| Bulk pricing a member | Expands, locks and updates every member, inactive ones included; one named price reaches every member even on an unchanged cost, conflicting named prices are `422`, unconfirmed sibling rewrites are `409`, and no named price preserves the group's current shared price (falling back to ratios only when it has none) |
 
 When several policies change in one save, one `confirm_group_sync` covers all of
 them and the server guards them in cost -> price -> category order, matching the
@@ -588,7 +596,7 @@ operational work: `owner` and `manager` can do it.
 | GET | `/api/v1/products` | List with calculated stock. Filters: `kind`, `search`, `include_inactive`, `group_id`, `category_id`, `limit`, `offset` |
 | GET | `/api/v1/products/search` | Group-aware search: a group name, variant name, SKU, or barcode returns the group with its equivalents (`search`, `kind`, `include_inactive`, `limit`, `offset`) |
 | POST | `/api/v1/products` | Create |
-| POST | `/api/v1/products/bulk-pricing` | Atomically updates `cost` (and optional `price`) for a batch of products (`1..=500`), reusing `resolve_cost_and_price` and `share_cost` propagation; a single named sale price spreads to every member of the shared-cost group; `409` if unconfirmed group sync, `422` on duplicate products or conflicting costs within one `share_cost` group |
+| POST | `/api/v1/products/bulk-pricing` | Atomically updates `cost` (and optional `price`) for a batch of products (`1..=500`), reusing `resolve_cost_and_price` and `share_cost` / `share_price` propagation; a named sale price reaches every member of a `share_price` group even when only the price changes, no named price preserves its shared price, and a `share_cost`-only group keeps its baseline price-spreading rule; `409` if unconfirmed group sync, `422` on duplicate products or conflicting costs or prices within one shared group |
 | GET | `/api/v1/products/{id}` | Details with stock |
 | PATCH | `/api/v1/products/{id}` | Updates only the fields supplied |
 | POST | `/api/v1/products/{id}/deactivate` | Soft-deactivate, idempotent |

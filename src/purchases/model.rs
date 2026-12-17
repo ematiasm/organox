@@ -66,12 +66,16 @@ pub enum CostChangeDirection {
 }
 
 /// Group synchronization metadata when a product with a cost change belongs to
-/// a `share_cost = true` group with at least one sibling.
+/// a group with `share_cost` or `share_price` on and at least one sibling.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct PurchaseCostChangeGroupSync {
     pub group_id: Uuid,
     pub group_name: String,
     pub sibling_count: i64,
+    /// Whether the group shares its cost.
+    pub share_cost: bool,
+    /// Whether the group shares its sale price.
+    pub share_price: bool,
 }
 
 /// Detected difference between a completed purchase line's positive `unit_cost`

@@ -1141,6 +1141,7 @@ async fn lock_products_and_compute_total(
                 p.group_id,
                 g.name AS "group_name?",
                 g.share_cost AS "group_share_cost?",
+                g.share_price AS "group_share_price?",
                 (
                     SELECT COUNT(*)
                     FROM products s
@@ -1170,16 +1171,18 @@ async fn lock_products_and_compute_total(
         total =
             crate::money::checked_add_amount(total, subtotal).ok_or(RepoError::TotalTooLarge)?;
 
-        let group_sync = match (
-            product.group_id,
-            product.group_name,
-            product.group_share_cost,
-        ) {
-            (Some(group_id), Some(group_name), Some(true)) if product.sibling_count > 0 => {
+        let share_cost = product.group_share_cost.unwrap_or(false);
+        let share_price = product.group_share_price.unwrap_or(false);
+        let group_sync = match (product.group_id, product.group_name) {
+            (Some(group_id), Some(group_name))
+                if (share_cost || share_price) && product.sibling_count > 0 =>
+            {
                 Some(PurchaseCostChangeGroupSync {
                     group_id,
                     group_name,
                     sibling_count: product.sibling_count,
+                    share_cost,
+                    share_price,
                 })
             }
             _ => None,

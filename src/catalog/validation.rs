@@ -185,6 +185,9 @@ pub enum ValidationError {
     #[error("conflicting costs for products in shared-cost group \"{group_name}\"")]
     BulkPricingGroupCostConflict { group_name: String },
 
+    #[error("conflicting prices for products in shared-price group \"{group_name}\"")]
+    BulkPricingGroupPriceConflict { group_name: String },
+
     /// The group's members all carry no category, so the group shares none: a
     /// product that carries one diverges from it, and only a confirmed write can
     /// unify the group (S9). Same shape as [`ValidationError::GroupSharedCategory`].
