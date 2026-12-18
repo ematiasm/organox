@@ -3,9 +3,8 @@ title: 0005 — Derive stock from the movement ledger
 owner: TBD
 sources:
   - README.md
-  - migrations/0001_init_tables.sql
-  - migrations/0004_init_indexes_comments.sql
-verified: e27b863
+  - migrations/0001_init.sql
+verified: f53bfa9
 status: current
 ---
 
@@ -18,9 +17,9 @@ status: current
 
 ## Context
 
-`products` has no stock column (`migrations/0001_init_tables.sql:276-294`). Stock is the signed sum of `stock_movements` (`migrations/0001_init_tables.sql:420-431`), stated as the central decision of the catalog document: "`products` **has no** stock column. Stock is the signed sum of `stock_movements`" (`docs/catalog.md:20-23`), with the query spelled out at `docs/catalog.md:25-35`. `README.md:60` states the same invariant in user terms: "stock is always derived, never stored".
+`products` has no stock column (`migrations/0001_init.sql:672-696`). Stock is the signed sum of `stock_movements` (`migrations/0001_init.sql:834-845`), stated as the central decision of the catalog document: "`products` **has no** stock column. Stock is the signed sum of `stock_movements`" (`docs/catalog.md:22-25`), with the query spelled out at `docs/catalog.md:27-37`. `README.md:62` states the same invariant in user terms: "stock is always derived, never stored".
 
-The reasoning is at `docs/catalog.md:20-23`: "Storing `products.stock_actual` as an editable number guarantees that the DB and the physical warehouse will eventually disagree, and nobody will be able to explain why. With an append-only ledger, stock can always be reconstructed and audited, and each unit has a reason and an author."
+The reasoning is at `docs/catalog.md:39-42`: "Storing `products.stock_actual` as an editable number guarantees that the DB and the physical warehouse will eventually disagree, and nobody will be able to explain why. With an append-only ledger, stock can always be reconstructed and audited, and each unit has a reason and an author."
 
 ## Decision
 
@@ -30,11 +29,11 @@ There is exactly one source of truth for quantity on hand: the movement rows. No
 
 | Alternative | Why not | Where |
 |---|---|---|
-| A stored, editable `products.stock_actual` | "guarantees that the DB and the physical warehouse will eventually disagree, and nobody will be able to explain why" | `docs/catalog.md:20-23` |
+| A stored, editable `products.stock_actual` | "guarantees that the DB and the physical warehouse will eventually disagree, and nobody will be able to explain why" | `docs/catalog.md:39-42` |
 
 ## Consequences
 
-- Good: stock can always be reconstructed and audited, and each unit has a reason and an author (`docs/catalog.md:39-40`).
-- Good: a miscount is corrected by a movement, so the correction is itself visible history (`docs/catalog.md:54-55`).
-- Bad: reading current stock is a `GROUP BY`, not a `SELECT` — the accepted cost, paid down by the index on `(product_id, created_at DESC)` (`docs/catalog.md:42-44`, `migrations/0004_init_indexes_comments.sql:297`).
-- Bad: a naive `SUM(quantity)` is wrong, because quantity never carries a sign; every reader must apply the reason's sign (`docs/catalog.md:63-66`). `min_stock` on `products` (`migrations/0001_init_tables.sql:283`) is a threshold, not a balance.
+- Good: stock can always be reconstructed and audited, and each unit has a reason and an author (`docs/catalog.md:39-42`).
+- Good: a miscount is corrected by a movement, so the correction is itself visible history (`docs/catalog.md:56-57`).
+- Bad: reading current stock is a `GROUP BY`, not a `SELECT` — the accepted cost, paid down by the index on `(product_id, created_at DESC)` (`docs/catalog.md:44-46`, `migrations/0001_init.sql:1733-1736`).
+- Bad: a naive `SUM(quantity)` is wrong, because quantity never carries a sign; every reader must apply the reason's sign (`docs/catalog.md:65-68`). `min_stock` on `products` (`migrations/0001_init.sql:679`) is a threshold, not a balance.

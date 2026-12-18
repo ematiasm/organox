@@ -5,7 +5,7 @@ sources:
   - src/auth/service.rs
   - src/auth/repository.rs
   - src/auth/extract.rs
-verified: fca520e
+verified: f53bfa9
 status: current
 ---
 
@@ -26,7 +26,7 @@ Only the token hash is persisted (`docs/auth.md:40-45`): the token already carri
 
 ## Decision
 
-A login inserts a `sessions` row; every authenticated request resolves the cookie to that row through `authenticate_session` (`src/auth/service.rs:713`, called by the extractor at `src/auth/extract.rs:120`); logout deletes it through `logout_by_hash` (`src/auth/service.rs:753`, called at `src/auth/handlers.rs:338`, delete in `src/auth/repository.rs:603`). Nothing the client holds is self-sufficient.
+A login inserts a `sessions` row; every authenticated request resolves the cookie to that row through `authenticate_session` (`src/auth/service.rs:727`, called by the extractor at `src/auth/extract.rs:139`); logout deletes it through `logout_by_hash` (`src/auth/service.rs:767`, called at `src/auth/handlers.rs:380`, delete in `src/auth/repository.rs:603`). Nothing the client holds is self-sufficient.
 
 ## Alternatives considered
 
@@ -36,7 +36,7 @@ A login inserts a `sessions` row; every authenticated request resolves the cooki
 
 ## Consequences
 
-- Good: revocation is immediate and unconditional — a password change or reset revokes every session of the account in the same transaction (`docs/auth.md:255-266`), and deactivation revokes sessions atomically (`docs/auth.md:26`).
+- Good: revocation is immediate and unconditional — a password change or reset revokes every session of the account in the same transaction (`docs/auth.md:276-283`), and deactivation revokes sessions atomically (`docs/auth.md:26`).
 - Good: nothing in the cookie is trusted, so a leaked table dump does not yield usable tokens (`docs/auth.md:40-45`).
-- Bad: every authenticated request costs a database read on `sessions` (`src/auth/service.rs:713`), so the session table sits on the hot path of the whole API.
-- Bad: expiry is managed, not implied. Sliding refresh is throttled to once per `SESSION_REFRESH_INTERVAL` with a 30-day absolute cap (`docs/auth.md:105-111`), and expired rows are purged by an hourly task started in `src/main.rs` (`docs/auth.md:276-280`) — a job that must keep running for the table not to grow.
+- Bad: every authenticated request costs a database read on `sessions` (`src/auth/service.rs:727`), so the session table sits on the hot path of the whole API.
+- Bad: expiry is managed, not implied. Sliding refresh is throttled to once per `SESSION_REFRESH_INTERVAL` with a 30-day absolute cap (`docs/auth.md:105-111`), and expired rows are purged by an hourly task started in `src/main.rs` (`docs/auth.md:297-301`) — a job that must keep running for the table not to grow.
