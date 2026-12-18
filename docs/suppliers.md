@@ -110,10 +110,23 @@ default, `0` same day, and `1..=3650` adds that many days (validation rejects
 anything outside `0..=3650`, and the column carries the same `CHECK`).
 Attaching a supplier to a draft via `PUT /purchases/{id}/supplier` sets the
 draft's `due_date = purchase_date + payment_term_days`, or clears it when the
-term is `NULL` (`docs/purchases.md`). Changing the registry term later never
-rewrites an existing purchase; the term is applied when the supplier is
-attached (and, for a draft whose due date is still term-derived, when its
-purchase date changes — `src/purchases/repository.rs`).
+term is `NULL` (`docs/purchases.md`, `src/purchases/repository.rs:226-244`).
+No copy of the term is stored on the purchase: both attach and draft
+purchase-date edits read the supplier's current registry `payment_term_days`.
+Changing the registry term alone never writes to `purchases`. On a draft
+purchase-date edit (`PUT /purchases/{id}/date`), the backend treats the stored
+`due_date` as term-derived only when it still equals
+`old_purchase_date + current_registry_payment_term_days`; only then does it
+shift `due_date` to
+`new_purchase_date + current_registry_payment_term_days`
+(`src/purchases/repository.rs:264-328`). Detection is purely that value
+comparison: a cleared `due_date`, a `NULL` term, a manual date that differs
+from the computed value, or a stored date computed from a since-changed
+registry term fails the equality and is preserved (a manual date that happens
+to equal the computed value is indistinguishable from a derived one).
+Completed purchases are never recalculated: the completion `purchase_date`
+override leaves `due_date` unchanged unless an explicit `due_date` override is
+sent (`src/purchases/repository.rs:1430-1446`).
 
 ## `include_inactive` and `PATCH` semantics
 

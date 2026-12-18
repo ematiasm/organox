@@ -368,9 +368,9 @@ Two SQL views derive live balances from the ledger with zero duplication
   - `balance = COALESCE(SUM(CASE WHEN normal_side = 'debit' THEN debit - credit ELSE credit - debit END), 0)::numeric(14,2)`:
     `customer_ar` is debit-normal and `supplier_ap` is credit-normal
     (`migrations/0001_init.sql:922-924`), so a positive `customer_ar` balance
-    is customer debt and a negative one is customer-held credit, while a
-    positive `supplier_ap` balance is what the business owes the supplier and a
-    negative one is supplier-held credit.
+    is customer debt and a negative one is credit the business owes the customer;
+    a positive `supplier_ap` balance is what the business owes the supplier, and a
+    negative one is a prepayment or credit claim against the supplier.
   - `charged_total = COALESCE(SUM(CASE WHEN line_kind = 'charge' THEN debit + credit ELSE 0 END), 0)::numeric(14,2)`.
   - `credited_total = COALESCE(SUM(CASE WHEN line_kind IN ('payment', 'return_credit') THEN debit + credit ELSE 0 END), 0)::numeric(14,2)`.
   - `outstanding_total = (COALESCE(charged_total, 0) - COALESCE(SUM(ledger_allocations.amount targeting a 'charge' line of this account), 0))::numeric(14,2)`
