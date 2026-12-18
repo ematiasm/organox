@@ -7,7 +7,7 @@ sources:
   - src/customer_accounts/**
   - src/payments/**
   - migrations/0001_init.sql
-verified: ae2d5b8
+verified: f53bfa9
 status: current
 ---
 
@@ -71,15 +71,18 @@ Why:
 5. **Only a `completed` sale can be credited.** A draft or a cancelled sale is
    a `409` whose detail says the sale is not completed; an unknown sale is
    `404`. An empty line list, a product that is not on the sale, a
-   non-positive quantity or an over-long reason is `422`; a quantity
-   above what is still returnable is a `409` whose detail names what is left,
-   and so is a note whose refunds would cross the sale total, naming the money
-   allowance left.
+   non-positive quantity or a reason longer than 200 characters is `422`; a
+   quantity above what is still returnable is a `409` whose detail names what is
+   left, and so is a note whose refunds would cross the sale total, naming the
+   money allowance left.
    Errors are RFC 7807 documents: a client matches the status and shows the
    `detail`, never a machine code. A rejected note writes nothing: no note, no
-   stock movement, no ledger entry. The create transaction locks the sale,
-   products, and (when present) customer `ledger_account_id`, re-checks what is
-   left to return and the total already refunded, and commits once.
+   stock movement, no ledger entry. The create transaction locks the sale row
+   (`FOR NO KEY UPDATE`) and, for a positive-total note on a registered
+   customer's sale, takes the customer's `ledger_account_id` advisory lock
+   through `src/customer_accounts/repository/writes.rs::lock_customer`; it does
+   not lock products, because a return adds stock. Under those locks it re-checks
+   what is left to return and the total already refunded, and commits once.
 
 The sale's own total, lines and status stay untouched throughout. The note is
 the evidence of what came back and where the money went.
