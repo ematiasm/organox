@@ -4,10 +4,13 @@ owner: TBD
 sources:
   - README.md
   - compose.prod.yaml
+  - migrations/0001_init.sql
   - src/auth/model.rs
   - src/routes.rs
+  - src/ledger/mod.rs
+  - src/payments/service.rs
   - scripts/backup.sh
-verified: e27b863
+verified: f53bfa9
 status: current
 ---
 
@@ -25,28 +28,37 @@ It is one process serving both the JSON API and the static SPA from a single
 origin, so there is no separate frontend server and no CORS configuration
 (`README.md:5`, `src/routes.rs:56-100`).
 
+Store-wide general settings (`app_settings`) and the owner-only business profile
+(`business_profile`, including bank data and an optional logo) live in the same
+database (`migrations/0001_init.sql:473-508`). All financial events post through
+one unified double-entry sub-ledger (`src/ledger/mod.rs:1-7`).
+
 ## Actors
 
 Human actors are the two roles in the `user_role` enum. The role is the only
-authorization axis in the code (`src/auth/model.rs:46-48`, `src/auth/model.rs:58-72`).
+authorization axis in the code: the four boolean capabilities
+(`can_manage_users`, `can_manage_settings`, `can_manage_business_profile`,
+`can_view_trial_balance`) all return true only for `owner`
+(`src/auth/model.rs:46-48`, `src/auth/model.rs:65-84`).
 
 | Actor | How it enters | Source |
 |---|---|---|
-| `owner` | Logs in with `username` + password; gets an `HttpOnly` session cookie | `src/auth/model.rs:46-48`, `src/auth/extract.rs:22-41` |
-| `manager` | Same login, fewer privileges: cannot manage users or store settings | `src/auth/model.rs:65-72` |
-| Host operator | Shell access to the deployment host; runs `scripts/backup.sh` and `docker compose` | `scripts/backup.sh:1-25`, `docs/backup.md:20-21` |
+| `owner` | Logs in with `username` + password; gets an `HttpOnly` session cookie; sole role for user management, store settings, business profile and trial balance | `src/auth/model.rs:46-48`, `src/auth/model.rs:65-84`, `src/auth/extract.rs:22-42` |
+| `manager` | Same login, fewer privileges: cannot manage users, store settings, the business profile or the trial balance | `src/auth/model.rs:65-84` |
+| Host operator | Shell access to the deployment host; runs `scripts/backup.sh` and `docker compose` | `scripts/backup.sh:1-13`, `docs/backup.md:23-24` |
 
 Customers and suppliers are **not** logins. They are counterparties recorded as
 rows (`customers`, `suppliers`) and projected onto documents by name; they never
-authenticate and the system never contacts them
-(`migrations/0001_init_tables.sql:228`, `migrations/0001_init_tables.sql:489`).
+authenticate, the system never contacts them, and each links 1:1 to a
+`ledger_account_id` in the unified ledger
+(`migrations/0001_init.sql:564-573`, `migrations/0001_init.sql:852-861`).
 
 ## External systems
 
 | System | Relationship | Source |
 |---|---|---|
 | PostgreSQL 19 | The only stateful dependency; reached over the compose network at `db:5432` | `compose.prod.yaml:20`, `compose.prod.yaml:41-63` |
-| Host-level backup target | A directory on the deployment host (`$HOME/organox-backups` by default); the app cannot read or write it | `scripts/backup.sh:28`, `docs/backup.md:20-21` |
+| Host-level backup target | A directory on the deployment host (`$HOME/organox-backups` by default); the app cannot read or write it | `scripts/backup.sh:28`, `docs/backup.md:23-24` |
 | TLS terminator | Assumed to sit in front when `APP_COOKIE_SECURE=true`; not part of this repository | `compose.prod.yaml:23-27` |
 
 > Inferred: the deployment is expected to run on a LAN or tailnet over plain
@@ -88,13 +100,13 @@ Everything below is deliberately outside; the system has no code for any of it.
 
 - **Customers and suppliers as users.** No portal, no self-service, no login.
 - **The SPA's development server.** Vite on `:5173` exists only in development;
-  it is not part of a deployment (`scripts/dev.sh:48`).
+  it is not part of a deployment (`scripts/dev.sh:54`).
 - **Payment processors, fiscal printers, e-invoicing, accounting exports,
-  email and SMS.** No integration code exists in `src/`; money movement is
-  recorded by hand into wallets, payment methods and the account ledgers
-  (`src/payments/service.rs:198`, `src/customer_accounts/service.rs:201`).
+  email and SMS.** No integration code exists in `src/`; financial events are
+  recorded through manual wallet movements and the in-process unified
+  double-entry sub-ledger (`src/ledger/mod.rs:1-7`, `src/payments/service.rs:190-198`).
 - **Offsite storage.** The backup file never leaves the machine, and the
-  repository says so plainly (`docs/backup.md:34-40`).
+  repository says so plainly (`docs/backup.md:35-43`).
 - **The TLS terminator, the host firewall, and the Docker daemon.** The app
   exposes a port and trusts whatever reaches it (`compose.prod.yaml:84-86`).
 - **CI.** It formats, lints, tests and type-checks the code and checks the
@@ -110,5 +122,5 @@ Everything below is deliberately outside; the system has no code for any of it.
 - **Who terminates TLS, and is HTTPS mandatory?** The repository only states
   the cookie consequence (`compose.prod.yaml:23-27`). TBD (owner: operations).
 - **Where do backups go offsite, and who is accountable for that?** Offsite
-  copy is explicitly unimplemented (`docs/backup.md:38-40`).
+  copy is explicitly unimplemented (`docs/backup.md:41-43`).
   TBD (owner: operations).

@@ -10,8 +10,10 @@ sources:
   - src/main.rs
   - src/bin/migrate.rs
   - src/auth/cleanup.rs
+  - src/ledger/mod.rs
   - scripts/backup.sh
-verified: fca520e
+  - scripts/install-timer.sh
+verified: f53bfa9
 status: current
 ---
 
@@ -72,10 +74,10 @@ app's environment block (`compose.prod.yaml:65-76`, `src/bin/migrate.rs:1-15`).
 |---|---|---|---|
 | `db` | `postgres:19-alpine`, volume `db_data` mounted at `/var/lib/postgresql` | Compose project `organox-prod`, no published port (`compose.prod.yaml:41-63`) | Holds the whole business schema; reachable only from the compose network (`compose.prod.yaml:62-63`) |
 | `migrate` | The `migrate` binary from the same image; SQLx migrator with migrations embedded at compile time | One-shot, after `db` is healthy (`compose.prod.yaml:65-76`) | Applies every pending migration, then exits (`src/bin/migrate.rs:43-44`) |
-| `app` | The `organox` Rust binary (Axum + tower-http), unprivileged uid 10001 | Compose project `organox-prod`, publishes `${APP_PORT:-3003}:3000` (`compose.prod.yaml:78-98`) | Serves `/api/v1/*`, `/healthz`, `/readyz` and the SPA fallback; owns sessions, rate limits and journals (`src/routes.rs:56-100`) |
+| `app` | The `organox` Rust binary (Axum + tower-http), unprivileged uid 10001 | Compose project `organox-prod`, publishes `${APP_PORT:-3003}:3000` (`compose.prod.yaml:78-98`) | Serves `/api/v1/*` (including settings, business profile and ledger routes), `/healthz`, `/readyz` and the SPA fallback; owns sessions and rate limits (`src/routes.rs:56-100`, `src/routes.rs:207-224`, `src/ledger/mod.rs:1-7`) |
 | SPA build | Static assets from the `frontend` build stage | Inside the `app` image at `frontend/build` (`Dockerfile:75`) | The SvelteKit SPA, served by the `app` process; any unmatched non-`/api` path returns `index.html` (`src/routes.rs:175-193`) |
-| Cleanup task | A `tokio` task, not a container | Inside the `app` process (`src/main.rs:91-99`) | Purges expired `sessions` and stale `login_attempts` once an hour, and once at startup (`src/auth/cleanup.rs:17`, `src/auth/cleanup.rs:78-107`) |
-| Backup job | `scripts/backup.sh` driven by a systemd **user** timer (`scripts/install-timer.sh:19-27`) | On the host, outside compose (`docs/backup.md:20-21`) | Dumps, verifies and rotates the database to `$HOME/organox-backups` (`scripts/backup.sh:1-12`) |
+| Cleanup task | A `tokio` task, not a container | Inside the `app` process (`src/main.rs:91-97`) | Purges expired `sessions` and stale `login_attempts` once an hour, and once at startup (`src/auth/cleanup.rs:17`, `src/auth/cleanup.rs:78-107`) |
+| Backup job | `scripts/backup.sh` driven by a systemd **user** timer (`scripts/install-timer.sh:18-31`) | On the host, outside compose (`docs/backup.md:23-24`) | Dumps, verifies and rotates the database to `$HOME/organox-backups` (`scripts/backup.sh:1-13`) |
 
 ## Edges, with protocol and port
 
@@ -85,9 +87,9 @@ app's environment block (`compose.prod.yaml:65-76`, `src/bin/migrate.rs:1-15`).
 | `app` | `db` | PostgreSQL wire protocol over TCP `:5432` (`DATABASE_URL` host `db`) | `compose.prod.yaml:20` |
 | `migrate` | `db` | PostgreSQL wire protocol over TCP `:5432`, one connection | `compose.prod.yaml:20`, `src/bin/migrate.rs:38-44` |
 | `app` | SPA files | Local filesystem read of `frontend/build` | `src/routes.rs:161-163`, `Dockerfile:75` |
-| `app` healthcheck | Itself | `curl -fsS http://127.0.0.1:3000/readyz` | `compose.prod.yaml:92-98` |
+| `app` healthcheck | Itself | `curl -fsS http://127.0.0.1:3000/readyz` | `compose.prod.yaml:93-98` |
 | `db` healthcheck | Itself | `pg_isready -U organox -d organox` | `compose.prod.yaml:57-61` |
-| `backup.sh` | `db` | `docker compose exec -T db pg_dump -Fc`, inside the container over its unix socket | `scripts/backup.sh:73-76` |
+| `backup.sh` | `db` | `docker compose exec -T db pg_dump -Fc`, inside the container over its unix socket | `scripts/backup.sh:73-75` |
 | `backup.sh` | Host directory | POSIX file write, mode `0600` | `scripts/backup.sh:85-86` |
 
 ## What is not a container
@@ -98,15 +100,16 @@ app's environment block (`compose.prod.yaml:65-76`, `src/bin/migrate.rs:1-15`).
   reached on its published port directly.
 - `create-user`: shipped in the image for out-of-band password recovery and run
   by hand inside the `app` container, never as a service
-  (`Dockerfile:68-69`, `README.md:114-119`).
+  (`Dockerfile:67-69`, `README.md:116-121`).
 
 ## Open questions
 
 - **Is a reverse proxy ever required?** Today the app binds `0.0.0.0:3000` and
-  the host firewall decides who may reach it (`compose.prod.yaml:84-85`). No
-  decision is recorded about adding one. TBD (owner: operations).
+  the host firewall decides who may reach it (`compose.prod.yaml:84-86`,
+  `Dockerfile:78-79`). No decision is recorded about adding one.
+  TBD (owner: operations).
 - **Are `db` and `app` meant to be split onto different hosts?** The compose
   file assumes one host and a shared network. TBD (owner: operations).
 - **Is the 10 MB × 5 log rotation per container the intended log retention?**
-  It is what `compose.prod.yaml:10-15` configures, and nothing states a policy.
+  It is what `compose.prod.yaml:10-14` configures, and nothing states a policy.
   TBD (owner: operations).
