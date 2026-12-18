@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "comments": [
+    {
+      "id": "hsaejq6f",
+      "file": "02-ticket-integrado.html",
+      "selector": "#sheet > div > section:nth-of-type(3)",
+      "excerpt": "Datos de la venta CLIENTE Juana OPERADOR admin CREADO 13/12/26, 15:54 COBRADA EL 14/12/26, 19:42 FECHA DE VENCIMIENTO 12 de ene de 2027",
+      "comment": "ela mayoria de esta informacion ya vive en la cabecera, prefiriria eliminarla de aca y agregar a la cabecera lo que falta",
+      "createdAt": "2026-12-18T20:46:24.436Z",
+      "status": "resolved",
+      "sentAt": "2026-12-18T20:46:24.446Z",
+      "resolvedAt": "2026-12-18T20:47:14.911Z",
+      "resolution": "Removed the bottom \"Datos de la venta\" section and moved all sale metadata (cliente, operador, creado, cobrada el, vencimiento) into the header meta strip."
+    },
+    {
+      "id": "z15mwgb5",
+      "file": "02-ticket-integrado.html",
+      "selector": "#sheet > header > dl",
+      "excerpt": "Cliente Juana Operador admin Creado 13/12/26, 15:54 Cobrada el 14/12/26, 19:42 Fecha de vencimiento 12 de ene de 2027",
+      "comment": "estructura mejor esta info, esta muy desparramada. Lo primero tiene que ser la fecha",
+      "createdAt": "2026-12-18T20:48:02.677Z",
+      "status": "resolved",
+      "sentAt": "2026-12-18T20:48:02.687Z",
+      "resolvedAt": "2026-12-18T20:48:44.753Z",
+      "resolution": "Reworked header meta into a labeled 3-column grid with \"Cobrada el\" first, then due date and created date, then customer and operator (2 columns on narrow screens)."
+    },
+    {
+      "id": "0f1ufnhs",
+      "file": "02-ticket-integrado.html",
+      "selector": "#sheet > header > dl > div:nth-of-type(1) > dt",
+      "excerpt": "COBRADA EL",
+      "comment": "en este lugar primero va la fecha creada",
+      "createdAt": "2026-12-18T20:49:38.604Z",
+      "status": "resolved",
+      "sentAt": "2026-12-18T20:50:06.887Z",
+      "resolvedAt": "2026-12-18T20:50:18.124Z",
+      "resolution": "Swapped header meta order: \"Creado\" now first and \"Cobrada el\" third."
+    },
+    {
+      "id": "vpx34q52",
+      "file": "02-ticket-integrado.html",
+      "selector": "#sheet > header > dl > div:nth-of-type(3) > dt",
+      "excerpt": "CREADO",
+      "comment": "y aca la fecha cobrada",
+      "createdAt": "2026-12-18T20:49:53.953Z",
+      "status": "resolved",
+      "sentAt": "2026-12-18T20:50:06.887Z",
+      "resolvedAt": "2026-12-18T20:50:18.124Z",
+      "resolution": "Swapped header meta order: \"Creado\" now first and \"Cobrada el\" third."
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "chosen": "02-ticket-integrado.html",
+  "handoffs": {
+    "02-ticket-integrado.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-18T20:51:32.580Z",
+      "startedAt": "2026-12-18T20:51:38.270Z",
+      "implementedAt": "2026-12-18T20:55:11.788Z",
+      "note": "Implemented in the sales drawer: header meta grid (created, due date, charged at, customer, operator), items table with total footer row, payments table below. Verified with svelte-check, build, sales E2E (32/32) and rendered screenshots at 1440 and 420 px."
+    }
+  }
+}

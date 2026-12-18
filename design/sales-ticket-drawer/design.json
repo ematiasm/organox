@@ -1,0 +1,27 @@
+{
+  "title": "Sales detail drawer — ticket directions",
+  "brief": "Redesign the sales detail drawer (/operations/sales) so it reads more like a ticket/receipt while keeping the current dark olive design language and colors. It must still show the sale header, sale metadata, items, payments, and footer actions, with the total as a prominent row at the end of the items list.",
+  "artboards": [
+    {
+      "file": "01-recibo-centrado.html",
+      "title": "Recibo en columna",
+      "tradeoff": "Most ticket-like: centered paper receipt column with dotted leaders, perforated edges, dashed rules and the total after items; the narrower 420px column leaves side margins and makes long product names wrap sooner.",
+      "width": 1440,
+      "height": 1000
+    },
+    {
+      "file": "02-ticket-integrado.html",
+      "title": "Ticket integrado al drawer",
+      "tradeoff": "Closest to the current UI with the lowest implementation risk: keeps the full-width tables and dashboard language while moving the total into an emphasised tfoot row and compacting metadata; less literal receipt metaphor.",
+      "width": 1440,
+      "height": 1000
+    },
+    {
+      "file": "03-ticket-troquel.html",
+      "title": "Ticket con talón",
+      "tradeoff": "Strongest receipt identity and quickest amount scanning: stub header with perforation, ruled ticket lines and the total after items; metadata is less prominent in the compact footer strip than in the current cards.",
+      "width": 1440,
+      "height": 1000
+    }
+  ]
+}

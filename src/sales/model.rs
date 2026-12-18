@@ -94,6 +94,18 @@ pub struct SalePaymentInput {
     pub amount: Decimal,
 }
 
+/// One tender recorded for a completed sale: how much was paid, with which
+/// method and into which wallet. Ordered like the posting order of the sale's
+/// ledger entry.
+#[derive(Debug, Clone)]
+pub struct SalePayment {
+    pub payment_method_id: Uuid,
+    pub payment_method_name: String,
+    pub wallet_id: Uuid,
+    pub wallet_name: String,
+    pub amount: Decimal,
+}
+
 #[derive(Debug, Clone)]
 pub struct Sale {
     pub id: Uuid,
@@ -115,6 +127,9 @@ pub struct Sale {
     /// Public operator attribution: the user who completed the sale, or its
     /// creator while still a draft. `None` only when that user row is gone.
     pub operator: Option<crate::auth::ActorRef>,
+    /// Tenders collected at checkout, in posting order. Empty for a sale that
+    /// never completed.
+    pub payments: Vec<SalePayment>,
 }
 
 impl Sale {
@@ -123,6 +138,16 @@ impl Sale {
     pub fn total(&self) -> Decimal {
         self.frozen_total
             .unwrap_or_else(|| self.items.iter().map(SaleItem::subtotal).sum())
+    }
+
+    /// Part of a completed sale's total charged to the customer's account
+    /// instead of collected at the till: `total == Σ payments + on_account`.
+    /// A draft has no payments and no account charge yet.
+    pub fn on_account(&self) -> Decimal {
+        if self.status != SaleStatus::Completed {
+            return Decimal::ZERO;
+        }
+        self.total() - self.payments.iter().map(|p| p.amount).sum::<Decimal>()
     }
 
     pub fn item_count(&self) -> usize {
@@ -169,6 +194,7 @@ mod tests {
             customer_name: None,
             due_date: None,
             operator: None,
+            payments: vec![],
         };
 
         // 5600.00 + ROUND(1800.495, 2) [= 1800.50] + 0.30 = 7400.80
@@ -189,6 +215,7 @@ mod tests {
             customer_name: None,
             due_date: None,
             operator: None,
+            payments: vec![],
         };
         assert_eq!(sale.total(), dec!(1.01));
     }
@@ -207,9 +234,50 @@ mod tests {
             customer_name: None,
             due_date: None,
             operator: None,
+            payments: vec![],
         };
         assert_eq!(sale.total(), Decimal::ZERO);
         assert_eq!(sale.item_count(), 0);
+    }
+
+    #[test]
+    fn on_account_is_the_part_the_tenders_did_not_cover() {
+        let item = item(dec!(1), dec!(100));
+        let payment = |amount: Decimal| SalePayment {
+            payment_method_id: Uuid::now_v7(),
+            payment_method_name: "Cash".into(),
+            wallet_id: Uuid::now_v7(),
+            wallet_name: "Caja".into(),
+            amount,
+        };
+
+        let mut sale = Sale {
+            id: Uuid::now_v7(),
+            status: SaleStatus::Completed,
+            items: vec![item.clone()],
+            frozen_total: Some(dec!(100)),
+            created_by: Uuid::now_v7(),
+            created_at: Utc::now(),
+            completed_at: Some(Utc::now()),
+            customer_id: Some(Uuid::now_v7()),
+            customer_name: Some("Ana".into()),
+            due_date: None,
+            operator: None,
+            payments: vec![payment(dec!(40))],
+        };
+        assert_eq!(sale.on_account(), dec!(60));
+
+        sale.payments.push(payment(dec!(60)));
+        assert_eq!(sale.on_account(), dec!(0));
+
+        let draft = Sale {
+            status: SaleStatus::Draft,
+            frozen_total: None,
+            completed_at: None,
+            payments: vec![],
+            ..sale
+        };
+        assert_eq!(draft.on_account(), dec!(0));
     }
 
     #[test]
