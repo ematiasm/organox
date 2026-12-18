@@ -55,6 +55,19 @@ pub struct SaleItemResponse {
     pub subtotal: String,
 }
 
+/// One tender that settled part of a sale at checkout: the method it was paid
+/// with, the wallet the money entered and how much. A sale can have several;
+/// a draft has none.
+#[derive(Serialize, ToSchema)]
+pub struct SalePaymentResponse {
+    pub payment_method_id: Uuid,
+    pub payment_method_name: String,
+    pub wallet_id: Uuid,
+    pub wallet_name: String,
+    /// Money with two decimals.
+    pub amount: String,
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct SaleResponse {
     pub id: Uuid,
@@ -75,6 +88,13 @@ pub struct SaleResponse {
     /// Public operator attribution: the user who completed the sale, or its
     /// creator while still a draft. `null` only when that user row is gone.
     pub operator: Option<crate::auth::ActorRef>,
+    /// Tenders collected at the till, in the order they were posted. A sale
+    /// can be paid with several.
+    pub payments: Vec<SalePaymentResponse>,
+    /// Portion of the total charged to the customer's account instead of
+    /// collected at the till; `"0.00"` unless the sale used the account.
+    /// `Σ payments + on_account == total` for a completed sale.
+    pub on_account: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -527,6 +547,9 @@ async fn list_sales(
 use crate::money::{format_money, format_quantity};
 
 fn to_response(sale: Sale) -> SaleResponse {
+    let total = format_money(sale.total());
+    let on_account = format_money(sale.on_account());
+
     let items: Vec<SaleItemResponse> = sale
         .items
         .iter()
@@ -540,12 +563,26 @@ fn to_response(sale: Sale) -> SaleResponse {
         })
         .collect();
 
+    let payments: Vec<SalePaymentResponse> = sale
+        .payments
+        .into_iter()
+        .map(|payment| SalePaymentResponse {
+            payment_method_id: payment.payment_method_id,
+            payment_method_name: payment.payment_method_name,
+            wallet_id: payment.wallet_id,
+            wallet_name: payment.wallet_name,
+            amount: format_money(payment.amount),
+        })
+        .collect();
+
     SaleResponse {
         id: sale.id,
         status: sale.status,
         item_count: items.len(),
-        total: format_money(sale.total()),
+        total,
         items,
+        payments,
+        on_account,
         customer_id: sale.customer_id,
         customer_name: sale.customer_name,
         due_date: sale.due_date,

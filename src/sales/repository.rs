@@ -10,7 +10,7 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-use super::model::{Sale, SaleItem, SalePaymentInput, SaleStatus};
+use super::model::{Sale, SaleItem, SalePayment, SalePaymentInput, SaleStatus};
 use crate::ledger::{
     self, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry, NewJournalLine,
     SALES_REVENUE_ACCOUNT_ID,
@@ -580,6 +580,11 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
         None
     };
 
+    let payments = sale_payments(pool, &[sale_id])
+        .await?
+        .remove(&sale_id)
+        .unwrap_or_default();
+
     Ok(Some(Sale {
         id: row.id,
         status: row.status,
@@ -607,6 +612,7 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
                 unit_price: i.unit_price,
             })
             .collect(),
+        payments,
     }))
 }
 
@@ -631,6 +637,54 @@ pub async fn find_open_draft_for_user(
     .await?;
 
     Ok(id)
+}
+
+/// Tenders collected at checkout for each sale in `sale_ids`, keyed by sale and
+/// ordered by the posting order of the sale's ledger entry.
+///
+/// Every completed sale — walk-in or registered customer — posts one wallet
+/// `cash_leg` debit per tender on its `sale_completion` entry, so one batched
+/// read covers both checkout paths. The on-account part never becomes a tender.
+async fn sale_payments(
+    pool: &PgPool,
+    sale_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<SalePayment>>, RepoError> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT je.source_id AS "sale_id!",
+               jl.payment_method_id AS "payment_method_id!",
+               pm.name AS "payment_method_name!",
+               w.id AS "wallet_id!",
+               w.name AS "wallet_name!",
+               jl.debit::numeric(14,2) AS "amount!: Decimal"
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        JOIN payment_methods pm ON pm.id = jl.payment_method_id
+        JOIN wallets w ON w.ledger_account_id = jl.account_id
+        WHERE je.entry_type = 'sale_completion'
+          AND je.source_type = 'sale'
+          AND je.source_id = ANY($1)
+          AND jl.line_kind = 'cash_leg'
+          AND jl.payment_method_id IS NOT NULL
+        ORDER BY je.source_id, je.seq, jl.line_no
+        "#,
+        sale_ids
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut by_sale: HashMap<Uuid, Vec<SalePayment>> = HashMap::new();
+    for row in rows {
+        by_sale.entry(row.sale_id).or_default().push(SalePayment {
+            payment_method_id: row.payment_method_id,
+            payment_method_name: row.payment_method_name,
+            wallet_id: row.wallet_id,
+            wallet_name: row.wallet_name,
+            amount: row.amount,
+        });
+    }
+
+    Ok(by_sale)
 }
 
 #[derive(Debug)]
@@ -1300,6 +1354,8 @@ pub async fn list_completed(
     .fetch_all(pool)
     .await?;
 
+    let mut payments_by_sale = sale_payments(pool, &ids).await?;
+
     let mut items_by_sale: HashMap<Uuid, Vec<SaleItem>> = HashMap::new();
     for item in item_rows {
         items_by_sale
@@ -1341,6 +1397,7 @@ pub async fn list_completed(
                 row.operator_id,
                 row.operator_display_name,
             ),
+            payments: payments_by_sale.remove(&row.id).unwrap_or_default(),
         })
         .collect();
 

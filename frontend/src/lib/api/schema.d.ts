@@ -3268,6 +3268,21 @@ export interface components {
             /** Format: uuid */
             payment_method_id: string;
         };
+        /**
+         * @description One tender that settled part of a sale at checkout: the method it was paid
+         *     with, the wallet the money entered and how much. A sale can have several;
+         *     a draft has none.
+         */
+        SalePaymentResponse: {
+            /** @description Money with two decimals. */
+            amount: string;
+            /** Format: uuid */
+            payment_method_id: string;
+            payment_method_name: string;
+            /** Format: uuid */
+            wallet_id: string;
+            wallet_name: string;
+        };
         SaleResponse: {
             /** Format: date-time */
             completed_at?: string | null;
@@ -3292,7 +3307,18 @@ export interface components {
             id: string;
             item_count: number;
             items: components["schemas"]["SaleItemResponse"][];
+            /**
+             * @description Portion of the total charged to the customer's account instead of
+             *     collected at the till; `"0.00"` unless the sale used the account.
+             *     `Σ payments + on_account == total` for a completed sale.
+             */
+            on_account: string;
             operator?: components["schemas"]["ActorRef"] | null;
+            /**
+             * @description Tenders collected at the till, in the order they were posted. A sale
+             *     can be paid with several.
+             */
+            payments: components["schemas"]["SalePaymentResponse"][];
             status: components["schemas"]["SaleStatus"];
             /** @description Calculated on the server. The client displays it, not decides it. */
             total: string;

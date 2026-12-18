@@ -173,7 +173,7 @@ the row.
 | Method | Route | What it does |
 |---|---|---|
 | POST | `/api/v1/sales/draft` | Opens a draft or returns the open one (`reused: true`) |
-| GET | `/api/v1/sales/{id}` | Sale with items (each carrying its product's `unit`), total, `customer_id`, `customer_name`, `due_date`, and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the sale, or its creator while draft; preserved if deactivated, `null` only if the user row is gone) |
+| GET | `/api/v1/sales/{id}` | Sale with items (each carrying its product's `unit`), total, `payments` (each tender as `{payment_method_id, payment_method_name, wallet_id, wallet_name, amount}`), `on_account`, `customer_id`, `customer_name`, `due_date`, and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the sale, or its creator while draft; preserved if deactivated, `null` only if the user row is gone) |
 | POST | `/api/v1/sales/{id}/items` | Adds; if it was already there, adds the quantity |
 | PUT | `/api/v1/sales/{id}/items/{product_id}` | Sets the quantity; `0` removes it |
 | DELETE | `/api/v1/sales/{id}/items/{product_id}` | Removes the item |
@@ -181,13 +181,14 @@ the row.
 | POST | `/api/v1/sales/{id}/cancel` | Cancels the draft |
 | PUT | `/api/v1/sales/{id}/customer` | Attaches or clears the draft's customer; body `{"customer_id": "<uuid>"}` or `{"customer_id": null}` |
 | PUT | `/api/v1/sales/{id}/due-date` | Sets or clears the draft's `due_date` (`{"due_date": "YYYY-MM-DD"}` or `null`) |
-| GET | `/api/v1/sales` | Charged sales, newest first, paginated with `limit` (1–200, default 50) and `offset`; returns `{items, limit, offset, total}`, where each sale carries `operator: { id, display_name } \| null` (`ActorRef`) |
+| GET | `/api/v1/sales` | Charged sales, newest first, paginated with `limit` (1–200, default 50) and `offset`; returns `{items, limit, offset, total}`, where each sale carries its `payments`, `on_account`, and `operator: { id, display_name } \| null` (`ActorRef`) |
 
 `GET /api/v1/sales` answers one page of charged sales plus the total number of
 charged sales, so a client can walk the history without asking for an unbounded
-result. Items for every sale on the page are read in one batched query: listing
-50 sales is a fixed number of statements, not one per sale. The same screen in
-the app pages through that envelope (`/operations/sales?page=N`).
+result. Items and `payments` for every sale on the page are read in one batched
+query each: listing 50 sales is a fixed number of statements, not one per sale.
+The same screen in the app pages through that envelope
+(`/operations/sales?page=N`).
 
 ## How the sale is paid
 
@@ -211,6 +212,13 @@ Charging requires that `Σ payments + on_account == sale.total`.
     (`seq ASC, line_no ASC`) up to `min(on_account, available_credit, sale_outstanding)`.
     `CompletedSaleResponse.credit_applied` reports how much credit applied
     automatically; `on_account - credit_applied` is the net debt added.
+
+Reading a sale back reports the same split: `SaleResponse.payments` lists every
+checkout tender (method, wallet, amount) in posting order and
+`SaleResponse.on_account` is the part charged to the customer's account, so for
+a completed sale `Σ payments + on_account == total`. A draft or cancelled sale
+reports no payments and `"0.00"` on account. Credit-note refunds are separate
+documents and never rewrite the sale's original payments.
 
 Wallets, payment methods, and the unified double-entry core have their own
 document: `docs/payments.md`. The receivables sub-ledger, collections, credit

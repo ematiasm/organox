@@ -10125,6 +10125,37 @@
           }
         }
       },
+      "SalePaymentResponse": {
+        "type": "object",
+        "description": "One tender that settled part of a sale at checkout: the method it was paid\nwith, the wallet the money entered and how much. A sale can have several;\na draft has none.",
+        "required": [
+          "payment_method_id",
+          "payment_method_name",
+          "wallet_id",
+          "wallet_name",
+          "amount"
+        ],
+        "properties": {
+          "amount": {
+            "type": "string",
+            "description": "Money with two decimals."
+          },
+          "payment_method_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "payment_method_name": {
+            "type": "string"
+          },
+          "wallet_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "wallet_name": {
+            "type": "string"
+          }
+        }
+      },
       "SaleResponse": {
         "type": "object",
         "required": [
@@ -10133,7 +10164,9 @@
           "items",
           "total",
           "item_count",
-          "created_at"
+          "created_at",
+          "payments",
+          "on_account"
         ],
         "properties": {
           "completed_at": {
@@ -10184,6 +10217,10 @@
               "$ref": "#/components/schemas/SaleItemResponse"
             }
           },
+          "on_account": {
+            "type": "string",
+            "description": "Portion of the total charged to the customer's account instead of\ncollected at the till; `\"0.00\"` unless the sale used the account.\n`Σ payments + on_account == total` for a completed sale."
+          },
           "operator": {
             "oneOf": [
               {
@@ -10194,6 +10231,13 @@
                 "type": "null"
               }
             ]
+          },
+          "payments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SalePaymentResponse"
+            },
+            "description": "Tenders collected at the till, in the order they were posted. A sale\ncan be paid with several."
           },
           "status": {
             "$ref": "#/components/schemas/SaleStatus"

@@ -726,6 +726,138 @@ async fn http_sales_list_paginates(pool: PgPool) {
     assert_eq!(clamped["offset"], 0);
 }
 
+async fn get_json(pool: &PgPool, cookie: &str, uri: &str) -> serde_json::Value {
+    use tower::ServiceExt;
+    let res = app(pool.clone())
+        .oneshot(
+            with_session("GET", uri, cookie)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), axum::http::StatusCode::OK);
+    serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 65536).await.unwrap()).unwrap()
+}
+
+/// Every sale read reports how it was paid: each checkout tender with its
+/// method, wallet and amount, plus the on-account part.
+#[sqlx::test]
+async fn sale_reads_report_each_payment_and_the_on_account_part(pool: PgPool) {
+    let (actor, draft, product, cookie) = draft_at_price(&pool, dec!(100)).await;
+
+    // A draft has no payments and nothing on account.
+    let draft_body = get_json(&pool, &cookie, &format!("/api/v1/sales/{draft}")).await;
+    assert_eq!(draft_body["payments"], serde_json::json!([]));
+    assert_eq!(draft_body["on_account"], "0.00");
+
+    let cash_method = cash(&pool).await;
+    let cash_wallet = wallet_for(&pool, cash_method).await;
+    let card_wallet = payments::create_wallet(
+        &pool,
+        CreateWalletInput {
+            name: "Banco".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let card_method = payments::create_method(
+        &pool,
+        CreateMethodInput {
+            name: "Card".to_string(),
+            wallet_id: card_wallet,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Two tenders on one sale: both come back in posting order.
+    let response = http_complete(
+        &pool,
+        &cookie,
+        draft,
+        serde_json::json!({
+            "payments": [
+                { "payment_method_id": cash_method, "amount": "60.00" },
+                { "payment_method_id": card_method, "amount": "40.00" }
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+
+    let expected_split = serde_json::json!([
+        {
+            "payment_method_id": cash_method,
+            "payment_method_name": "Cash",
+            "wallet_id": cash_wallet,
+            "wallet_name": "Caja",
+            "amount": "60.00"
+        },
+        {
+            "payment_method_id": card_method,
+            "payment_method_name": "Card",
+            "wallet_id": card_wallet,
+            "wallet_name": "Banco",
+            "amount": "40.00"
+        }
+    ]);
+    let detail = get_json(&pool, &cookie, &format!("/api/v1/sales/{draft}")).await;
+    assert_eq!(detail["total"], "100.00");
+    assert_eq!(detail["on_account"], "0.00");
+    assert_eq!(detail["payments"], expected_split);
+
+    // The list carries the same payments for its rows.
+    let list = get_json(&pool, &cookie, "/api/v1/sales?limit=10").await;
+    assert_eq!(list["items"][0]["id"], serde_json::json!(draft));
+    assert_eq!(list["items"][0]["payments"], expected_split);
+    assert_eq!(list["items"][0]["on_account"], "0.00");
+
+    // A registered sale paid partly on account: the tender is the cash part
+    // and the rest is reported on account, so payments plus on account equals
+    // the total.
+    let (second, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, second, product, dec!(1))
+        .await
+        .unwrap();
+    let customer = seed_customer(&pool, "Ana Pérez").await;
+    sales::set_customer(&pool, second, Some(customer))
+        .await
+        .unwrap();
+    let response = http_complete(
+        &pool,
+        &cookie,
+        second,
+        serde_json::json!({
+            "payments": [ { "payment_method_id": cash_method, "amount": "40.00" } ],
+            "on_account": "60.00"
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+
+    let detail = get_json(&pool, &cookie, &format!("/api/v1/sales/{second}")).await;
+    assert_eq!(detail["total"], "100.00");
+    assert_eq!(detail["on_account"], "60.00");
+    assert_eq!(
+        detail["payments"],
+        serde_json::json!([
+            {
+                "payment_method_id": cash_method,
+                "payment_method_name": "Cash",
+                "wallet_id": cash_wallet,
+                "wallet_name": "Caja",
+                "amount": "40.00"
+            }
+        ])
+    );
+
+    let list = get_json(&pool, &cookie, "/api/v1/sales?limit=10").await;
+    assert_eq!(list["items"][0]["id"], serde_json::json!(second));
+    assert_eq!(list["items"][0]["on_account"], "60.00");
+    assert_eq!(list["items"][0]["payments"], detail["payments"]);
+}
+
 // --- Customer -----------------------------------------------------------
 
 async fn seed_customer(pool: &PgPool, name: &str) -> Uuid {

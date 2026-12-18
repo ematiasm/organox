@@ -241,6 +241,7 @@ pub struct Problem {
         crate::sales::handlers::SaleResponse,
         crate::sales::handlers::SaleListResponse,
         crate::sales::handlers::SaleItemResponse,
+        crate::sales::handlers::SalePaymentResponse,
         crate::sales::handlers::DraftResponse,
         crate::sales::handlers::CompletedSaleResponse,
         crate::sales::handlers::CompleteSaleRequest,
