@@ -1,7 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { api, ApiError, type ProductUnit } from '$lib/api/client';
-	import UnitDialog from '$lib/components/unit-dialog.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import {
@@ -15,44 +13,55 @@
 	import { activeLabelKey } from '$lib/i18n/enums.ts';
 	import { t, tp } from '$lib/i18n/index.svelte.ts';
 
-	// Unlike its siblings, this panel loads its own list: the products loader
-	// page also has to keep its tab contract, and units are a handful of rows
-	// with no pagination, so one request on mount (inactive included, so their
-	// state stays visible) is the whole load.
+	let {
+		refresh,
+		onOpen,
+		onCreate
+	}: {
+		/** Bumped by the page after a save in the drawer reloads its data. */
+		refresh: number;
+		/** A row asks the page to open that unit in the drawer (URL state). */
+		onOpen: (unit: ProductUnit) => void;
+		/** The header asks the page to open the drawer for a new unit. */
+		onCreate: () => void;
+	} = $props();
+
+	/** Units the panel lists, inactive included so their state is visible. */
 	let units = $state<ProductUnit[]>([]);
+	/** The units list failed to load; the panel keeps the rest of the tab usable. */
 	let loadFailed = $state(false);
-	let dialogOpen = $state(false);
-	let editing = $state<ProductUnit | null>(null);
+	/** Monotonic request id: stale responses from overlapping loads are ignored. */
+	let loadSeq = 0;
+
+	/** The pending confirmation is transient component state: it is not shareable,
+	 * and reopening the page must not restore it. The editing surface is the page's
+	 * drawer, driven by the URL like the product, group and category ones. */
 	let confirmId = $state<string | null>(null);
 	let deactivating = $state<string | null>(null);
 	let reactivating = $state<string | null>(null);
 	let error = $state<string | null>(null);
 
 	async function load() {
+		const seq = ++loadSeq;
 		try {
-			units = await api.listProductUnits({ includeInactive: true });
+			const next = await api.listProductUnits({ includeInactive: true });
+			// A later load already started; its answer is the one that applies.
+			if (seq !== loadSeq) return;
+			units = next;
 			loadFailed = false;
 		} catch {
+			if (seq !== loadSeq) return;
 			loadFailed = true;
 		}
 	}
 
-	onMount(load);
-
-	/** Everything after a write: the panel is the only reader of this list. */
-	async function changed() {
-		await load();
-	}
-
-	function startCreate() {
-		editing = null;
-		dialogOpen = true;
-	}
-
-	function startEdit(unit: ProductUnit) {
-		editing = unit;
-		dialogOpen = true;
-	}
+	// Fetch on mount and whenever the drawer reports a save. Reading `refresh`
+	// before starting the async load keeps tracked state out of the synchronous
+	// effect body.
+	$effect(() => {
+		void refresh;
+		void load();
+	});
 
 	/** The server is the only validator; its `problem.detail` is the message. */
 	function failure(cause: unknown): string {
@@ -76,7 +85,7 @@
 		error = null;
 		try {
 			await api.deactivateProductUnit(unit.id);
-			await changed();
+			await load();
 		} catch (cause) {
 			error = failure(cause);
 		} finally {
@@ -90,7 +99,7 @@
 		error = null;
 		try {
 			await api.updateProductUnit(unit.id, { is_active: true });
-			await changed();
+			await load();
 		} catch (cause) {
 			error = failure(cause);
 		} finally {
@@ -109,7 +118,7 @@
 		</div>
 		<div class="flex items-center gap-3">
 			<span class="text-xs text-muted-foreground">{tp('units.total', units.length)}</span>
-			<Button size="sm" onclick={startCreate}>
+			<Button size="sm" onclick={onCreate}>
 				{t('units.new')}
 			</Button>
 		</div>
@@ -142,8 +151,12 @@
 				</TableHeader>
 				<TableBody>
 					{#each units as unit (unit.id)}
-						<TableRow>
-							<TableCell class="font-medium">{unit.name}</TableCell>
+						<TableRow class="cursor-pointer" onclick={() => onOpen(unit)}>
+							<TableCell class="font-medium">
+								<!-- A real button so the row is reachable by keyboard; the click bubbles
+								     to the row handler. -->
+								<button type="button" class="text-left">{unit.name}</button>
+							</TableCell>
 							<TableCell class="font-mono text-muted-foreground">{unit.code}</TableCell>
 							<TableCell>
 								<Badge variant={unit.allows_fractional ? 'outline' : 'secondary'}>
@@ -160,7 +173,14 @@
 							</TableCell>
 							<TableCell class="text-right">
 								<div class="flex flex-wrap justify-end gap-1.5">
-									<Button variant="outline" size="xs" onclick={() => startEdit(unit)}>
+									<Button
+										variant="outline"
+										size="xs"
+										onclick={(event) => {
+											event.stopPropagation();
+											onOpen(unit);
+										}}
+									>
 										{t('common.edit')}
 									</Button>
 									{#if unit.is_active}
@@ -175,20 +195,33 @@
 												variant="destructive"
 												size="xs"
 												disabled={deactivating === unit.id}
-												onclick={() => deactivate(unit)}
+												onclick={(event) => {
+													event.stopPropagation();
+													deactivate(unit);
+												}}
 											>
 												{deactivating === unit.id
 													? t('common.deactivating')
 													: t('common.confirmDeactivation')}
 											</Button>
-											<Button variant="ghost" size="xs" onclick={() => (confirmId = null)}>
+											<Button
+												variant="ghost"
+												size="xs"
+												onclick={(event) => {
+													event.stopPropagation();
+													confirmId = null;
+												}}
+											>
 												{t('common.cancel')}
 											</Button>
 										{:else}
 											<Button
 												variant="destructive"
 												size="xs"
-												onclick={() => (confirmId = unit.id)}
+												onclick={(event) => {
+													event.stopPropagation();
+													confirmId = unit.id;
+												}}
 											>
 												{t('common.deactivate')}
 											</Button>
@@ -198,7 +231,10 @@
 											variant="outline"
 											size="xs"
 											disabled={reactivating === unit.id}
-											onclick={() => reactivate(unit)}
+											onclick={(event) => {
+												event.stopPropagation();
+												reactivate(unit);
+											}}
 										>
 											{reactivating === unit.id ? t('common.activating') : t('common.activate')}
 										</Button>
@@ -212,10 +248,3 @@
 		</div>
 	{/if}
 </section>
-
-<UnitDialog
-	open={dialogOpen}
-	unit={editing}
-	onClose={() => (dialogOpen = false)}
-	onSaved={changed}
-/>
