@@ -184,7 +184,9 @@ test('opens the category drawer from the row and from the edit button on the cat
 	const row = page.getByRole('row', { name: new RegExp(name) });
 	await expect(row).toBeVisible();
 	await row.getByRole('cell').nth(1).click();
-	await expect(page).toHaveURL(/[?&]category=/);
+	await expect(page).toHaveURL(/[?&]category_drawer=/);
+	const categoryId = new URL(page.url()).searchParams.get('category_drawer') ?? '';
+	expect(categoryId).not.toBe('');
 	await expect(sheet).toBeVisible();
 	await expect(sheet.locator('#category-name')).toHaveValue(name);
 
@@ -193,6 +195,19 @@ test('opens the category drawer from the row and from the edit button on the cat
 	await expect(sheet).toBeHidden();
 	await expect(page).toHaveURL(/tab=categories/);
 	await expect(page.getByRole('heading', { name: 'Categories', level: 2 })).toBeVisible();
+
+	// `category_id` filters the catalog and `category_drawer` opens the drawer:
+	// a filtered catalog URL must neither open the drawer nor seed a create form.
+	await page.goto(`/products?category_id=${encodeURIComponent(categoryId)}`);
+	await page.getByRole('tab', { name: 'Categories' }).click();
+	await expect(sheet).toHaveCount(0);
+	expect(new URL(page.url()).searchParams.get('category_id')).toBe(categoryId);
+	expect(new URL(page.url()).searchParams.has('category_drawer')).toBe(false);
+	await page.getByRole('button', { name: 'New category' }).click();
+	await expect(sheet).toBeVisible();
+	await expect(sheet.locator('#category-name')).toHaveValue('');
+	await sheet.getByRole('button', { name: 'Cancel' }).click();
+	await expect(sheet).toBeHidden();
 
 	// The actions column keeps opening the same surface.
 	await row.getByRole('button', { name: 'Edit', exact: true }).click();

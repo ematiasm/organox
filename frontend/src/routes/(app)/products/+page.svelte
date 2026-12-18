@@ -45,11 +45,11 @@
 	// Use `$derived` instead of seeded `$state`: the URL is the source of truth
 	// for search, keeping the input in sync after using Back.
 	let search = $derived(data.search);
-	let selectedCategory = $derived(data.categoryId || ALL_CATEGORIES);
+	let selectedCategory = $derived(data.productCategoryId || ALL_CATEGORIES);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 
 	let filterCategoryOptions = $derived(
-		data.categories.filter((c) => c.is_active || c.id === data.categoryId)
+		data.categories.filter((c) => c.is_active || c.id === data.productCategoryId)
 	);
 
 	function filterCategoryLabel(value: string): string {
@@ -69,26 +69,32 @@
 	 * omission is what lets the drawer open and close without moving the list
 	 * underneath it.
 	 *
-	 * `new`, `id`, `group` and `category` are mutually exclusive drawer states;
-	 * search, page and include-inactive changes drop them, because a new result set
+	 * `new`, `id`, `group` and `categoryDrawer` are mutually exclusive drawer
+	 * states; `productCategoryId` is the catalog's `category_id` filter and
+	 * `categoryDrawer` is the categories panel's `category_drawer` drawer selection:
+	 * different concepts that must never share a query key. Search, page and
+	 * include-inactive changes drop the drawer states, because a new result set
 	 * closes the peek. Switching tabs drops them as well, so a drawer never floats
 	 * over another panel, while the product filters survive the trip.
 	 */
 	function productsUrl(params: {
 		search?: string;
-		categoryId?: string | null;
+		productCategoryId?: string | null;
 		page?: number;
 		includeInactive?: boolean;
 		id?: string | null;
 		new?: boolean;
 		group?: string | null;
-		category?: string | null;
+		categoryDrawer?: string | null;
 		tab?: Tab;
 	}): string {
 		const query = new URLSearchParams();
 		const term = (params.search ?? search).trim();
 		if (term) query.set('search', term);
-		const catId = params.categoryId === undefined ? data.categoryId : (params.categoryId ?? '');
+		const catId =
+			params.productCategoryId === undefined
+				? data.productCategoryId
+				: (params.productCategoryId ?? '');
 		if (catId) query.set('category_id', catId);
 		if ((params.page ?? data.page) > 1) query.set('page', String(params.page ?? data.page));
 		if (params.includeInactive ?? data.includeInactive) query.set('include_inactive', '1');
@@ -98,7 +104,7 @@
 		if (params.new) query.set('new', '1');
 		else if (params.id) query.set('id', params.id);
 		else if (params.group) query.set('group', params.group);
-		else if (params.category) query.set('category', params.category);
+		else if (params.categoryDrawer) query.set('category_drawer', params.categoryDrawer);
 
 		const qs = query.toString();
 		return qs ? `/products?${qs}` : '/products';
@@ -149,13 +155,14 @@
 		goto(productsUrl({ new: false, group: null }), { replace: true });
 	}
 
-	// The categories panel uses the same side drawer, selected by `?category=<id>`.
+	// The categories panel uses the same side drawer, selected by
+	// `?category_drawer=<id>`; the catalog's `category_id` filter is a different key.
 	function openCategory(id: string) {
-		goto(productsUrl({ category: id }));
+		goto(productsUrl({ categoryDrawer: id }));
 	}
 
 	function closeCategoryDrawer() {
-		goto(productsUrl({ new: false, category: null }), { replace: true });
+		goto(productsUrl({ new: false, categoryDrawer: null }), { replace: true });
 	}
 
 	// The page has one create state (`?new=1`) and the tab says which panel owns
@@ -224,7 +231,7 @@
 					onValueChange={(value) => {
 						goto(
 							productsUrl({
-								categoryId: value === ALL_CATEGORIES ? null : value,
+								productCategoryId: value === ALL_CATEGORIES ? null : value,
 								page: 1
 							}),
 							{ reset: false }
@@ -264,7 +271,7 @@
 			<div class="rounded-lg border border-border p-10 text-center text-sm text-muted-foreground">
 				{#if data.search}
 					{t('products.emptySearch', { term: data.search })}
-				{:else if data.categoryId}
+				{:else if data.productCategoryId}
 					{t('products.emptyCategory')}
 				{:else}
 					{t('products.empty')}
@@ -408,11 +415,11 @@
 	onSaved={invalidateAll}
 />
 
-<!-- The categories panel edits in the same side sheet, selected by `?category=<id>`
-     on its own tab. -->
+<!-- The categories panel edits in the same side sheet, selected by
+     `?category_drawer=<id>` on its own tab. -->
 <CategoryDrawer
-	open={data.tab === 'categories' && (data.category !== null || data.creating)}
-	category={data.category}
+	open={data.tab === 'categories' && (data.drawerCategory !== null || data.creating)}
+	category={data.drawerCategory}
 	onClose={closeCategoryDrawer}
 	onSaved={invalidateAll}
 />
