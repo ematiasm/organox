@@ -2,14 +2,14 @@
 title: 0014 — Quantity rules follow the product unit
 owner: TBD
 sources:
-  - migrations/0016_add_product_units.up.sql
+  - migrations/0001_init.sql
   - src/catalog/validation.rs
   - src/catalog/service.rs
   - src/error.rs
   - docs/catalog.md
   - docs/data-model.md
   - tests/db_invariants.rs
-verified: 870e09f
+verified: 87c6514
 status: current
 ---
 

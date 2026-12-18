@@ -4,8 +4,9 @@ owner: TBD
 sources:
   - src/**
   - migrations/0001_init.sql
+  - migrations/0002_add_product_group_share_price.up.sql
   - docs/adr/0015-unified-double-entry-sub-ledger.md
-verified: ae2d5b8
+verified: 8619aae
 status: current
 ---
 
@@ -17,24 +18,26 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 
 | Term | Meaning | Not to be confused with | In code |
 |---|---|---|---|
-| Owner | The single top role: manages users and settings, does everything a manager does | Manager | `Role::Owner`, `src/auth/model.rs` |
-| Manager | Day-to-day role: catalog, sales, purchases, accounts. Cannot manage users or settings | Owner | `Role::Manager`, `src/auth/model.rs` |
-| Capability check | A boolean method on `Role` (`can_manage_users`, `can_manage_settings`) enforced through `AuthUser::require_*` | A permissions table (there is none) | `src/auth/model.rs`, `src/auth/extract.rs` |
-| Setup | The one-time first-run flow that creates the initial owner when no user exists | User management | `needs_setup`, `setup_initial_owner`, `src/auth/service.rs` |
+| Owner | The single top role: manages users, settings and business profile, views the global trial balance, and does everything a manager does | Manager | `Role::Owner`, `src/auth/model.rs` |
+| Manager | Day-to-day role: catalog, sales, purchases, accounts. Cannot manage users, settings or the business profile, and cannot view the trial balance | Owner | `Role::Manager`, `src/auth/model.rs` |
+| Capability check | A boolean method on `Role` (`can_manage_users`, `can_manage_settings`, `can_manage_business_profile`, `can_view_trial_balance`) enforced through `AuthUser::require_*` | A permissions table (there is none) | `src/auth/model.rs`, `src/auth/extract.rs` |
+| Setup | The one-time first-run flow that creates the initial owner when no user exists, optionally storing initial settings and business profile fields in the same transaction | User management | `needs_setup`, `setup_initial_owner`, `src/auth/service.rs` |
 | Session | A row in `sessions` plus an opaque cookie token. The database stores only the token's SHA-256 | An access token / JWT (there is none) | `sessions` table, `src/auth/token.rs` |
-| Login attempt | A recorded failure used by rate limiting; survives logout | Audit log (there is none) | `login_attempts`, `src/ratelimit/mod.rs` |
+| Login attempt | A recorded failure used by rate limiting; survives logout | Audit log (there is none) | `login_attempts`, `src/ratelimit/account.rs` |
+| Operator attribution | Public attribution of a user on business documents: `{ id, display_name }` only, never username, email or role | A `users` row or login identity | `ActorRef`, `src/auth/model.rs` |
 
 ## Catalog and stock
 
 | Term | Meaning | Not to be confused with | In code |
 |---|---|---|---|
 | Product | A catalog item that is either a physical good or a service | Service (a `products` row with `kind = 'service'`) | `products`, `product_kind`, `migrations/0001_init.sql` |
-| Product group | A named set of products that share policy flags with their members | Category | `product_groups`, `migrations/0001_init.sql` |
+| Product group | A named set of products that share policy flags (`share_cost`, `share_price`, `share_category`) with their members | Category | `product_groups`, `migrations/0001_init.sql`, `migrations/0002_add_product_group_share_price.up.sql` |
 | Category | A single classification value assigned to a product | Product group | `categories`, `migrations/0001_init.sql` |
 | Unit of measure | The editable row in `product_units` that says how a product or service is measured (`unit`, `g`, `kg`, `ml`, `l`, `m`, or a shop-created code); `products.unit_id` points at it and defaults to the seeded `unit` | An enum, or `allows_fractional` on its own | `product_units`, `products.unit_id`, `migrations/0001_init.sql` |
 | Measured unit | A unit with `allows_fractional = true` (`g`, `kg`, `ml`, `l`, `m` as seeded): its products record fractional quantities | Whole unit | `product_units.allows_fractional` |
 | Whole quantity | A quantity with no fractional part, as required for a product whose unit does not allow fractions. `1.000` is whole: the test is a zero fractional part, not the written scale | A quantity written without decimals, or one rounded to a whole number | `is_whole`, `ValidationError::QuantityNotWhole`, `src/catalog/validation.rs` |
-| Shared cost / shared price / shared category | Group flags: every member carries one cost, one sale price, and one category. The shared value is **never stored on the group** — it is derived from the members, and propagation keeps the members in step | A group-level column | `share_cost`, `share_price`, `share_category` |
+| Shared cost / shared price / shared category | Independent group flags: when on, every member carries one cost, one sale price, or one category. The shared value is **never stored on the group** — it is derived from the members (for cost and price, the single distinct non-null value when they agree), and propagation keeps every member, inactive ones included, in step | A group-level column | `share_cost`, `share_price`, `share_category`, `src/catalog/service.rs` |
+| Group sync confirmation | Operator consent (`confirm_group_sync: true`) for a product `PATCH` or bulk-pricing request to rewrite siblings in a group with a shared policy. For a product staying in its group the service evaluates policies in the order cost, then price, then category: a changed cost, a changed resolved price (including a price moved by `markup_percent` or a cost edit's ratio), or a changed category on a member with siblings returns `409` unless confirmed (`GroupSyncNotConfirmed`, `GroupPriceSyncNotConfirmed`, `GroupCategorySyncNotConfirmed`); bulk pricing checks cost then price the same way. One flag covers every changing policy. In contrast, `422` covers disagreement a write cannot propagate rather than missing confirmation: creating in a shared-policy group with a differing cost, price or category (including any category in an all-uncategorized group), a `PATCH` joining a shared-policy group with a differing cost, price or category, or an explicit `category_id: null` against a group that shares one category (a confirmed join unifies the target group instead of returning `409`), a group update that enables a share flag over divergent members without a unifying value, supplies a unifying value while its flag would be off, or names an inactive category, and conflicting costs or prices inside a bulk-pricing shared group. | Joining or creating with a conflicting value (`422`); enabling a policy on divergent members (`422`) | `confirm_group_sync`, `CatalogError::{GroupSyncNotConfirmed, GroupPriceSyncNotConfirmed, GroupCategorySyncNotConfirmed}`, `ValidationError::{GroupSharedCost, GroupSharedPrice, GroupSharedCategory, GroupSharesNoCategory, GroupCostsDiverge, GroupPricesDiverge, GroupCategoriesDiverge}`, `src/catalog/service.rs:731-921`, `:1595-1622`, `:1831-1961`, `src/catalog/validation.rs:134-197`, `src/catalog/handlers.rs:1671-1685` |
 | Stock movement | One signed append-only row that changed stock, with a reason | Stock (the sum) | `stock_movements`, `movement_reason` |
 | Movement reason | Why stock moved: `purchase`, `sale`, `adjustment`, `loss`, `return`, `purchase_return` | Any status field | `movement_reason`, `migrations/0001_init.sql` |
 | Stock | The signed sum of a product's movements. `products` has no stock column | Stock movement | `docs/catalog.md` |
@@ -50,6 +53,7 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Completed | A sale that recorded its payments and wrote stock and ledger effects | Draft | `complete_with_options`, `src/sales/service.rs` |
 | Cancelled | A draft abandoned before completion | A credit note (which reverses a completed sale) | `cancel`, `src/sales/service.rs` |
 | On account | The unpaid portion of a completed sale remaining open on the customer's AR sub-ledger | A receipt (which pays account debt) | `complete_with_on_account`, `src/sales/service.rs` |
+| Walk-in sale | A completed sale with no `customer_id`; posts `Dr Wallet(cash_leg) / Cr SalesRevenue(revenue_leg)` directly and never touches customer AR, and a `customer_credit` return is refused (`422`) | A registered customer sale (Option A, which posts a full AR `charge`) | `customer_id IS NULL`, ADR 0015, `src/sales/repository.rs`, `src/credit_notes/service.rs` |
 | Due date | A date recorded on a sale **and** on a purchase; informational — it does not drive aging | Payment term days (the default it comes from) | `sales.due_date`, `purchases.due_date` |
 | Payment term days | Per-customer/supplier default that computes the due date | Due date | `customers.payment_term_days`, `suppliers.payment_term_days` |
 
@@ -57,13 +61,14 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 
 | Term | Meaning | Not to be confused with | In code |
 |---|---|---|---|
-| Payment method | A named tender (cash, card, transfer) chosen when money is recorded | Wallet (where the money lands) | `payment_methods`, `migrations/0001_init.sql` |
-| Wallet | A place money actually sits or is owed from, linked 1:1 to a `wallet` ledger account | Payment method | `wallets`, `wallets.ledger_account_id` |
+| Payment method | A named tender (cash, card, transfer) chosen when money is recorded, pointing at the default wallet future money lands in; past movements keep the wallet account they hit | Wallet (where the money lands) | `payment_methods`, `payment_methods.wallet_id`, `migrations/0001_init.sql` |
+| Wallet | A place money actually sits or is owed from, linked 1:1 to a `wallet` ledger account; balance is derived from `ledger_wallet_balances` | Payment method | `wallets`, `wallets.ledger_account_id`, `ledger_wallet_balances` |
 | Ledger account | A financial account (`wallet`, `customer_ar`, `supplier_ap`, `revenue`, `purchases`, `expense`, `adjustment`) with a fixed normal side (`debit` or `credit`) | A `customers`/`suppliers`/`wallets` domain row | `ledger_accounts`, `LedgerAccountKind`, `src/ledger/model.rs` |
 | Journal entry | One atomic, immutable accounting event with global sequence `seq` whose `journal_lines` balance (`SUM(debit) = SUM(credit)`, ≥ 2 lines) | A single statement line | `journal_entries`, `JournalEntryType` |
-| Journal line | One strictly-positive `debit` or `credit` posting on one `ledger_accounts` row, ordered deterministically by `(seq, line_no)` | Wallet movement (which is a projection over wallet lines) | `journal_lines`, `JournalLineKind` |
+| Journal line | One strictly-positive `debit` or `credit` posting on one `ledger_accounts` row, tagged with a `line_kind` from `JournalLineKind` and ordered deterministically by `(seq, line_no)` | Wallet movement (which is a projection over wallet lines) | `journal_lines`, `JournalLineKind` |
+| Reversal entry | A `journal_entries` row with `entry_type = reversal` that exactly mirrors one other entry: unique non-self `reverses_entry_id`, every line `line_kind = reversal_leg` (valid only here), and a commit-time trigger checks the mirrored debits/credits; an entry can be reversed only once | A compensating manual expense or adjustment | `JournalEntryType::Reversal`, `JournalLineKind::ReversalLeg`, `journal_entries_not_self_reversal`, `migrations/0001_init.sql` |
 | Wallet movement | API projection of one `journal_lines` row targeting a `wallet` account, typed by `WalletMovementKind` (11 values) | Party sub-ledger line | `src/payments/model.rs`, `src/payments/repository.rs` |
-| Trial balance | Global audit report proving `SUM(debit) == SUM(credit)` across every `ledger_accounts` row | A party account statement | `GET /api/v1/ledger/trial-balance`, `src/ledger/handlers.rs` |
+| Trial balance | Owner-only global audit report proving `SUM(debit) == SUM(credit)` across every `ledger_accounts` row, aggregated by `LedgerAccountKind` with `is_balanced`; managers get `403` | A party account statement | `GET /api/v1/ledger/trial-balance`, `Role::can_view_trial_balance`, `src/ledger/handlers.rs`, `src/ledger/repository.rs` |
 | Amount | A positive money value with at most two decimals, at most `MAX_AMOUNT`. Three decimals are **rejected**, never rounded | A computed total | `validate_amount`, `src/accounts/validation.rs`, `src/money.rs` |
 
 ## Buy and return
@@ -72,6 +77,8 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 |---|---|---|---|
 | Purchase | A supplier-facing document with items, a supplier, an optional external reference and a status (draft/completed/cancelled) | Sale | `purchases`, `purchase_items` |
 | External reference | The supplier's own invoice or document number for a purchase | Internal purchase id | `purchases.external_reference` |
+| Supplier cost history | Per-(product, supplier) row in `product_supplier_costs` holding the latest positive unit cost (`current_cost`), the immediately preceding distinct cost (`previous_cost`) and `last_purchase_id`; feeds purchase-entry prefills and `supplier_previous_cost` | The product's catalog cost (`products.cost`) | `product_supplier_costs`, `migrations/0001_init.sql`, `src/purchases/repository.rs` |
+| Cost-change suggestion | A completed purchase line whose positive `unit_cost` differs from `products.cost`, returned in `cost_changes[]` with `direction` (`initial`/`increase`/`decrease`), `suggested_price`, `supplier_previous_cost` and optional `group_sync`; applying it is a separate confirmed bulk-pricing action | A catalog cost write made automatically by the purchase | `PurchaseCostChange`, `PurchaseCostChangeGroupSync`, `src/purchases/model.rs`, `src/purchases/repository.rs` |
 | Purchase return | Sending goods back to a supplier against a completed purchase | Credit note (customer side) | `purchase_returns`, `purchase_return_items` |
 | Supplier credit | Surplus from a purchase return left as unallocated `return_credit` on the supplier's AP sub-ledger | Wallet refund (`return_refund` + wallet `cash_leg`) | `purchase_return_surplus_mode = 'supplier_credit'` |
 
@@ -93,14 +100,16 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Credit note | A customer-side reversal of a completed sale, with an operator-chosen surplus mode | Purchase return | `credit_notes`, `credit_note_items` |
 | Surplus mode | Where the paid surplus of a return goes: `wallet_refund` (out/in of wallets via `return_refund`) or `customer_credit`/`supplier_credit` (stays as available credit) | Refund amount | `credit_note_surplus_mode`, `purchase_return_surplus_mode` |
 | Credit refund | Paying out or receiving back standalone credit the account already held | Return refund (part of a credit note / purchase return) | `credit_refund`, `src/customer_accounts/service.rs`, `src/supplier_accounts/service.rs` |
-| Idempotency key | A client-supplied non-blank string (≤100 chars) scoped by `idempotency_scope` that makes money writes safe to retry | A database id | `MAX_IDEMPOTENCY_KEY_LEN`, `journal_entries_idempotency_uniq` |
+| Idempotency key | A client-supplied non-blank string (≤100 chars) unique per `idempotency_scope` across entry types that makes money writes safe to retry | A database id | `MAX_IDEMPOTENCY_KEY_LEN`, `journal_entries_idempotency_uniq` |
 
 ## Cross-cutting
 
 | Term | Meaning | Not to be confused with | In code |
 |---|---|---|---|
-| Ledger | An append-only table whose rows can never be updated or deleted; corrections use compensating entries (`reverses_entry_id`) | An ordinary mutable table | Triggers in `migrations/0001_init.sql`, ADR 0006 & ADR 0015 |
+| Ledger | An append-only accounting table (`ledger_accounts`, `journal_entries`, `journal_lines`, `ledger_allocations`) whose rows can never be updated or deleted; corrections use compensating entries or an exact-mirror reversal entry (`reverses_entry_id`, non-self) | An ordinary mutable table | Triggers in `migrations/0001_init.sql`, ADR 0006 & ADR 0015 |
 | Derive, don't store | The house rule for anything computable (stock, markup, group cost/price/category, wallet balance, account position): compute it from the rows that own the fact | Caching | ADRs `0005`, `0015`, `ledger_party_balances`, `ledger_wallet_balances` |
+| Business profile | The singleton `business_profile` row with store identity, contact, tax and bank data plus an optional PNG/JPEG/WebP logo; profile reads/writes and logo writes are owner-only, while logo bytes are readable by any session | General store settings | `business_profile`, `BusinessProfile`, `src/business_profile/service.rs` |
+| General store settings | The singleton `app_settings` row holding the store IANA `timezone`, default UI `locale` (`en`/`es`), `time_format` (`auto`/`h12`/`h23`) and the out-of-stock sale policy `allow_out_of_stock_sales` (default `false`; when true completion skips the stock check and the balance may go negative); reads are open to any session, updates are owner-only | Business profile | `app_settings`, `AppSettings`, `src/settings/service.rs`, `src/sales/repository.rs` |
 | Problem document | The RFC 7807 JSON body every error returns, with `type: about:blank` | An error code (there are none) | `src/error.rs` |
 | Offline SQLx | Building without a live database by trusting the committed `.sqlx/` query cache | Migrations | `SQLX_OFFLINE`, `Makefile` |
 | Probe | A browser end-to-end target selected by `PROBE` in the E2E suite | A unit test | `scripts/e2e.sh`, `Makefile` |
