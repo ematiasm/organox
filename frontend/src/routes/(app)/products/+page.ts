@@ -27,7 +27,7 @@ const CATEGORY_PAGE_SIZE = 200;
 // `ssr = false` is inherited from the private layout's +layout.ts.
 export async function load({ url }: { url: URL }) {
 	const search = url.searchParams.get('search') ?? '';
-	const categoryId = url.searchParams.get('category_id') ?? '';
+	const productCategoryId = url.searchParams.get('category_id') ?? '';
 
 	// `page` is 1-based in the URL because it is what a human shares, and
 	// `offset` is 0-based in the API because it is what SQL takes. Converting
@@ -52,7 +52,7 @@ export async function load({ url }: { url: URL }) {
 	const [list, groups, categories] = await Promise.all([
 		api.listProducts({
 			search: search || undefined,
-			categoryId: categoryId || undefined,
+			categoryId: productCategoryId || undefined,
 			includeInactive,
 			limit: PAGE_SIZE,
 			offset: (page - 1) * PAGE_SIZE
@@ -72,13 +72,16 @@ export async function load({ url }: { url: URL }) {
 
 	const total = list.total ?? 0;
 
-	// `id` selects the drawer's product and `group` the group drawer of the groups
-	// panel; `?new` opens the drawer the current tab owns empty for creation. The URL
-	// is the source of truth for the same reason as `search` and `page`: Back closes
-	// the drawer and a link to an item is shareable.
+	// `id` selects the drawer's product, `group` the group drawer of the groups
+	// panel and `category_drawer` the category drawer of the categories panel;
+	// `?new` opens the drawer the current tab owns empty for creation. `category_id`
+	// is the catalog filter and never opens a drawer. The URL is the source of truth
+	// for the same reason as `search` and `page`: Back closes the drawer and a link
+	// to an item is shareable.
 	const id = url.searchParams.get('id') ?? '';
 	const creating = url.searchParams.get('new') === '1';
 	const groupId = url.searchParams.get('group') ?? '';
+	const categoryDrawerId = url.searchParams.get('category_drawer') ?? '';
 
 	// A stale `?id=` (removed elsewhere, hand-typed URL) must not take the whole
 	// list down: the drawer says "not found" and the list stays usable. Any
@@ -120,9 +123,29 @@ export async function load({ url }: { url: URL }) {
 		}
 	}
 
+	// Same contract for the categories panel: the list is capped, so a category
+	// beyond it (or a shared link to one) resolves through the detail endpoint. A
+	// stale id leaves the drawer closed and the list usable.
+	let drawerCategory: Category | null = null;
+	if (categoryDrawerId) {
+		drawerCategory =
+			(categories.items ?? []).find((item) => item.id === categoryDrawerId) ?? null;
+		if (!drawerCategory) {
+			try {
+				drawerCategory = await api.getCategory(categoryDrawerId);
+			} catch (error) {
+				if (error instanceof ApiError && error.status === 404) {
+					drawerCategory = null;
+				} else {
+					throw error;
+				}
+			}
+		}
+	}
+
 	return {
 		search,
-		categoryId,
+		productCategoryId,
 		page,
 		includeInactive,
 		tab,
@@ -131,6 +154,7 @@ export async function load({ url }: { url: URL }) {
 		product,
 		movements,
 		group,
+		drawerCategory,
 		items: list.items ?? [],
 		limit: list.limit ?? PAGE_SIZE,
 		// The offset the server actually used, not the one requested: the screen
@@ -146,7 +170,7 @@ export async function load({ url }: { url: URL }) {
 		categoriesTotal: categories.total ?? 0
 	} satisfies {
 		search: string;
-		categoryId: string;
+		productCategoryId: string;
 		page: number;
 		includeInactive: boolean;
 		tab: 'products' | 'groups' | 'categories' | 'units';
@@ -161,6 +185,7 @@ export async function load({ url }: { url: URL }) {
 		lastPage: number;
 		groups: ProductGroup[];
 		group: ProductGroup | null;
+		drawerCategory: Category | null;
 		groupsTotal: number;
 		categories: Category[];
 		categoriesTotal: number;
