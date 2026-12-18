@@ -17,10 +17,10 @@ Two conventions, and the reason for the second:
 1. **System-wide documents live by type**: `architecture/`, `adr/`, `security/`, `operations/`, `api/`.
 2. **Feature documents live flat, at `docs/<feature>.md`**, not under `docs/features/<feature>/`.
 
-The 13 feature documents predate this tree, run from 118 to 561 lines each, and are linked from the repository `README.md`; the code is organised by domain module under `src/` (`src/lib.rs:6-29`) with the routes merged under `/api/v1` (`src/routes.rs:196-223`). Moving them into per-feature folders would have split the same facts across a second home for no gain, so each feature keeps one document, and the material that would have been `data.md` / `states.md` / `flows.md` lives in exactly one place:
+The 13 feature documents predate this tree, run from 133 to 690 lines each, and are linked from the repository `README.md`; the code is organised by domain module under `src/` (`src/lib.rs:3-30`) with the routes merged under `/api/v1` (`src/routes.rs:196-225`). Moving them into per-feature folders would have split the same facts across a second home for no gain, so each feature keeps one document, and the material that would have been `data.md` / `states.md` / `flows.md` lives in exactly one place:
 
 - **tables, columns, writers and money rules** → [data-model.md](data-model.md);
-- **lifecycles** → a `## Lifecycle` section inside the feature document that owns the state: the Postgres status enum for sales and purchases (`sale_status`, `purchase_status`), and for auth the activity flag plus the session row, because neither is an enum — `users.is_active` is a `boolean` and a session is live while `expires_at > now()` (`docs/auth.md:290-295`);
+- **lifecycles** → a `## Lifecycle` section inside the feature document that owns the state: the Postgres status enum for sales and purchases (`sale_status`, `purchase_status`), and for auth the activity flag plus the session row, because neither is an enum — `users.is_active` is a `boolean` and a session is live while `expires_at > now()` (`docs/auth.md:331-338`);
 - **flows** → the sequence the feature document already narrates, quoted against the service functions that perform it.
 
 ## Features
@@ -29,9 +29,9 @@ The 13 feature documents predate this tree, run from 118 to 561 lines each, and 
 |---|---|---|
 | Authentication | Sessions, roles, setup, user management | [auth.md](auth.md) |
 | Login rate limiting | Per-account and per-IP limits on the credential endpoints | [ratelimit.md](ratelimit.md) |
-| Catalog and stock | Products, groups, categories, barcodes, the movement ledger | [catalog.md](catalog.md) |
+| Catalog and stock | Products, units of measure, groups, categories, shared costs/prices, barcodes, supplier costs, the movement ledger | [catalog.md](catalog.md) |
 | Sales | The server-side cart, drafts, completion, on-account sales | [sales.md](sales.md) |
-| Payments | Payment methods, wallets and the wallet ledger | [payments.md](payments.md) |
+| Payments | Payment methods, wallets, the unified double-entry sub-ledger and trial balance | [payments.md](payments.md) |
 | Credit notes | Reversing a completed sale, and where the surplus goes | [credit-notes.md](credit-notes.md) |
 | Customers | Counterparty records, deactivation, search | [customers.md](customers.md) |
 | Customer accounts | Credit sales, receipts, allocations, receivables, aging | [customer-accounts.md](customer-accounts.md) |
@@ -60,6 +60,8 @@ Accepted ADRs, each recording a decision the repository already enforces. They e
 | [0011](adr/0011-errors-are-rfc-7807-problem-documents.md) | Errors are RFC 7807 problem documents; the status is the contract |
 | [0012](adr/0012-decimals-travel-as-strings.md) | Decimals travel as strings, never as JSON floats |
 | [0013](adr/0013-supplier-credit-limit-is-informational.md) | The supplier credit limit is informational, not a purchase ceiling |
+| [0014](adr/0014-quantity-rules-follow-the-product-unit.md) | Quantity rules follow the product unit — whole quantities only for non-fractional units, no quantity rows for services, enforced by database triggers |
+| [0015](adr/0015-unified-double-entry-sub-ledger.md) | Unified double-entry sub-ledger with full counterparty traceability |
 
 ## Operations and security
 
@@ -77,9 +79,11 @@ Accepted ADRs, each recording a decision the repository already enforces. They e
 
 ## Known stale statements
 
-These were found while writing the tree above and deliberately **not** fixed, because that pass only added front matter and Lifecycle sections. They are real defects in prose, listed here rather than silently corrected; each is tracked as its own issue so it can be decided rather than forgotten.
+These were found while writing the tree above and deliberately **not** fixed in that pass, because it only added front matter and Lifecycle sections. The one item recorded here is now resolved:
 
-1. **[auth.md](auth.md), line 115** summarises the roles as "`owner` (everything) and `manager` (everything except managing users)", which omits that store settings are owner-only too: `can_manage_settings` is also `matches!(self, Role::Owner)` (`src/auth/model.rs:70-72`). [ADR 0008](adr/0008-two-roles-with-boolean-capabilities.md) states it correctly, so the two documents disagree. The sentence was left alone because that pass froze the existing bodies.
+1. **[auth.md](auth.md), line 115 — resolved in `cb94520`.** The role summary there used to say "`owner` (everything) and `manager` (everything except managing users)", which omitted that store settings are owner-only too: `can_manage_settings` is also `matches!(self, Role::Owner)` (`src/auth/model.rs:70-72`). [ADR 0008](adr/0008-two-roles-with-boolean-capabilities.md) states that correctly, so the two documents disagreed. The Roles section now lists all four owner-only capabilities — users, store settings, the business profile and the global trial balance — matching ADR 0008 (`docs/auth.md:114-119`).
+
+There are currently no unresolved prose defects tracked in this section.
 
 ## Keeping this current
 
