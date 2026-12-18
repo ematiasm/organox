@@ -9,22 +9,29 @@ sources:
   - src/bin/migrate.rs
   - src/routes.rs
   - src/config.rs
+  - src/main.rs
+  - Makefile
+  - scripts/dev.sh
+  - scripts/e2e.sh
+  - scripts/restore-check.sh
   - migrations/
   - tests/deploy.rs
   - scripts/install-timer.sh
   - scripts/backup.sh
+  - scripts/ci-changes.sh
   - .github/workflows/ci.yml
   - .github/workflows/e2e.yml
   - rust-toolchain.toml
-verified: e27b863
+  - src/error.rs
+verified: f53bfa9
 status: current
 ---
 
 # Deploy and rollback
 
 One host, two containers plus a one-shot migration step: `db`, `migrate`, `app`
-(`compose.prod.yaml:1-8`). The application container serves both the API and the
-SPA, so there is exactly one origin and the `SameSite=Strict` cookie works
+(`compose.prod.yaml:40-98`). The application container serves both the API and
+the SPA, so there is exactly one origin and the `SameSite=Strict` cookie works
 without CORS (`compose.prod.yaml:1-3`).
 
 Where each piece runs, and what the two CI workflows do, is
@@ -35,32 +42,35 @@ the operational sequence, the checklist, and the rollback decision.
 
 | Artifact | Built from | Source |
 |---|---|---|
-| The image (`organox:local`) | `Dockerfile`: SPA build, then the three release binaries, then a `debian:bookworm-slim` runtime running as uid 10001 | `Dockerfile:7-79` |
+| The image (`organox:local`) | `Dockerfile`: SPA build, then the three release binaries, then a `debian:bookworm-slim` runtime running as uid 10001 | `Dockerfile:7-81` |
 | The schema | `migrations/`, embedded into the `migrate` binary at compile time | `src/bin/migrate.rs:43` |
 | The environment | `.env.prod` on the host, interpolated into `compose.prod.yaml` | `compose.prod.yaml:5-7`, `:16-38` |
 | The host timer (optional) | `scripts/install-timer.sh` | `scripts/install-timer.sh:35-71` |
 
 There is **no deployment workflow**. The two workflows build and test only:
-`ci.yml` runs fmt, clippy, tests, frontend checks, and a "generated files are
-current" guard (`.github/workflows/ci.yml:25-201`); `.github/workflows/e2e.yml` runs the browser suite on demand
-(`README.md:55`). Publishing the image and restarting the stack are manual steps
-on the host (`README.md:99-112`).
+`ci.yml` classifies changed paths (`scripts/ci-changes.sh:1-74`, invoked at
+`.github/workflows/ci.yml:56-58`) and runs fmt and clippy (`:60-83`), tests
+(`:85-130`), frontend checks (`:132-160`), and a "generated files are current"
+guard (`:162-201`); `.github/workflows/e2e.yml` runs the browser suite on pull
+requests, pushes to `main`, and on demand (`:12-32`, `:116-120`). Publishing the
+image and restarting the stack are manual steps on the host
+(`README.md:101-121`).
 
 ## Deploy order
 
 The order is enforced by the compose file, not by the operator's memory:
 
 1. **Build the image** — `docker compose -f compose.prod.yaml --env-file .env.prod build`
-   (`README.md:108`). The build is offline by design: `SQLX_OFFLINE=true` checks
+   (`README.md:110`). The build is offline by design: `SQLX_OFFLINE=true` checks
    every SQL macro against the committed `.sqlx/` cache and `--locked` refuses
    to resolve versions the lockfile does not hold (`Dockerfile:32-51`).
 2. **Have `.env.prod` in place** — copied from `.env.prod.example`
-   (`README.md:103-106`). It must define `POSTGRES_PASSWORD`, or compose cannot
+   (`README.md:103-108`). It must define `POSTGRES_PASSWORD`, or compose cannot
    even render: `${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}`
    (`compose.prod.yaml:20`, `:47`). The password must be URL-safe because it is
    interpolated into `DATABASE_URL` (`compose.prod.yaml:17-19`).
 3. **Start the stack** — `docker compose -f compose.prod.yaml --env-file .env.prod up -d`
-   (`README.md:109`). Compose then runs, in this order:
+   (`README.md:110-111`). Compose then runs, in this order:
    - `db` starts and must pass `pg_isready` before anything else
      (`compose.prod.yaml:57-61`);
    - `migrate` runs **to completion** as its own one-shot container
@@ -73,13 +83,13 @@ The order is enforced by the compose file, not by the operator's memory:
    `http://127.0.0.1:3000/readyz` every 10 s with 5 retries and a 10 s start
    period (`compose.prod.yaml:93-98`). From the host:
    `curl -i http://localhost:3003/readyz` must return `204`
-   (`README.md:112`, `src/routes.rs:233-238`).
+   (`README.md:114`, `src/routes.rs:233-240`).
 5. **Finish first-run setup** — on an empty database, open
-   `http://<host-ip>:3003` and complete `/setup` (`README.md:112`,
-   `docs/auth.md:138-159`).
+   `http://<host-ip>:3003` and complete `/setup` (`README.md:114`,
+   `docs/auth.md:156-168`).
 
    Do this before opening the port to anything wider: `/setup` is
-   unauthenticated by design (`docs/auth.md:155-159`).
+   unauthenticated by design (`docs/auth.md:194-197`).
 
 ```mermaid
 flowchart LR
@@ -102,6 +112,15 @@ flowchart LR
 > of serving traffic against a half-migrated schema.
 
 ### When migration 0016 aborts: fractional data it refuses to bury
+
+> **Stale (squashed migrations):** this section describes
+> `0016_add_product_units.up.sql` from before migrations were consolidated into
+> `migrations/0001_init.sql` (plus
+> `migrations/0002_add_product_group_share_price.up.sql`). That migration file no
+> longer exists; the product-unit tables and quantity triggers are part of the
+> baseline schema in `migrations/0001_init.sql`, and the runtime conflict sentence
+> is `src/error.rs:57-80`. The historical detail below is kept for databases
+> created before the squash and is not an action for a fresh deployment.
 
 Migration `0016` (product units) starts with a preflight scan. If the database
 already holds fractional quantities in any of the five quantity tables
@@ -150,7 +169,7 @@ Each item is a command you can run, in order. Nothing here is automated.
 |---|---|---|---|
 | 1 | The tree is clean and built from a known commit | `git status --short && git log -1 --oneline` | No unexpected changes; note the commit |
 | 2 | The local gate passed | `make check` | Exit `0` (`Makefile:21-27`) |
-| 3 | The browser suite passed (if the change is UI-visible) | `make e2e` | Exit `0`, `all requested E2E checks passed` (`scripts/e2e.sh:236`) |
+| 3 | The browser suite passed (if the change is UI-visible) | `make e2e` | Exit `0`, `all requested E2E checks passed` (`scripts/e2e.sh:240`) |
 | 4 | `.env.prod` exists and defines a URL-safe password | `test -f .env.prod && grep -c '^POSTGRES_PASSWORD=' .env.prod` | `1` (`compose.prod.yaml:20`) |
 | 5 | Compose can render the stack | `docker compose -f compose.prod.yaml --env-file .env.prod config >/dev/null` | Exit `0`; this is the same path `tests/deploy.rs:62-102` uses |
 | 6 | A recent backup exists and has been proven | `scripts/backup.sh && scripts/restore-check.sh` | `backup ok:` and `restore check ok:` (`scripts/backup.sh:89`, `scripts/restore-check.sh:115`) |
@@ -171,14 +190,14 @@ docker compose -f compose.prod.yaml --env-file .env.prod logs --tail=50 app
 ```
 
 - `ps -a` shows `migrate` as `Exited (0)`; anything else means step 3 did not
-  finish (`README.md:112`).
+  finish (`README.md:114`).
 - `/readyz` `204` means the pool answers `SELECT 1`; `503` means it does not
-  (`src/routes.rs:233-238`).
+  (`src/routes.rs:233-240`).
 - The log must show `starting organox` with `bind` and `db_max_connections`, and
   `listening on http://...` (`src/main.rs:34-38`, `:54`).
 - Then log in and look at real data. A stack that is "up" and a screen that is
   empty is the failure the backup document exists to prevent
-  (`docs/backup.md:102-103`).
+  (`docs/backup.md:110-111`).
 
 ## Rollback
 
@@ -211,10 +230,12 @@ never migrates on startup on purpose: "A restarting process that migrates races
 itself, and a fresh instance would apply migrations concurrently with the old
 one. One guarded step, then the server." (`src/bin/migrate.rs:13-15`).
 
-The repository does contain `*.down.sql` files, but **nothing in a deployment
-runs them**: they are executed only by tests
-(`tests/db_invariants.rs:1372`, `tests/schema_baseline.rs:321`). There is no
-`sqlx migrate revert` anywhere in the `Makefile`, the scripts, or the workflows.
+The repository contains one `*.down.sql` file
+(`migrations/0002_add_product_group_share_price.down.sql`), but **nothing in a
+deployment runs it**, and no test, script, `Makefile` target or workflow
+references it: there is no `sqlx migrate revert` anywhere in the `Makefile`, the
+scripts, the workflows, or `tests/`. The pre-squash down files were removed when
+the schema was consolidated into `migrations/0001_init.sql`.
 
 Consequence: after a release that added a migration, rolling the image back
 leaves the **newer** schema in place and runs the **older** code against it. Any
@@ -230,10 +251,10 @@ rollback unsafe. Nothing checks for this.
 Restore from a backup, not from the previous image:
 
 1. Stop `app` so nothing writes (`docker compose ... stop app`,
-   `docs/backup.md:129`).
+   `docs/backup.md:137`).
 2. Follow [runbooks/restore-from-backup](runbooks/restore-from-backup.md).
 3. Re-pin the image to the release that produced the backup, then bring the
-   stack up and look at the data (`docs/backup.md:102-103`).
+   stack up and look at the data (`docs/backup.md:110-111`).
 
 What is lost is every write between the backup and the failure. That window is
 the daily timer's interval unless a manual backup runs first
@@ -243,14 +264,14 @@ the daily timer's interval unless a manual backup runs first
 ### Postgres major-version upgrades are not rollbacks
 
 Bumping the image tag in `compose.prod.yaml` is a different operation with its
-own procedure and its own volume copy: `docs/backup.md:105-186`. Do not treat it
+own procedure and its own volume copy: `docs/backup.md:113-188`. Do not treat it
 as a deploy.
 
 ## Open questions
 
 - Is there a maintenance window, or is downtime during `migrate` acceptable?
   Nothing in the repository states one, and `app` is simply waiting for the
-  migration container (`compose.prod.yaml:87-91`). `TBD (owner: …)`
+  migration container (`compose.prod.yaml:87-92`). `TBD (owner: …)`
 - Should the deployment image be tagged by commit instead of the fixed
   `organox:local` (`compose.prod.yaml:66`, `:79`), so a previous image can be
   re-run without rebuilding? `TBD (owner: …)`

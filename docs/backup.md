@@ -7,8 +7,11 @@ sources:
   - scripts/restore-check.sh
   - scripts/install-timer.sh
   - compose.prod.yaml
+  - compose.yaml
   - .github/workflows/ci.yml
-verified: fca520e
+  - .github/workflows/e2e.yml
+  - migrations/0001_init.sql
+verified: f53bfa9
 status: current
 ---
 
@@ -187,8 +190,9 @@ docker compose -f compose.prod.yaml --env-file .env.prod up -d
 Development data is disposable and needs no dump: `docker compose down -v`,
 `docker compose up -d`, `make migrate`.
 
-The same tag lives in `.github/workflows/ci.yml`: bump it in the same change, or
-the suite keeps testing the previous major while the deployment runs the new one.
+The same tag lives in `.github/workflows/ci.yml:96` and
+`.github/workflows/e2e.yml:62`: bump it in the same change, or the suites keep
+testing the previous major while the deployment runs the new one.
 
 ## Proving a backup is real
 
