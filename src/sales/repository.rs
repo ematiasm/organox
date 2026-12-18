@@ -580,10 +580,18 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
         None
     };
 
-    let payments = sale_payments(pool, &[sale_id])
-        .await?
-        .remove(&sale_id)
-        .unwrap_or_default();
+    // Status and tenders are read in separate statements, so a completion can
+    // commit between them. Skipping tenders only when the observed row is a
+    // draft keeps a stale draft response from mixing a concurrent completion's
+    // tenders while preserving persisted history for every other status.
+    let payments = if row.status != SaleStatus::Draft {
+        sale_payments(pool, &[sale_id])
+            .await?
+            .remove(&sale_id)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
 
     Ok(Some(Sale {
         id: row.id,
