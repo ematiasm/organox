@@ -5,7 +5,7 @@ sources:
   - src/purchases/**
   - src/ledger/**
   - migrations/0001_init.sql
-verified: ae2d5b8
+verified: f53bfa9
 status: current
 ---
 
@@ -74,7 +74,8 @@ updates in one batch:
   inactive ones included, even when only the price changes relative to cost;
   conflicting named prices in one request are `422`, unconfirmed sibling cost
   or price rewrites are `409`, and no named price preserves the group's current
-  shared price; when `share_cost` is also on, cost propagation carries the same
+  shared price (falling back to the ratio rule only when no shared price exists
+  yet); when `share_cost` is also on, cost propagation carries the same
   shared price to every member instead of ratio-derived sibling prices. A
   `share_cost`-only group keeps its baseline rule: a single named price spreads
   only with a confirmed cost change (for example after rounding), while
@@ -133,17 +134,22 @@ BEGIN
   SELECT status, supplier_id FROM purchases WHERE id = ? FOR UPDATE
   verify status = 'draft', supplier_id IS NOT NULL, items non-empty
   for each item (ordered by product_id):
-    SELECT kind, is_active FROM products WHERE id = ? FOR UPDATE
-    verify active product (not service); accumulate server-calculated total
-  verify Σ payments + on_account == total and active payment methods / wallets
-  pg_advisory_xact_lock(hashtextextended(supplier.ledger_account_id::text, 0)) (5s lock_timeout -> 409)
+    SELECT kind, is_active, cost, price, group share flags FROM products ... FOR UPDATE OF p
+    verify active product (not service); accumulate server-calculated total and cost snapshot
+  if on_account > 0:
+    resolve payments (active payment methods / wallets; Σ payments + on_account == total)
+  if total > 0 or on_account > 0:
+    lock_supplier(suppliers.ledger_account_id): SET LOCAL lock_timeout = '5s' + ledger::lock_account (55P03 -> 409)
   SELECT name, is_active FROM suppliers WHERE id = ? FOR UPDATE
   verify active supplier (credit_limit is informational only — never blocks completion)
+  if on_account == 0:
+    resolve payments (active payment methods / wallets; Σ payments + on_account == total)
   for each item:
     INSERT stock_movements (reason = 'purchase', quantity, unit_cost)
-    UPSERT product_supplier_costs (when unit_cost > 0)
   UPDATE purchases SET status = 'completed', supplier_name = ?, total = ?, completed_by = ?, completed_at = now(), note = ?, purchase_date = COALESCE(?, purchase_date),
-    external_reference = CASE WHEN ? THEN ? ELSE external_reference END
+    external_reference = CASE WHEN ? THEN ? ELSE external_reference END,
+    due_date = CASE WHEN ? THEN ? ELSE due_date END
+  for each item with unit_cost > 0: UPSERT product_supplier_costs
   if total > 0:
     POST balanced journal_entry (source_type = 'purchase'):
       Dr PurchasesCost (purchases_leg = total) / Cr SupplierAP (charge = total)
@@ -159,13 +165,19 @@ supplier, deactivated product, payment sum mismatch, inactive method or wallet,
 or busy supplier account), the transaction rolls back and leaves the purchase as
 a `draft` with zero stock or financial ledger rows written.
 
-Lock ordering is consistent across every writer: purchase completion always
-acquires `purchases` → `products` (in deterministic `product_id` order) →
-supplier `ledger_account_id` advisory lock → `suppliers FOR UPDATE`, while
-standalone `supplier_accounts` writers and supplier deactivation only acquire
-the supplier `ledger_account_id` advisory lock → `suppliers FOR UPDATE` and
-never lock `purchases` or `products`. Because no transaction inverts any pair in
-that hierarchy, concurrent completions, account payments/refunds, and
+Lock ordering is consistent across every writer. Positive-total purchase
+completion acquires `purchases FOR UPDATE` → `products FOR UPDATE` (in
+deterministic `product_id` order) → supplier `ledger_account_id` advisory lock
+(through `lock_supplier`: `SET LOCAL lock_timeout = '5s'` + `ledger::lock_account`)
+→ `suppliers FOR UPDATE`; a zero-total purchase skips the advisory lock and
+journal entry but still locks `suppliers FOR UPDATE` to verify the supplier is
+active. Positive-total purchase returns take `purchases FOR NO KEY UPDATE` →
+`products FOR UPDATE` → the same supplier advisory lock without locking the
+`suppliers` row.
+Standalone `supplier_accounts` writers take only the supplier advisory lock, and
+supplier deactivation takes it before updating `suppliers`; none of them lock
+`purchases` or `products`. Because no transaction inverts any pair in that
+hierarchy, concurrent completions, returns, account payments/refunds, and
 deactivations cannot deadlock.
 
 ## Supplier snapshot at completion
@@ -328,7 +340,7 @@ stateDiagram-v2
 | Transition | Trigger | Guard | Code |
 |---|---|---|---|
 | (none) -> `draft` | `POST /api/v1/purchases/draft` | one open draft per user: partial unique index `purchases_one_open_draft_per_user_idx` with `INSERT ... ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING` | `src/purchases/repository.rs` `open_or_find_draft`; `migrations/0001_init.sql` |
-| `draft` -> `completed` | `POST /api/v1/purchases/{id}/complete` | `purchases FOR UPDATE` + `PurchaseStatus::is_editable()`; closing `UPDATE` repeats `status = 'draft'`; supplier attached; at least one line; every product active and not a service; `Σ payments + on_account == total`; supplier `ledger_account_id` advisory lock + `suppliers FOR UPDATE` verifies active supplier on both cash and on-account paths | `src/purchases/repository.rs` (`lock_draft`, `load_draft_lines`, `lock_products_and_compute_total`, `close_purchase`, `complete`) |
+| `draft` -> `completed` | `POST /api/v1/purchases/{id}/complete` | `purchases FOR UPDATE` + `PurchaseStatus::is_editable()`; closing `UPDATE` repeats `status = 'draft'`; supplier attached; at least one line; every product active and not a service; `Σ payments + on_account == total`; a positive-total purchase takes the supplier `ledger_account_id` advisory lock and `suppliers FOR UPDATE` verifies active supplier on both cash and on-account paths (a zero-total purchase still locks `suppliers FOR UPDATE`) | `src/purchases/repository.rs` (`lock_draft`, `load_draft_lines`, `lock_products_and_compute_total`, `close_purchase`, `complete`) |
 | `draft` -> `cancelled` | `POST /api/v1/purchases/{id}/cancel` | `WHERE status = 'draft'` in the `UPDATE` itself; a closed purchase matches no row and answers `NotEditable` | `src/purchases/repository.rs` `cancel` |
 | `completed` or `cancelled` -> anything | — | refused: trigger `purchases_prevent_closed_mutation` (`purchases_closed_are_immutable`) raises `closed purchases are immutable` on every `UPDATE` and `DELETE` of a non-draft row | `migrations/0001_init.sql` `purchases_closed_are_immutable` |
 

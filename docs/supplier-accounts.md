@@ -6,7 +6,7 @@ sources:
   - src/supplier_accounts/**
   - src/accounts/**
   - migrations/0001_init.sql
-verified: ae2d5b8
+verified: f53bfa9
 status: current
 ---
 
@@ -60,8 +60,9 @@ triggers (`ledger_accounts_append_only`, `journal_entries_append_only`,
 `journal_lines_append_only`, `ledger_allocations_append_only`) refuse `UPDATE`
 and `DELETE`, and deferred constraint triggers (`journal_entries_balance_check`,
 `journal_lines_balance_check`) enforce `SUM(debit) = SUM(credit)` with at least
-two lines on every committed entry. Neither `suppliers` nor `purchases` stores a
-balance or paid flag.
+two lines on every committed entry; the `journal_entries_not_self_reversal`
+check also refuses an entry whose `reverses_entry_id` points to itself. Neither
+`suppliers` nor `purchases` stores a balance or paid flag.
 
 ## Derived quantities and the balance invariant
 
@@ -81,9 +82,9 @@ balance or paid flag.
   `journal_lines_refund_attribution_check`.)
 
 Because payments and return credits automatically settle open purchases
-oldest-first before leaving any surplus, and new purchases automatically consume
-available credit oldest-first inside the same transaction, open payables and
-available credit never coexist:
+oldest-first before leaving any surplus, and new purchases' on-account portions
+automatically consume available credit oldest-first inside the same transaction,
+open payables and available credit never coexist:
 
 ```text
 balance == outstanding_total - available_credit
@@ -123,23 +124,26 @@ locked transaction; only the surplus left after that pass becomes
 
 ## One lock order, bounded wait
 
-Every transaction touching a supplier's sub-ledger acquires the unified ledger
-advisory lock in `src/ledger/repository.rs`:
-`pg_advisory_xact_lock(hashtextextended(ledger_account_id::text, 0))` under
-`SET LOCAL lock_timeout = '5s'`. Because `ledger_account_id` is globally unique
-across wallets, customers, and suppliers, one seed (`0`) serializes each account
-independently. If another writer holds the account longer than 5 seconds,
+Every write transaction touching a supplier's sub-ledger acquires a per-account
+advisory lock through
+`src/supplier_accounts/repository/writes.rs::lock_supplier`: it sets
+`SET LOCAL lock_timeout = '5s'`, reads `suppliers.ledger_account_id`, and calls
+`ledger::lock_account` in `src/ledger/repository.rs`. `lock_account` derives a
+64-bit key from the account UUID and `LEDGER_LOCK_SEED` and issues
+`pg_advisory_xact_lock($1)`; the timeout is transaction-local, so it ends with
+the transaction. If another writer holds the account longer than five seconds,
 Postgres raises `55P03` and the API answers `409` ("the supplier account is busy,
-retry"). Once acquired, `RESET lock_timeout` restores the session default for
-subsequent row locks.
+retry").
 
-Operations that also check or mutate `suppliers` (purchase completion,
-`POST /suppliers/{id}/deactivate`, and `PATCH /suppliers/{id}` with
-`is_active: false`) take the advisory lock on `suppliers.ledger_account_id`
-**first** and lock `suppliers FOR UPDATE` **second**. One lock order prevents
-deadlocks, stops concurrent payments from over-allocating, and prevents a
-deactivation from racing a purchase. `suppliers.credit_limit` remains
-informational only (ADR 0013) and is never enforced as a spending ceiling.
+Supplier payments, credit refunds, positive-total purchase-return settlements,
+purchase completion (for a positive total), and deactivation
+(`POST /suppliers/{id}/deactivate`, `PATCH /suppliers/{id}` with
+`is_active: false`) all go through `lock_supplier`. Purchase completion then
+locks `suppliers FOR UPDATE`; deactivation and `PATCH` update the `suppliers`
+row under the lock. One lock order prevents deadlocks, stops concurrent payments
+from over-allocating, and prevents a deactivation from racing a purchase.
+`suppliers.credit_limit` remains informational only (ADR 0013) and is never
+enforced as a spending ceiling.
 
 ## Purchase completion, informational credit limit, and automatic credit
 
@@ -150,15 +154,17 @@ informational only (ADR 0013) and is never enforced as a spending ceiling.
 Σ wallet payments + on_account == purchase.total
 ```
 
-- Every purchase requires an active supplier on the draft. Under the supplier's
-  `ledger_account_id` advisory lock and `suppliers FOR UPDATE`, completion
+- Every purchase requires an active supplier on the draft. A positive-total
+  completion takes the supplier's `ledger_account_id` advisory lock and then
+  locks `suppliers FOR UPDATE`; a zero-total completion still locks `suppliers
+  FOR UPDATE` but skips the advisory lock and the journal entry. Completion
   verifies activity (`409` if deactivated) without enforcing `credit_limit`.
 - Inside the same transaction as `stock_movements`, `product_supplier_costs`,
-  and freezing `purchases`, completion posts one balanced `journal_entry`
-  (`source_type = 'purchase'`): `Dr PurchasesCost (purchases_leg)` /
-  `Cr SupplierAP (charge = purchase.total)`, plus for each upfront tender
-  `Dr SupplierAP (payment)` / `Cr Wallet (cash_leg)` (1:1 `counterpart_line_id`)
-  allocated to `charge`.
+  and freezing `purchases`, a positive-total completion posts one balanced
+  `journal_entry` (`source_type = 'purchase'`): `Dr PurchasesCost
+  (purchases_leg)` / `Cr SupplierAP (charge = purchase.total)`, plus for each
+  upfront tender `Dr SupplierAP (payment)` / `Cr Wallet (cash_leg)` (1:1
+  `counterpart_line_id`) allocated to `charge`.
 - When `on_account > 0`, completion immediately runs `apply_available_credit`
   oldest-first (`seq ASC, line_no ASC`) across open `payment` and `return_credit`
   sources up to `min(on_account, available_credit, purchase_outstanding)`.
@@ -168,7 +174,7 @@ informational only (ADR 0013) and is never enforced as a spending ceiling.
 ## Supplier payments, credit refunds, and deactivation
 
 - **Supplier payments (`POST /api/v1/suppliers/{id}/payments`)**: posts one
-  balanced `journal_entry` (`source_type = 'supplier_payment'`) with
+  balanced `journal_entry` (`entry_type = 'payment'`, `source_type` unset) with
   `Dr SupplierAP (payment)` and `Cr Wallet (cash_leg)` (no wallet-balance floor),
   paired 1:1 via `counterpart_line_id`, plus explicit and oldest-first
   `ledger_allocations` to open purchase `charge` lines. Optional `idempotency_key`
@@ -178,16 +184,18 @@ informational only (ADR 0013) and is never enforced as a spending ceiling.
   the original payment and current account position, mismatched payload replays
   answer `409`, and cross-kind key collisions answer `409`.
 - **Credit refunds (`POST /api/v1/suppliers/{id}/credit-refunds`)**: posts one
-  balanced `journal_entry` (`source_type = 'supplier_credit_refund'`) with
-  `Dr Wallet (cash_leg)` and `Cr SupplierAP (credit_refund)` and allocates
-  oldest-first from unapplied credit-source lines to `credit_refund` so
+  balanced `journal_entry` (`entry_type = 'credit_refund'`, `source_type` unset)
+  with `Dr Wallet (cash_leg)` and `Cr SupplierAP (credit_refund)` and attributes
+  the refund against unapplied credit-source lines — same-wallet sources first,
+  then oldest `(seq ASC, line_no ASC)` — so
   `journal_lines_refund_attribution_check` is satisfied. Requires a non-blank
-  `note` and `amount <= min(available_credit, -balance)` (`422` otherwise).
-  Supports the same `idempotency_key` contract (`201`/`200`/`409`).
+  `note` and `amount <= max(min(available_credit, -balance), 0)` (`422`
+  otherwise). Supports the same `idempotency_key` contract (`201`/`200`/`409`).
 - **Deactivation guard (`POST /api/v1/suppliers/{id}/deactivate`,
   `PATCH /api/v1/suppliers/{id}` with `is_active: false`)**: acquires the
-  supplier's `ledger_account_id` advisory lock before locking `suppliers FOR UPDATE`
-  and refuses with `409` while `balance != 0` or `available_credit != 0`.
+  supplier's `ledger_account_id` advisory lock, checks the account position, and
+  refuses with `409` while `balance != 0` or `available_credit != 0`; otherwise
+  it updates `suppliers.is_active = false` under the same lock.
 
 ## Read surfaces and payables aging
 
@@ -201,12 +209,14 @@ informational only (ADR 0013) and is never enforced as a spending ceiling.
   `(seq DESC, line_no DESC)` for `newest_first`. `running_balance` is a window
   over the entire AP account in chronological order, and `entries_total` counts
   every AP line.
-- **`GET /api/v1/suppliers/{id}/payments`**: payment log, newest first (`?limit=`,
-  default 50, `1..=200`, cursor `?before_id=`), joining the paired wallet
-  `cash_leg` line and batch-loading `ledger_allocations` inside a
-  `REPEATABLE READ, READ ONLY` transaction.
+- **`GET /api/v1/suppliers/{id}/payments`**: drawer-payment log
+  (`entry_type = 'payment'`), newest first (`?limit=`, default 50, `1..=200`,
+  cursor `?before_id=`), joining the paired wallet `cash_leg` line and
+  batch-loading `ledger_allocations` inside a `REPEATABLE READ, READ ONLY`
+  transaction.
 - **`GET /api/v1/suppliers/{id}/payments/{payment_id}`**: single payment by
-  `journal_lines.id` (`404` if unknown, another supplier, or another line kind).
+  `journal_lines.id` (`404` if unknown, another supplier, or another line kind);
+  resolves any AP `payment` line, including an upfront purchase payment.
 - **`GET /api/v1/accounts/payables`**: runs in a `REPEATABLE READ, READ ONLY`
   transaction and lists every supplier with `balance != 0` or
   `available_credit != 0` from `ledger_party_balances` (ordered by

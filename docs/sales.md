@@ -6,7 +6,7 @@ sources:
   - src/ledger/**
   - migrations/0001_init.sql
   - tests/sales.rs
-verified: ae2d5b8
+verified: f53bfa9
 status: current
 ---
 
@@ -50,38 +50,48 @@ is how it stays audited.
 
 ```text
 BEGIN
-  SELECT status FROM sales WHERE id = ? FOR UPDATE   -- the sale
+  SELECT status, customer_id FROM sales WHERE id = ? FOR UPDATE   -- the sale
+  load items and read app_settings.allow_out_of_stock_sales
   for each item (ordered by product_id):
     SELECT id FROM products WHERE id = ? FOR UPDATE  -- the product
     SUM(movements) → available stock
-    if not enough → ROLLBACK, 409
-    INSERT stock_movements (reason='sale')
-  if customer_id IS NOT NULL:
-    pg_advisory_xact_lock(customer.ledger_account_id)
+    if !allow_out_of_stock_sales and not enough → ROLLBACK, 409
+    accumulate server-calculated total
+  verify Σ payments + on_account == total and active payment methods / wallets
+  if customer_id IS NOT NULL and total > 0:
+    lock_customer(customer.ledger_account_id) (SET LOCAL lock_timeout = '5s')
     if on_account > 0 → authorize_credit (active customer + credit_limit)
-  UPDATE sales SET status='completed', total=?, completed_at=now()
-  POST balanced journal_entry (source_type='sale')
-  if customer_id IS NOT NULL and on_account > 0 → apply_available_credit
+  for each item: INSERT stock_movements (reason='sale')
+  UPDATE sales SET status='completed', total=?, completed_at=now(),
+    customer_name=?, due_date=...
+  if total > 0:
+    POST balanced journal_entry (source_type='sale')
+    if on_account > 0 → apply_available_credit
 COMMIT
 ```
 
-Same discipline as `record_movement`. With two registers selling the last unit,
-one wins and the other gets `409` with the exact available quantity. Covered by
-`two_drafts_competing_for_the_last_units`.
+Same discipline as `record_movement`. When `app_settings.allow_out_of_stock_sales`
+is `false` (the default), with two registers selling the last unit, one wins and
+the other gets `409` with the exact available quantity. Covered by
+`two_drafts_competing_for_the_last_units`. When the setting is `true`, the stock
+check is skipped and the stock balance may go negative; the product row locks
+still serialize concurrent sales.
 
-If stock is missing **nothing is written**: no movements, no journal entry, no
-status change. Covered by `insufficient_stock_leaves_no_state_change`.
+When the setting disallows out-of-stock sales and stock is missing **nothing is
+written**: no movements, no journal entry, no status change. Covered by
+`insufficient_stock_leaves_no_state_change`.
 
 Under **Option A** (`docs/adr/0015-unified-double-entry-sub-ledger.md`), every
-completed sale for a registered customer acquires the customer's
-`ledger_account_id` advisory lock and posts through their AR sub-ledger (`charge`
-for `sale.total` plus `payment` + wallet `cash_leg` and `ledger_allocations` for
-every upfront tender). When `on_account > 0`, `authorize_credit` also locks
-`customers FOR UPDATE` and verifies that the customer is active and that
-`balance + on_account` fits `credit_limit`. A customer deactivated mid-draft
-does not block a sale paid in full (`on_account == 0`), because the goods already
-left and `authorize_credit` only gates new credit exposure. A busy account
-answers `409` so the operator retries instead of queueing indefinitely.
+positive-total completed sale for a registered customer acquires the customer's
+advisory lock through `lock_customer` (`SET LOCAL lock_timeout = '5s'` plus
+`ledger::lock_account`) and posts through their AR sub-ledger (`charge` for
+`sale.total` plus `payment` + wallet `cash_leg` and `ledger_allocations` for
+every upfront tender). When `on_account > 0`, `authorize_credit` runs under that
+lock and verifies that the customer is active and that `balance + on_account`
+fits `credit_limit`. A customer deactivated mid-draft does not block a sale paid
+in full (`on_account == 0`), because the goods already left and
+`authorize_credit` only gates new credit exposure. A busy account answers `409`
+so the operator retries instead of queueing indefinitely.
 
 ## A service is not sold as an item
 
@@ -147,18 +157,30 @@ a cash-paid sale: the goods already left, and the snapshot is still taken.
 The registry itself — its fields, deactivation and what it does not have yet —
 is documented in `docs/customers.md`.
 
+## Payment due date
+
+Each sale carries an optional `due_date` (`YYYY-MM-DD`). Attaching a customer
+with `payment_term_days = N` sets `due_date = business date + N` (clearing the
+customer or attaching one with no default clears it). While `draft`, operators
+can set or clear it via `PUT /api/v1/sales/{id}/due-date`
+(`{"due_date": "YYYY-MM-DD" | null}`) or pass tri-state `due_date` in
+`POST /api/v1/sales/{id}/complete` (omitted keeps the draft's value, explicit
+`null` clears it, a date overrides it). Once closed, `due_date` is frozen with
+the row.
+
 ## API
 
 | Method | Route | What it does |
 |---|---|---|
 | POST | `/api/v1/sales/draft` | Opens a draft or returns the open one (`reused: true`) |
-| GET | `/api/v1/sales/{id}` | Sale with items (each carrying its product's `unit`), total, and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the sale, or its creator while draft; preserved if deactivated, `null` only if the user row is gone) |
+| GET | `/api/v1/sales/{id}` | Sale with items (each carrying its product's `unit`), total, `customer_id`, `customer_name`, `due_date`, and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the sale, or its creator while draft; preserved if deactivated, `null` only if the user row is gone) |
 | POST | `/api/v1/sales/{id}/items` | Adds; if it was already there, adds the quantity |
 | PUT | `/api/v1/sales/{id}/items/{product_id}` | Sets the quantity; `0` removes it |
 | DELETE | `/api/v1/sales/{id}/items/{product_id}` | Removes the item |
-| POST | `/api/v1/sales/{id}/complete` | Charges; takes the list of payments and the optional `on_account` part |
+| POST | `/api/v1/sales/{id}/complete` | Charges; takes the list of `payments`, the optional `on_account` part, and an optional tri-state `due_date` |
 | POST | `/api/v1/sales/{id}/cancel` | Cancels the draft |
 | PUT | `/api/v1/sales/{id}/customer` | Attaches or clears the draft's customer; body `{"customer_id": "<uuid>"}` or `{"customer_id": null}` |
+| PUT | `/api/v1/sales/{id}/due-date` | Sets or clears the draft's `due_date` (`{"due_date": "YYYY-MM-DD"}` or `null`) |
 | GET | `/api/v1/sales` | Charged sales, newest first, paginated with `limit` (1–200, default 50) and `offset`; returns `{items, limit, offset, total}`, where each sale carries `operator: { id, display_name } \| null` (`ActorRef`) |
 
 `GET /api/v1/sales` answers one page of charged sales plus the total number of
@@ -234,7 +256,7 @@ stateDiagram-v2
 | Transition | Trigger | Guard | Code |
 |---|---|---|---|
 | (none) -> `draft` | `POST /api/v1/sales/draft` | one open draft per user: partial unique index `sales_one_open_draft_per_user_idx` with `INSERT ... ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING` | `src/sales/repository.rs` `open_or_find_draft`; `migrations/0001_init.sql` |
-| `draft` -> `completed` | `POST /api/v1/sales/{id}/complete` | `sales FOR UPDATE` + `SaleStatus::is_editable()`; closing `UPDATE` repeats `status = 'draft'`; stock verified under `products FOR UPDATE`; `Σ payments + on_account == total`; registered customers acquire `ledger_account_id` advisory lock, and `on_account > 0` runs `authorize_credit` (active + `credit_limit`) | `src/sales/repository.rs` (`lock_draft`, `lock_products_and_check_stock`, `close_sale`, `complete`) |
+| `draft` -> `completed` | `POST /api/v1/sales/{id}/complete` | `sales FOR UPDATE` + `SaleStatus::is_editable()`; closing `UPDATE` repeats `status = 'draft'`; stock verified under `products FOR UPDATE` unless `allow_out_of_stock_sales` is true; `Σ payments + on_account == total`; registered customers on positive-total sales acquire `ledger_account_id` advisory lock through `lock_customer`, and `on_account > 0` runs `authorize_credit` (active + `credit_limit`) | `src/sales/repository.rs` (`lock_draft`, `lock_products_and_check_stock`, `close_sale`, `complete`) |
 | `draft` -> `cancelled` | `POST /api/v1/sales/{id}/cancel` | `WHERE status = 'draft'` in the `UPDATE` itself; a closed sale matches no row and answers `NotEditable` | `src/sales/repository.rs` `cancel` |
 | `completed` or `cancelled` -> anything | — | refused: trigger `sales_prevent_closed_mutation` (`sales_closed_are_immutable`) raises `closed sales are immutable` on every `UPDATE` and `DELETE` of a non-draft row | `migrations/0001_init.sql` `sales_closed_are_immutable` |
 
