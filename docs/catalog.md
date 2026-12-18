@@ -5,15 +5,10 @@ sources:
   - src/catalog/**
   - src/money.rs
   - src/search.rs
-  - migrations/0001_init_tables.sql
-  - migrations/0005_add_product_groups.up.sql
-  - migrations/0006_add_product_barcode.up.sql
-  - migrations/0007_add_categories.up.sql
-  - migrations/0014_add_product_group_share_category.up.sql
-  - migrations/0016_add_product_units.up.sql
+  - migrations/0001_init.sql
   - migrations/0002_add_product_group_share_price.up.sql
   - tests/catalog.rs
-verified: b60b781
+verified: f53bfa9
 status: current
 ---
 
@@ -93,7 +88,7 @@ the available and requested quantities.
 
 ```json
 {"title":"Conflict","status":409,
- "detail":"insufficient stock: available 2.000, requested 3.000"}
+ "detail":"insufficient stock: available 2, requested 3"}
 ```
 
 To prevent two simultaneous sales of the last unit, the product row is locked
@@ -151,9 +146,9 @@ enum: a shop can create its own, and the product drawer offers the active ones
 | `allows_fractional` | Whether quantities for a product in this unit may be fractional. Defaults to `false` |
 | `is_active` | Defaults to `true`; deactivation is a flag, never a delete |
 
-Migration `0016` seeds six units with fixed ids, `code` and `name` both the
-symbol (unit names are operator data and are never translated; rename the row
-if the shop wants "Kilogramo"):
+`migrations/0001_init.sql` seeds six units with fixed ids, `code` and `name`
+both the symbol (unit names are operator data and are never translated; rename
+the row if the shop wants "Kilogramo"):
 
 | `code` | `allows_fractional` |
 |---|---|
@@ -286,6 +281,9 @@ CREATE TABLE public.product_groups (
     updated_at     timestamptz NOT NULL DEFAULT now()
 );
 ```
+
+The baseline table lives in `migrations/0001_init.sql`; `share_price` is added
+by `migrations/0002_add_product_group_share_price.up.sql`.
 
 `products.group_id` is **nullable** and `ON DELETE RESTRICT`: a standalone
 product and every service have `group_id = NULL`, and a group that still has

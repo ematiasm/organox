@@ -4,10 +4,8 @@ owner: TBD
 sources:
   - src/customers/**
   - src/search.rs
-  - migrations/0001_init_tables.sql
-  - migrations/0004_init_indexes_comments.sql
-  - migrations/0011_add_due_dates_and_payment_terms.up.sql
-verified: e5e253c
+  - migrations/0001_init.sql
+verified: f53bfa9
 status: current
 ---
 
@@ -22,8 +20,9 @@ sale ↔ customer link is documented from the registry's side. The sale's side
 There is no route that deletes a customer, and there never will be one without
 a fresh decision. The only mutation that takes a customer out of circulation is
 `POST /customers/{id}/deactivate` (or `PATCH {"is_active": false}`), which
-first checks the customer's account under the customer advisory lock and
-answers `409` while `balance != 0` or `unapplied_credit != 0` — even if an
+first checks the customer's account under the ledger-account advisory lock
+(`lock_customer`) and answers `409` while `balance != 0` or
+`available_credit != 0` (the ledger's unapplied credit) — even if an
 already-inactive customer still carries an open position. Once settled, it sets
 `is_active = false` and answers `204`, and repeated deactivation calls are
 idempotent (`204`). Reactivation exists only as a field:
@@ -67,15 +66,27 @@ renaming it breaks the error, not just the schema.
 ("Nombre + documento + email + teléfono"), and the reason they stop there is
 that nothing else is read. An address, a birth date or a free-text note is a
 form the operator fills for the database's sake; each one is justified the day
-a feature reads it, not before. The registry has since gained exactly one
-more field, `credit_limit`, and for the same reason: the checkout reads it.
+a feature reads it, not before. The registry has since gained `credit_limit`
+and `payment_term_days`, both read by the sale flow: the credit limit caps
+on-account exposure at checkout, and the payment term sets a draft's `due_date`
+when the customer is attached (`docs/sales.md`).
 
 A customer still carries no stored balance: `balance` and `available_credit`
-returned by `GET /customers` and `GET /customers/{id}` are derived from
-`customer_account_entries` on read, never written to `customers`
-(`docs/customer-accounts.md`). The credit limit is not derived state either —
-it is the operator's decision about how much may be owed, a policy rather than
-a balance.
+returned by `GET /customers` and `GET /customers/{id}` are derived from the
+unified ledger through the `ledger_party_balances` view on read, never written
+to `customers` (`docs/customer-accounts.md`). The credit limit and payment term
+are stored policies, not derived state.
+
+## The account is linked 1:1
+
+`customers.ledger_account_id` is `NOT NULL UNIQUE` and references
+`ledger_accounts(id)` `ON DELETE RESTRICT`. Creating a customer creates its
+`customer_ar` ledger account in the same transaction
+(`src/customers/repository.rs:create_customer`), and the
+`customers_ledger_account_kind_check` trigger refuses any other account kind.
+The account's `balance` and `available_credit` both come from
+`ledger_party_balances`; every account writer takes that ledger account's
+advisory lock. The ledger's own rules are in `docs/customer-accounts.md`.
 
 The optional fields are deliberately loose where the cost of being wrong is a
 blocked sale:
@@ -115,9 +126,19 @@ fits.
 
 Unlike the text fields, the limit is **clearable through `PATCH`**: an omitted
 `credit_limit` leaves it untouched, an explicit `null` returns the customer to
-unlimited. A limit is the one field a real case has asked to clear — an
-operator who raised a limit for a good month must be able to undo it without
-re-creating the row.
+unlimited. A limit was the field a real case asked to clear — an operator who
+raised a limit for a good month must be able to undo it without re-creating the
+row; `payment_term_days` follows the same tri-state rule.
+
+## Payment terms: an optional default due date
+
+`payment_term_days` is an optional default net term in days: `NULL` means no
+default, `0` same day, and `1..=3650` adds that many days (validation rejects
+anything outside `0..=3650`, and the column carries the same `CHECK`).
+Attaching a customer to a draft via `PUT /sales/{id}/customer` sets the draft's
+`due_date = business_today + payment_term_days`, or clears it when the term is
+`NULL` (`docs/sales.md`). Changing the registry term later never rewrites an
+existing sale; the term is copied into the draft when the customer is attached.
 
 ## `include_inactive`, not an `active` filter
 
@@ -142,12 +163,13 @@ and never offer a "clear this field" affordance for them; the screen doesn't.
 The alternative — reading `null` as "clear" — makes every partial update from
 a form erase the fields the form did not send.
 
-`credit_limit` is the one deliberate exception, because it is the one field a
-real case has asked to clear: its `UPDATE` carries a separate clear flag, so
-an explicit `null` sets the limit back to unlimited while every other field
-keeps the `COALESCE` rule above. The distinction lives in serde — an omitted
-field and an explicit `null` arrive as different values — and is pinned by
-`a_credit_limit_is_optional_and_can_be_cleared`.
+`credit_limit` and `payment_term_days` are the deliberate tri-state exceptions:
+each `UPDATE` carries a separate clear flag, so an explicit `null` clears it
+(unlimited for the limit, no default for the term) while every other field keeps
+the `COALESCE` rule above. The distinction lives in serde — an omitted field
+and an explicit `null` arrive as different values — and is pinned by
+`a_credit_limit_is_optional_and_can_be_cleared` and
+`payment_term_days_create_patch_tri_state_and_validation_via_http`.
 
 ## The sale link: optional, and only while it is a draft
 
@@ -194,11 +216,12 @@ does not re-check. If the customer is deactivated after the attach, a cash sale
 still charges and still takes the snapshot: the goods already left, and
 refusing the checkout would deadlock the counter on a back-office event neither
 the cashier nor the buyer caused. An **on-account** checkout (`on_account > 0`)
-is different: it takes the customer advisory lock, locks the customer row
-`FOR UPDATE`, and refuses an inactive customer (`409`) so new debt is never
-extended to a deactivated account (`docs/sales.md`,
-`docs/customer-accounts.md`). Deactivation follows the same lock order, so the
-two operations cannot deadlock or race past each other.
+is different: it takes the customer's ledger-account advisory lock and runs
+`authorize_credit`, which refuses an inactive customer or an amount above the
+remaining credit (`409`) so new debt is never extended to a deactivated account
+(`docs/sales.md`, `docs/customer-accounts.md`). Deactivation takes the same
+ledger-account advisory lock first, so the two operations cannot deadlock or
+race past each other.
 
 ## Collecting money against the account
 
@@ -219,10 +242,10 @@ All fields except the three money/document ones are optional: `idempotency_key`
 and `note` may be omitted, and `allocations` may be an empty list — collecting
 money without deciding yet which sale it pays is a normal state, not an error.
 
-One transaction, in one order: the customer's advisory lock first, then the
-replay lookup, the payment method, one `account_payment` wallet movement
-(`docs/payments.md`) carrying the customer, and the ledger's `receipt` entry
-linked to that movement. The operator's allocations are applied first, any
+One transaction, in one order: the customer's ledger-account advisory lock
+first, then the replay lookup, the payment method, one `account_payment` wallet
+movement (`docs/payments.md`) carrying the customer, and the ledger's `receipt`
+entry linked to that movement. The operator's allocations are applied first, any
 remainder is then allocated automatically oldest-first across the customer's
 open sales, and every rule the ledger enforces per sale — a completed sale
 of this customer, nothing more than it still owes, together no more than
@@ -264,16 +287,17 @@ The full debt ledger, invariants, read endpoints (`GET /customers/{id}/account`,
 - **`POST /api/v1/customers/{id}/credit-refunds`** hands collected credit back
   to the customer: one `account_payment_refund` wallet movement (`docs/payments.md`)
   carrying the customer and method, plus one `credit_refund` ledger entry
-  (`+amount`), in the same transaction under the customer's advisory lock.
+  (`+amount`), in the same transaction under the customer's ledger-account
+  advisory lock.
   Refused with `422` unless `amount <= unapplied_credit` and
   `balance + amount <= 0` — money is only handed back against money actually
   held in the customer's favour. Requires a non-blank `note`; accepts an
   optional `idempotency_key` (`201` fresh, `200` replay, `409` if the key
   belongs to another entry kind).
 - **`POST /api/v1/customers/{id}/deactivate`** (and `PATCH /api/v1/customers/{id}`
-  with `is_active: false`) takes the customer's advisory lock first and
-  answers `409` naming the balance while `balance != 0` or
-  `unapplied_credit != 0`. The operator settles or refunds first.
+  with `is_active: false`) takes the customer account's ledger-account advisory
+  lock first and answers `409` naming the balance while `balance != 0` or
+  `available_credit != 0`. The operator settles or refunds first.
 
 ## API
 
@@ -284,7 +308,7 @@ with the `detail` a client can show as-is.
 
 | Method | Route | Result |
 |---|---|---|
-| POST | `/api/v1/customers` | `201` with `{id}`; `409` document already in use; `422` invalid input |
+| POST | `/api/v1/customers` | `201` with `{id}` (optional `credit_limit`, `payment_term_days`); `409` document already in use; `422` invalid input |
 | GET | `/api/v1/customers?search=&include_inactive=&limit=&offset=` | `200` `{items, limit, offset, total}` |
 | GET | `/api/v1/customers/{id}` | `200` `CustomerResponse`; `404` unknown id |
 | PATCH | `/api/v1/customers/{id}` | `204`; `404` unknown id; `409` document taken, busy account, or deactivating with an open position; `422` invalid input |
@@ -314,9 +338,10 @@ the tree use it, which is the only way the two cannot drift.
 
 `CustomerResponse` fields: `id`, `name`, `tax_id`, `email`, `phone`,
 `is_active`, `credit_limit` (`null` = unlimited, `"0.00"` = cash only, money
-as a string), `balance` (derived signed balance; positive = owes, negative =
-credit), `available_credit` (derived unapplied credit `U`), `created_at`,
-`updated_at`.
+as a string), `payment_term_days` (`null` = no default, `0` = same day,
+`1..=3650` = +N days), `balance` (derived signed balance from
+`ledger_party_balances`; positive = owes, negative = credit),
+`available_credit` (derived unapplied credit `U`), `created_at`, `updated_at`.
 
 ## Validation rules
 
@@ -328,6 +353,7 @@ credit), `available_credit` (derived unapplied credit `U`), `created_at`,
 | `phone` | optional, trimmed, ≤ 40 chars, any format | service |
 | `email`, `phone`, `tax_id` blank | stored as `NULL`, never `""` | service + `CHECK`s (`*_not_blank`) |
 | `credit_limit` | optional, `>= 0`, at most two decimals; `NULL` = unlimited, `0` = cash only; clearable through `PATCH` with an explicit `null` | service + `customers_credit_limit_not_negative` |
+| `payment_term_days` | optional, `0..=3650`; `NULL` = no default, `0` = same day; clearable through `PATCH` with an explicit `null` | service + `customers_payment_term_days_check` |
 
 Validation exists to hand the operator a sentence they can act on; the rules
 that cannot be broken without corrupting data (blank name, blank document,

@@ -6,9 +6,8 @@ sources:
   - src/config.rs
   - src/main.rs
   - src/bin/create-user.rs
-  - migrations/0001_init_tables.sql
-  - migrations/0013_user_identity_and_status.up.sql
-verified: 9e5af1e
+  - migrations/0001_init.sql
+verified: f53bfa9
 status: current
 ---
 
@@ -28,7 +27,7 @@ Single-tenant: there is no `tenant_id`. One deployment = one business.
 | Session | Row in `sessions`, key = SHA-256 of the token. |
 | Token | 32 bytes from a CSPRNG, base64url. Sent in an `HttpOnly` cookie. |
 | Actor | `AuthUser` extractor. The only way to identify who makes the request. |
-| Authorization | `Role` + `Role::can_manage_users()`. Single source of truth. |
+| Authorization | `Role` and its `can_*` capability methods. Single source of truth. |
 
 ## Why sessions instead of JWT
 
@@ -112,15 +111,32 @@ or to `None` + an explicit CSRF token. This depends on the deployment decision.
 
 ## Roles
 
-Today: `owner` (everything) and `manager` (everything except managing users).
+Today: `owner` (everything) and `manager` (all other authenticated work). Four
+capabilities are `owner`-only: managing users (`can_manage_users`), changing
+general store settings (`can_manage_settings`; reading settings is open to any
+session), reading and writing the business profile (`can_manage_business_profile`;
+logo reads are open to any session while upload and delete are owner-only), and
+viewing the global trial balance (`can_view_trial_balance`).
 
 **There are no `roles`/`permissions` tables.** With two roles and no permission
-that crosses roles, a permissions table is unused scaffolding. The rule lives in
+that crosses roles, a permissions table is unused scaffolding. The rules live in
 one place:
 
 ```rust
 impl Role {
     pub fn can_manage_users(self) -> bool {
+        matches!(self, Role::Owner)
+    }
+
+    pub fn can_manage_settings(self) -> bool {
+        matches!(self, Role::Owner)
+    }
+
+    pub fn can_manage_business_profile(self) -> bool {
+        matches!(self, Role::Owner)
+    }
+
+    pub fn can_view_trial_balance(self) -> bool {
         matches!(self, Role::Owner)
     }
 }
@@ -133,7 +149,9 @@ cannot see prices"), the change is:
 2. Change **the body** of the `can_*` functions in `src/auth/model.rs`.
 
 Handlers do not change, because they already call
-`user.require_user_management()` rather than inspecting the role manually.
+`user.require_user_management()`, `user.require_settings_management()`,
+`user.require_business_management()` and `user.require_trial_balance_access()`
+rather than inspecting the role manually.
 
 ## Creating the first user
 
@@ -151,7 +169,7 @@ bank data, which is never shown to managers — and can be edited later in
 
 The business logo has the opposite read/write split. Its bytes are stored
 in the profile row (`logo_data bytea`, capped at 512 KiB, beside the
-detected `logo_content_type`; migration `0020`), and validation never
+detected `logo_content_type`; `migrations/0001_init.sql`), and validation never
 trusts the client: only PNG, JPEG or WebP detected from the magic bytes
 are accepted, so SVG and every other type are rejected (`422`, stored
 logo unchanged). `PUT /api/v1/business-profile/logo` (`multipart/form-data`,
@@ -159,8 +177,8 @@ field `logo`) and `DELETE` on the same path are owner-only, while `GET`
 is open to any authenticated user (owner or manager) — the image carries
 no bank data, and managers need it for the app shell. `GET` answers the
 bytes with the stored canonical `Content-Type`, a strong `ETag` and
-`Cache-Control: private` (`304` on a matching `If-None-Match`), or `204`
-empty when no logo is stored. The profile JSON itself never carries the
+`Cache-Control: private, max-age=60` (`304` on a matching `If-None-Match`), or
+`204` empty when no logo is stored. The profile JSON itself never carries the
 bytes: it reports a computed `has_logo` boolean only.
 
 **There is still no automatic seed at startup**, deliberately:
@@ -251,7 +269,7 @@ before argon2 is paid. Both answer `429` with `Retry-After`.
 
 ## Password rotation
 
-Two routes, both answering `204` on success:
+Two password routes, both answering `204` on success:
 
 - `POST /api/v1/auth/password` — the caller changes their own password. Body
   `{current_password, new_password}`. A wrong current password answers `401`
@@ -261,17 +279,19 @@ Two routes, both answering `204` on success:
 - `PUT /api/v1/users/{id}/password` — an `owner` resets anyone's password. Body
   `{new_password}` only: an owner cannot know another user's password, so asking
   for it would be theatre. A `manager` gets `403`, an unknown id `404`.
-- `PATCH /api/v1/users/{id}` — an `owner` updates `display_name`, tri-state
-  optional `email` (absent leaves untouched, `null`/blank clears, value sets),
-  or `is_active`. Deactivating (`is_active: false`) forbids self-deactivation
-  and deactivating the last active `owner` (`409 Conflict`), and atomically
-  revokes all sessions of the target in the same transaction. `find_session_user`
-  also filters `AND u.is_active` as defense in depth.
 
 Both apply `validation::validate_password` to the new password and answer `422`
 with that detail when it fails. The new password is validated **before** the
 current one is verified: the rule is public, so checking it first reveals nothing
 and saves a rate-limit slot and an argon2 round on a request that cannot succeed.
+
+The related owner-only user update is `PATCH /api/v1/users/{id}`: an `owner`
+updates `display_name`, tri-state optional `email` (absent leaves untouched,
+`null`/blank clears, value sets), or `is_active`, and the route answers `200`
+with the updated `UserResponse`. Deactivating (`is_active: false`) forbids
+self-deactivation and deactivating the last active `owner` (`409 Conflict`), and
+atomically revokes all sessions of the target in the same transaction.
+`find_session_user` also filters `AND u.is_active` as defense in depth.
 
 ## Sessions die with the password they belonged to
 
@@ -311,7 +331,7 @@ connection pool cleanly.
 ## Lifecycle
 
 Two pieces of state decide whether a request is authenticated: `users.is_active`, a
-boolean defaulting to `true` (`migrations/0013_user_identity_and_status.up.sql:12`),
+boolean defaulting to `true` (`migrations/0001_init.sql:886`),
 and a `sessions` row, which is live only while `expires_at > now()`
 (`src/auth/repository.rs:545`). Neither is a database enum, so the state names
 below are the column values and the row shapes the code reads.
@@ -333,29 +353,29 @@ stateDiagram-v2
 
 | Transition | Trigger | Guard | Code |
 |---|---|---|---|
-| (none) -> `active` | `POST /api/v1/setup` | no user exists yet, serialized by `pg_advisory_xact_lock` | `src/auth/service.rs:132` `setup_initial_owner` |
-| (none) -> `active` | `POST /api/v1/users` | actor `Role::can_manage_users()`; unique `username`, unique `email` when present | `src/auth/service.rs:244` `create_user` -> `src/auth/repository.rs:99` `create_user` |
-| `active` -> `inactive` | `PATCH /api/v1/users/{id}` with `is_active: false` | not the caller's own account; another active `owner` must remain; every session of the target is deleted in the same transaction | `src/auth/service.rs:314` `update_user`, guards at `src/auth/service.rs:342-351`, revocation at `src/auth/service.rs:371`; row write `src/auth/repository.rs:330` |
-| `inactive` -> `active` | `PATCH /api/v1/users/{id}` with `is_active: true` | actor `Role::can_manage_users()` | `src/auth/service.rs:314` `update_user` -> `src/auth/repository.rs:333` |
+| (none) -> `active` | `POST /api/v1/setup` | no user exists yet, serialized by `pg_advisory_xact_lock` | `src/auth/service.rs:135` `setup_initial_owner` |
+| (none) -> `active` | `POST /api/v1/users` | actor `Role::can_manage_users()`; unique `username`, unique `email` when present | `src/auth/service.rs:258` `create_user` -> `src/auth/repository.rs:99` `create_user` |
+| `active` -> `inactive` | `PATCH /api/v1/users/{id}` with `is_active: false` | not the caller's own account; another active `owner` must remain; every session of the target is deleted in the same transaction | `src/auth/service.rs:328` `update_user`, guards at `src/auth/service.rs:356-365`, revocation at `src/auth/service.rs:385`; row write `src/auth/repository.rs:330` |
+| `inactive` -> `active` | `PATCH /api/v1/users/{id}` with `is_active: true` | actor `Role::can_manage_users()` | `src/auth/service.rs:328` `update_user` -> `src/auth/repository.rs:333` |
 | `inactive` -> `active` | `create-user --upsert` on an existing username | the command's own username match; the role is left alone | `src/auth/repository.rs:365` `upsert_reset_user`, `is_active = true` at `src/auth/repository.rs:381` |
-| `no_session` -> `live` | `POST /api/v1/auth/login` | the password verifies against the stored argon2id hash and the account is `active`; `expires_at = now() + SESSION_TTL` | `src/auth/service.rs:662` `login` -> `src/auth/repository.rs:481` `create_session` |
-| `no_session` -> `live` | `POST /api/v1/setup` | only while no user exists; the **new** password is validated and stored — nothing is compared to it | `src/auth/service.rs:208` `setup_initial_owner` |
-| `live` -> `live` (new token) | `POST /api/v1/auth/password` | the caller is authenticated and the **current** password is verified before the hash is replaced; every session of that user is revoked and replaced | `src/auth/service.rs:462` `change_password`, session replacement at `:526` |
-| `live` -> `live` or `no_session` | `PUT /api/v1/users/{id}/password` | owner-only reset (`can_manage_users`); **no** password is compared, because an owner cannot know another user's. Every session of the target dies; a fresh one is issued only when the caller resets their own password (`caller_id == target_id`) | `src/auth/service.rs:541` `reset_password`, session branch at `:566-573` |
+| `no_session` -> `live` | `POST /api/v1/auth/login` | the password verifies against the stored argon2id hash and the account is `active`; `expires_at = now() + SESSION_TTL` | `src/auth/service.rs:601` `login` -> `src/auth/repository.rs:481` `create_session` |
+| `no_session` -> `live` | `POST /api/v1/setup` | only while no user exists; the **new** password is validated and stored — nothing is compared to it | `src/auth/service.rs:135` `setup_initial_owner` |
+| `live` -> `live` (new token) | `POST /api/v1/auth/password` | the caller is authenticated and the **current** password is verified before the hash is replaced; every session of that user is revoked and replaced | `src/auth/service.rs:476` `change_password`, session replacement at `:540-542` |
+| `live` -> `live` or `no_session` | `PUT /api/v1/users/{id}/password` | owner-only reset (`can_manage_users`); **no** password is compared, because an owner cannot know another user's. Every session of the target dies; a fresh one is issued only when the caller resets their own password (`caller_id == target_id`) | `src/auth/service.rs:555` `reset_password`, session branch at `:580-587` |
 | `live` -> `live` | any authenticated request | sliding forward advances `expires_at` by at least `SESSION_REFRESH_INTERVAL` or reaches the absolute cap | gate `src/auth/repository.rs:514` `find_session_user` (`needs_refresh`), write `src/auth/repository.rs:572` `touch_session` |
-| `live` -> `no_session` | `POST /api/v1/auth/logout` | requires a live session: the `AuthUser` extractor answers `401` when the cookie names no session, so the handler never reaches the service without one. Deleting an already-deleted row is a no-op | `src/auth/handlers.rs:331-341` (`AuthUser` + `logout_by_hash`), `src/auth/service.rs:753` `logout_by_hash` -> `src/auth/repository.rs:601` `delete_session`; `src/auth/service.rs:747` is the unauthenticated variant |
-| `live` -> `no_session` | password change, password reset, user deactivation | none beyond the caller's permission; every session of the target dies | `src/auth/repository.rs:424` `delete_sessions_for_user`, called from `src/auth/service.rs:526`, `:565`, `:449`, `:371` |
-| `live` -> `expired` | time passes | `expires_at <= now()`; never later than `created_at + SESSION_MAX_LIFETIME` (30 days) | cap `src/auth/model.rs:142`, comparison `src/auth/repository.rs:545`, cap applied at `src/auth/repository.rs:577` |
+| `live` -> `no_session` | `POST /api/v1/auth/logout` | requires a live session: the `AuthUser` extractor answers `401` when the cookie names no session, so the handler never reaches the service without one. Deleting an already-deleted row is a no-op | `src/auth/handlers.rs:373-384` (`AuthUser` + `logout_by_hash`), `src/auth/service.rs:767` `logout_by_hash` -> `src/auth/repository.rs:601` `delete_session`; `src/auth/service.rs:761` is the unauthenticated variant |
+| `live` -> `no_session` | password change, password reset, user deactivation | none beyond the caller's permission; every session of the target dies | `src/auth/repository.rs:424` `delete_sessions_for_user`, called from `src/auth/service.rs:540`, `:579`, `:463`, `:385` |
+| `live` -> `expired` | time passes | `expires_at <= now()`; never later than `created_at + SESSION_MAX_LIFETIME` (30 days) | cap `src/auth/model.rs:162`, comparison `src/auth/repository.rs:545`, cap applied at `src/auth/repository.rs:579` |
 | `expired` -> gone | the hourly cleanup task | none; expired rows are deleted regardless of who owns them | `src/auth/repository.rs:613` `purge_expired_sessions`, driven by `run_once` in `src/auth/cleanup.rs` |
 
 **Findings.** The schema constrains the account's state less than the API
 promises. `users.is_active` is a bare `boolean NOT NULL DEFAULT true` with no
-`CHECK` (`migrations/0013_user_identity_and_status.up.sql:12`), so nothing in the
+`CHECK` (`migrations/0001_init.sql:886`), so nothing in the
 database refuses self-deactivation or deactivating the last active `owner`;
-both rules exist only in code (`src/auth/service.rs:342-351`). Deactivation's
+both rules exist only in code (`src/auth/service.rs:356-365`). Deactivation's
 promise to revoke every session is code-only in the same way: `sessions` has no
 trigger and its only coupling to `users` is `ON DELETE CASCADE` on user deletion
-(`migrations/0003_init_constraints.sql:388`), so a session row can outlive
+(`migrations/0001_init.sql:1377-1378`), so a session row can outlive
 `is_active = false` until `src/auth/repository.rs:424` `delete_sessions_for_user`
 runs; what stops such a token is the `AND u.is_active` filter in
 `src/auth/repository.rs:546`.

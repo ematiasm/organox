@@ -4,10 +4,8 @@ owner: TBD
 sources:
   - src/suppliers/**
   - src/search.rs
-  - migrations/0001_init_tables.sql
-  - migrations/0004_init_indexes_comments.sql
-  - migrations/0011_add_due_dates_and_payment_terms.up.sql
-verified: e5e253c
+  - migrations/0001_init.sql
+verified: f53bfa9
 status: current
 ---
 
@@ -23,9 +21,10 @@ draft editing and completion.
 There is no route that deletes a supplier, and there never will be one without
 a fresh decision. The only mutation that takes a supplier out of circulation is
 `POST /suppliers/{id}/deactivate` (or `PATCH {"is_active": false}`), which
-first checks the supplier's account under the supplier advisory lock (seed `1`)
-and answers `409` while `balance != 0` or `unapplied_credit != 0` — even if an
-already-inactive supplier still carries an open position
+first checks the supplier's account under the ledger-account advisory lock
+(`lock_supplier` on `suppliers.ledger_account_id`) and answers `409` while
+`balance != 0` or `available_credit != 0` (the ledger's unapplied advance
+credit) — even if an already-inactive supplier still carries an open position
 (`docs/supplier-accounts.md`). Once settled, it sets `is_active = false` and
 answers `204`, and repeated deactivation calls are idempotent (`204`).
 Reactivation exists only as a field: `PATCH {"is_active": true}`; there is no
@@ -64,13 +63,26 @@ it breaks the error, not just the schema.
 
 ## The fields, and why there is no stored payable balance
 
-`name`, `tax_id`, `email`, `phone`, plus `credit_limit` — the same core fields as `customers`.
+`name`, `tax_id`, `email`, `phone`, `credit_limit` and `payment_term_days` —
+the same core registry fields as `customers`.
 
 A supplier carries no stored payable balance: `balance` and `available_credit`
-returned by `GET /suppliers` and `GET /suppliers/{id}` are derived from
-`supplier_account_entries` on read, never written to `suppliers`
-(`docs/supplier-accounts.md`). The credit limit is a policy ceiling rather than
-a balance.
+returned by `GET /suppliers` and `GET /suppliers/{id}` are derived from the
+unified ledger through the `ledger_party_balances` view on read, never written
+to `suppliers` (`docs/supplier-accounts.md`). The credit limit and payment term
+are stored policies, not a balance.
+
+## The account is linked 1:1
+
+`suppliers.ledger_account_id` is `NOT NULL UNIQUE` and references
+`ledger_accounts(id)` `ON DELETE RESTRICT`. Creating a supplier creates its
+`supplier_ap` ledger account in the same transaction
+(`src/suppliers/repository.rs:create_supplier`), and the
+`suppliers_ledger_account_kind_check` trigger refuses any other account kind.
+The account's `balance` and `available_credit` both come from
+`ledger_party_balances`; account writers take that ledger account's advisory
+lock (`lock_supplier`). The ledger's own rules are in
+`docs/supplier-accounts.md`.
 
 The optional text fields keep the same pragmatic validation rules as
 `customers`:
@@ -91,6 +103,18 @@ decimals, and at most `999999999999.99`.
   on-account purchase completions (`POST /purchases/{id}/complete` only gates on
   whether the supplier is active).
 
+## Payment terms: an optional default due date
+
+`payment_term_days` is an optional default net term in days: `NULL` means no
+default, `0` same day, and `1..=3650` adds that many days (validation rejects
+anything outside `0..=3650`, and the column carries the same `CHECK`).
+Attaching a supplier to a draft via `PUT /purchases/{id}/supplier` sets the
+draft's `due_date = purchase_date + payment_term_days`, or clears it when the
+term is `NULL` (`docs/purchases.md`). Changing the registry term later never
+rewrites an existing purchase; the term is applied when the supplier is
+attached (and, for a draft whose due date is still term-derived, when its
+purchase date changes — `src/purchases/repository.rs`).
+
 ## `include_inactive` and `PATCH` semantics
 
 The list shows only active suppliers unless the caller sends
@@ -103,9 +127,12 @@ fields (and blank strings normalized to `None`) leave the stored value
 untouched, so `tax_id`, `email`, and `phone` can be replaced, not cleared —
 avoiding partial forms that accidentally erase fields they did not send.
 
-`credit_limit` is the deliberate tri-state exception: an omitted `credit_limit`
-leaves the stored limit untouched, an explicit `null` clears it back to
-unlimited, and a non-negative value sets the cap.
+`credit_limit` and `payment_term_days` are the deliberate tri-state exceptions:
+an omitted field leaves the stored value untouched, an explicit `null` clears
+it (no cap recorded for the limit, no default for the term), and a valid value
+sets it. This serde-level presence rule is pinned by
+`patch_credit_limit_tri_state_via_http` and
+`payment_term_days_create_patch_tri_state_and_validation_via_http`.
 
 ## The purchase link: draft-only, required at completion
 
@@ -130,12 +157,12 @@ catalog and customers. Errors use `application/problem+json` (RFC 7807).
 
 | Method | Route | Result |
 |---|---|---|
-| POST | `/api/v1/suppliers` | `201` with `{id}` (optional `credit_limit`); `409` tax_id already in use; `422` invalid input |
+| POST | `/api/v1/suppliers` | `201` with `{id}` (optional `credit_limit`, `payment_term_days`); `409` tax_id already in use; `422` invalid input |
 | GET | `/api/v1/suppliers?search=&include_inactive=&limit=&offset=` | `200` `{items, limit, offset, total}` (each item includes derived `balance` and `available_credit`) |
 | GET | `/api/v1/suppliers/{id}` | `200` `SupplierResponse` (with `credit_limit`, `balance`, `available_credit`); `404` unknown id |
 | PATCH | `/api/v1/suppliers/{id}` | `204`; `404` unknown id; `409` tax_id taken, busy account, or deactivating with an open position; `422` invalid input |
 | POST | `/api/v1/suppliers/{id}/deactivate` | `204`, idempotent; `404` unknown id; `409` open balance or unapplied credit, or busy account |
-| GET | `/api/v1/suppliers/{id}/product-costs` | `200` `SupplierProductCostResponse[]` — read-only per-product cost history (`previous_cost`, `current_cost`, `change_percent`, `current_cost_updated_at`, `last_purchase_id`, product name/SKU/status) recorded from completed purchases with `unit_cost > 0`; `404` unknown id |
+| GET | `/api/v1/suppliers/{id}/product-costs` | `200` `SupplierProductCostResponse[]` — read-only per-product cost history (`product_id`, product name/SKU/status, `previous_cost`, `current_cost`, `change_percent`, `current_cost_updated_at`, `last_purchase_id`) recorded from completed purchases with `unit_cost > 0`; `404` unknown id |
 | PUT | `/api/v1/purchases/{id}/supplier` | `204`; `404` unknown purchase or supplier; `409` closed purchase or inactive supplier; `422` `supplier_id` omitted |
 
 The payables account routes (`/suppliers/{id}/account`, `/payments`,
@@ -150,11 +177,13 @@ after the same trim, control-character strip and 100-character cut every list
 search applies.
 
 `SupplierResponse` fields: `id`, `name`, `tax_id`, `email`, `phone`,
-`is_active`, `credit_limit` (`null` = unlimited, `"0.00"` = cash only),
-`balance` (derived signed balance; positive = we owe the supplier, negative =
-advance credit), `available_credit` (derived unapplied advance credit `U` —
-prepaid overpayment not yet allocated to purchases, matching
-`CustomerResponse.available_credit`, and distinct from remaining credit-limit
+`is_active`, `credit_limit` (`null` = unlimited, `"0.00"` = cash only;
+informational only), `payment_term_days` (`null` = no default, `0` = same day,
+`1..=3650` = +N days), `balance` (derived signed balance from
+`ledger_party_balances`; positive = we owe the supplier, negative = advance
+credit), `available_credit` (derived unapplied advance credit `U` — prepaid
+overpayment not yet allocated to purchases, matching
+`CustomerResponse.available_credit`, and distinct from the reference credit-limit
 headroom `credit_limit - balance`), `created_at`, `updated_at`.
 
 ## Validation rules
@@ -166,7 +195,8 @@ headroom `credit_limit - balance`), `created_at`, `updated_at`.
 | `email` | optional, trimmed, ≤ 254 chars, one `@` with text on both sides | service |
 | `phone` | optional, trimmed, ≤ 40 chars, any format | service |
 | `email`, `phone`, `tax_id` blank | stored as `NULL`, never `""` | service + `CHECK`s (`*_not_blank`) |
-| `credit_limit` | optional, `>= 0`, at most two decimals, ≤ `999999999999.99`; `NULL` = unlimited, `0` = cash only; clearable through `PATCH` with an explicit `null` | service + `suppliers_credit_limit_not_negative` |
+| `credit_limit` | optional, `>= 0`, at most two decimals, ≤ `999999999999.99`; `NULL` = unlimited, `0` = cash only (informational, not enforced); clearable through `PATCH` with an explicit `null` | service + `suppliers_credit_limit_not_negative` |
+| `payment_term_days` | optional, `0..=3650`; `NULL` = no default, `0` = same day; clearable through `PATCH` with an explicit `null` | service + `suppliers_payment_term_days_check` |
 
 ## What is missing
 
