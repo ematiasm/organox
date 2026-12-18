@@ -8,7 +8,7 @@ sources:
   - compose.prod.yaml
   - Makefile
   - scripts/dev.sh
-verified: 25e07f9
+verified: f53bfa9
 status: current
 ---
 
@@ -21,13 +21,13 @@ status: current
 
 ## Context
 
-`README.md:94` states the invariant: "`organox` never migrates on boot; `migrate` runs explicitly as a one-shot step (`scripts/dev.sh` locally, the `migrate` service in `compose.prod.yaml`)." The rationale is in the binary itself: "The server deliberately does not migrate on startup. A restarting process that migrates races itself, and a fresh instance would apply migrations concurrently with the old one. One guarded step, then the server." (`src/bin/migrate.rs:13-15`).
+`README.md:96` states the invariant: "`organox` never migrates on boot; `migrate` runs explicitly as a one-shot step (`scripts/dev.sh` locally, the `migrate` service in `compose.prod.yaml`)." The rationale is in the binary itself: "The server deliberately does not migrate on startup. A restarting process that migrates races itself, and a fresh instance would apply migrations concurrently with the old one. One guarded step, then the server." (`src/bin/migrate.rs:13-15`).
 
 Migrations are embedded at compile time, "so the runtime image never needs the `migrations/` directory" (`src/bin/migrate.rs:10-11`, `sqlx::migrate!("./migrations")` at `src/bin/migrate.rs:43`), and the image ships the binary as a separate entrypoint (`Dockerfile:70-71`).
 
 ## Decision
 
-Schema changes are applied by a dedicated process the deploy runs once, before the server: `migrate` locally (`Makefile:35-36`, `scripts/dev.sh:28-29`) and a one-shot compose service in production (`compose.prod.yaml:65-71`). The server binary never touches the schema.
+Schema changes are applied by a dedicated process the deploy runs once, before the server: `migrate` locally (`Makefile:37-38`, `scripts/dev.sh:28-34`) and a one-shot compose service in production (`compose.prod.yaml:65-71`). The server binary never touches the schema.
 
 ## Alternatives considered
 

@@ -4,8 +4,8 @@ owner: TBD
 sources:
   - README.md
   - src/openapi.rs
-  - migrations/0001_init_tables.sql
-verified: e27b863
+  - migrations/0001_init.sql
+verified: f53bfa9
 status: current
 ---
 
@@ -32,7 +32,7 @@ The deployment is the tenant. Every table, unique index and constraint is global
 
 ## Consequences
 
-- Good: the schema carries no tenant key, no composite unique indexes and no row-level-security policy, so constraints stay readable (`migrations/0001_init_tables.sql:276-294`).
+- Good: the schema carries no tenant key, no composite unique indexes and no row-level-security policy, so constraints stay readable (`migrations/0001_init.sql:672-696`).
 - Good: "the same document exists twice" checks are plain unique indexes over the whole registry, e.g. `tax_id` unique on `upper(tax_id)` (`docs/customers.md:43-53`).
-- Bad: a second business means a second deployment — its own database, secrets and backup schedule (`README.md:99-129`) — and there is no cross-business reporting.
-- Bad: adding tenancy later is not a flag but a schema-wide change: every table, query and unique index would need the discriminator, which `migrations/0001_init_tables.sql` shows is currently absent everywhere.
+- Bad: a second business means a second deployment — its own database, secrets and backup schedule (`README.md:101-131`) — and there is no cross-business reporting.
+- Bad: adding tenancy later is not a flag but a schema-wide change: every table, query and unique index would need the discriminator, which `migrations/0001_init.sql` shows is currently absent everywhere.

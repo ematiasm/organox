@@ -6,10 +6,9 @@ sources:
   - src/auth/**
   - src/config.rs
   - src/main.rs
-  - migrations/0001_init_tables.sql
-  - migrations/0013_user_identity_and_status.up.sql
+  - migrations/0001_init.sql
   - tests/ratelimit.rs
-verified: b60b781
+verified: f53bfa9
 status: current
 ---
 
@@ -29,7 +28,8 @@ to *prohibit* abuse ends up in one of two places:
 
 The real goal is different: **make the attack economically unviable and leave a
 trace**. 5 attempts every 5 minutes are 1440 per day. Against a space of ~10¹²
-reasonable combinations, that is irrelevant. And each attempt is logged.
+reasonable combinations, that is irrelevant. The lockout and blocked attempts are logged (`account locked by failed attempts`
+and `login locked due to failed attempts`).
 
 ## Three threats, three defenses
 
@@ -103,14 +103,32 @@ successful login is sufficient proof that it is not an attacker.
 ### Window and cleanup
 
 Attempts are counted within a 15-minute window: outside it, the counter starts
-over. A background task spawned in `src/main.rs` (`auth::cleanup`) runs at
-startup and once per hour to call `AccountLimiter::purge_stale` (preserving any
-still-active lock) and `auth::repository::purge_expired_sessions`, stopping
-cleanly on `SIGINT`/`SIGTERM`.
+over. A background task spawned in `src/main.rs` (`auth::cleanup`) runs an
+initial pass at startup and then once per hour to call
+`AccountLimiter::purge_stale` and
+`auth::repository::purge_expired_sessions`, stopping cleanly on
+`SIGINT`/`SIGTERM`. Stale rows are kept for `attempt_retention(policy) =
+max(24 hours, window + block_duration)`, and an active lock is never purged.
+
+### Password changes use the same limiters
+
+`POST /api/v1/auth/password` also reserves one per-account attempt before
+verifying the current password, so wrong-current-password attempts lock the
+account under the same `APP_LOGIN_MAX_FAILURES` threshold and answer `429` +
+`Retry-After`. The new password is validated first, so a `422` invalid new
+password consumes no attempt slot. A successful password change calls
+`record_success` and clears the counter exactly like a successful login. The IP
+limiter wraps this route too. Pinned by
+`password_change_locks_account_after_max_failures`,
+`password_change_success_clears_failed_attempts`, and
+`password_change_invalid_new_password_does_not_consume_attempt`.
 
 ## Layer 2 — Per IP (memory)
 
-`IpLimiter`, fixed window, `APP_LOGIN_IP_MAX_PER_MINUTE` + a burst.
+`IpLimiter`, fixed window, `APP_LOGIN_IP_MAX_PER_MINUTE` + a fixed burst of 10.
+The middleware wraps only `/api/v1/setup`, `/api/v1/auth/login` and
+`/api/v1/auth/password` (`src/auth/handlers.rs:36-43`); the rest of the API is
+not limited per IP.
 
 **Why memory**: it is the barrier that blocks **before** touching the database
 and before spending time on a hash. An attacker making 10,000 requests per
@@ -141,6 +159,15 @@ If a reverse proxy is added someday (nginx, Caddy, a load balancer):
 1. configure the proxy to **overwrite** `X-Forwarded-For` (not append it), and
 2. add a trusted proxy list to the app, and only then read the header from them.
 
+### IP identity and bounded memory
+
+The limiter keys IPv4 addresses at `/32`, unwraps IPv4-mapped IPv6
+(`::ffff:a.b.c.d`) to the IPv4 key, and masks other IPv6 addresses to `/64`
+(`IpLimiter::normalize_ip`), so rotating host bits inside one allocation does not
+create new buckets. Tracked buckets are capped at `DEFAULT_MAX_ENTRIES`
+(100,000); when every bucket is live, a new IP fails closed with `429` and
+`Retry-After` instead of growing memory without bound.
+
 ## `Retry-After` makes 429 actionable
 
 Every 429 response includes `Retry-After` in seconds. Without it, the client
@@ -151,9 +178,9 @@ hammer the server—exactly what the limit is intended to prevent.
 
 | Variable | Default | What it controls |
 |---|---|---|
-| `APP_LOGIN_MAX_FAILURES` | `5` | Failed attempts per account before lockout |
+| `APP_LOGIN_MAX_FAILURES` | `5` | Failed attempts per account before lockout (login and password change) |
 | `APP_LOGIN_BLOCK_MINUTES` | `5` | Lockout duration |
-| `APP_LOGIN_IP_MAX_PER_MINUTE` | `30` | Logins per minute per IP (+ burst of 10) |
+| `APP_LOGIN_IP_MAX_PER_MINUTE` | `30` | Requests per minute per IP on `/setup`, `/auth/login`, `/auth/password` (+ fixed burst of 10) |
 
 An invalid value **prevents startup**, naming the exact variable:
 
@@ -180,6 +207,6 @@ fatal error: configuration error: APP_LOGIN_MAX_FAILURES has an invalid value ("
 - **2FA (TOTP)** for `owner`. This defense closes the leaked-credentials gap
   that rate limiting does not address.
 - **Notification** to the owner when their account is repeatedly locked: the
-  log already records it (`WARN login blocked by failed attempts`), but the
-  notification is missing.
+  log already records it (`account locked by failed attempts` and `login
+  locked due to failed attempts`), but the notification is missing.
 - **Compromised password list** (Have I Been Pwned, k-anonymity).

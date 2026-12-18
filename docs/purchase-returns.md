@@ -7,7 +7,7 @@ sources:
   - src/supplier_accounts/**
   - src/payments/**
   - migrations/0001_init.sql
-verified: ae2d5b8
+verified: f53bfa9
 status: current
 ---
 
@@ -32,13 +32,15 @@ refunds), `docs/payments.md` (wallets and the double-entry core),
 1. **Bound to the linked purchase by design.** Only `completed` purchases can be
    returned (`409` on `draft`/`cancelled`, `404` on unknown purchase). Returned
    lines must reference `product_id`s that exist on `purchase_items` (`422`
-   otherwise). Cumulative returned quantity per product across all returns of
+   otherwise) and obey the product's unit rule (see `docs/purchases.md`).
+   Cumulative returned quantity per product across all returns of
    the purchase can never exceed `purchase_items.quantity` (`409` naming the
    remaining returnable quantity).
 2. **Frozen unit cost, server-computed total.** The client sends only
    `{product_id, quantity}` — never a cost or total. The server copies each
    line's frozen `unit_cost` from `purchase_items`, computes
-   `total = (SUM(qty * unit_cost)).round_dp(2)`, and rejects any return where
+   `total = SUM(ROUND(qty * unit_cost, 2))` with half-away-from-zero per-line
+   rounding, and rejects any return where
    `already_returned + total > purchase.total` (`409` naming the money
    allowance left). Zero-cost promotional lines (`unit_cost = 0`) are valid and
    produce `total = "0.00"` with no journal entry.
@@ -78,15 +80,17 @@ refunds), `docs/payments.md` (wallets and the double-entry core),
        same locked transaction and leaves only the remaining surplus as
        `available_credit`. Inactive suppliers are not blocked so purchases
        settled via prior return credit remain returnable and refundable via
-       `POST /api/v1/suppliers/{id}/credit-refunds`. Future purchases
-       automatically consume unallocated `return_credit` lines oldest-first via
-       `apply_available_credit`.
-5. **One lock order, idempotent retries, atomic rollback.** Every return locks
-   in a deadlock-free hierarchy —
+       `POST /api/v1/suppliers/{id}/credit-refunds`. Future on-account purchase
+       debt automatically consumes unallocated `return_credit` lines oldest-first
+       via `apply_available_credit`.
+5. **One lock order, idempotent retries, atomic rollback.** Every positive-total
+   return locks in a deadlock-free hierarchy —
    `purchases FOR NO KEY UPDATE` → `products FOR UPDATE (product_id ASC)` →
-   supplier `ledger_account_id` advisory lock (`5s` timeout → `409`) → optional
-   `suppliers FOR UPDATE` — preventing deadlocks with concurrent completions,
-   sales, supplier payment allocations, and deactivations. Optional
+   supplier `ledger_account_id` advisory lock through `lock_supplier`
+   (`SET LOCAL lock_timeout = '5s'`, `55P03` → `409`) — and never locks the
+   `suppliers` row; a zero-total return skips the supplier lock and posts no
+   journal entry. The order matches concurrent completions, sales, supplier
+   payment allocations, and deactivations. Optional
    `idempotency_key` (trimmed; blank or `> 100` chars → `422`), unique per
    `(purchase_id, idempotency_key)`, answers `201` on first create and `200` on
    replay without writing duplicate rows. Any failure rolls back cleanly with
@@ -101,18 +105,25 @@ directions.
 | Method | Route | What it does |
 |---|---|---|
 | GET | `/api/v1/purchases/{id}/returns` | `200` `PurchaseReturnsSummaryResponse`: purchase totals, `purchase_outstanding`, `wallet_refundable_capacity`, returnable lines, and issued returns (each carrying `operator: { id, display_name } \| null` `ActorRef`, preserved even if the issuing user is later deactivated) in a `REPEATABLE READ, READ ONLY` snapshot (`404` unknown purchase) |
-| POST | `/api/v1/purchases/{id}/returns` | Creates a return from `{reason?, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}` (`reason` may be omitted, `null` or blank, and is `null` in the response when none was given); `201` fresh / `200` replay `PurchaseReturnResponse` (including `operator: { id, display_name } \| null`) |
+| POST | `/api/v1/purchases/{id}/returns` | Creates a return from `{reason?, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}` (`reason` may be omitted, `null` or blank, at most 500 characters, and is `null` in the response when none was given); `201` fresh / `200` replay `PurchaseReturnResponse` (including `operator: { id, display_name } \| null`) |
 
 ## UI
 
 - `/operations/purchases` exposes a **Return** action on every completed
-  purchase (in both the history table and the detail sheet) leading to
-  `/operations/purchases/{id}/return`.
-- `/operations/purchases/{id}/return` shows purchase total, already returned,
-  open payable, wallet refund capacity, returnable lines, a live preview of debt
-  cancelled vs paid surplus, the explicit `wallet_refund` vs `supplier_credit`
-  selector, a plain-HTTP-safe idempotency key preserved across failed submits,
-  and the table of issued returns.
+  purchase, in both the ledger cards and the purchase detail drawer. The action
+  opens the create-return dialog in place without leaving the workspace; the
+  standalone `/operations/purchases/{id}/return` page remains as a fallback
+  when the inline return summary failed to load.
+- The create dialog shows the purchase origin card (supplier, purchase and due
+  dates, external reference, total, already returned, open payable), returnable
+  lines, a live preview of debt cancelled vs paid surplus, the explicit
+  `wallet_refund` vs `supplier_credit` selector with remaining wallet capacity,
+  an optional reason, and a plain-HTTP-safe idempotency key preserved across
+  failed submits and cleared when the inputs change.
+- Issued returns are nested under their completed purchase in the ledger and in
+  the purchase detail drawer; selecting one opens the return detail dialog in
+  place with total, payable cancelled, credit granted, operator, reason, lines,
+  and wallet refunds. The standalone page also lists issued returns in a table.
 
 ## What is missing
 

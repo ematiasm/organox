@@ -5,7 +5,7 @@ sources:
   - migrations/0001_init.sql
   - src/ledger/mod.rs
   - docs/adr/0006-ledgers-are-append-only.md
-verified: 6871b4b
+verified: 769e235
 status: current
 ---
 
@@ -35,7 +35,7 @@ Unify all financial books into a **four-table double-entry sub-ledger** backed b
 1. **Core tables (`src/ledger/`):**
    - `ledger_accounts`: every wallet (`kind = 'wallet'`, `normal_side = 'debit'`), customer (`customer_ar`, `debit`), supplier (`supplier_ap`, `credit`), and system control account (`sales_revenue`, `purchases_cost`, `operating_expenses`, `manual_adjustments`) is a uniform account row. `wallets`, `customers`, and `suppliers` hold a `1:1` `ledger_account_id NOT NULL UNIQUE REFERENCES ledger_accounts(id) ON DELETE RESTRICT`.
    - `journal_entries`: one append-only header per atomic economic event, carrying a strictly monotonic `seq BIGINT GENERATED ALWAYS AS IDENTITY UNIQUE`, `entry_type`, optional `(source_type, source_id)`, optional `reverses_entry_id UNIQUE` (non-self) for immutable contra-entry reversals, unified scoped idempotency `(idempotency_scope, idempotency_key)` (enforcing cross-kind `409` uniqueness per party/document scope), `note`, `created_by` (soft reference per ADR 0006), and `posted_at`.
-   - `journal_lines`: append-only double-entry postings (`UNIQUE (entry_id, line_no)`, `debit >= 0`, `credit >= 0`, exactly one side `> 0`), explicit `line_kind` (`charge`, `payment`, `return_credit`, `return_refund`, `credit_refund`, `cash_leg`, `revenue_leg`, `purchases_leg`, `expense_leg`, `adjustment_leg`), `payment_method_id` on tender `cash_leg` lines, `counterpart_line_id` linking each AR/AP cash-backed line `1:1` to its `cash_leg` in the same entry with identical amount, and `document_id` for direct drill-down.
+   - `journal_lines`: append-only double-entry postings (`UNIQUE (entry_id, line_no)`, `debit >= 0`, `credit >= 0`, exactly one side `> 0`), explicit `line_kind` (`charge`, `payment`, `return_credit`, `return_refund`, `credit_refund`, `cash_leg`, `revenue_leg`, `purchases_leg`, `expense_leg`, `adjustment_leg`, `reversal_leg`), `payment_method_id` on tender `cash_leg` lines, `counterpart_line_id` linking each AR/AP cash-backed line `1:1` to its `cash_leg` in the same entry with identical amount, and `document_id` for direct drill-down.
    - `ledger_allocations`: single append-only open-item matching table (`source_line_id -> target_line_id`, `amount > 0`) within the same AR/AP account. Covers invoice/purchase payment matching, debt cancellation by returns, `return_refund` funding within the same entry, and `credit_refund` attribution against unapplied credit sources.
 
 2. **Option A — Full AR/AP sub-ledger for registered counterparties:**
@@ -45,7 +45,7 @@ Unify all financial books into a **four-table double-entry sub-ledger** backed b
    - Credit limits remain unchanged in behavior: checked only when `on_account > 0` increases the customer's balance above `credit_limit`.
 
 3. **Database-enforced accounting invariants:**
-   - Append-only triggers (`BEFORE UPDATE OR DELETE`) on `journal_entries`, `journal_lines`, and `ledger_allocations`, plus `BEFORE DELETE` on `ledger_accounts` (extending ADR 0006).
+   - Append-only triggers (`BEFORE UPDATE OR DELETE`) on `ledger_accounts`, `journal_entries`, `journal_lines`, and `ledger_allocations` (extending ADR 0006).
    - `DEFERRABLE INITIALLY DEFERRED` commit-time balance trigger enforcing `COUNT(*) >= 2` and `SUM(debit) = SUM(credit)` on every `journal_entry`.
    - `BEFORE INSERT` domain validation on `journal_lines` (normal-side sign rules, `cash_leg` wallet rules, exact-amount same-entry `counterpart_line_id`) and `ledger_allocations` (same AR/AP account, valid source/target kinds, same-entry constraint for `return_refund`).
    - `DEFERRABLE INITIALLY DEFERRED` ceiling and completeness triggers enforcing per-source/per-target allocation caps, 100% allocation of every `return_refund` and `credit_refund` line, and cumulative return totals bounded by the originating sale/purchase total.

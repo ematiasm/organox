@@ -6,7 +6,7 @@ sources:
   - src/ledger/**
   - migrations/0001_init.sql
   - docs/adr/0015-unified-double-entry-sub-ledger.md
-verified: ae2d5b8
+verified: 8619aae
 status: current
 ---
 
@@ -26,7 +26,8 @@ accounting leg that explains why.
   `docs/adr/0015-unified-double-entry-sub-ledger.md`).
 
 `wallets` and `payment_methods` are mutable configuration data.
-`journal_entries` and `journal_lines` form the append-only double-entry ledger.
+`ledger_accounts`, `journal_entries`, `journal_lines`, and `ledger_allocations`
+form the append-only double-entry ledger.
 
 ## Payment methods are rows; movement kinds are derived from journal entries
 
@@ -84,6 +85,9 @@ positive (`(debit > 0) <> (credit > 0)`). The HTTP API continues to project the
 | `adjustment_in` | inflow (Dr wallet) | `wallet_adjustment` | the operator, correcting a mistake (`Dr wallet / Cr manual_adjustments`) |
 | `adjustment_out` | outflow (Cr wallet) | `wallet_adjustment` | the operator, correcting a mistake (`Dr manual_adjustments / Cr wallet`) |
 
+A `reversal` entry hitting a wallet account also projects as `adjustment_in`
+(debit) or `adjustment_out` (credit).
+
 ## Double-entry coupling replaces cross-table attribution checks
 
 Because every cash movement is posted as part of a balanced `journal_entries`
@@ -100,9 +104,12 @@ transaction alongside its counterparty or control-account leg:
 
 ## The ledger is append-only
 
-Triggers reject `UPDATE` and `DELETE` on `journal_entries`, `journal_lines`,
-and `ledger_allocations`, matching `stock_movements`. Mistakes are corrected
-with compensating entries (including `reverses_entry_id` contra-entries).
+Triggers reject `UPDATE` and `DELETE` on `ledger_accounts`, `journal_entries`,
+`journal_lines`, and `ledger_allocations`, matching `stock_movements`. Mistakes
+are corrected with compensating entries; a reversal uses `entry_type =
+'reversal'`, a unique non-self `reverses_entry_id` (enforced by
+`journal_entries_not_self_reversal`), and `line_kind = 'reversal_leg'` on every
+line, which a commit-time trigger checks to exactly mirror the reversed entry.
 Wallets and methods use `ON DELETE RESTRICT` plus soft deactivation (`is_active`).
 
 ## Charging a sale
@@ -149,11 +156,11 @@ or `purchase_returns` document and one balanced journal entry:
 | GET | `/api/v1/payment-methods?include_inactive=` | Methods with their target wallet and active state |
 | POST | `/api/v1/payment-methods` | Create a method |
 | PATCH | `/api/v1/payment-methods/{id}` | Rename, re-point or (de)activate |
-| GET | `/api/v1/ledger/trial-balance` | Owner-only global zero-sum trial balance across every ledger account |
+| GET | `/api/v1/ledger/trial-balance` | Owner-only (`can_view_trial_balance`; a manager gets `403`) global trial balance aggregated by ledger account kind, proving `total_debit == total_credit` |
 
-`GET /wallets/{id}/movements` pages by cursor (`before_id`). Unknown query
-parameters are rejected with `400`. `include_inactive=true` is for settings;
-the POS requests only active methods pointing at active wallets.
+`GET /wallets/{id}/movements` pages by cursor (`before_id`); unknown query
+parameters on that route are rejected with `400`. `include_inactive=true` is
+for settings; the POS requests only active methods pointing at active wallets.
 
 ## What is missing
 

@@ -4,6 +4,7 @@ owner: TBD
 sources:
   - README.md
   - migrations/0001_init.sql
+  - migrations/0002_add_product_group_share_price.up.sql
   - docs/adr/0015-unified-double-entry-sub-ledger.md
   - src/ledger/mod.rs
   - src/money.rs
@@ -14,7 +15,7 @@ sources:
   - src/supplier_accounts/service.rs
   - src/payments/service.rs
   - src/auth/service.rs
-verified: ae2d5b8
+verified: 8619aae
 status: current
 ---
 
@@ -22,17 +23,19 @@ status: current
 
 ## How to read this document
 
-The schema is 27 tables and 2 derived balance views in one Postgres database,
-initialized by a single pre-production baseline migration
-(`migrations/0001_init.sql`). From here on, schema changes are new numbered
-migrations, never edits to an applied migration.
+The schema is 27 tables and 2 derived balance views in one Postgres database.
+`migrations/0001_init.sql` is the consolidated pre-production baseline, and
+later schema changes are new numbered migrations, never edits to an applied
+migration (for example `migrations/0002_add_product_group_share_price.up.sql`
+adds `product_groups.share_price`).
 
 Three mechanisms enforce financial and operational integrity at the database
 layer:
 
 - **Append-only triggers** forbid `UPDATE` and `DELETE` with a `RAISE EXCEPTION`,
   so neither `stock_movements` nor any row of the unified double-entry ledger
-  (`journal_entries`, `journal_lines`, `ledger_allocations`) can be rewritten.
+  (`ledger_accounts`, `journal_entries`, `journal_lines`, `ledger_allocations`)
+  can be rewritten.
 - **Double-entry balance & allocation triggers** enforce `SUM(debit) = SUM(credit)`
   with at least two lines per `journal_entries` row (`DEFERRABLE INITIALLY DEFERRED`),
   exact allocation ceilings, and full refund attribution inside Postgres.
@@ -106,9 +109,11 @@ erDiagram
 ```
 
 `products` has no stock column. Stock is always the signed sum of
-`stock_movements` (`README.md:60`). A service product has no `min_stock` and no
-`group_id` (`0001:292`, `0005:64-65`). Every product and service has a `unit_id`
-(`0016`): the seeded whole-number `unit` is the default, a service carries its
+`stock_movements` (`README.md:62`). A service product has no `min_stock` and no
+`group_id` (`products_service_has_no_min_stock` and
+`products_service_has_no_group`; `migrations/0001_init.sql:693-694`). Every
+product and service has a `unit_id` (`migrations/0001_init.sql:687`),
+defaulting to the seeded whole-number `unit` at `:2903`: a service carries its
 unit for display only, and the unit decides whether quantities may be
 fractional (see [Invariants](#invariants)).
 
@@ -233,6 +238,7 @@ erDiagram
 
     ledger_accounts {
         uuid id PK
+        text code
         ledger_account_kind kind
         posting_side normal_side
         timestamptz created_at
@@ -318,6 +324,23 @@ erDiagram
         text timezone
         text locale
         text time_format
+        boolean allow_out_of_stock_sales
+        timestamptz updated_at
+    }
+    business_profile {
+        boolean id PK
+        text trade_name
+        text legal_name
+        text address
+        text phone
+        text email
+        text tax_id
+        text bank_name
+        text bank_account
+        text bank_account_holder
+        text bank_note
+        bytea logo_data
+        text logo_content_type
         timestamptz updated_at
     }
 ```
@@ -325,25 +348,56 @@ erDiagram
 Four system control accounts are seeded in `ledger_accounts` by
 `migrations/0001_init.sql`: `sales_revenue` (`revenue`, credit normal),
 `purchases_cost` (`purchases`, debit normal), `operating_expenses` (`expense`,
-debit normal), and `manual_adjustments` (`adjustment`, credit normal).
+debit normal), and `manual_adjustments` (`adjustment`, credit normal). Each
+account's `normal_side` must match its `kind`
+(`ledger_accounts_normal_side_matches_kind`), and only the four system kinds
+carry a non-blank unique `code` (`ledger_accounts_system_code_required`).
 
-Two SQL views derive live balances from the ledger with zero duplication:
-- `ledger_wallet_balances`: `SUM(debit - credit)` per `wallets.id`.
-- `ledger_party_balances`: `(account_id, balance, available_credit)` per
-  `customer_ar` / `supplier_ap` account, consumed identically by list, detail,
-  receivables/payables reports, and account statement endpoints.
+Two SQL views derive live balances from the ledger with zero duplication
+(`migrations/0001_init.sql:1857-1904`):
+- `ledger_wallet_balances` (`migrations/0001_init.sql:1858-1865`): per wallet,
+  `wallet_id`, `account_id`, and
+  `balance = COALESCE(SUM(debit - credit), 0)::numeric(14,2)`, so debit is
+  inflow and credit is outflow.
+- `ledger_party_balances` (`migrations/0001_init.sql:1869-1904`): one row per
+  `customer_ar` / `supplier_ap` account (`:1904`) with `account_id`,
+  `account_kind`, `balance`, `charged_total`, `credited_total`,
+  `outstanding_total`, and `available_credit`; consumed identically by list,
+  detail, receivables/payables reports, and account statement endpoints. Per
+  `migrations/0001_init.sql:1873-1888`:
+  - `balance = COALESCE(SUM(CASE WHEN normal_side = 'debit' THEN debit - credit ELSE credit - debit END), 0)::numeric(14,2)`:
+    `customer_ar` is debit-normal and `supplier_ap` is credit-normal
+    (`migrations/0001_init.sql:922-924`), so a positive `customer_ar` balance
+    is customer debt and a negative one is customer-held credit, while a
+    positive `supplier_ap` balance is what the business owes the supplier and a
+    negative one is supplier-held credit.
+  - `charged_total = COALESCE(SUM(CASE WHEN line_kind = 'charge' THEN debit + credit ELSE 0 END), 0)::numeric(14,2)`.
+  - `credited_total = COALESCE(SUM(CASE WHEN line_kind IN ('payment', 'return_credit') THEN debit + credit ELSE 0 END), 0)::numeric(14,2)`.
+  - `outstanding_total = (COALESCE(charged_total, 0) - COALESCE(SUM(ledger_allocations.amount targeting a 'charge' line of this account), 0))::numeric(14,2)`
+    (`migrations/0001_init.sql:1876`, `:1892-1897`).
+  - `available_credit = (COALESCE(credited_total, 0) - COALESCE(SUM(ledger_allocations.amount sourced from a 'payment' or 'return_credit' line of this account), 0))::numeric(14,2)`
+    (`migrations/0001_init.sql:1877`, `:1898-1903`).
 
 `app_settings` and `business_profile` are singletons (`id boolean PRIMARY KEY
-CHECK (id)`). `business_profile` stores store identity, contact, owner-only bank
-data, and optional logo bytes (`logo_data <= 512 KiB`, paired with magic-byte
-detected `logo_content_type`). `login_attempts` intentionally has no foreign key
-to `users` so failed login tracking cannot enumerate accounts.
+CHECK (id)`). `app_settings` stores the store `timezone` (validated against
+Postgres `pg_timezone_names`), default `locale` (`en` or `es`), hour
+`time_format` (`auto`, `h12` or `h23`), and `allow_out_of_stock_sales` (default
+`false`: whether a sale may complete without enough stock, letting derived
+stock go negative). `business_profile` stores store identity, contact,
+owner-only bank data, and optional logo bytes (`octet_length(logo_data) <=
+524288`, 512 KiB; `logo_data` and magic-byte-detected `logo_content_type` are
+both `NULL` or both set, with MIME `image/png`, `image/jpeg` or `image/webp`).
+`login_attempts` intentionally has no foreign key to `users` so failed login
+tracking cannot enumerate accounts.
 
 ## Conventions shared by every table
 
-- Identifiers are `uuid` with no database default: every insert passes its own
-  UUIDv7 id.
-- Timestamps are `timestamp with time zone` defaulting to `now()`.
+- Primary-key identifiers in `uuid`-keyed tables have no database default:
+  every insert passes its own UUIDv7 id. Singleton tables key on `boolean id`,
+  `sessions` on `token_hash`, and `login_attempts` on `username`.
+- Timestamps are `timestamp with time zone`. `created_at`, `updated_at`,
+  `posted_at`, and `login_attempts.window_start` default to `now()`; expiry,
+  completion, lockout and cost-update instants are set explicitly.
 - `created_at` / `updated_at` on mutable tables are maintained by the
   `set_updated_at()` trigger, never by the `UPDATE` statement.
 - Enum types are Postgres enums (`user_role`, `sale_status`, `purchase_status`,
@@ -357,11 +411,11 @@ to `users` so failed login tracking cannot enumerate accounts.
 |---|---|---|---|---|
 | `products` | The sellable or stockable unit; the atomic SKU | `id uuid PK`, `kind product_kind`, `sku text` (partial unique), `barcode text` (partial unique), `price numeric(12,2)`, `cost numeric(12,2)`, `min_stock numeric(12,3)`, `group_id`, `category_id`, `unit_id NOT NULL` | `catalog::service` | No — mutable; deactivation is a flag |
 | `product_units` | Editable units of measure (`unit`, `g`, `kg`, `ml`, `l`, `m`, plus shop-defined); `code` and `allows_fractional` are immutable | `id uuid PK`, `code text`, `name text`, `allows_fractional boolean`, `is_active boolean` | `catalog::service` | No — `name`/`is_active` only |
-| `product_groups` | Named variant groups with `share_cost`, `share_price` and `share_category` flags | `id uuid PK`, `name text`, `share_cost boolean`, `share_price boolean`, `share_category boolean` | `catalog::service` | No |
+| `product_groups` | Named variant groups with `share_cost`, `share_price` and `share_category` flags; `share_price` (added by `migrations/0002_add_product_group_share_price.up.sql`) means every member carries one sale price, propagated to all members including inactive ones, and the shared price is never stored on the group | `id uuid PK`, `name text`, `description text`, `share_cost boolean`, `share_price boolean`, `share_category boolean`, `is_active boolean` | `catalog::service` | No |
 | `categories` | Flat 1:N taxonomy above products and services | `id uuid PK`, `name text` (case-insensitive unique) | `catalog::service` | No |
 | `stock_movements` | The stock ledger; stock is derived from it, never stored | `id uuid PK`, `product_id`, `reason movement_reason`, `quantity numeric(12,3) > 0`, `unit_cost numeric(12,2)` | `catalog`, `sales`, `purchases`, `credit_notes`, `purchase_returns` | **Yes** — `stock_movements_no_update` |
-| `customers` | Counterparty with optional credit limit, payment terms, and 1:1 `customer_ar` account | `id uuid PK`, `name`, `tax_id`, `credit_limit numeric(14,2)`, `payment_term_days`, `ledger_account_id uuid UNIQUE` | `customers::service` | No |
-| `suppliers` | Counterparty on the buying side with 1:1 `supplier_ap` account | `id uuid PK`, `name`, `tax_id`, `credit_limit numeric(14,2)`, `payment_term_days`, `ledger_account_id uuid UNIQUE` | `suppliers::service` | No |
+| `customers` | Counterparty with optional credit limit, optional default payment term, and 1:1 `customer_ar` account | `id uuid PK`, `name text`, `tax_id text`, `credit_limit numeric(14,2)`, `payment_term_days integer` (0 = same day, 1..3650 = +N days, `NULL` = no default), `ledger_account_id uuid UNIQUE` | `customers::service` | No |
+| `suppliers` | Counterparty on the buying side with optional credit limit, optional default payment term, and 1:1 `supplier_ap` account | `id uuid PK`, `name text`, `tax_id text`, `credit_limit numeric(14,2)`, `payment_term_days integer` (0 = same day, 1..3650 = +N days, `NULL` = no default), `ledger_account_id uuid UNIQUE` | `suppliers::service` | No |
 | `product_supplier_costs` | Latest and previous distinct positive unit cost per `(product_id, supplier_id)` | `product_id PK`, `supplier_id PK`, `current_cost`, `previous_cost`, `last_purchase_id` | `purchases::repository::complete` | No — upserted on purchase completion |
 | `sales` | Sale document (`draft`, `completed`, `cancelled`) | `id uuid PK`, `status`, `total numeric(14,2)`, `customer_id`, `customer_name`, `due_date` | `sales::service` | Frozen once closed |
 | `sale_items` | Lines of a sale | `id uuid PK`, `sale_id`, `product_id`, `quantity`, `unit_price` | `sales::service` | Frozen once closed |
@@ -373,17 +427,17 @@ to `users` so failed login tracking cannot enumerate accounts.
 | `purchase_return_items` | Lines of a purchase return | `id uuid PK`, `purchase_return_id`, `product_id`, `quantity`, `unit_cost` | `purchase_returns::service` | **Yes** — `purchase_return_items_no_update` |
 | `wallets` | Where cash sits, backed 1:1 by a `wallet` ledger account | `id uuid PK`, `name`, `ledger_account_id uuid UNIQUE`, `is_active` | `payments::service` | No |
 | `payment_methods` | Named tender pointing at a default wallet | `id uuid PK`, `name`, `wallet_id`, `is_active` | `payments::service` | No |
-| `ledger_accounts` | Unified chart of accounts: wallets, `customer_ar`, `supplier_ap`, and 4 seeded control accounts | `id uuid PK`, `kind ledger_account_kind`, `normal_side posting_side` | `ledger::create_account` (called on wallet/customer/supplier creation) + migration seed | Immutable kind/normal side |
+| `ledger_accounts` | Unified chart of accounts: wallets, `customer_ar`, `supplier_ap`, and 4 seeded control accounts; system accounts carry a unique non-blank `code`, entity accounts leave it `NULL`, and `normal_side` must match `kind` | `id uuid PK`, `code text UNIQUE`, `kind ledger_account_kind`, `normal_side posting_side` | `ledger::create_account` (called on wallet/customer/supplier creation) + migration seed | **Yes** — `ledger_accounts_append_only` |
 | `journal_entries` | Atomic double-entry accounting events with deterministic global `seq` | `id uuid PK`, `seq bigint GENERATED ALWAYS`, `entry_type`, `source_type`, `source_id`, `reverses_entry_id`, `idempotency_scope`, `idempotency_key`, `idempotency_hash` | `ledger::post_entry` (called by `payments`, `sales`, `purchases`, `customer_accounts`, `supplier_accounts`, `credit_notes`, `purchase_returns`) | **Yes** — `journal_entries_append_only` |
-| `journal_lines` | Balanced debit/credit legs of a journal entry | `id uuid PK`, `entry_id`, `line_no`, `account_id`, `line_kind`, `debit numeric(14,2)`, `credit numeric(14,2)`, `document_id`, `payment_method_id`, `counterpart_line_id` | `ledger::post_entry` | **Yes** — `journal_lines_append_only` |
+| `journal_lines` | Balanced debit/credit legs of a journal entry; reversal entries use only `reversal_leg` lines | `id uuid PK`, `entry_id`, `line_no`, `account_id`, `line_kind`, `debit numeric(14,2)`, `credit numeric(14,2)`, `document_id`, `payment_method_id`, `counterpart_line_id` | `ledger::post_entry` | **Yes** — `journal_lines_append_only` |
 | `ledger_allocations` | Sub-ledger links from credit sources (`payment`, `return_credit`) to targets (`charge`, `return_refund`, `credit_refund`) | `id uuid PK`, `source_line_id`, `target_line_id` (unique pair), `amount numeric(14,2) > 0` | `ledger::insert_allocations` | **Yes** — `ledger_allocations_append_only` |
-| `ledger_party_balances` (view) | Derived `(balance, available_credit)` per `customer_ar`/`supplier_ap` account | `account_id`, `balance`, `available_credit` | Derived on read | Read-only view |
-| `ledger_wallet_balances` (view) | Derived wallet balance (`SUM(debit - credit)`) per wallet | `wallet_id`, `balance` | Derived on read | Read-only view |
+| `ledger_party_balances` (view) | Derived balances per `customer_ar`/`supplier_ap` account: `balance`, charged/credited totals, `outstanding_total`, and `available_credit` | `account_id`, `account_kind`, `balance`, `charged_total`, `credited_total`, `outstanding_total`, `available_credit` | Derived on read | Read-only view |
+| `ledger_wallet_balances` (view) | Derived wallet balance (`COALESCE(SUM(debit - credit), 0)`) per wallet account | `wallet_id`, `account_id`, `balance` | Derived on read | Read-only view |
 | `users` | Login identity, public operator label and role | `id uuid PK`, `username citext`, `display_name`, `email citext`, `password_hash`, `role`, `is_active` | `auth::service` | No — soft deactivation |
 | `sessions` | Live sessions keyed by SHA-256 of cookie token | `token_hash bytea PK`, `user_id`, `user_agent`, `expires_at` | `auth::service` | No |
 | `login_attempts` | Per-username brute-force counter and lockout (no FK to `users`) | `username citext PK`, `failed_count`, `window_start`, `blocked_until` | `ratelimit::AccountLimiter` | No |
-| `app_settings` | Singleton store timezone, locale, and hour format | `id boolean PK`, `timezone`, `locale`, `time_format` | `settings::service` | No |
-| `business_profile` | Singleton store identity, contact, bank details, and logo bytes | `id boolean PK`, `business_name`, `logo_data`, `logo_content_type`, … | `business_profile::service` | No |
+| `app_settings` | Singleton store timezone, default locale, hour format, and out-of-stock sales policy | `id boolean PK`, `timezone text` (validated IANA name, default `UTC`), `locale text` (`en`/`es`, default `en`), `time_format text` (`auto`/`h12`/`h23`, default `auto`), `allow_out_of_stock_sales boolean` (default `false`) | `settings::service` | No |
+| `business_profile` | Singleton store identity, contact, owner-only bank details, and optional logo bytes (PNG/JPEG/WebP, at most 512 KiB, stored with magic-byte-detected MIME type) | `id boolean PK`, `trade_name`, `legal_name`, `address`, `phone`, `email`, `tax_id`, `bank_name`, `bank_account`, `bank_account_holder`, `bank_note`, `logo_data bytea`, `logo_content_type text` | `business_profile::service` | No |
 
 ## Money: types, units and where rounding happens
 
@@ -420,7 +474,7 @@ Completed documents enforce completeness at the schema level:
 | `sales_completed_has_total` | `status <> 'completed' OR total IS NOT NULL` |
 | `sales_customer_name_needs_its_customer` | `customer_id IS NOT NULL OR customer_name IS NULL` |
 | `sales_total_not_negative` | `total IS NULL OR total >= 0` |
-| `purchases_completed_has_supplier` | `status <> 'completed' OR (supplier_id AND supplier_name ARE NOT NULL)` |
+| `purchases_completed_has_supplier` | `status <> 'completed' OR (supplier_id IS NOT NULL AND supplier_name IS NOT NULL)` |
 | `purchases_completed_has_timestamp` | `status <> 'completed' OR completed_at IS NOT NULL` |
 | `purchases_completed_has_total` | `status <> 'completed' OR total IS NOT NULL` |
 | `purchases_supplier_name_needs_its_supplier` | `supplier_name IS NULL OR supplier_id IS NOT NULL` |
@@ -432,29 +486,45 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   `assert_journal_entry_balanced` runs at commit for every `journal_entries` /
   `journal_lines` insert, guaranteeing at least 2 lines and
   `SUM(debit) = SUM(credit)`.
-- **Append-only immutability**: `journal_entries`, `journal_lines`, and
-  `ledger_allocations` refuse `UPDATE` and `DELETE`. `reverses_entry_id`
-  supports single non-self contra-entries (`UNIQUE (reverses_entry_id)` and
-  `journal_entries_not_self_reversal`).
+- **Append-only immutability**: `ledger_accounts`, `journal_entries`,
+  `journal_lines`, and `ledger_allocations` refuse `UPDATE` and `DELETE`
+  (`ledger_is_append_only`). `reverses_entry_id` supports single non-self
+  contra-entries (`UNIQUE (reverses_entry_id)` and
+  `journal_entries_not_self_reversal`); `journal_entries_reversal_link` requires
+  `entry_type = 'reversal'` exactly when `reverses_entry_id` is set.
+- **Reversal mirroring (`DEFERRABLE INITIALLY DEFERRED`)**: a `reversal` entry
+  posts only `reversal_leg` lines (`journal_lines_validate_before_insert`), and
+  `assert_journal_entry_balanced` rejects it at commit unless its per-account
+  debit and credit totals exactly mirror the reversed entry.
 - **Idempotency pair hygiene**: `journal_entries_idempotency_pair` requires
   `idempotency_scope` and non-blank `idempotency_key` to be set together (or
   all three idempotency columns `NULL`), with a partial unique index
   `journal_entries_idempotency_uniq` on `(idempotency_scope, idempotency_key)`.
 - **Allocation validation & ceilings**: `ledger_allocations` only connects a
   credit source (`payment`, `return_credit`) to a valid target (`charge`,
-  `return_refund`, `credit_refund`) on the **same `ledger_accounts.id`**, never
-  exceeding either the source line amount or the target line amount.
+  `return_refund`, `credit_refund`) on the **same `ledger_accounts.id`**
+  (`customer_ar` or `supplier_ap`); a `return_refund` target must be funded by
+  the `return_credit` line of the same journal entry, and allocations never
+  exceed either the source line amount or the target line amount (checked on
+  insert and again deferred at commit).
 - **Full refund attribution (`DEFERRABLE INITIALLY DEFERRED`)**: every
   `return_refund` and `credit_refund` line must have `SUM(allocations) = line
   amount` before commit, ensuring no unattributed refund can exist.
+- **Document ceiling checks (`DEFERRABLE INITIALLY DEFERRED`)**:
+  `credit_notes_total_ceiling_check` requires a completed sale and limits the
+  sum of its credit notes to the sale `total`;
+  `purchase_returns_total_ceiling_check` requires a completed purchase and
+  limits the sum of its returns to the purchase `total`.
 
 Quantity rules follow the product's unit (`docs/adr/0014-quantity-rules-follow-the-product-unit.md`):
 - **No quantity row for a service** across `stock_movements`, `sale_items`,
   `purchase_items`, `credit_note_items`, and `purchase_return_items`.
 - **Whole quantities for non-fractional units** (`allows_fractional = false`),
   including `products.min_stock`.
-- **No unit change or service conversion** that would orphan existing fractional
-  or stock-movement history.
+- **No unit change or service conversion** that would orphan existing history:
+  a product cannot move to a non-fractional unit while fractional quantities
+  exist, and cannot become a service while any stock movement or document line
+  history exists.
 
 ## Open questions
 

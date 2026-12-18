@@ -6,7 +6,7 @@ sources:
   - src/customer_accounts/**
   - src/accounts/**
   - migrations/0001_init.sql
-verified: ae2d5b8
+verified: f53bfa9
 status: current
 ---
 
@@ -62,8 +62,9 @@ deactivating a user never rewrites or orphans ledger history. Database triggers
 `journal_lines_append_only`, `ledger_allocations_append_only`) refuse `UPDATE`
 and `DELETE`, and deferred constraint triggers (`journal_entries_balance_check`,
 `journal_lines_balance_check`) enforce `SUM(debit) = SUM(credit)` with at least
-two lines on every committed entry. Neither `customers` nor `sales` stores a
-balance or paid flag.
+two lines on every committed entry; the `journal_entries_not_self_reversal`
+check also refuses an entry whose `reverses_entry_id` points to itself. Neither
+`customers` nor `sales` stores a balance or paid flag.
 
 ## Derived quantities and the balance invariant
 
@@ -83,9 +84,9 @@ balance or paid flag.
   `journal_lines_refund_attribution_check`.)
 
 Because receipts and return credits automatically settle open sales oldest-first
-before leaving any surplus, and new sales automatically consume available credit
-oldest-first inside the same transaction, open debt and available credit never
-coexist:
+before leaving any surplus, and new sales' on-account portions automatically
+consume available credit oldest-first inside the same transaction, open debt and
+available credit never coexist:
 
 ```text
 balance == outstanding_total - available_credit
@@ -123,21 +124,27 @@ only the remaining surplus becomes `available_credit`.
 
 ## One lock order, bounded wait
 
-Every transaction touching a customer's sub-ledger acquires the unified ledger
-advisory lock in `src/ledger/repository.rs`:
-`pg_advisory_xact_lock(hashtextextended(ledger_account_id::text, 0))` under
-`SET LOCAL lock_timeout = '5s'`. If another writer holds the account longer than
-that, Postgres raises `55P03` and the API answers `409` ("customer account is
-busy"). Once the lock is held, `RESET lock_timeout` restores the session default
-for subsequent row locks.
+Every write transaction touching a customer's sub-ledger acquires a per-account
+advisory lock through
+`src/customer_accounts/repository/writes.rs::lock_customer`: it sets
+`SET LOCAL lock_timeout = '5s'`, reads `customers.ledger_account_id`, and calls
+`ledger::lock_account` in `src/ledger/repository.rs`. `lock_account` derives a
+64-bit key from the account UUID and `LEDGER_LOCK_SEED` and issues
+`pg_advisory_xact_lock($1)`; the timeout is transaction-local, so it ends with
+the transaction. If another writer holds the account longer than five seconds,
+Postgres raises `55P03` and the API answers `409` ("the customer account is
+busy, retry").
 
-Operations that also mutate or check `customers` (`authorize_credit` during
-checkout, `POST /customers/{id}/deactivate`, and `PATCH /customers/{id}` with
-`is_active: false`) take the advisory lock on `customers.ledger_account_id`
-**first** and lock `customers FOR UPDATE` **second**. One lock order prevents
-deadlocks, stops concurrent collections from over-allocating, stops concurrent
-checkouts from breaching `credit_limit`, and prevents deactivation from racing a
-sale.
+This advisory lock serializes every account write and deactivation check:
+collections, credit refunds, positive-total registered-customer sales,
+positive-total credit-note settlements, and deactivation
+(`POST /customers/{id}/deactivate` and `PATCH /customers/{id}` with
+`is_active: false`) all go through `lock_customer`, and checkout's
+`authorize_credit` runs under the lock it returns. The customer row is read or
+updated under that lock; there is no separate `customers FOR UPDATE` lock. One
+lock order prevents deadlocks, stops concurrent collections from
+over-allocating, stops concurrent checkouts from breaching `credit_limit`, and
+prevents deactivation from racing a sale.
 
 ## Checkout, credit limit, and automatic credit
 
@@ -151,13 +158,14 @@ sale.
 - **Walk-in sale (`customer_id IS NULL`)**: requires `on_account == 0` and posts
   directly `Dr Wallet / Cr SalesRevenue`.
 - **Registered customer sale (`customer_id IS NOT NULL`, Option A)**:
-  - Acquires the customer's `ledger_account_id` advisory lock.
-  - When `on_account > 0`, locks `customers FOR UPDATE` and runs `authorize_credit`
-    to check activity and exposure (`balance + on_account <= credit_limit`, where
-    `NULL` is unlimited, `0` is cash-only, and max is `999999999999.99`).
-    Exceeding the limit rejects the entire checkout with `409` naming the
-    remaining credit; a customer holding advance credit spends their own credit
-    before the limit applies.
+  - For a positive-total sale, acquires the customer's `ledger_account_id`
+    advisory lock through `lock_customer`.
+  - When `on_account > 0`, runs `authorize_credit` under that lock to check
+    activity and exposure (`balance + on_account <= credit_limit`, where `NULL`
+    is unlimited, `0` is cash-only, and max is `999999999999.99`). Exceeding the
+    limit rejects the entire checkout with `409` naming the remaining credit; a
+    customer holding advance credit spends their own credit before the limit
+    applies.
   - Inside the same transaction as stock deduction and closing `sales`, posts one
     balanced `journal_entry` (`source_type = 'sale'`): `Dr CustomerAR (charge = sale.total)` /
     `Cr SalesRevenue`, plus for each upfront tender `Dr Wallet (cash_leg)` /
@@ -198,27 +206,29 @@ Walk-in sales (no customer) post `Dr SalesRevenue / Cr Wallet` directly. See
 ## Collections, credit refunds, and deactivation
 
 - **Collections (`POST /api/v1/customers/{id}/receipts`)**: posts one balanced
-  `journal_entry` (`source_type = 'customer_receipt'`) with `Dr Wallet (cash_leg)`
-  and `Cr CustomerAR (payment)`, paired 1:1 via `counterpart_line_id`, plus
-  explicit and oldest-first `ledger_allocations` to open sale `charge` lines.
-  Optional `idempotency_key` (trimmed, 1..=100 chars, enforced by
-  `journal_entries_idempotency_pair` and `journal_entries_idempotency_uniq`):
-  fresh writes answer `201`, matching-payload replays (verified via canonical
-  SHA-256 `idempotency_hash`) answer `200` with the original receipt and current
-  account position, mismatched payload replays answer `409`, and cross-kind key
-  collisions answer `409`.
+  `journal_entry` (`entry_type = 'receipt'`, `source_type` unset) with
+  `Dr Wallet (cash_leg)` and `Cr CustomerAR (payment)`, paired 1:1 via
+  `counterpart_line_id`, plus explicit and oldest-first `ledger_allocations` to
+  open sale `charge` lines. Optional `idempotency_key` (trimmed, 1..=100 chars,
+  enforced by `journal_entries_idempotency_pair` and
+  `journal_entries_idempotency_uniq`): fresh writes answer `201`,
+  matching-payload replays (verified via canonical SHA-256 `idempotency_hash`)
+  answer `200` with the original receipt and current account position,
+  mismatched payload replays answer `409`, and cross-kind key collisions answer
+  `409`.
 - **Credit refunds (`POST /api/v1/customers/{id}/credit-refunds`)**: posts one
-  balanced `journal_entry` (`source_type = 'customer_credit_refund'`) with
-  `Dr CustomerAR (credit_refund)` and `Cr Wallet (cash_leg)` (no wallet-balance
-  floor) and allocates oldest-first from unapplied credit-source lines to
-  `credit_refund` so `journal_lines_refund_attribution_check` is satisfied.
-  Requires a non-blank `note` and `amount <= available_credit` with
-  `balance + amount <= 0` (`422` otherwise). Supports the same `idempotency_key`
-  contract (`201`/`200`/`409`).
+  balanced `journal_entry` (`entry_type = 'credit_refund'`, `source_type` unset)
+  with `Dr CustomerAR (credit_refund)` and `Cr Wallet (cash_leg)` (no
+  wallet-balance floor) and attributes the refund against unapplied credit-source
+  lines — same-wallet sources first, then oldest `(seq ASC, line_no ASC)` — so
+  `journal_lines_refund_attribution_check` is satisfied. Requires a non-blank
+  `note` and `amount <= max(min(available_credit, -balance), 0)` (`422`
+  otherwise). Supports the same `idempotency_key` contract (`201`/`200`/`409`).
 - **Deactivation guard (`POST /api/v1/customers/{id}/deactivate`,
   `PATCH /api/v1/customers/{id}` with `is_active: false`)**: acquires the
-  customer's `ledger_account_id` advisory lock before locking `customers FOR UPDATE`
-  and refuses with `409` while `balance != 0` or `available_credit != 0`.
+  customer's `ledger_account_id` advisory lock, checks the account position, and
+  refuses with `409` while `balance != 0` or `available_credit != 0`; otherwise
+  it updates `customers.is_active = false` under the same lock.
 
 ## Read surfaces and receivables aging
 
@@ -232,11 +242,13 @@ Walk-in sales (no customer) post `Dr SalesRevenue / Cr Wallet` directly. See
   `(seq DESC, line_no DESC)` for `newest_first`. `running_balance` is a window
   over the entire AR account in chronological order, and `entries_total` counts
   every AR line.
-- **`GET /api/v1/customers/{id}/receipts`**: collection log, newest first
-  (`?limit=`, default 50, `1..=200`, cursor `?before_id=`), joining the paired
-  wallet `cash_leg` line and batch-loading `ledger_allocations`.
+- **`GET /api/v1/customers/{id}/receipts`**: drawer-collection log
+  (`entry_type = 'receipt'`), newest first (`?limit=`, default 50, `1..=200`,
+  cursor `?before_id=`), joining the paired wallet `cash_leg` line and
+  batch-loading `ledger_allocations`.
 - **`GET /api/v1/customers/{id}/receipts/{receipt_id}`**: single collection by
-  `journal_lines.id` (`404` if unknown, another customer, or another line kind).
+  `journal_lines.id` (`404` if unknown, another customer, or another line kind);
+  resolves any AR `payment` line, including an upfront sale payment.
 - **`GET /api/v1/accounts/receivables`**: every customer with `balance != 0` or
   `available_credit != 0` from `ledger_party_balances`, plus portfolio totals
   (`total_balance`, `total_available_credit`, `total_outstanding`) and aging

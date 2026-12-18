@@ -10,9 +10,17 @@ sources:
   - src/routes.rs
   - src/error.rs
   - src/auth/extract.rs
+  - src/auth/model.rs
+  - src/auth/handlers.rs
+  - src/config.rs
+  - src/money.rs
+  - src/sales/repository.rs
+  - src/catalog/validation.rs
+  - compose.prod.yaml
   - Makefile
+  - migrations/0001_init.sql
   - .github/workflows/ci.yml
-verified: fca520e
+verified: f53bfa9
 status: current
 ---
 
@@ -30,7 +38,7 @@ Regenerate both with one command:
 make fe-schema
 ```
 
-which is exactly (`Makefile:68-70`):
+which is exactly (`Makefile:76-78`):
 
 ```bash
 cargo run --quiet --bin openapi > openapi.json
@@ -38,7 +46,7 @@ npm --prefix frontend run prepare-schema
 ```
 
 The first line prints the spec from `organox::openapi::spec()` to stdout
-(`src/bin/openapi.rs:1-15`); the second generates the TypeScript client types
+(`src/bin/openapi.rs:1-16`); the second generates the TypeScript client types
 from that file. The spec's `info.title` is `organox` and its `info.version` is
 the crate version, so it tracks `Cargo.toml` automatically
 (`src/openapi.rs:50-53`).
@@ -56,13 +64,18 @@ with docs enabled and open Swagger UI.
 |---|---|---|
 | `/api/v1/openapi.json` | Only when `APP_ENABLE_DOCS=true` | `src/routes.rs:199-205`, `src/config.rs:92` |
 | `/api/v1/docs` (Swagger UI) | Same flag | `src/routes.rs:199-205` |
-| `openapi.json` at the repository root | Always, committed | `Makefile:68-69` |
+| `openapi.json` at the repository root | Always, committed | `Makefile:76-78` |
 
 `APP_ENABLE_DOCS` defaults to `false` in code and in the production compose
 environment, so a deployment does not publish its API surface unless someone
 turns it on (`src/config.rs:92`, `compose.prod.yaml:28-30`).
 
 ## Shape of the API
+
+The generated contract groups its operations under 14 tags: `auth`, `settings`,
+`business_profile`, `catalog`, `customers`, `customer_accounts`, `sales`,
+`payments`, `credit_notes`, `suppliers`, `supplier_accounts`, `purchases`,
+`purchase_returns` and `ledger` (`src/openapi.rs:321-334`, `openapi.json`).
 
 ### Base path and health endpoints
 
@@ -73,7 +86,7 @@ sit outside the version prefix:
 - `GET /healthz` → `204 No Content`, never touches the database.
 - `GET /readyz` → `204` when `SELECT 1` succeeds, `503` otherwise.
 
-(`src/routes.rs:64`, `src/routes.rs:225-238`.)
+(`src/routes.rs:65-66`, `src/routes.rs:227-240`.)
 
 Any unmatched path under `/api` returns a JSON `404`, never `index.html`; every
 other unmatched path returns the SPA
@@ -86,7 +99,7 @@ credentials to `/api/v1/auth/login` and keeping the cookie:
 
 | Cookie attribute | Value | Source |
 |---|---|---|
-| Name | `session` | `src/auth/extract.rs:18` |
+| Name | `session` | `src/auth/extract.rs:20` |
 | `HttpOnly` | yes | `src/auth/extract.rs:30` |
 | `SameSite` | `Strict` | `src/auth/extract.rs:35` |
 | `Path` | `/` | `src/auth/extract.rs:36` |
@@ -104,44 +117,48 @@ curl -c jar.txt -X POST http://localhost:3000/api/v1/auth/login \
 curl -b jar.txt http://localhost:3000/api/v1/auth/me
 ```
 
-(`README.md:73-77`.)
+(`README.md:74-79`.)
 
 ### Errors are RFC 7807 problem documents
 
 Every error crossing the HTTP boundary becomes `application/problem+json` with
 exactly four members: `type` (`"about:blank"`), `title`, `status` (also the HTTP
-status), and `detail` (`src/error.rs:129-146`).
+status), and `detail` (`src/error.rs:154-170`).
 
 | Status | When | Source |
 |---|---|---|
-| `400 Bad Request` | Malformed input the extractor could not parse | `src/error.rs:86` |
-| `401 Unauthorized` | No session, expired session, or bad credentials | `src/error.rs:65`, `src/auth/extract.rs:117-122` |
-| `403 Forbidden` | The role cannot perform this action | `src/error.rs:70`, `src/auth/model.rs:65-72` |
-| `404 Not Found` | Unknown resource, and any unknown route under `/api` | `src/error.rs:76`, `src/routes.rs:181-184` |
-| `409 Conflict` | Duplicate, stale, or idempotency-key payload mismatch | `src/error.rs:75` |
-| `413 Payload Too Large` | Body over the route's cap (1 MiB, or 16 KiB on auth routes) | `src/error.rs:97`, `src/routes.rs:83` |
-| `415 Unsupported Media Type` | Wrong `Content-Type` | `src/error.rs:87` |
-| `422 Unprocessable Entity` | Business validation, including out-of-range decimals | `src/error.rs:92` |
-| `429 Too Many Requests` | Account lockout or per-IP throttle, with `Retry-After` | `src/error.rs:81-85`, `src/error.rs:150-158` |
-| `503 Service Unavailable` | The database is not responding | `src/error.rs:109` |
-| `504 Gateway Timeout` | The 30 s request timeout elapsed | `src/error.rs:102`, `src/routes.rs:28` |
+| `400 Bad Request` | Malformed input the extractor could not parse | `src/error.rs:111` |
+| `401 Unauthorized` | No session, expired session, or bad credentials | `src/error.rs:90-94`, `src/auth/extract.rs:132-141` |
+| `403 Forbidden` | The role cannot perform this action | `src/error.rs:95-99`, `src/auth/model.rs:65-84` |
+| `404 Not Found` | Unknown resource, and any unknown route under `/api` | `src/error.rs:101-105`, `src/routes.rs:181-184` |
+| `409 Conflict` | Duplicate, stale, or idempotency-key payload mismatch | `src/error.rs:100` |
+| `413 Payload Too Large` | Body over the route's cap (1 MiB, or 16 KiB on auth routes) | `src/error.rs:122-126`, `src/routes.rs:83` |
+| `415 Unsupported Media Type` | Wrong `Content-Type` | `src/error.rs:112-116` |
+| `422 Unprocessable Entity` | Business validation, including out-of-range decimals | `src/error.rs:117-121` |
+| `429 Too Many Requests` | Account lockout or per-IP throttle, with `Retry-After` | `src/error.rs:106-110`, `src/error.rs:175-183` |
+| `503 Service Unavailable` | The database is not responding | `src/error.rs:134-138` |
+| `504 Gateway Timeout` | The 30 s request timeout elapsed | `src/error.rs:127-131`, `src/routes.rs:28` |
+
+`openapi.json` declares `Set-Cookie` on login, setup and password responses and
+`Retry-After` on 429 responses.
 
 `413` and `504` produced by the router's middleware are rewritten into the same
 problem shape by `map_middleware_errors`, and the `404` for an undeclared route
 under `/api` is emitted directly as a problem document by the SPA fallback, so a
 client never has to parse HTML from an error path (`src/routes.rs:135-151`,
-`:175-184`).
+`:181-184`).
 
 ### Payload conventions
 
 - **Decimals are strings, never floats** — `"1500.50"`, so JavaScript cannot
-  lose precision (`README.md:68`).
+  lose precision (`README.md:70`, `src/openapi.rs:62-63`).
 - **Money and quantity are rejected, not rounded** when they carry more digits
-  than the column holds (`src/sales/repository.rs:635-640`).
-- **Ids are UUIDs** in path and body (`migrations/0001_init_tables.sql:145`).
+  than the column holds (`src/money.rs:3-11`, `src/sales/repository.rs:53-85`,
+  `src/catalog/validation.rs:218-225`).
+- **Ids are UUIDs** in path and body (`migrations/0001_init.sql:565`).
 - **Timestamps are RFC 3339 `date-time` values**, declared as such in the
 generated spec and matching the `timestamp with time zone` columns
-  (`openapi.json`, `migrations/0001_init_tables.sql:213`).
+  (`openapi.json`, `migrations/0001_init.sql:572`).
 
 ## Open questions
 
