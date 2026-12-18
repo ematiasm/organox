@@ -6,7 +6,6 @@
 	import {
 		Sheet,
 		SheetContent,
-		SheetDescription,
 		SheetHeader,
 		SheetTitle
 	} from '$lib/components/ui/sheet';
@@ -14,6 +13,7 @@
 		Table,
 		TableBody,
 		TableCell,
+		TableFooter,
 		TableHead,
 		TableHeader,
 		TableRow
@@ -190,30 +190,26 @@
 	</div>
 {/if}
 
-<!-- One summary metric. Dates take the compact value size so a full date still
-     fits on one line inside the 580px panel. -->
-{#snippet metric(label: string, value: string, compact = false)}
-	<div class="rounded-lg border border-border bg-card px-3.5 py-3">
-		<div class="text-[0.72rem] tracking-[0.05em] text-muted-foreground uppercase">
+<!-- One label/value pair of the drawer header metadata grid. -->
+{#snippet metaPair(label: string, value: string)}
+	<div class="grid min-w-0 gap-0.5">
+		<dt class="text-[0.68rem] leading-[1.35] tracking-[0.05em] text-muted-foreground uppercase">
 			{label}
-		</div>
-		<div
-			class={cn(
-				'mt-0.5 font-semibold tabular-nums',
-				compact ? 'text-[0.95rem]' : 'text-[1.1rem]'
-			)}
+		</dt>
+		<dd
+			class="text-[0.8125rem] leading-[1.35] font-medium tabular-nums [overflow-wrap:anywhere]"
 		>
 			{value}
-		</div>
+		</dd>
 	</div>
 {/snippet}
 
 <!-- SALE DETAIL DRAWER — the selected row, following the purchases ledger
-     master-detail design (design/purchases-workspace/03-ledger-master-detail.html). -->
+     master-detail design (design/purchases-workspace/03-ledger-master-detail.html)
+     and the ticket-integrated direction (design/sales-ticket-drawer/02-ticket-integrado.html). -->
 <Sheet open={inspected !== null} onOpenChange={(open) => !open && (inspected = null)}>
 	<SheetContent side="right" class="gap-0 overflow-hidden p-0 sm:max-w-[580px]">
 		{#if inspected}
-			{@const stamp = inspected.completed_at ?? inspected.created_at}
 			{@const dueDate = inspected.due_date
 				? formatIsoDate(inspected.due_date, currentLocale())
 				: t('common.none')}
@@ -226,55 +222,31 @@
 						{statusLabel(inspected.status)}
 					</Badge>
 				</div>
-				<SheetDescription class="text-xs text-muted-foreground">
-					{inspected.customer_name ?? t('common.none')} ·
-					{stamp ? formatDateTime(stamp) : t('common.none')}
-				</SheetDescription>
+				<dl class="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+					{@render metaPair(t('common.created'), formatDateTime(inspected.created_at))}
+					{@render metaPair(t('common.dueDate'), dueDate)}
+					{@render metaPair(
+						t('sales.chargedAt'),
+						inspected.completed_at ? formatDateTime(inspected.completed_at) : t('common.none')
+					)}
+					{@render metaPair(t('common.customer'), inspected.customer_name ?? t('common.none'))}
+					{@render metaPair(
+						t('common.operator'),
+						inspected.operator?.display_name ?? t('common.none')
+					)}
+				</dl>
 			</SheetHeader>
 
-			<div class="grid flex-1 content-start gap-4 overflow-y-auto px-5 py-4">
-				<div class="grid gap-3 sm:grid-cols-3">
-					{@render metric(t('common.total'), formatMoney(inspected.total))}
-					{@render metric(t('common.items'), tp('common.itemCount', inspected.item_count))}
-					{@render metric(t('common.dueDate'), dueDate, true)}
-				</div>
-
-				<section aria-labelledby="sale-detail-meta-heading">
-					<h3 class="mb-2 text-sm font-semibold" id="sale-detail-meta-heading">
-						{t('sales.saleDetails')}
-					</h3>
-					<dl class="grid gap-2 rounded-lg border border-border bg-background px-4 py-3 text-sm">
-						<div class="flex items-baseline justify-between gap-4">
-							<dt class="text-muted-foreground">{t('common.customer')}</dt>
-							<dd class="text-right font-medium">{inspected.customer_name ?? t('common.none')}</dd>
-						</div>
-						<div class="flex items-baseline justify-between gap-4">
-							<dt class="text-muted-foreground">{t('common.operator')}</dt>
-							<dd class="text-right font-medium">
-								{inspected.operator?.display_name ?? t('common.none')}
-							</dd>
-						</div>
-						<div class="flex items-baseline justify-between gap-4">
-							<dt class="text-muted-foreground">{t('common.created')}</dt>
-							<dd class="text-right font-medium tabular-nums">
-								{formatDateTime(inspected.created_at)}
-							</dd>
-						</div>
-						{#if inspected.completed_at}
-							<div class="flex items-baseline justify-between gap-4">
-								<dt class="text-muted-foreground">{t('sales.chargedAt')}</dt>
-								<dd class="text-right font-medium tabular-nums">
-									{formatDateTime(inspected.completed_at)}
-								</dd>
-							</div>
-						{/if}
-					</dl>
-				</section>
-
+			<div class="grid flex-1 content-start overflow-y-auto px-5 py-4">
 				<section aria-labelledby="sale-detail-items-heading">
-					<h3 class="mb-2 text-sm font-semibold" id="sale-detail-items-heading">
-						{t('sales.chargedItems')}
-					</h3>
+					<div class="mb-2 flex items-baseline justify-between gap-3">
+						<h3 class="text-sm font-semibold" id="sale-detail-items-heading">
+							{t('sales.chargedItems')}
+						</h3>
+						<span class="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+							{tp('common.itemCount', inspected.item_count)}
+						</span>
+					</div>
 					{#if inspected.items.length === 0}
 						<p class="text-sm text-muted-foreground">{t('sales.noItems')}</p>
 					{:else}
@@ -303,6 +275,65 @@
 											</TableCell>
 										</TableRow>
 									{/each}
+								</TableBody>
+								<TableFooter class="border-t border-input bg-muted/55">
+									<TableRow class="hover:bg-transparent">
+										<TableHead
+											colspan={3}
+											class="h-auto py-[0.7rem] pr-1.5 text-right text-[0.8125rem] font-semibold whitespace-nowrap"
+										>
+											{t('common.total')}
+										</TableHead>
+										<TableCell
+											class="py-[0.7rem] pl-1.5 text-right text-lg font-bold tracking-[-0.01em] tabular-nums whitespace-nowrap"
+										>
+											{formatMoney(inspected.total)}
+										</TableCell>
+									</TableRow>
+								</TableFooter>
+							</Table>
+						</div>
+					{/if}
+				</section>
+
+				<section
+					class="mt-4 border-t border-border pt-4"
+					aria-labelledby="sale-detail-payments-heading"
+				>
+					<h3 class="mb-2 text-sm font-semibold" id="sale-detail-payments-heading">
+						{t('sales.payments')}
+					</h3>
+					{#if inspected.payments.length === 0 && Number(inspected.on_account) === 0}
+						<p class="text-sm text-muted-foreground">{t('sales.noPayments')}</p>
+					{:else}
+						<div class="overflow-x-auto rounded-lg border border-border bg-background">
+							<Table>
+								<TableHeader>
+									<TableRow>
+										<TableHead>{t('sales.paymentMethod')}</TableHead>
+										<TableHead>{t('sales.paymentWallet')}</TableHead>
+										<TableHead class="text-right">{t('sales.paymentAmount')}</TableHead>
+									</TableRow>
+								</TableHeader>
+								<TableBody>
+									{#each inspected.payments as payment, index (index)}
+										<TableRow>
+											<TableCell class="font-medium">{payment.payment_method_name}</TableCell>
+											<TableCell class="text-muted-foreground">{payment.wallet_name}</TableCell>
+											<TableCell class="text-right font-semibold tabular-nums">
+												{formatMoney(payment.amount)}
+											</TableCell>
+										</TableRow>
+									{/each}
+									{#if Number(inspected.on_account) > 0}
+										<TableRow>
+											<TableCell class="font-medium">{t('pos.onAccount')}</TableCell>
+											<TableCell class="text-muted-foreground">{t('common.none')}</TableCell>
+											<TableCell class="text-right font-semibold tabular-nums">
+												{formatMoney(inspected.on_account)}
+											</TableCell>
+										</TableRow>
+									{/if}
 								</TableBody>
 							</Table>
 						</div>

@@ -241,7 +241,11 @@ async function login(page) {
 				await drawer.getByRole('button', { name: 'Done' }).click();
 				await drawer.waitFor({ state: 'hidden', timeout: 10000 });
 				return {
-					ok: text.includes(PRODUCT) && text.includes(total),
+					ok:
+						text.includes(PRODUCT) &&
+						text.includes(total) &&
+						text.includes(METHOD) &&
+						text.includes(WALLET),
 					detail: text
 				};
 			});
