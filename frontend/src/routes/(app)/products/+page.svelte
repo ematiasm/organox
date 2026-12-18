@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { goto, invalidateAll } from '$app/navigation';
+	import { api, type ProductUnit } from '$lib/api/client';
 	import CategoryDrawer from '$lib/components/category-drawer.svelte';
 	import CategoryPanel from '$lib/components/category-panel.svelte';
 	import ProductDrawer from '$lib/components/product-drawer.svelte';
 	import ProductGroupDrawer from '$lib/components/product-group-drawer.svelte';
 	import ProductGroupPanel from '$lib/components/product-group-panel.svelte';
+	import UnitDrawer from '$lib/components/unit-drawer.svelte';
 	import UnitPanel from '$lib/components/unit-panel.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -69,7 +71,7 @@
 	 * omission is what lets the drawer open and close without moving the list
 	 * underneath it.
 	 *
-	 * `new`, `id`, `group` and `categoryDrawer` are mutually exclusive drawer
+	 * `new`, `id`, `group`, `categoryDrawer` and `unit` are mutually exclusive drawer
 	 * states; `productCategoryId` is the catalog's `category_id` filter and
 	 * `categoryDrawer` is the categories panel's `category_drawer` drawer selection:
 	 * different concepts that must never share a query key. Search, page and
@@ -86,6 +88,7 @@
 		new?: boolean;
 		group?: string | null;
 		categoryDrawer?: string | null;
+		unit?: string | null;
 		tab?: Tab;
 	}): string {
 		const query = new URLSearchParams();
@@ -105,6 +108,7 @@
 		else if (params.id) query.set('id', params.id);
 		else if (params.group) query.set('group', params.group);
 		else if (params.categoryDrawer) query.set('category_drawer', params.categoryDrawer);
+		else if (params.unit) query.set('unit', params.unit);
 
 		const qs = query.toString();
 		return qs ? `/products?${qs}` : '/products';
@@ -165,8 +169,49 @@
 		goto(productsUrl({ new: false, categoryDrawer: null }), { replace: true });
 	}
 
+	// The units panel owns its list, so a save in the drawer bumps this counter
+	// to reload it while the page load refreshes the rest of the screen.
+	let unitsRefresh = $state(0);
+
+	// The units panel uses the same side drawer, selected by `?unit=<id>`.
+	// Resolution is keyed by id so a late detail answer can only fill its own
+	// slot, never replace or close another unit: row clicks seed `unitsById[id]`
+	// with the panel's list object (zero detail requests), while a cold/shared
+	// link hits the detail endpoint; a failed cold fetch leaves the drawer closed.
+	let unitsById = $state<Record<string, ProductUnit>>({});
+	const unitDetailPending = new Set<string>();
+	const unitDetailFailed = new Set<string>();
+
+	$effect(() => {
+		const unitId = data.unitId;
+		if (!unitId) return;
+		if (unitsById[unitId]) return;
+		if (unitDetailPending.has(unitId) || unitDetailFailed.has(unitId)) return;
+		unitDetailPending.add(unitId);
+		void loadDrawerUnit(unitId).finally(() => unitDetailPending.delete(unitId));
+	});
+
+	async function loadDrawerUnit(id: string) {
+		try {
+			const unit = await api.getProductUnit(id);
+			unitsById = { ...unitsById, [id]: unit };
+		} catch {
+			unitDetailFailed.add(id);
+		}
+	}
+
+	function openUnit(unit: ProductUnit) {
+		unitsById = { ...unitsById, [unit.id]: unit };
+		goto(productsUrl({ unit: unit.id }));
+	}
+
+	function closeUnitDrawer() {
+		goto(productsUrl({ new: false, unit: null }), { replace: true });
+	}
+
 	// The page has one create state (`?new=1`) and the tab says which panel owns
-	// it: the catalog creates a product, the groups panel a group.
+	// it: the catalog creates a product, the groups panel a group, the categories
+	// panel a category and the units panel a unit.
 	function startCreate() {
 		goto(productsUrl({ new: true }));
 	}
@@ -389,7 +434,7 @@
 	</TabsContent>
 
 	<TabsContent value="units">
-		<UnitPanel />
+		<UnitPanel refresh={unitsRefresh} onOpen={openUnit} onCreate={startCreate} />
 	</TabsContent>
 </Tabs>
 
@@ -422,4 +467,20 @@
 	category={data.drawerCategory}
 	onClose={closeCategoryDrawer}
 	onSaved={invalidateAll}
+/>
+
+<!-- The units panel edits in the same side sheet, selected by `?unit=<id>` on its
+     own tab. -->
+<UnitDrawer
+	open={data.tab === 'units' &&
+		((data.unitId !== '' && unitsById[data.unitId] != null) || data.creating)}
+	unit={data.unitId === '' ? null : (unitsById[data.unitId] ?? null)}
+	onClose={closeUnitDrawer}
+	onSaved={async () => {
+		unitsById = {};
+		unitDetailPending.clear();
+		unitDetailFailed.clear();
+		unitsRefresh += 1;
+		await invalidateAll();
+	}}
 />

@@ -73,15 +73,17 @@ export async function load({ url }: { url: URL }) {
 	const total = list.total ?? 0;
 
 	// `id` selects the drawer's product, `group` the group drawer of the groups
-	// panel and `category_drawer` the category drawer of the categories panel;
-	// `?new` opens the drawer the current tab owns empty for creation. `category_id`
-	// is the catalog filter and never opens a drawer. The URL is the source of truth
-	// for the same reason as `search` and `page`: Back closes the drawer and a link
-	// to an item is shareable.
+	// panel, `category_drawer` the category drawer of the categories panel and
+	// `unit` the unit drawer of the units panel; `?new` opens the drawer the
+	// current tab owns empty for creation. `category_id` is the catalog filter and
+	// never opens a drawer. The URL is the source of truth for the same reason as
+	// `search` and `page`: Back closes the drawer and a link to an item is
+	// shareable.
 	const id = url.searchParams.get('id') ?? '';
 	const creating = url.searchParams.get('new') === '1';
 	const groupId = url.searchParams.get('group') ?? '';
 	const categoryDrawerId = url.searchParams.get('category_drawer') ?? '';
+	const unitId = url.searchParams.get('unit') ?? '';
 
 	// A stale `?id=` (removed elsewhere, hand-typed URL) must not take the whole
 	// list down: the drawer says "not found" and the list stays usable. Any
@@ -143,6 +145,12 @@ export async function load({ url }: { url: URL }) {
 		}
 	}
 
+	// Units are a handful of rows without pagination, so the units panel fetches
+	// its own list (inactive included) and the page resolves `?unit=` client-side:
+	// a slow or failing unit detail never gates the route or the catalog tabs, and
+	// its failure stays panel-local; a stale id leaves the drawer closed and the
+	// page usable.
+
 	return {
 		search,
 		productCategoryId,
@@ -155,6 +163,7 @@ export async function load({ url }: { url: URL }) {
 		movements,
 		group,
 		drawerCategory,
+		unitId,
 		items: list.items ?? [],
 		limit: list.limit ?? PAGE_SIZE,
 		// The offset the server actually used, not the one requested: the screen
@@ -186,6 +195,7 @@ export async function load({ url }: { url: URL }) {
 		groups: ProductGroup[];
 		group: ProductGroup | null;
 		drawerCategory: Category | null;
+		unitId: string;
 		groupsTotal: number;
 		categories: Category[];
 		categoriesTotal: number;

@@ -1,9 +1,15 @@
 <script lang="ts">
 	import { api, ApiError, type ProductUnit } from '$lib/api/client';
 	import { Button } from '$lib/components/ui/button';
-	import * as Dialog from '$lib/components/ui/dialog';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
+	import {
+		Sheet,
+		SheetContent,
+		SheetDescription,
+		SheetHeader,
+		SheetTitle
+	} from '$lib/components/ui/sheet';
 	import { t } from '$lib/i18n/index.svelte.ts';
 
 	let {
@@ -12,12 +18,14 @@
 		onClose,
 		onSaved
 	}: {
-		/** The dialog is transient state of the panel, not URL state: it is not shareable. */
+		/** The drawer is URL state of the units panel: Back closes it and a link to a
+		 * unit is shareable, exactly like the product, group, category, supplier and
+		 * customer drawers. */
 		open: boolean;
 		/** `null` creates a unit; a row edits that one. */
 		unit: ProductUnit | null;
 		onClose: () => void;
-		/** A write landed: the panel reloads its list. */
+		/** A write landed: the page invalidates its load data. */
 		onSaved: () => Promise<void>;
 	} = $props();
 
@@ -75,17 +83,17 @@
 	}
 </script>
 
-<Dialog.Root {open} onOpenChange={(o) => !o && onClose()}>
-	<Dialog.Content class="sm:max-w-md">
-		<Dialog.Header>
-			<Dialog.Title>{unit ? t('units.edit') : t('units.new')}</Dialog.Title>
-			<Dialog.Description>
+<Sheet {open} onOpenChange={(o) => !o && onClose()}>
+	<SheetContent side="right" class="overflow-y-auto sm:max-w-md">
+		<SheetHeader class="border-b border-border">
+			<SheetTitle>{unit ? t('units.edit') : t('units.new')}</SheetTitle>
+			<SheetDescription>
 				{unit ? t('units.editDescription') : t('units.createDescription')}
-			</Dialog.Description>
-		</Dialog.Header>
+			</SheetDescription>
+		</SheetHeader>
 
 		<form
-			class="grid gap-4"
+			class="grid gap-4 px-4 pb-6"
 			onsubmit={(event) => {
 				event.preventDefault();
 				submit();
@@ -133,12 +141,12 @@
 				<p role="alert" class="text-sm text-destructive">{formError}</p>
 			{/if}
 
-			<Dialog.Footer>
+			<div class="flex justify-end gap-2">
 				<Button type="button" variant="outline" onclick={onClose}>{t('common.cancel')}</Button>
 				<Button type="submit" disabled={saving}>
 					{saving ? t('common.saving') : unit ? t('common.save') : t('units.create')}
 				</Button>
-			</Dialog.Footer>
+			</div>
 		</form>
-	</Dialog.Content>
-</Dialog.Root>
+	</SheetContent>
+</Sheet>
