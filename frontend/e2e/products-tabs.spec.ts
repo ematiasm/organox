@@ -96,6 +96,59 @@ test('switches between the products, groups and categories panels under /product
 	expect(pageErrors).toEqual([]);
 });
 
+test('opens the group drawer from the row and from the edit button on the groups panel', async ({
+	page
+}) => {
+	const username = requiredEnv('E2E_USERNAME');
+	const password = requiredEnv('E2E_PASSWORD');
+
+	const pageErrors: string[] = [];
+	page.on('pageerror', (err) => pageErrors.push(`pageerror: ${err.message}`));
+
+	await page.goto('/login');
+	await page.locator('#username').fill(username);
+	await page.locator('#password').fill(password);
+	await page.locator('button[type="submit"]').click();
+	await expect(page).toHaveURL(/\/(products|operations)(\/|$)/);
+
+	// The groups panel follows the general design of the catalog: a side drawer
+	// edits the row, like products, suppliers and customers; the centered dialog
+	// is gone.
+	await page.goto('/products?tab=groups');
+	const name = `E2E group drawer ${Date.now()}`;
+	const sheet = page.locator('[data-slot="sheet-content"]');
+	await expect(page.locator('[data-slot="dialog-content"]')).toHaveCount(0);
+
+	// Creating from the panel header lands on the same side drawer.
+	await page.getByRole('button', { name: 'New group' }).click();
+	await expect(sheet).toBeVisible();
+	await sheet.locator('#group-name').fill(name);
+	await sheet.locator('button[type=submit]').click();
+	await expect(sheet).toBeHidden();
+	await expect(page).not.toHaveURL(/new=1/);
+
+	// A click on the row's own line opens that group in the drawer.
+	const row = page.getByRole('row', { name: new RegExp(name) });
+	await expect(row).toBeVisible();
+	await row.getByRole('cell').nth(1).click();
+	await expect(page).toHaveURL(/[?&]group=/);
+	await expect(sheet).toBeVisible();
+	await expect(sheet.locator('#group-name')).toHaveValue(name);
+
+	// Back closes the drawer instead of leaving the panel.
+	await page.goBack();
+	await expect(sheet).toBeHidden();
+	await expect(page).toHaveURL(/tab=groups/);
+	await expect(page.getByRole('heading', { name: 'Product groups', level: 2 })).toBeVisible();
+
+	// The actions column keeps opening the same surface.
+	await row.getByRole('button', { name: 'Edit', exact: true }).click();
+	await expect(sheet).toBeVisible();
+	await expect(sheet.locator('#group-name')).toHaveValue(name);
+
+	expect(pageErrors).toEqual([]);
+});
+
 test('paints the products, groups and categories create buttons in one color', async ({ page }) => {
 	const username = requiredEnv('E2E_USERNAME');
 	const password = requiredEnv('E2E_PASSWORD');

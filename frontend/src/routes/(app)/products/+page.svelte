@@ -2,6 +2,7 @@
 	import { goto, invalidateAll } from '$app/navigation';
 	import CategoryPanel from '$lib/components/category-panel.svelte';
 	import ProductDrawer from '$lib/components/product-drawer.svelte';
+	import ProductGroupDrawer from '$lib/components/product-group-drawer.svelte';
 	import ProductGroupPanel from '$lib/components/product-group-panel.svelte';
 	import UnitPanel from '$lib/components/unit-panel.svelte';
 	import { Badge } from '$lib/components/ui/badge';
@@ -67,10 +68,10 @@
 	 * omission is what lets the drawer open and close without moving the list
 	 * underneath it.
 	 *
-	 * `new` and `id` are mutually exclusive drawer states; search, page and
-	 * include-inactive changes drop both, because a new result set closes the peek.
-	 * Switching tabs drops them as well, so the drawer never floats over the groups
-	 * or the categories panel, while the product filters survive the trip.
+	 * `new`, `id` and `group` are mutually exclusive drawer states; search, page and
+	 * include-inactive changes drop them, because a new result set closes the peek.
+	 * Switching tabs drops them as well, so a drawer never floats over another
+	 * panel, while the product filters survive the trip.
 	 */
 	function productsUrl(params: {
 		search?: string;
@@ -79,6 +80,7 @@
 		includeInactive?: boolean;
 		id?: string | null;
 		new?: boolean;
+		group?: string | null;
 		tab?: Tab;
 	}): string {
 		const query = new URLSearchParams();
@@ -93,6 +95,7 @@
 		if (tab !== 'products') query.set('tab', tab);
 		if (params.new) query.set('new', '1');
 		else if (params.id) query.set('id', params.id);
+		else if (params.group) query.set('group', params.group);
 
 		const qs = query.toString();
 		return qs ? `/products?${qs}` : '/products';
@@ -133,6 +136,18 @@
 		goto(productsUrl(data.creating ? { new: false } : { id: null }), { replace: true });
 	}
 
+	// The groups panel edits in the same side drawer: the row and the actions
+	// column open it by URL, so Back closes it and a link names the group.
+	function openGroup(id: string) {
+		goto(productsUrl({ group: id }));
+	}
+
+	function closeGroupDrawer() {
+		goto(productsUrl({ new: false, group: null }), { replace: true });
+	}
+
+	// The page has one create state (`?new=1`) and the tab says which panel owns
+	// it: the catalog creates a product, the groups panel a group.
 	function startCreate() {
 		goto(productsUrl({ new: true }));
 	}
@@ -335,7 +350,13 @@
 	</TabsContent>
 
 	<TabsContent value="groups">
-		<ProductGroupPanel groups={data.groups} total={data.groupsTotal} onChanged={invalidateAll} />
+		<ProductGroupPanel
+			groups={data.groups}
+			total={data.groupsTotal}
+			onChanged={invalidateAll}
+			onOpen={openGroup}
+			onCreate={startCreate}
+		/>
 	</TabsContent>
 
 	<TabsContent value="categories">
@@ -352,7 +373,7 @@
 </Tabs>
 
 <ProductDrawer
-	open={data.id !== '' || data.creating}
+	open={data.tab === 'products' && (data.id !== '' || data.creating)}
 	creating={data.creating}
 	product={data.product}
 	movements={data.movements}
@@ -362,4 +383,13 @@
 	onSaved={invalidateAll}
 	onCreated={created}
 	onOpenProduct={openProduct}
+/>
+
+<!-- The groups panel edits in the same side sheet the catalog, suppliers and
+     customers use, selected by `?group=<id>` on its own tab. -->
+<ProductGroupDrawer
+	open={data.tab === 'groups' && (data.group !== null || data.creating)}
+	group={data.group}
+	onClose={closeGroupDrawer}
+	onSaved={invalidateAll}
 />

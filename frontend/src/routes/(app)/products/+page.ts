@@ -72,11 +72,13 @@ export async function load({ url }: { url: URL }) {
 
 	const total = list.total ?? 0;
 
-	// `id` selects the drawer's product; `?new` opens it empty for creation.
-	// The URL is the source of truth for the same reason as `search` and `page`:
-	// Back closes the drawer and a link to a product is shareable.
+	// `id` selects the drawer's product and `group` the group drawer of the groups
+	// panel; `?new` opens the drawer the current tab owns empty for creation. The URL
+	// is the source of truth for the same reason as `search` and `page`: Back closes
+	// the drawer and a link to an item is shareable.
 	const id = url.searchParams.get('id') ?? '';
 	const creating = url.searchParams.get('new') === '1';
+	const groupId = url.searchParams.get('group') ?? '';
 
 	// A stale `?id=` (removed elsewhere, hand-typed URL) must not take the whole
 	// list down: the drawer says "not found" and the list stays usable. Any
@@ -98,6 +100,26 @@ export async function load({ url }: { url: URL }) {
 		movements = product ? await api.listMovements(id).catch(() => [] as Movement[]) : [];
 	}
 
+	// The panel lists the first page of groups only, so a group beyond it (or a
+	// shared link to one) resolves through the detail endpoint. A stale id is
+	// tolerated like a stale product one: the drawer stays closed and the list
+	// keeps working.
+	let group: ProductGroup | null = null;
+	if (groupId) {
+		group = (groups.items ?? []).find((item) => item.id === groupId) ?? null;
+		if (!group) {
+			try {
+				group = (await api.getProductGroup(groupId)).group;
+			} catch (error) {
+				if (error instanceof ApiError && error.status === 404) {
+					group = null;
+				} else {
+					throw error;
+				}
+			}
+		}
+	}
+
 	return {
 		search,
 		categoryId,
@@ -108,6 +130,7 @@ export async function load({ url }: { url: URL }) {
 		creating,
 		product,
 		movements,
+		group,
 		items: list.items ?? [],
 		limit: list.limit ?? PAGE_SIZE,
 		// The offset the server actually used, not the one requested: the screen
@@ -137,6 +160,7 @@ export async function load({ url }: { url: URL }) {
 		total: number;
 		lastPage: number;
 		groups: ProductGroup[];
+		group: ProductGroup | null;
 		groupsTotal: number;
 		categories: Category[];
 		categoriesTotal: number;
