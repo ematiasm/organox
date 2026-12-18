@@ -6,7 +6,7 @@ sources:
   - src/routes.rs
   - src/lib.rs
   - Dockerfile
-verified: e27b863
+verified: f53bfa9
 status: current
 ---
 
@@ -19,9 +19,9 @@ status: current
 
 ## Context
 
-`README.md:5` states the topology: a Rust backend (Axum + SQLx + PostgreSQL) serves "a static SvelteKit 3 / Svelte 5 / TypeScript 6 / Tailwind v4 SPA from a single origin — no separate frontend server, no CORS". `README.md:96` repeats it as an invariant: Axum serves `/api/v1/*`, `/healthz` and `/readyz` first, then falls back to `frontend/build/index.html`. The crate has no CORS layer.
+`README.md:5` states the topology: a Rust backend (Axum + SQLx + PostgreSQL) serves "a static SvelteKit 3 / Svelte 5 / TypeScript 6 / Tailwind v4 SPA from a single origin — no separate frontend server, no CORS". `README.md:98` repeats it as an invariant: Axum serves `/api/v1/*`, `/healthz` and `/readyz` first, then falls back to `frontend/build/index.html`. The crate has no CORS layer.
 
-The router implements that split literally: `/api/v1` is nested at `src/routes.rs:67` and the SPA fallback is declared last, with the reason written down — "if declared earlier, an API `fetch` matching no route receives `index.html` instead of a JSON 404, and the frontend fails with an uninformative parsing error" (`src/routes.rs:68-70`). The runtime image copies the built assets to `frontend/build` (`Dockerfile:75`), the directory named by `APP_FRONTEND_DIR` (`src/lib.rs:60-62`).
+The router implements that split literally: `/api/v1` is nested at `src/routes.rs:67` and the SPA fallback is declared last, with the reason written down — "if declared earlier, an API `fetch` matching no route receives `index.html` instead of a JSON 404, and the frontend fails with an uninformative parsing error" (`src/routes.rs:68-70`). The runtime image copies the built assets to `frontend/build` (`Dockerfile:75`), the directory named by `APP_FRONTEND_DIR` (`src/lib.rs:62-64`).
 
 Development keeps the same single origin by proxying instead of serving: Vite proxies `/api` to `:3000` "so `SameSite=Strict` cookies work on one origin" (`README.md:19`).
 
