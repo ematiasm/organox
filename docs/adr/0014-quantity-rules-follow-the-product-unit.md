@@ -9,7 +9,7 @@ sources:
   - docs/catalog.md
   - docs/data-model.md
   - tests/db_invariants.rs
-verified: 87c6514
+verified: aa9c094
 status: current
 ---
 
