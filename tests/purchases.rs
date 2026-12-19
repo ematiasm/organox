@@ -19,7 +19,7 @@ use organox::auth::model::Role;
 use organox::auth::repository::{self as auth_repo, NewUser};
 use organox::auth::{password, validation};
 use organox::catalog::model::{MovementReason, ProductKind};
-use organox::catalog::service::{self as catalog, CreateProductInput};
+use organox::catalog::service::{self as catalog, CreateProductInput, UpdateProductInput};
 use organox::payments::model::WalletMovementKind;
 use organox::payments::service::{self as payments, CreateMethodInput, CreateWalletInput};
 use organox::purchases::model::{PurchasePaymentInput, PurchaseStatus};
@@ -2003,8 +2003,9 @@ async fn midpoint_rounding_and_line_subtotal_sum_stay_consistent_between_db_and_
     .unwrap();
     for prod in [p_a, p_b] {
         sqlx::query(
-            "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
-             VALUES ($1, $2, $3, 0.500, 1.01)",
+            "INSERT INTO purchase_items
+                (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+             VALUES ($1, $2, $3, 'Product', NULL, 'unit', 0.500, 1.01)",
         )
         .bind(Uuid::now_v7())
         .bind(legacy_purchase)
@@ -3673,4 +3674,296 @@ async fn http_fractional_purchase_line_on_whole_unit_product_is_422(pool: PgPool
 
     let (status, _) = add(measured, "1.5".to_string()).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+// --- Historical snapshots (S2) ------------------------------------------
+
+async fn seed_supplier_with_tax_id(pool: &PgPool, name: &str, tax_id: Option<&str>) -> Uuid {
+    suppliers::create_supplier(
+        pool,
+        CreateSupplierInput {
+            name: name.to_string(),
+            tax_id: tax_id.map(str::to_string),
+            email: None,
+            phone: None,
+            credit_limit: None,
+            payment_term_days: None,
+        },
+    )
+    .await
+    .expect("supplier")
+}
+
+async fn set_supplier_tax_id(pool: &PgPool, id: Uuid, tax_id: &str) {
+    suppliers::update_supplier(
+        pool,
+        id,
+        UpdateSupplierInput {
+            name: None,
+            tax_id: Some(tax_id.to_string()),
+            email: None,
+            phone: None,
+            is_active: None,
+            credit_limit: None,
+            payment_term_days: None,
+        },
+    )
+    .await
+    .expect("set supplier tax id");
+}
+
+async fn seed_product_with_sku(pool: &PgPool, name: &str, sku: Option<&str>) -> Uuid {
+    catalog::create_product(
+        pool,
+        CreateProductInput {
+            kind: ProductKind::Product,
+            sku: sku.map(str::to_string),
+            barcode: None,
+            name: name.to_string(),
+            description: None,
+            cost: None,
+            price: Some(dec!(100.00)),
+            markup_percent: None,
+            min_stock: None,
+        },
+    )
+    .await
+    .expect("product")
+}
+
+async fn update_product_identity(pool: &PgPool, id: Uuid, name: Option<&str>, sku: Option<&str>) {
+    catalog::update_product(
+        pool,
+        id,
+        UpdateProductInput {
+            sku: sku.map(str::to_string),
+            barcode: None,
+            name: name.map(str::to_string),
+            description: None,
+            cost: None,
+            price: None,
+            markup_percent: None,
+            min_stock: None,
+            is_active: None,
+        },
+    )
+    .await
+    .expect("update product identity");
+}
+
+async fn assign_unit_by_code(pool: &PgPool, product: Uuid, code: &str) {
+    sqlx::query(
+        "UPDATE products
+         SET unit_id = (SELECT id FROM product_units WHERE code = $1)
+         WHERE id = $2",
+    )
+    .bind(code)
+    .bind(product)
+    .execute(pool)
+    .await
+    .expect("assign unit");
+}
+
+async fn stored_purchase_supplier_tax_id(pool: &PgPool, purchase: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT supplier_tax_id FROM purchases WHERE id = $1")
+        .bind(purchase)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn stored_purchase_item_snapshot(
+    pool: &PgPool,
+    purchase: Uuid,
+) -> (String, Option<String>, String) {
+    sqlx::query_as("SELECT product_name, sku, unit_code FROM purchase_items WHERE purchase_id = $1")
+        .bind(purchase)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn complete_http_purchase(
+    router: &axum::Router,
+    cookie: &str,
+    purchase_id: Uuid,
+    method_id: Uuid,
+    amount: &str,
+) -> StatusCode {
+    post_json_status(
+        router,
+        cookie,
+        &format!("/api/v1/purchases/{purchase_id}/complete"),
+        json!({
+            "payments": [{ "payment_method_id": method_id, "amount": amount }]
+        }),
+    )
+    .await
+}
+
+/// Completed purchases freeze the supplier tax ID and each line's product
+/// name, SKU and unit code; later catalog or supplier edits never rewrite them.
+#[sqlx::test]
+async fn completed_purchase_freezes_supplier_tax_id_and_item_snapshots(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "snap-freeze", Role::Owner).await;
+    let supplier = seed_supplier_with_tax_id(&pool, "Molino Norte", Some("TAX-OLD")).await;
+    let product = seed_product_with_sku(&pool, "Flour", Some("SKU-OLD")).await;
+    assign_unit_by_code(&pool, product, "g").await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "snap-freeze", &password).await;
+
+    let purchase = prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(100.00)).await;
+    let status = complete_http_purchase(&router, &cookie, purchase, method, "100.00").await;
+    assert_eq!(status, StatusCode::OK);
+
+    assert_eq!(
+        stored_purchase_supplier_tax_id(&pool, purchase)
+            .await
+            .as_deref(),
+        Some("TAX-OLD")
+    );
+    assert_eq!(
+        stored_purchase_item_snapshot(&pool, purchase).await,
+        (
+            "Flour".to_string(),
+            Some("SKU-OLD".to_string()),
+            "g".to_string()
+        )
+    );
+
+    set_supplier_tax_id(&pool, supplier, "TAX-NEW").await;
+    update_product_identity(&pool, product, Some("Harina"), Some("SKU-NEW")).await;
+    assign_unit_by_code(&pool, product, "unit").await;
+
+    let (status, detail) =
+        get_json(&router, &cookie, &format!("/api/v1/purchases/{purchase}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["supplier_name"], "Molino Norte");
+    assert_eq!(detail["supplier_tax_id"], "TAX-OLD");
+    assert_eq!(detail["items"][0]["product_name"], "Flour");
+    assert_eq!(detail["items"][0]["product_sku"], "SKU-OLD");
+    assert_eq!(detail["items"][0]["unit_code"], "g");
+
+    let (status, list) = get_json(&router, &cookie, "/api/v1/purchases").await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"].as_str() == Some(purchase.to_string().as_str()))
+        .expect("completed purchase in list");
+    assert_eq!(listed["supplier_tax_id"], "TAX-OLD");
+    assert_eq!(listed["items"][0]["product_name"], "Flour");
+    assert_eq!(listed["items"][0]["product_sku"], "SKU-OLD");
+    assert_eq!(listed["items"][0]["unit_code"], "g");
+}
+
+/// A NULL snapshot must stay NULL: adding a supplier tax ID or product SKU
+/// after completion does not retroactively appear on the closed purchase.
+#[sqlx::test]
+async fn completed_purchase_keeps_null_tax_id_and_sku_after_later_catalog_updates(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "snap-null", Role::Owner).await;
+    let supplier = seed_supplier_with_tax_id(&pool, "Molino Norte", None).await;
+    let product = seed_product_with_sku(&pool, "Flour", None).await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "snap-null", &password).await;
+
+    let purchase = prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(100.00)).await;
+    let status = complete_http_purchase(&router, &cookie, purchase, method, "100.00").await;
+    assert_eq!(status, StatusCode::OK);
+
+    assert_eq!(stored_purchase_supplier_tax_id(&pool, purchase).await, None);
+    assert_eq!(
+        stored_purchase_item_snapshot(&pool, purchase).await,
+        ("Flour".to_string(), None, "unit".to_string())
+    );
+
+    set_supplier_tax_id(&pool, supplier, "TAX-LATE").await;
+    update_product_identity(&pool, product, None, Some("SKU-LATE")).await;
+
+    let (status, detail) =
+        get_json(&router, &cookie, &format!("/api/v1/purchases/{purchase}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["supplier_tax_id"], Value::Null);
+    assert_eq!(detail["items"][0]["product_sku"], Value::Null);
+    assert_eq!(detail["items"][0]["product_name"], "Flour");
+    assert_eq!(detail["items"][0]["unit_code"], "unit");
+
+    let (status, list) = get_json(&router, &cookie, "/api/v1/purchases").await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"].as_str() == Some(purchase.to_string().as_str()))
+        .expect("completed purchase in list");
+    assert_eq!(listed["supplier_tax_id"], Value::Null);
+    assert_eq!(listed["items"][0]["product_sku"], Value::Null);
+}
+
+/// Drafts read live supplier and catalog values; completion captures the
+/// then-current values and freezes them.
+#[sqlx::test]
+async fn draft_reads_live_snapshots_and_completion_captures_them(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "snap-draft", Role::Owner).await;
+    let supplier = seed_supplier_with_tax_id(&pool, "Molino Norte", Some("TAX-OLD")).await;
+    let product = seed_product_with_sku(&pool, "Flour", Some("SKU-OLD")).await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "snap-draft", &password).await;
+
+    let purchase = prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(100.00)).await;
+
+    set_supplier_tax_id(&pool, supplier, "TAX-NEW").await;
+    update_product_identity(&pool, product, Some("Harina"), Some("SKU-NEW")).await;
+    assign_unit_by_code(&pool, product, "g").await;
+
+    assert_eq!(
+        stored_purchase_item_snapshot(&pool, purchase).await,
+        (
+            "Flour".to_string(),
+            Some("SKU-OLD".to_string()),
+            "unit".to_string()
+        ),
+        "add_item stores the catalog at add time; draft reads stay live"
+    );
+    assert_eq!(stored_purchase_supplier_tax_id(&pool, purchase).await, None);
+    let (status, detail) =
+        get_json(&router, &cookie, &format!("/api/v1/purchases/{purchase}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["supplier_tax_id"], "TAX-NEW");
+    assert_eq!(detail["items"][0]["product_name"], "Harina");
+    assert_eq!(detail["items"][0]["product_sku"], "SKU-NEW");
+    assert_eq!(detail["items"][0]["unit_code"], "g");
+
+    let status = complete_http_purchase(&router, &cookie, purchase, method, "100.00").await;
+    assert_eq!(status, StatusCode::OK);
+
+    assert_eq!(
+        stored_purchase_supplier_tax_id(&pool, purchase)
+            .await
+            .as_deref(),
+        Some("TAX-NEW")
+    );
+    assert_eq!(
+        stored_purchase_item_snapshot(&pool, purchase).await,
+        (
+            "Harina".to_string(),
+            Some("SKU-NEW".to_string()),
+            "g".to_string()
+        )
+    );
+
+    set_supplier_tax_id(&pool, supplier, "TAX-AFTER").await;
+    update_product_identity(&pool, product, Some("After"), Some("SKU-AFTER")).await;
+    assign_unit_by_code(&pool, product, "unit").await;
+    let (status, detail) =
+        get_json(&router, &cookie, &format!("/api/v1/purchases/{purchase}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["supplier_tax_id"], "TAX-NEW");
+    assert_eq!(detail["items"][0]["product_name"], "Harina");
+    assert_eq!(detail["items"][0]["product_sku"], "SKU-NEW");
+    assert_eq!(detail["items"][0]["unit_code"], "g");
 }

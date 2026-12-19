@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id AS \"id!\",\n            p.status AS \"status!: PurchaseStatus\",\n            p.total,\n            p.supplier_id,\n            COALESCE(p.supplier_name, s.name) AS supplier_name,\n            p.purchase_date AS \"purchase_date!\",\n            p.due_date,\n            p.note,\n            p.external_reference,\n            p.created_by AS \"created_by!\",\n            p.created_at AS \"created_at!\",\n            p.completed_at,\n            u.id AS \"operator_id?\",\n            u.display_name AS \"operator_display_name?\"\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        LEFT JOIN users u ON u.id = COALESCE(p.completed_by, p.created_by)\n        WHERE p.id = $1\n        ",
+  "query": "\n        SELECT\n            p.id AS \"id!\",\n            p.status AS \"status!: PurchaseStatus\",\n            p.total,\n            p.supplier_id,\n            COALESCE(p.supplier_name, s.name) AS supplier_name,\n            CASE WHEN p.status = 'draft' THEN s.tax_id ELSE p.supplier_tax_id END AS \"supplier_tax_id?\",\n            p.purchase_date AS \"purchase_date!\",\n            p.due_date,\n            p.note,\n            p.external_reference,\n            p.created_by AS \"created_by!\",\n            p.created_at AS \"created_at!\",\n            p.completed_at,\n            u.id AS \"operator_id?\",\n            u.display_name AS \"operator_display_name?\",\n            COUNT(*) OVER () AS \"row_total!\"\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        LEFT JOIN users u ON u.id = COALESCE(p.completed_by, p.created_by)\n        WHERE ($1::purchase_status IS NULL OR p.status = $1)\n          AND ($2::uuid IS NULL OR p.supplier_id = $2)\n          AND (\n              $3::text IS NULL\n              OR COALESCE(p.supplier_name, s.name) ILIKE $3 ESCAPE E'\\\\'\n              OR (CASE WHEN p.status = 'draft' THEN s.tax_id ELSE p.supplier_tax_id END) ILIKE $3 ESCAPE E'\\\\'\n              OR p.external_reference ILIKE $3 ESCAPE E'\\\\'\n          )\n          AND (\n              $4::text IS NULL\n              OR EXISTS (\n                  SELECT 1\n                  FROM purchase_items pi\n                  JOIN products pr ON pr.id = pi.product_id\n                  WHERE pi.purchase_id = p.id\n                    AND (\n                        (CASE WHEN p.status = 'draft' THEN pr.name ELSE pi.product_name END) ILIKE $4 ESCAPE E'\\\\'\n                        OR (CASE WHEN p.status = 'draft' THEN pr.sku ELSE pi.sku END) ILIKE $4 ESCAPE E'\\\\'\n                    )\n              )\n          )\n        ORDER BY p.created_at DESC, p.id DESC\n        LIMIT $5 OFFSET $6\n        ",
   "describe": {
     "columns": [
       {
@@ -66,6 +66,12 @@
       },
       {
         "ordinal": 5,
+        "name": "supplier_tax_id?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
         "name": "purchase_date!",
         "type_info": "Date",
         "origin": {
@@ -76,7 +82,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "due_date",
         "type_info": "Date",
         "origin": {
@@ -87,7 +93,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "note",
         "type_info": "Text",
         "origin": {
@@ -98,7 +104,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "external_reference",
         "type_info": "Text",
         "origin": {
@@ -109,7 +115,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "created_by!",
         "type_info": "Uuid",
         "origin": {
@@ -120,7 +126,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "created_at!",
         "type_info": "Timestamptz",
         "origin": {
@@ -131,7 +137,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "completed_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -142,7 +148,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "operator_id?",
         "type_info": "Uuid",
         "origin": {
@@ -153,7 +159,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "operator_display_name?",
         "type_info": "Text",
         "origin": {
@@ -162,11 +168,33 @@
             "name": "display_name"
           }
         }
+      },
+      {
+        "ordinal": 15,
+        "name": "row_total!",
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        {
+          "Custom": {
+            "name": "purchase_status",
+            "kind": {
+              "Enum": [
+                "draft",
+                "completed",
+                "cancelled"
+              ]
+            }
+          }
+        },
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8"
       ]
     },
     "nullable": [
@@ -175,6 +203,7 @@
       true,
       true,
       null,
+      null,
       false,
       true,
       true,
@@ -182,9 +211,10 @@
       false,
       false,
       true,
-      true,
-      true
+      false,
+      false,
+      null
     ]
   },
-  "hash": "5a17dded39fa4581954484dd7f8ba81717b380adcc0009c6bc699be8f83b3a4f"
+  "hash": "52394ae4649a634c2dc0cab32b2c7933437d7b3e24b7291f9fde6536a966e10b"
 }

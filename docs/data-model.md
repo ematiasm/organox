@@ -39,13 +39,14 @@ layer:
   with at least two lines per `journal_entries` row (`DEFERRABLE INITIALLY DEFERRED`),
   exact allocation ceilings, and full refund attribution inside Postgres.
 - **Closed-document immutability** freezes a `sales` or `purchases` header and
-  its line items the moment it leaves `draft`. Sale headers and lines also
-  carry historical snapshots (`sales.customer_tax_id`, `sale_items.product_name`,
-  `sale_items.sku`, `sale_items.unit_code`): drafts read the live catalog and
-  customer rows, completion refreshes and freezes the snapshots before the
-  status flip, and closed reads use `CASE WHEN status = 'draft' THEN ... ELSE
-  ... END` (never `COALESCE`) so a nullable `tax_id` or `sku` added later never
-  leaks onto a closed sale.
+  its line items the moment it leaves `draft`. Sale and purchase headers and
+  lines also carry historical snapshots (`sales.customer_tax_id`,
+  `sale_items.{product_name,sku,unit_code}`, `purchases.supplier_tax_id`,
+  `purchase_items.{product_name,sku,unit_code}`): drafts read the live catalog
+  and counterparty rows, completion refreshes and freezes the snapshots before
+  the status flip, and closed reads use `CASE WHEN status = 'draft' THEN ...
+  ELSE ... END` (never `COALESCE`) so a nullable `tax_id` or `sku` added later
+  never leaks onto a closed document.
 
 ## Catalog and stock
 
@@ -203,6 +204,7 @@ erDiagram
         numeric total
         uuid supplier_id FK
         text supplier_name
+        text supplier_tax_id
         date purchase_date
         date due_date
         text external_reference
@@ -227,6 +229,9 @@ erDiagram
         uuid id PK
         uuid purchase_id FK
         uuid product_id FK
+        text product_name
+        text sku
+        text unit_code
         numeric quantity
         numeric unit_cost
     }
@@ -476,8 +481,8 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 | `sale_items` | Lines of a sale | `id uuid PK`, `sale_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_price`, `UNIQUE (sale_id, id, product_id)` (`migrations/0001_init.sql:1207`) | `sales::service` | Frozen once closed |
 | `credit_notes` | Partial or full credit against a completed sale | `id uuid PK`, `sale_id`, `total`, `surplus_mode`, `reason`, `idempotency_key`, `created_by uuid FK`, `UNIQUE (id, sale_id)` (`migrations/0001_init.sql:1063`) | `credit_notes::service` | **Yes** — `credit_notes_no_update` |
 | `credit_note_items` | Lines of a credit note, pinned to the credited sale line | `id uuid PK`, `credit_note_id`, `sale_id`, `sale_item_id`, `product_id`, `quantity`, `unit_price`, `UNIQUE (credit_note_id, sale_item_id)` (`migrations/0001_init.sql:1047`); composite FKs `(credit_note_id, sale_id) -> credit_notes(id, sale_id)` (`:1263`) and `(sale_id, sale_item_id, product_id) -> sale_items(sale_id, id, product_id)` (`:1271`), both `ON DELETE RESTRICT`; deferred trigger `credit_note_items_fit_sale_line_check` (`:2794-2797`) caps cumulative credited quantity per `sale_item_id` at `sale_items.quantity` and requires the frozen `unit_price` | `credit_notes::service` | **Yes** — `credit_note_items_no_update` |
-| `purchases` | Purchase document (`draft`, `completed`, `cancelled`) | `id uuid PK`, `status`, `total`, `supplier_id`, `supplier_name`, `purchase_date`, `due_date`, `external_reference`, `created_by uuid FK`, `completed_by uuid FK` | `purchases::service` | Frozen once closed |
-| `purchase_items` | Lines of a purchase | `id uuid PK`, `purchase_id`, `product_id`, `quantity`, `unit_cost`, `UNIQUE (purchase_id, id, product_id)` (`migrations/0001_init.sql:1143`) | `purchases::service` | Frozen once closed |
+| `purchases` | Purchase document (`draft`, `completed`, `cancelled`) | `id uuid PK`, `status`, `total`, `supplier_id`, `supplier_name`, `supplier_tax_id`, `purchase_date`, `due_date`, `external_reference`, `created_by uuid FK`, `completed_by uuid FK` | `purchases::service` | Frozen once closed |
+| `purchase_items` | Lines of a purchase | `id uuid PK`, `purchase_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_cost`, `UNIQUE (purchase_id, id, product_id)` (`migrations/0001_init.sql:1143`) | `purchases::service` | Frozen once closed |
 | `purchase_returns` | Partial or full return against a completed purchase | `id uuid PK`, `purchase_id`, `total`, `surplus_mode`, `reason`, `idempotency_key`, `created_by uuid FK`, `UNIQUE (id, purchase_id)` (`migrations/0001_init.sql:1175`) | `purchase_returns::service` | **Yes** — `purchase_returns_no_update` |
 | `purchase_return_items` | Lines of a purchase return, pinned to the returned purchase line | `id uuid PK`, `purchase_return_id`, `purchase_id`, `purchase_item_id`, `product_id`, `quantity`, `unit_cost`, `UNIQUE (purchase_return_id, purchase_item_id)` (`migrations/0001_init.sql:1159`); composite FKs `(purchase_return_id, purchase_id) -> purchase_returns(id, purchase_id)` (`:1375`) and `(purchase_id, purchase_item_id, product_id) -> purchase_items(purchase_id, id, product_id)` (`:1383`), both `ON DELETE RESTRICT`; deferred trigger `purchase_return_items_fit_purchase_line_check` (`:2799-2802`) caps cumulative returned quantity per `purchase_item_id` at `purchase_items.quantity` and requires the frozen `unit_cost` | `purchase_returns::service` | **Yes** — `purchase_return_items_no_update` |
 | `wallets` | Where cash sits, backed 1:1 by a `wallet` ledger account | `id uuid PK`, `name`, `ledger_account_id uuid UNIQUE`, `is_active` | `payments::service` | No |
@@ -538,7 +543,12 @@ Completed documents enforce completeness at the schema level:
 | `purchases_completed_has_timestamp` | `status <> 'completed' OR completed_at IS NOT NULL` |
 | `purchases_completed_has_total` | `status <> 'completed' OR total IS NOT NULL` |
 | `purchases_supplier_name_needs_its_supplier` | `supplier_name IS NULL OR supplier_id IS NOT NULL` |
+| `purchases_supplier_tax_id_needs_its_supplier` | `supplier_id IS NOT NULL OR supplier_tax_id IS NULL` |
+| `purchases_supplier_tax_id_not_blank` | `supplier_tax_id IS NULL OR btrim(supplier_tax_id) <> ''` |
 | `purchases_total_not_negative` | `total IS NULL OR total >= 0` |
+| `purchase_items_product_name_not_blank` | `btrim(product_name) <> ''` |
+| `purchase_items_sku_not_blank` | `sku IS NULL OR btrim(sku) <> ''` |
+| `purchase_items_unit_code_not_blank` | `btrim(unit_code) <> ''` |
 
 Database triggers enforce the double-entry sub-ledger invariants across rows:
 

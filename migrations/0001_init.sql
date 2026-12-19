@@ -707,10 +707,16 @@ CREATE TABLE public.purchase_items (
     id uuid NOT NULL,
     purchase_id uuid NOT NULL,
     product_id uuid NOT NULL,
+    product_name text NOT NULL,
+    sku text,
+    unit_code text NOT NULL,
     quantity numeric(12,3) NOT NULL,
     unit_cost numeric(12,2) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT purchase_items_product_name_not_blank CHECK ((btrim(product_name) <> ''::text)),
     CONSTRAINT purchase_items_quantity_positive CHECK ((quantity > (0)::numeric)),
+    CONSTRAINT purchase_items_sku_not_blank CHECK (((sku IS NULL) OR (btrim(sku) <> ''::text))),
+    CONSTRAINT purchase_items_unit_code_not_blank CHECK ((btrim(unit_code) <> ''::text)),
     CONSTRAINT purchase_items_unit_cost_not_negative CHECK ((unit_cost >= (0)::numeric))
 );
 
@@ -760,6 +766,7 @@ CREATE TABLE public.purchases (
     status public.purchase_status DEFAULT 'draft'::public.purchase_status NOT NULL,
     supplier_id uuid,
     supplier_name text,
+    supplier_tax_id text,
     total numeric(14,2),
     created_by uuid NOT NULL,
     completed_by uuid,
@@ -774,6 +781,8 @@ CREATE TABLE public.purchases (
     CONSTRAINT purchases_completed_has_timestamp CHECK (((status <> 'completed'::public.purchase_status) OR (completed_at IS NOT NULL))),
     CONSTRAINT purchases_completed_has_total CHECK (((status <> 'completed'::public.purchase_status) OR (total IS NOT NULL))),
     CONSTRAINT purchases_supplier_name_needs_its_supplier CHECK (((supplier_name IS NULL) OR (supplier_id IS NOT NULL))),
+    CONSTRAINT purchases_supplier_tax_id_needs_its_supplier CHECK (((supplier_id IS NOT NULL) OR (supplier_tax_id IS NULL))),
+    CONSTRAINT purchases_supplier_tax_id_not_blank CHECK (((supplier_tax_id IS NULL) OR (btrim(supplier_tax_id) <> ''::text))),
     CONSTRAINT purchases_total_not_negative CHECK (((total IS NULL) OR (total >= (0)::numeric)))
 );
 
@@ -3158,6 +3167,34 @@ COMMENT ON COLUMN public.products.category_id IS 'Optional category organizing t
 --
 
 COMMENT ON COLUMN public.products.unit_id IS 'Unit of measure this product or service is measured in. The seeded whole-number unit is the default, so existing products keep whole quantities; services carry a unit for display only and never record quantities.';
+
+--
+
+-- Name: COLUMN purchase_items.product_name; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.purchase_items.product_name IS 'Product name snapshot refreshed from the locked catalog at completion; reads of closed purchases return this frozen value.';
+
+--
+
+-- Name: COLUMN purchase_items.sku; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.purchase_items.sku IS 'Product SKU snapshot refreshed from the locked catalog at completion; NULL when the product has no SKU; reads of closed purchases return this frozen value.';
+
+--
+
+-- Name: COLUMN purchase_items.unit_code; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.purchase_items.unit_code IS 'Product unit code snapshot refreshed from the locked catalog at completion; reads of closed purchases return this frozen value.';
+
+--
+
+-- Name: COLUMN purchases.supplier_tax_id; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.purchases.supplier_tax_id IS 'Supplier tax ID snapshot frozen when the purchase is completed; NULL while draft (reads join the live supplier) and when the supplier has no tax ID.';
 
 --
 

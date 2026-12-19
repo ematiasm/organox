@@ -100,8 +100,13 @@ pub struct PurchaseCostChange {
 pub struct PurchaseItem {
     pub id: Uuid,
     pub product_id: Uuid,
+    /// Product name: live while the purchase is a draft, the snapshot frozen
+    /// at completion once closed.
     pub product_name: String,
+    /// Product SKU: live while draft, the frozen snapshot once closed.
     pub product_sku: Option<String>,
+    /// Product unit code: live while draft, the frozen snapshot once closed.
+    pub unit_code: String,
     /// Current catalog unit cost (`products.cost`), or `None` if unset.
     pub catalog_cost: Option<Decimal>,
     pub quantity: Decimal,
@@ -131,6 +136,9 @@ pub struct Purchase {
     pub supplier_id: Option<Uuid>,
     /// Live supplier name while draft; frozen snapshot once completed.
     pub supplier_name: Option<String>,
+    /// Supplier tax ID as reported for THIS purchase: the live registry value
+    /// while draft, the snapshot frozen at completion once closed.
+    pub supplier_tax_id: Option<String>,
     /// Business/invoice date of the purchase (YYYY-MM-DD).
     pub purchase_date: NaiveDate,
     /// Optional payment due date (YYYY-MM-DD).
@@ -170,6 +178,7 @@ mod tests {
             product_id: Uuid::now_v7(),
             product_name: "Flour".into(),
             product_sku: None,
+            unit_code: "unit".into(),
             catalog_cost: None,
             quantity: qty,
             unit_cost: cost,
@@ -185,6 +194,7 @@ mod tests {
             frozen_total: None,
             supplier_id: None,
             supplier_name: None,
+            supplier_tax_id: None,
             purchase_date: NaiveDate::from_ymd_opt(2026, 5, 12).unwrap(),
             due_date: None,
             note: None,

@@ -714,7 +714,7 @@ async fn the_last_purchase_cost_is_exposed_next_to_the_manual_cost(pool: PgPool)
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n             VALUES ($1, $2, $3, 10, $4)",
+            "INSERT INTO purchase_items\n                (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)\n             VALUES ($1, $2, $3, 'Product', NULL, 'unit', 10, $4)",
         )
         .bind(Uuid::now_v7())
         .bind(purchase)
@@ -754,7 +754,7 @@ async fn the_last_purchase_cost_is_exposed_next_to_the_manual_cost(pool: PgPool)
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n         VALUES ($1, $2, $3, 10, 160)",
+        "INSERT INTO purchase_items\n            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)\n         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 10, 160)",
     )
     .bind(Uuid::now_v7())
     .bind(tied)
@@ -787,7 +787,7 @@ async fn the_last_purchase_cost_is_exposed_next_to_the_manual_cost(pool: PgPool)
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n         VALUES ($1, $2, $3, 5, 999)",
+        "INSERT INTO purchase_items\n            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)\n         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 5, 999)",
     )
     .bind(Uuid::now_v7())
     .bind(draft)
@@ -2103,7 +2103,7 @@ async fn list_exposes_the_last_completed_purchase_cost(pool: PgPool) {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n             VALUES ($1, $2, $3, 10, $4)")
+        sqlx::query("INSERT INTO purchase_items\n                (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)\n             VALUES ($1, $2, $3, 'Product', NULL, 'unit', 10, $4)")
             .bind(Uuid::now_v7())
             .bind(purchase)
             .bind(product)
@@ -2129,7 +2129,7 @@ async fn list_exposes_the_last_completed_purchase_cost(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n         VALUES ($1, $2, $3, 5, 999)")
+    sqlx::query("INSERT INTO purchase_items\n            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)\n         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 5, 999)")
         .bind(Uuid::now_v7())
         .bind(draft)
         .bind(product)
@@ -2166,7 +2166,7 @@ async fn list_exposes_the_last_completed_purchase_cost(pool: PgPool) {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n         VALUES ($1, $2, $3, 10, 160)",
+        "INSERT INTO purchase_items\n            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)\n         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 10, 160)",
     )
     .bind(Uuid::now_v7())
     .bind(tied)
@@ -2457,7 +2457,7 @@ async fn record_purchase_unit_cost(pool: &PgPool, actor: Uuid, product: Uuid, un
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)\n         VALUES ($1, $2, $3, 1, $4)",
+        "INSERT INTO purchase_items\n            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)\n         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 1, $4)",
     )
     .bind(Uuid::now_v7())
     .bind(purchase)

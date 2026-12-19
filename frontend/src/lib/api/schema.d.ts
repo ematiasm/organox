@@ -2884,12 +2884,25 @@ export interface components {
             catalog_cost?: string | null;
             /** Format: uuid */
             product_id: string;
+            /**
+             * @description Product name: live while the purchase is a draft, the frozen snapshot
+             *     once closed so a later catalog rename changes nothing.
+             */
             product_name: string;
+            /**
+             * @description Product SKU: live while the purchase is a draft, the frozen snapshot
+             *     once closed (`null` when the product had no SKU at completion).
+             */
             product_sku?: string | null;
             /** @example 10 */
             quantity: string;
             /** @example 1255.00 */
             subtotal: string;
+            /**
+             * @description Product unit code: live while the purchase is a draft, the frozen
+             *     snapshot once closed so a later unit change changes nothing.
+             */
+            unit_code: string;
             /** @example 125.50 */
             unit_cost: string;
         };
@@ -2939,6 +2952,12 @@ export interface components {
             supplier_id?: string | null;
             /** @description Live registry name while draft; frozen snapshot once completed. */
             supplier_name?: string | null;
+            /**
+             * @description The live registry tax ID while the purchase is a draft; the snapshot
+             *     frozen at completion once closed, so a later edit never leaks onto the
+             *     purchase. `null` for suppliers without a tax ID.
+             */
+            supplier_tax_id?: string | null;
             /** @example 1255.00 */
             total: string;
         };

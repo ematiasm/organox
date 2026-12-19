@@ -3,7 +3,7 @@
 //! All draft mutations lock the purchase row (`FOR UPDATE`), and completion
 //! runs in one transaction that locks the purchase, supplier, and products
 //! before inserting `stock_movements`, `wallet_movements`, and freezing
-//! `supplier_name` + `total`.
+//! `supplier_name`, `supplier_tax_id`, line-item snapshots + `total`.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
@@ -427,7 +427,7 @@ pub async fn upsert_item(
 
     let product = sqlx::query!(
         r#"
-        SELECT p.kind AS "kind: ProductKind", p.is_active, u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!"
+        SELECT p.kind AS "kind: ProductKind", p.is_active, p.name, p.sku, u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!"
         FROM products p
         JOIN product_units u ON u.id = p.unit_id
         WHERE p.id = $1
@@ -488,16 +488,23 @@ pub async fn upsert_item(
     let item_id = Uuid::now_v7();
     sqlx::query!(
         r#"
-        INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO purchase_items
+            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         ON CONFLICT (purchase_id, product_id)
         DO UPDATE SET
             quantity  = purchase_items.quantity + EXCLUDED.quantity,
-            unit_cost = EXCLUDED.unit_cost
+            unit_cost = EXCLUDED.unit_cost,
+            product_name = EXCLUDED.product_name,
+            sku = EXCLUDED.sku,
+            unit_code = EXCLUDED.unit_code
         "#,
         item_id,
         purchase_id,
         product_id,
+        product.name,
+        product.sku,
+        product.unit_code,
         quantity,
         unit_cost,
     )
@@ -673,6 +680,7 @@ pub async fn find_purchase(
             p.total,
             p.supplier_id,
             COALESCE(p.supplier_name, s.name) AS supplier_name,
+            CASE WHEN p.status = 'draft' THEN s.tax_id ELSE p.supplier_tax_id END AS "supplier_tax_id?",
             p.purchase_date AS "purchase_date!",
             p.due_date,
             p.note,
@@ -700,13 +708,16 @@ pub async fn find_purchase(
         SELECT
             pi.id,
             pi.product_id,
-            pr.name AS product_name,
-            pr.sku AS product_sku,
+            CASE WHEN p.status = 'draft' THEN pr.name ELSE pi.product_name END AS "product_name!",
+            CASE WHEN p.status = 'draft' THEN pr.sku ELSE pi.sku END AS "product_sku?",
+            CASE WHEN p.status = 'draft' THEN u.code ELSE pi.unit_code END AS "unit_code!",
             pr.cost AS catalog_cost,
             pi.quantity,
             pi.unit_cost
         FROM purchase_items pi
+        JOIN purchases p ON p.id = pi.purchase_id
         JOIN products pr ON pr.id = pi.product_id
+        JOIN product_units u ON u.id = pr.unit_id
         WHERE pi.purchase_id = $1
         ORDER BY pi.created_at ASC, pi.id ASC
         "#,
@@ -720,6 +731,7 @@ pub async fn find_purchase(
         product_id: item.product_id,
         product_name: item.product_name,
         product_sku: item.product_sku,
+        unit_code: item.unit_code,
         catalog_cost: item.catalog_cost,
         quantity: item.quantity,
         unit_cost: item.unit_cost,
@@ -737,6 +749,7 @@ pub async fn find_purchase(
         },
         supplier_id: row.supplier_id,
         supplier_name: row.supplier_name,
+        supplier_tax_id: row.supplier_tax_id,
         purchase_date: row.purchase_date,
         due_date: row.due_date,
         note: row.note,
@@ -768,6 +781,7 @@ pub async fn list_purchases(
             p.total,
             p.supplier_id,
             COALESCE(p.supplier_name, s.name) AS supplier_name,
+            CASE WHEN p.status = 'draft' THEN s.tax_id ELSE p.supplier_tax_id END AS "supplier_tax_id?",
             p.purchase_date AS "purchase_date!",
             p.due_date,
             p.note,
@@ -786,7 +800,7 @@ pub async fn list_purchases(
           AND (
               $3::text IS NULL
               OR COALESCE(p.supplier_name, s.name) ILIKE $3 ESCAPE E'\\'
-              OR s.tax_id ILIKE $3 ESCAPE E'\\'
+              OR (CASE WHEN p.status = 'draft' THEN s.tax_id ELSE p.supplier_tax_id END) ILIKE $3 ESCAPE E'\\'
               OR p.external_reference ILIKE $3 ESCAPE E'\\'
           )
           AND (
@@ -797,8 +811,8 @@ pub async fn list_purchases(
                   JOIN products pr ON pr.id = pi.product_id
                   WHERE pi.purchase_id = p.id
                     AND (
-                        pr.name ILIKE $4 ESCAPE E'\\'
-                        OR pr.sku ILIKE $4 ESCAPE E'\\'
+                        (CASE WHEN p.status = 'draft' THEN pr.name ELSE pi.product_name END) ILIKE $4 ESCAPE E'\\'
+                        OR (CASE WHEN p.status = 'draft' THEN pr.sku ELSE pi.sku END) ILIKE $4 ESCAPE E'\\'
                     )
               )
           )
@@ -827,13 +841,16 @@ pub async fn list_purchases(
             pi.id,
             pi.purchase_id,
             pi.product_id,
-            pr.name AS product_name,
-            pr.sku AS product_sku,
+            CASE WHEN p.status = 'draft' THEN pr.name ELSE pi.product_name END AS "product_name!",
+            CASE WHEN p.status = 'draft' THEN pr.sku ELSE pi.sku END AS "product_sku?",
+            CASE WHEN p.status = 'draft' THEN u.code ELSE pi.unit_code END AS "unit_code!",
             pr.cost AS catalog_cost,
             pi.quantity,
             pi.unit_cost
         FROM purchase_items pi
+        JOIN purchases p ON p.id = pi.purchase_id
         JOIN products pr ON pr.id = pi.product_id
+        JOIN product_units u ON u.id = pr.unit_id
         WHERE pi.purchase_id = ANY($1)
         ORDER BY pi.created_at ASC, pi.id ASC
         "#,
@@ -852,6 +869,7 @@ pub async fn list_purchases(
                 product_id: item.product_id,
                 product_name: item.product_name,
                 product_sku: item.product_sku,
+                unit_code: item.unit_code,
                 catalog_cost: item.catalog_cost,
                 quantity: item.quantity,
                 unit_cost: item.unit_cost,
@@ -871,6 +889,7 @@ pub async fn list_purchases(
             },
             supplier_id: row.supplier_id,
             supplier_name: row.supplier_name,
+            supplier_tax_id: row.supplier_tax_id,
             purchase_date: row.purchase_date,
             due_date: row.due_date,
             note: row.note,
@@ -905,7 +924,7 @@ pub async fn count_purchases(
           AND (
               $3::text IS NULL
               OR COALESCE(p.supplier_name, s.name) ILIKE $3 ESCAPE E'\\'
-              OR s.tax_id ILIKE $3 ESCAPE E'\\'
+              OR (CASE WHEN p.status = 'draft' THEN s.tax_id ELSE p.supplier_tax_id END) ILIKE $3 ESCAPE E'\\'
               OR p.external_reference ILIKE $3 ESCAPE E'\\'
           )
           AND (
@@ -916,8 +935,8 @@ pub async fn count_purchases(
                   JOIN products pr ON pr.id = pi.product_id
                   WHERE pi.purchase_id = p.id
                     AND (
-                        pr.name ILIKE $4 ESCAPE E'\\'
-                        OR pr.sku ILIKE $4 ESCAPE E'\\'
+                        (CASE WHEN p.status = 'draft' THEN pr.name ELSE pi.product_name END) ILIKE $4 ESCAPE E'\\'
+                        OR (CASE WHEN p.status = 'draft' THEN pr.sku ELSE pi.sku END) ILIKE $4 ESCAPE E'\\'
                     )
               )
           )
@@ -1404,7 +1423,39 @@ async fn post_purchase_ledger_entry(
     Ok((payment_movement_ids, credit_applied))
 }
 
-/// Close the purchase and freeze supplier_name + total in the same statement.
+/// Refresh each line's product snapshot from the locked live catalog rows
+/// before the purchase closes. `purchases_closed_are_immutable` / `purchase_items`
+/// triggers reject editing a closed purchase's lines, so the snapshot must be
+/// written while the parent is still a draft, and the statement repeats the
+/// `p.status = 'draft'` guard so a non-draft purchase matches zero rows and
+/// lets `close_purchase` return `NotEditable` cleanly.
+async fn freeze_item_snapshots(
+    conn: &mut sqlx::PgConnection,
+    purchase_id: Uuid,
+) -> Result<(), RepoError> {
+    sqlx::query!(
+        r#"
+        UPDATE purchase_items pi
+        SET product_name = pr.name,
+            sku = pr.sku,
+            unit_code = u.code
+        FROM purchases p, products pr
+        JOIN product_units u ON u.id = pr.unit_id
+        WHERE pi.purchase_id = $1
+          AND p.id = pi.purchase_id
+          AND p.status = 'draft'
+          AND pr.id = pi.product_id
+        "#,
+        purchase_id
+    )
+    .execute(&mut *conn)
+    .await?;
+
+    Ok(())
+}
+
+/// Close the purchase and freeze supplier_name, supplier_tax_id and total in
+/// the same statement.
 ///
 /// `external_reference` is the three-state completion input: `None` keeps the
 /// draft's reference untouched, `Some(Some(value))` overrides it, and
@@ -1435,12 +1486,15 @@ async fn close_purchase(
         None => (false, None),
     };
 
+    freeze_item_snapshots(conn, purchase_id).await?;
+
     let completed_at = sqlx::query_scalar!(
         r#"
         UPDATE purchases
         SET status        = 'completed',
             total         = $2,
             supplier_name = $3,
+            supplier_tax_id = (SELECT tax_id FROM suppliers WHERE id = purchases.supplier_id),
             completed_by  = $4,
             completed_at  = now(),
             note          = $5,

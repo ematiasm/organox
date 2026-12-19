@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            pi.id,\n            pi.purchase_id,\n            pi.product_id,\n            pr.name AS product_name,\n            pr.sku AS product_sku,\n            pr.cost AS catalog_cost,\n            pi.quantity,\n            pi.unit_cost\n        FROM purchase_items pi\n        JOIN products pr ON pr.id = pi.product_id\n        WHERE pi.purchase_id = ANY($1)\n        ORDER BY pi.created_at ASC, pi.id ASC\n        ",
+  "query": "\n        SELECT\n            pi.id,\n            pi.product_id,\n            CASE WHEN p.status = 'draft' THEN pr.name ELSE pi.product_name END AS \"product_name!\",\n            CASE WHEN p.status = 'draft' THEN pr.sku ELSE pi.sku END AS \"product_sku?\",\n            CASE WHEN p.status = 'draft' THEN u.code ELSE pi.unit_code END AS \"unit_code!\",\n            pr.cost AS catalog_cost,\n            pi.quantity,\n            pi.unit_cost\n        FROM purchase_items pi\n        JOIN purchases p ON p.id = pi.purchase_id\n        JOIN products pr ON pr.id = pi.product_id\n        JOIN product_units u ON u.id = pr.unit_id\n        WHERE pi.purchase_id = $1\n        ORDER BY pi.created_at ASC, pi.id ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -16,17 +16,6 @@
       },
       {
         "ordinal": 1,
-        "name": "purchase_id",
-        "type_info": "Uuid",
-        "origin": {
-          "Table": {
-            "table": "purchase_items",
-            "name": "purchase_id"
-          }
-        }
-      },
-      {
-        "ordinal": 2,
         "name": "product_id",
         "type_info": "Uuid",
         "origin": {
@@ -37,26 +26,22 @@
         }
       },
       {
-        "ordinal": 3,
-        "name": "product_name",
+        "ordinal": 2,
+        "name": "product_name!",
         "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "products",
-            "name": "name"
-          }
-        }
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "product_sku?",
+        "type_info": "Text",
+        "origin": "Expression"
       },
       {
         "ordinal": 4,
-        "name": "product_sku",
+        "name": "unit_code!",
         "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "products",
-            "name": "sku"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 5,
@@ -94,19 +79,19 @@
     ],
     "parameters": {
       "Left": [
-        "UuidArray"
+        "Uuid"
       ]
     },
     "nullable": [
       false,
       false,
-      false,
-      false,
-      true,
+      null,
+      null,
+      null,
       true,
       false,
       false
     ]
   },
-  "hash": "8fb961500a2816ac88f3581681d08af8030ba9fd9e31acea5a8b42cb4a6bfd1f"
+  "hash": "bb25d81b97c52837589bfd2029eeb17ce6d9e14e1fb0eedf6707d49cf05c56e7"
 }

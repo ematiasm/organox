@@ -146,7 +146,8 @@ BEGIN
     resolve payments (active payment methods / wallets; Σ payments + on_account == total)
   for each item:
     INSERT stock_movements (reason = 'purchase', quantity, unit_cost, purchase_id = purchases.id)
-  UPDATE purchases SET status = 'completed', supplier_name = ?, total = ?, completed_by = ?, completed_at = now(), note = ?, purchase_date = COALESCE(?, purchase_date),
+  UPDATE purchase_items SET product_name = ?, sku = ?, unit_code = ? FROM locked products + product_units
+  UPDATE purchases SET status = 'completed', supplier_name = ?, supplier_tax_id = (SELECT tax_id FROM suppliers WHERE id = purchases.supplier_id), total = ?, completed_by = ?, completed_at = now(), note = ?, purchase_date = COALESCE(?, purchase_date),
     external_reference = CASE WHEN ? THEN ? ELSE external_reference END,
     due_date = CASE WHEN ? THEN ? ELSE due_date END
   for each item with unit_cost > 0: UPSERT product_supplier_costs
@@ -182,15 +183,42 @@ deactivations cannot deadlock.
 
 ## Supplier snapshot at completion
 
-While a purchase is a `draft`, `PurchaseResponse.supplier_name` reads the live
-supplier name (`COALESCE(purchases.supplier_name, suppliers.name)`). At
-completion, the same `UPDATE` that flips `status = 'completed'` and freezes
-`total` also freezes `supplier_name` onto `purchases`. After that the snapshot
-wins, so renaming the supplier later never alters completed purchase history.
+While a purchase is a `draft`, `PurchaseResponse.supplier_name` and
+`PurchaseResponse.supplier_tax_id` are the live registry values: the name comes
+from `COALESCE(purchases.supplier_name, suppliers.name)`, and the tax ID from
+`CASE WHEN purchases.status = 'draft' THEN suppliers.tax_id ELSE
+purchases.supplier_tax_id END`, so renaming the supplier or editing its
+document shows on the open draft. At completion, the same `UPDATE` that flips
+`status = 'completed'` and freezes `total` also freezes `supplier_name` and
+`supplier_tax_id` onto `purchases` (the tax ID stays `NULL` when the supplier
+has none). After that the snapshot wins, so renaming the supplier or editing
+its tax ID never alters completed purchase history. The `CASE` (never
+`COALESCE`) preserves a `NULL` tax ID: a supplier without a `tax_id` at
+completion stays `null` even if a tax ID is added to the registry later.
 
-The database enforces the invariant with two constraints:
-`purchases_supplier_name_needs_its_supplier` and
+The database enforces the invariants with
+`purchases_supplier_name_needs_its_supplier`,
+`purchases_supplier_tax_id_needs_its_supplier`,
+`purchases_supplier_tax_id_not_blank`, and
 `purchases_completed_has_supplier`.
+
+## Product name, SKU, and unit freeze at completion
+
+Each `purchase_items` row also keeps the historical product presentation:
+`product_name`, optional `sku`, and `unit_code`, exposed as
+`PurchaseItemResponse.product_name`, `product_sku`, and `unit_code`. Adding a line
+copies the current values from the live `products` row and its `product_units`
+unit. While the purchase is a draft, reads return the live catalog values, so a
+rename or SKU update is reflected immediately. Completion refreshes every line
+from the locked live catalog rows **before** flipping `purchases.status` to
+`completed` (the immutability triggers would reject any edit once closed). From
+then on, `find_purchase` and `list_purchases` return the frozen snapshot with
+`CASE WHEN status = 'draft' THEN live ELSE snapshot END`; a nullable `sku` that
+was `NULL` at completion stays `NULL` even if a SKU is added later. Product
+search on closed purchases matches the frozen `product_name`/`sku` snapshot.
+
+The database pins the snapshot text with `purchase_items_product_name_not_blank`,
+`purchase_items_sku_not_blank`, and `purchase_items_unit_code_not_blank`.
 
 ## How a purchase is paid
 
@@ -301,7 +329,7 @@ All routes require a session (`401` without a cookie). Errors use
 |---|---|---|
 | POST | `/api/v1/purchases/draft` | Opens a draft or reuses the operator's open one (`201` created, `200` reused) |
 | GET | `/api/v1/purchases?status=&supplier_id=&supplier_search=&product_search=&limit=&offset=` | Paginated purchases (`{items, limit, offset, total}`), newest first; every item carries `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the purchase, or of its creator while draft; preserved even if the user is later deactivated, `null` only if the user row is gone) |
-| GET | `/api/v1/purchases/{id}` | Full purchase with items (including `product_sku` and live `catalog_cost`), `purchase_date`, `due_date`, `external_reference`, `operator` (`ActorRef`), supplier snapshot/live name, and calculated/frozen total |
+| GET | `/api/v1/purchases/{id}` | Full purchase with items (including `product_name`, `product_sku`, `unit_code`, and live `catalog_cost`), `purchase_date`, `due_date`, `external_reference`, `operator` (`ActorRef`), supplier snapshot/live name and tax ID (`supplier_tax_id`), and calculated/frozen total |
 | PUT | `/api/v1/purchases/{id}/supplier` | Attaches or clears the draft's supplier (`{"supplier_id": "<uuid>"}` or `null`) and applies/clears default `due_date` from `payment_term_days` |
 | PUT | `/api/v1/purchases/{id}/date` | Updates the draft's `purchase_date` (`{"purchase_date": "YYYY-MM-DD"}`) and shifts default `due_date` if untouched |
 | PUT | `/api/v1/purchases/{id}/due-date` | Sets or clears the draft's `due_date` (`{"due_date": "YYYY-MM-DD"}` or `null`) |

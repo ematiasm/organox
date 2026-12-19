@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE purchase_items pi\n        SET product_name = pr.name,\n            sku = pr.sku,\n            unit_code = u.code\n        FROM purchases p, products pr\n        JOIN product_units u ON u.id = pr.unit_id\n        WHERE pi.purchase_id = $1\n          AND p.id = pi.purchase_id\n          AND p.status = 'draft'\n          AND pr.id = pi.product_id\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7997cf009617ca667d038761e471596bcac9839367a0569a8082dc486deccc71"
+}
