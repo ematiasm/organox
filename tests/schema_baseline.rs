@@ -395,10 +395,9 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test]
-async fn baseline_schema_enforces_share_price_and_actor_integrity(pool: sqlx::PgPool) {
-    // 1. `product_groups.share_price` is absorbed into the single consolidated
-    //    baseline: a non-null boolean defaulting to false with its original
-    //    comment.
+async fn baseline_schema_enforces_line_item_and_actor_integrity(pool: sqlx::PgPool) {
+    // 1. `product_groups.share_price` is the consolidated 0002 column: a
+    //    non-null boolean defaulting to false with its original comment.
     expect_present(
         &pool,
         "SELECT count(*) \
@@ -428,7 +427,188 @@ async fn baseline_schema_enforces_share_price_and_actor_integrity(pool: sqlx::Pg
     )
     .await;
 
-    // 2. Every operational and ledger actor column references users(id) with
+    // 2. The composite unique keys that let composite item FKs name a line
+    //    item unambiguously, and the per-credit-note uniqueness that replaces
+    //    the old per-product key.
+    let unique_keys: [(&str, &str); 3] = [
+        ("sale_items", "sale_id,id,product_id"),
+        ("credit_notes", "id,sale_id"),
+        ("credit_note_items", "credit_note_id,sale_item_id"),
+    ];
+    for (table, columns) in unique_keys {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class tbl ON tbl.oid = c.conrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND c.contype = 'u' \
+               AND (SELECT string_agg(a.attname::text, ',' ORDER BY k.ord) \
+                    FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) \
+                    JOIN pg_attribute a \
+                      ON a.attrelid = c.conrelid AND a.attnum = k.attnum) = $2",
+        )
+        .bind(table)
+        .bind(columns)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing UNIQUE ({columns}) on {table}"
+        );
+    }
+    let (table, columns) = ("credit_note_items", "credit_note_id,product_id");
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_constraint c \
+         JOIN pg_class tbl ON tbl.oid = c.conrelid \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = $1 \
+           AND c.contype = 'u' \
+           AND (SELECT string_agg(a.attname::text, ',' ORDER BY k.ord) \
+                FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) \
+                JOIN pg_attribute a \
+                  ON a.attrelid = c.conrelid AND a.attnum = k.attnum) = $2",
+    )
+    .bind(table)
+    .bind(columns)
+    .fetch_one(&pool)
+    .await
+    .expect("catalog introspection query must run");
+    assert_eq!(
+        count, 0,
+        "baseline schema must not keep the old UNIQUE ({columns}) on {table}"
+    );
+
+    // 3. Composite line-item FKs: a credit-note line must belong to the note's
+    //    own sale and match the exact original sale item (same sale, item ID,
+    //    and product).
+    let composite_fks: [(&str, &str, &str, &str); 2] = [
+        (
+            "credit_note_items",
+            "credit_note_id,sale_id",
+            "credit_notes",
+            "id,sale_id",
+        ),
+        (
+            "credit_note_items",
+            "sale_id,sale_item_id,product_id",
+            "sale_items",
+            "sale_id,id,product_id",
+        ),
+    ];
+    for (src_table, src_columns, tgt_table, tgt_columns) in composite_fks {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class src ON src.oid = c.conrelid \
+             JOIN pg_class tgt ON tgt.oid = c.confrelid \
+             WHERE src.relnamespace = 'public'::regnamespace \
+               AND tgt.relnamespace = 'public'::regnamespace \
+               AND c.contype = 'f' \
+               AND c.confdeltype = 'r' \
+               AND src.relname = $1 \
+               AND tgt.relname = $2 \
+               AND (SELECT string_agg(a.attname::text, ',' ORDER BY k.ord) \
+                    FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) \
+                    JOIN pg_attribute a \
+                      ON a.attrelid = c.conrelid AND a.attnum = k.attnum) = $3 \
+               AND (SELECT string_agg(a.attname::text, ',' ORDER BY k.ord) \
+                    FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, ord) \
+                    JOIN pg_attribute a \
+                      ON a.attrelid = c.confrelid AND a.attnum = k.attnum) = $4",
+        )
+        .bind(src_table)
+        .bind(tgt_table)
+        .bind(src_columns)
+        .bind(tgt_columns)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing composite FK {src_table}({src_columns}) -> {tgt_table}({tgt_columns}) ON DELETE RESTRICT"
+        );
+    }
+    let (src_table, tgt_table, src_column) =
+        ("credit_note_items", "credit_notes", "credit_note_id");
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_constraint c \
+         JOIN pg_class src ON src.oid = c.conrelid \
+         JOIN pg_class tgt ON tgt.oid = c.confrelid \
+         JOIN pg_attribute sc \
+           ON sc.attrelid = c.conrelid AND sc.attnum = (c.conkey)[1] \
+         WHERE src.relnamespace = 'public'::regnamespace \
+           AND tgt.relnamespace = 'public'::regnamespace \
+           AND c.contype = 'f' \
+           AND src.relname = $1 \
+           AND tgt.relname = $2 \
+           AND array_length(c.conkey, 1) = 1 \
+           AND sc.attname = $3",
+    )
+    .bind(src_table)
+    .bind(tgt_table)
+    .bind(src_column)
+    .fetch_one(&pool)
+    .await
+    .expect("catalog introspection query must run");
+    assert_eq!(
+        count, 0,
+        "baseline schema must not keep the single-column FK {src_table}.{src_column} -> {tgt_table}.id"
+    );
+
+    // 4. The deferred constraint trigger on credit note items enforces the
+    //    cumulative quantity ceiling and frozen unit price at COMMIT.
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_trigger t \
+         JOIN pg_class tbl ON tbl.oid = t.tgrelid \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'credit_note_items' \
+           AND NOT t.tgisinternal \
+           AND t.tgenabled <> 'D' \
+           AND t.tgconstraint <> 0 \
+           AND t.tgdeferrable \
+           AND t.tginitdeferred \
+           AND (t.tgtype & 4) <> 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("catalog introspection query must run");
+    assert!(
+        count > 0,
+        "baseline schema is missing a DEFERRABLE INITIALLY DEFERRED INSERT constraint trigger on credit_note_items"
+    );
+
+    // 5. The per-sale-line btree lookup index backs the cumulative quantity
+    //    ceiling checks and composite FK lookups on credit note items.
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_index i \
+         JOIN pg_class tbl ON tbl.oid = i.indrelid \
+         JOIN pg_class idx ON idx.oid = i.indexrelid \
+         JOIN pg_am am ON am.oid = idx.relam \
+         JOIN pg_attribute a \
+           ON a.attrelid = i.indrelid AND a.attnum = (i.indkey)[0] \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'credit_note_items' \
+           AND i.indisvalid \
+           AND i.indnkeyatts = 1 \
+           AND am.amname = 'btree' \
+           AND a.attname = 'sale_item_id' \
+           AND NOT a.attisdropped",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("catalog introspection query must run");
+    assert!(
+        count > 0,
+        "baseline schema is missing a btree lookup index on credit_note_items(sale_item_id)"
+    );
+
+    // 6. Every operational and ledger actor column references users(id) with
     //    ON DELETE RESTRICT, so actors cannot dangle or be erased from history.
     let actor_columns: [(&str, &str); 8] = [
         ("sales", "created_by"),

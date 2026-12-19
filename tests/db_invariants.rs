@@ -119,6 +119,55 @@ async fn seed_completed_sale(pool: &PgPool, actor: Uuid, customer: Uuid) -> Uuid
     id
 }
 
+async fn seed_completed_sale_with_item(
+    pool: &PgPool,
+    actor: Uuid,
+    customer: Uuid,
+    product: Uuid,
+    quantity: Decimal,
+    unit_price: Decimal,
+    total: Decimal,
+) -> (Uuid, Uuid) {
+    let sale_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO sales (id, customer_id, customer_name, created_by)
+         VALUES ($1, $2, 'Customer', $3)",
+    )
+    .bind(sale_id)
+    .bind(customer)
+    .bind(actor)
+    .execute(pool)
+    .await
+    .expect("seed draft sale");
+
+    let item_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(item_id)
+    .bind(sale_id)
+    .bind(product)
+    .bind(quantity)
+    .bind(unit_price)
+    .execute(pool)
+    .await
+    .expect("seed sale item");
+
+    sqlx::query(
+        "UPDATE sales
+         SET status = 'completed', total = $2, completed_by = $3, completed_at = now()
+         WHERE id = $1",
+    )
+    .bind(sale_id)
+    .bind(total)
+    .bind(actor)
+    .execute(pool)
+    .await
+    .expect("complete sale");
+    (sale_id, item_id)
+}
+
 async fn seed_completed_purchase_with_item(
     pool: &PgPool,
     actor: Uuid,
@@ -177,7 +226,16 @@ async fn credit_notes_and_items_are_append_only_and_restrict_delete(pool: PgPool
     let actor = seed_actor(&pool, "actor").await;
     let product = seed_product(&pool, "Flour").await;
     let customer = seed_customer(&pool, "Alice").await;
-    let sale = seed_completed_sale(&pool, actor, customer).await;
+    let (sale, sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(10),
+        dec!(50.00),
+        dec!(100.00),
+    )
+    .await;
 
     let note_id = Uuid::now_v7();
     sqlx::query(
@@ -193,11 +251,14 @@ async fn credit_notes_and_items_are_append_only_and_restrict_delete(pool: PgPool
 
     let item_id = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO credit_note_items (id, credit_note_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, 1, 50.00)",
+        "INSERT INTO credit_note_items
+            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 1, 50.00)",
     )
     .bind(item_id)
     .bind(note_id)
+    .bind(sale)
+    .bind(sale_item)
     .bind(product)
     .execute(&pool)
     .await
@@ -1593,17 +1654,6 @@ async fn purchase_external_reference_is_optional_duplicable_and_frozen(pool: PgP
 // that the database refuses the row even when the application layer is
 // bypassed, and that a concurrent writer cannot slip past a unit change.
 
-const QUANTITY_LINE_INSERTS: [&str; 4] = [
-    "INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price)
-     VALUES ($1, $2, $3, $4, 10.00)",
-    "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
-     VALUES ($1, $2, $3, $4, 10.00)",
-    "INSERT INTO credit_note_items (id, credit_note_id, product_id, quantity, unit_price)
-     VALUES ($1, $2, $3, $4, 10.00)",
-    "INSERT INTO purchase_return_items (id, purchase_return_id, product_id, quantity, unit_cost)
-     VALUES ($1, $2, $3, $4, 10.00)",
-];
-
 async fn seed_service(pool: &PgPool, name: &str) -> Uuid {
     let id = Uuid::now_v7();
     sqlx::query("INSERT INTO products (id, kind, name, price) VALUES ($1, 'service', $2, 100.00)")
@@ -1711,20 +1761,81 @@ async fn try_movement(
     .await
 }
 
-async fn try_line(
+async fn try_sale_item(
     pool: &PgPool,
-    sql: &'static str,
-    parent: Uuid,
+    sale: Uuid,
     product: Uuid,
-    quantity: rust_decimal::Decimal,
+    quantity: Decimal,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
-    sqlx::query(sql)
-        .bind(Uuid::now_v7())
-        .bind(parent)
-        .bind(product)
-        .bind(quantity)
-        .execute(pool)
-        .await
+    sqlx::query(
+        "INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, 10.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(sale)
+    .bind(product)
+    .bind(quantity)
+    .execute(pool)
+    .await
+}
+
+async fn try_purchase_item(
+    pool: &PgPool,
+    purchase: Uuid,
+    product: Uuid,
+    quantity: Decimal,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, 10.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(purchase)
+    .bind(product)
+    .bind(quantity)
+    .execute(pool)
+    .await
+}
+
+async fn try_credit_note_item(
+    pool: &PgPool,
+    note: Uuid,
+    sale: Uuid,
+    sale_item: Uuid,
+    product: Uuid,
+    quantity: Decimal,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO credit_note_items
+            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, $6, 10.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(note)
+    .bind(sale)
+    .bind(sale_item)
+    .bind(product)
+    .bind(quantity)
+    .execute(pool)
+    .await
+}
+
+async fn try_purchase_return_item(
+    pool: &PgPool,
+    purchase_return: Uuid,
+    product: Uuid,
+    quantity: Decimal,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO purchase_return_items (id, purchase_return_id, product_id, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, 10.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(purchase_return)
+    .bind(product)
+    .bind(quantity)
+    .execute(pool)
+    .await
 }
 
 #[sqlx::test]
@@ -1746,21 +1857,49 @@ async fn a_service_cannot_receive_stock_movements(pool: PgPool) {
 async fn a_service_cannot_be_a_quantity_line(pool: PgPool) {
     let actor = seed_actor(&pool, "actor").await;
     let service = seed_service(&pool, "Installation").await;
+    let carrier = seed_product(&pool, "Carrier").await;
     let customer = seed_customer(&pool, "Alice").await;
-    let sale = seed_completed_sale(&pool, actor, customer).await;
-    let note = seed_credit_note(&pool, sale, actor).await;
-    let purchase = seed_draft_purchase(&pool, actor).await;
+    let (completed_sale, completed_sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        carrier,
+        dec!(1),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let note = seed_credit_note(&pool, completed_sale, actor).await;
+    let draft_sale = seed_draft_sale(&pool, actor).await;
+    let draft_purchase = seed_draft_purchase(&pool, actor).await;
     let purchase_return = seed_purchase_return(&pool, actor).await;
 
-    for (sql, parent) in QUANTITY_LINE_INSERTS
-        .iter()
-        .zip([sale, purchase, note, purchase_return])
-    {
-        let err = try_line(&pool, sql, parent, service, dec!(1))
-            .await
-            .expect_err("a service produces no quantity row");
-        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{sql}");
-    }
+    let err = try_sale_item(&pool, draft_sale, service, dec!(1))
+        .await
+        .expect_err("a service produces no sale quantity row");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+    let err = try_purchase_item(&pool, draft_purchase, service, dec!(1))
+        .await
+        .expect_err("a service produces no purchase quantity row");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+    let err = try_credit_note_item(
+        &pool,
+        note,
+        completed_sale,
+        completed_sale_item,
+        service,
+        dec!(1),
+    )
+    .await
+    .expect_err("a service produces no credit note quantity row");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+    let err = try_purchase_return_item(&pool, purchase_return, service, dec!(1))
+        .await
+        .expect_err("a service produces no purchase return quantity row");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
 }
 
 #[sqlx::test]
@@ -1768,9 +1907,19 @@ async fn whole_quantities_are_enforced_for_a_unit_product(pool: PgPool) {
     let actor = seed_actor(&pool, "actor").await;
     let bottle = seed_product(&pool, "Bottle of wine").await;
     let customer = seed_customer(&pool, "Alice").await;
-    let sale = seed_completed_sale(&pool, actor, customer).await;
-    let note = seed_credit_note(&pool, sale, actor).await;
-    let purchase = seed_draft_purchase(&pool, actor).await;
+    let (completed_sale, completed_sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        bottle,
+        dec!(1),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let note = seed_credit_note(&pool, completed_sale, actor).await;
+    let draft_sale = seed_draft_sale(&pool, actor).await;
+    let draft_purchase = seed_draft_purchase(&pool, actor).await;
     let purchase_return = seed_purchase_return(&pool, actor).await;
 
     let err = try_movement(&pool, bottle, dec!(1.5))
@@ -1778,15 +1927,32 @@ async fn whole_quantities_are_enforced_for_a_unit_product(pool: PgPool) {
         .expect_err("1.5 bottles is not a quantity");
     assert_eq!(db_error_code(&err).as_deref(), Some("23514"));
 
-    for (sql, parent) in QUANTITY_LINE_INSERTS
-        .iter()
-        .zip([sale, purchase, note, purchase_return])
-    {
-        let err = try_line(&pool, sql, parent, bottle, dec!(1.5))
-            .await
-            .expect_err("1.5 bottles is not a line either");
-        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{sql}");
-    }
+    let err = try_sale_item(&pool, draft_sale, bottle, dec!(1.5))
+        .await
+        .expect_err("1.5 bottles is not a sale line either");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+    let err = try_purchase_item(&pool, draft_purchase, bottle, dec!(1.5))
+        .await
+        .expect_err("1.5 bottles is not a purchase line either");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+    let err = try_credit_note_item(
+        &pool,
+        note,
+        completed_sale,
+        completed_sale_item,
+        bottle,
+        dec!(1.5),
+    )
+    .await
+    .expect_err("1.5 bottles is not a credit note line either");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+    let err = try_purchase_return_item(&pool, purchase_return, bottle, dec!(1.5))
+        .await
+        .expect_err("1.5 bottles is not a purchase return line either");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
 
     // Integral is integral whatever the scale the client typed: 2.000 is two.
     try_movement(&pool, bottle, dec!(2.000))
@@ -1803,7 +1969,7 @@ async fn a_measured_unit_allows_fractional_quantities(pool: PgPool) {
     try_movement(&pool, flour, dec!(1.5))
         .await
         .expect("grams are fractional by nature");
-    try_line(&pool, QUANTITY_LINE_INSERTS[0], sale, flour, dec!(0.25))
+    try_sale_item(&pool, sale, flour, dec!(0.25))
         .await
         .expect("a sale line may weigh 250 milligrams");
 }
@@ -1855,7 +2021,7 @@ async fn a_product_with_quantity_history_cannot_become_a_service(pool: PgPool) {
     // that keeps a draft from becoming unclosable).
     let drafted = seed_product(&pool, "Drafted").await;
     let sale = seed_draft_sale(&pool, actor).await;
-    try_line(&pool, QUANTITY_LINE_INSERTS[0], sale, drafted, dec!(1))
+    try_sale_item(&pool, sale, drafted, dec!(1))
         .await
         .expect("draft line");
     let err = sqlx::query("UPDATE products SET kind = 'service' WHERE id = $1")
@@ -2069,28 +2235,50 @@ async fn quantity_trigger_leaves_missing_products_to_the_fk(pool: PgPool) {
     // the foreign key, not a crash and not the quantity rule, rejects a
     // line naming a product that does not exist -- even a fractional one.
     let actor = seed_actor(&pool, "actor").await;
+    let carrier = seed_product(&pool, "Carrier").await;
     let customer = seed_customer(&pool, "Alice").await;
-    let sale = seed_completed_sale(&pool, actor, customer).await;
-    let note = seed_credit_note(&pool, sale, actor).await;
+    let (completed_sale, completed_sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        carrier,
+        dec!(1),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let note = seed_credit_note(&pool, completed_sale, actor).await;
     let draft_sale = seed_draft_sale(&pool, actor).await;
-    let purchase = seed_draft_purchase(&pool, actor).await;
+    let draft_purchase = seed_draft_purchase(&pool, actor).await;
     let purchase_return = seed_purchase_return(&pool, actor).await;
     let missing = Uuid::now_v7();
 
-    for (sql, parent) in
-        QUANTITY_LINE_INSERTS
-            .iter()
-            .zip([draft_sale, purchase, note, purchase_return])
-    {
-        let err = try_line(&pool, sql, parent, missing, dec!(1.5))
-            .await
-            .expect_err("a missing product must fail the foreign key");
-        assert_eq!(
-            db_error_code(&err).as_deref(),
-            Some("23503"),
-            "{sql}: {err}"
-        );
-    }
+    let err = try_sale_item(&pool, draft_sale, missing, dec!(1.5))
+        .await
+        .expect_err("a missing product must fail the sale line foreign key");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    let err = try_purchase_item(&pool, draft_purchase, missing, dec!(1.5))
+        .await
+        .expect_err("a missing product must fail the purchase line foreign key");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    let err = try_credit_note_item(
+        &pool,
+        note,
+        completed_sale,
+        completed_sale_item,
+        missing,
+        dec!(1.5),
+    )
+    .await
+    .expect_err("a missing product must fail the credit note line foreign key");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    let err = try_purchase_return_item(&pool, purchase_return, missing, dec!(1.5))
+        .await
+        .expect_err("a missing product must fail the purchase return line foreign key");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
 
     let err = try_movement(&pool, missing, dec!(1.5))
         .await
@@ -2115,6 +2303,284 @@ async fn journal_entry_cannot_reverse_itself(pool: PgPool) {
     assert!(
         err.to_string()
             .contains("journal_entries_not_self_reversal"),
+        "unexpected error: {err}"
+    );
+}
+
+#[sqlx::test]
+async fn credit_note_items_enforce_composite_sale_line_keys(pool: PgPool) {
+    let actor = seed_actor(&pool, "actor").await;
+    let product_a = seed_product(&pool, "Product A").await;
+    let product_b = seed_product(&pool, "Product B").await;
+    let customer = seed_customer(&pool, "Alice").await;
+    let (sale_a, item_a) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product_a,
+        dec!(10),
+        dec!(5.00),
+        dec!(100.00),
+    )
+    .await;
+    let (sale_b, item_b) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product_b,
+        dec!(10),
+        dec!(5.00),
+        dec!(100.00),
+    )
+    .await;
+    let note = seed_credit_note(&pool, sale_a, actor).await;
+
+    // A line matching the note's sale and the exact sale item succeeds.
+    sqlx::query(
+        "INSERT INTO credit_note_items
+            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(note)
+    .bind(sale_a)
+    .bind(item_a)
+    .bind(product_a)
+    .execute(&pool)
+    .await
+    .expect("a matching sale line must insert");
+
+    // A note from another sale cannot take a line paid through this sale.
+    let err = sqlx::query(
+        "INSERT INTO credit_note_items
+            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(note)
+    .bind(sale_b)
+    .bind(item_b)
+    .bind(product_b)
+    .execute(&pool)
+    .await
+    .expect_err("credit note and item sale mismatch must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    // The sale must match the chosen sale item too.
+    let err = sqlx::query(
+        "INSERT INTO credit_note_items
+            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(note)
+    .bind(sale_a)
+    .bind(item_b)
+    .bind(product_b)
+    .execute(&pool)
+    .await
+    .expect_err("sale item from another sale must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    // The product must be the sale item's product.
+    let wrong_product_note = seed_credit_note(&pool, sale_a, actor).await;
+    let err = sqlx::query(
+        "INSERT INTO credit_note_items
+            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(wrong_product_note)
+    .bind(sale_a)
+    .bind(item_a)
+    .bind(product_b)
+    .execute(&pool)
+    .await
+    .expect_err("wrong product for the sale item must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    // A sale item id that does not exist is rejected by the composite FK.
+    let err = sqlx::query(
+        "INSERT INTO credit_note_items
+            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(note)
+    .bind(sale_a)
+    .bind(Uuid::now_v7())
+    .bind(product_a)
+    .execute(&pool)
+    .await
+    .expect_err("non-existent sale item must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    // One note may not name the same sale item twice.
+    let err = sqlx::query(
+        "INSERT INTO credit_note_items
+            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(note)
+    .bind(sale_a)
+    .bind(item_a)
+    .bind(product_a)
+    .execute(&pool)
+    .await
+    .expect_err("duplicate sale item in one credit note must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23505"), "{err}");
+}
+
+#[sqlx::test]
+async fn credit_note_items_enforce_price_and_quantity_ceiling(pool: PgPool) {
+    let actor = seed_actor(&pool, "actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let customer = seed_customer(&pool, "Alice").await;
+    let (sale, sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(10),
+        dec!(5.00),
+        dec!(100.00),
+    )
+    .await;
+
+    let mismatch_note = seed_credit_note(&pool, sale, actor).await;
+    let err = sqlx::query(
+        "INSERT INTO credit_note_items
+            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 1, 4.99)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(mismatch_note)
+    .bind(sale)
+    .bind(sale_item)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect_err("a mismatched unit_price must be rejected");
+    assert!(
+        err.to_string().contains("does not match sale item"),
+        "unexpected error: {err}"
+    );
+
+    // A single note may not credit more than the sale line quantity.
+    let too_much_note = seed_credit_note(&pool, sale, actor).await;
+    let err = sqlx::query(
+        "INSERT INTO credit_note_items
+            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 11, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(too_much_note)
+    .bind(sale)
+    .bind(sale_item)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect_err("crediting more than the sale line quantity must be rejected");
+    assert!(
+        err.to_string().contains("exceeds sale item"),
+        "unexpected error: {err}"
+    );
+
+    // Cumulative credits across two notes are capped by the same ceiling.
+    let first_note = seed_credit_note(&pool, sale, actor).await;
+    sqlx::query(
+        "INSERT INTO credit_note_items
+            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 6, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(first_note)
+    .bind(sale)
+    .bind(sale_item)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect("a partial credit note must insert");
+
+    let second_note = seed_credit_note(&pool, sale, actor).await;
+    let err = sqlx::query(
+        "INSERT INTO credit_note_items
+            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 5, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(second_note)
+    .bind(sale)
+    .bind(sale_item)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect_err("cumulative credits exceeding the sale line must be rejected");
+    assert!(
+        err.to_string().contains("exceeds sale item"),
+        "unexpected error: {err}"
+    );
+
+    // Reaching the ceiling exactly still succeeds.
+    sqlx::query(
+        "INSERT INTO credit_note_items
+            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 4, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(second_note)
+    .bind(sale)
+    .bind(sale_item)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect("credits reaching the exact sale line quantity must insert");
+}
+
+#[sqlx::test]
+async fn credit_note_ceiling_is_checked_at_commit_not_insert(pool: PgPool) {
+    let actor = seed_actor(&pool, "actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let customer = seed_customer(&pool, "Alice").await;
+    let (sale, sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(5),
+        dec!(5.00),
+        dec!(25.00),
+    )
+    .await;
+    let first_note = seed_credit_note(&pool, sale, actor).await;
+    let second_note = seed_credit_note(&pool, sale, actor).await;
+
+    // Both inserts individually fit the quantity-5 sale line; the cumulative
+    // ceiling only trips when the deferred constraint trigger fires at COMMIT.
+    let mut tx = pool.begin().await.expect("begin tx");
+    for (note, quantity) in [(first_note, dec!(3)), (second_note, dec!(3))] {
+        sqlx::query(
+            "INSERT INTO credit_note_items
+                (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
+             VALUES ($1, $2, $3, $4, $5, $6, 5.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(note)
+        .bind(sale)
+        .bind(sale_item)
+        .bind(product)
+        .bind(quantity)
+        .execute(&mut *tx)
+        .await
+        .expect("each credit note item individually fits the sale line");
+    }
+    let err = tx
+        .commit()
+        .await
+        .expect_err("cumulative credits exceeding the sale line must fail at COMMIT");
+    assert!(
+        err.to_string().contains("exceeds sale item"),
         "unexpected error: {err}"
     );
 }

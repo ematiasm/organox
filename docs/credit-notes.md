@@ -87,6 +87,39 @@ Why:
 The sale's own total, lines and status stay untouched throughout. The note is
 the evidence of what came back and where the money went.
 
+## Database line-item integrity
+
+`credit_note_items` carries `sale_id` and `sale_item_id` alongside
+`credit_note_id` and `product_id` (`migrations/0001_init.sql:530-540`) so the
+schema itself binds every credited line to the sale line it reverses:
+
+- `UNIQUE (credit_note_id, sale_item_id)`
+  (`credit_note_items_unique_sale_item`, `migrations/0001_init.sql:1045`): one
+  note names each sale line at most once.
+- Composite foreign key `(credit_note_id, sale_id) REFERENCES
+  credit_notes(id, sale_id)` (`credit_note_items_credit_note_sale_fkey`,
+  `migrations/0001_init.sql:1245`), backed by `UNIQUE (id, sale_id)` on
+  `credit_notes` (`:1061`), keeps the credited line on the note's own sale.
+- Composite foreign key `(sale_id, sale_item_id, product_id) REFERENCES
+  sale_items(sale_id, id, product_id)` (`credit_note_items_sale_item_fkey`,
+  `migrations/0001_init.sql:1253`), backed by `UNIQUE (sale_id, id,
+  product_id)` on `sale_items` (`:1189`), rejects any line whose sale, sale
+  item and product disagree.
+- The lookup index `credit_note_items_sale_item_idx`
+  (`migrations/0001_init.sql:1505`) backs the per-line quantity sum and the
+  composite foreign-key lookup.
+- Deferred constraint trigger `credit_note_items_fit_sale_line_check`
+  (`migrations/0001_init.sql:2724-2727`, function
+  `credit_note_items_fit_sale_line()` at `:2621-2656`) runs at commit, requires
+  `credit_note_items.unit_price = sale_items.unit_price`, and caps
+  `SUM(credit_note_items.quantity)` per `sale_item_id` at
+  `sale_items.quantity` across every note of the sale.
+
+Both composite foreign keys use `ON DELETE RESTRICT`. The service already
+enforces these rules and answers `409`/`422`; the schema is the backstop. The
+money ceiling remains `credit_notes_total_ceiling_check`
+(`migrations/0001_init.sql:2714-2717`).
+
 ## API
 
 | Method | Route | What it does |

@@ -23,7 +23,7 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Setup | The one-time first-run flow that creates the initial owner when no user exists, optionally storing initial settings and business profile fields in the same transaction | User management | `needs_setup`, `setup_initial_owner`, `src/auth/service.rs` |
 | Session | A row in `sessions` plus an opaque cookie token. The database stores only the token's SHA-256 | An access token / JWT (there is none) | `sessions` table, `src/auth/token.rs` |
 | Login attempt | A recorded failure used by rate limiting; survives logout | Audit log (there is none) | `login_attempts`, `src/ratelimit/account.rs` |
-| Operator attribution | Public attribution of a user on business documents: `{ id, display_name }` only, never username, email or role | A `users` row or login identity | `ActorRef`, `src/auth/model.rs`; the eight operational/ledger actor columns enforce `REFERENCES public.users(id) ON DELETE RESTRICT` (`migrations/0001_init.sql:1391-1451`) |
+| Operator attribution | Public attribution of a user on business documents: `{ id, display_name }` only, never username, email or role | A `users` row or login identity | `ActorRef`, `src/auth/model.rs`; the eight operational/ledger actor columns enforce `REFERENCES public.users(id) ON DELETE RESTRICT` (`migrations/0001_init.sql:1417-1477`) |
 
 ## Catalog and stock
 
@@ -97,6 +97,7 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Receivable / Payable | Portfolio views of customer debt / supplier debt | An account statement (one party) | `receivables` (`src/customer_accounts/service.rs`), `payables` (`src/supplier_accounts/service.rs`) |
 | Aging buckets | Open document debt split by age: 0-30, 31-60, 61-90, 90+ days, counted from each document's `completed_at` — not from its due date | Due date | `src/accounts/aging.rs` |
 | Credit note | A customer-side reversal of a completed sale, with an operator-chosen surplus mode | Purchase return | `credit_notes`, `credit_note_items` |
+| Credit note line | A `credit_note_items` row carrying `sale_id` and `sale_item_id`, `UNIQUE (credit_note_id, sale_item_id)`, and composite FKs to `credit_notes(id, sale_id)` and `sale_items(sale_id, id, product_id)`; deferred trigger `credit_note_items_fit_sale_line_check` requires the frozen `unit_price` and caps cumulative credited quantity per `sale_item_id` at `sale_items.quantity` | A loose product-only credit line | `credit_note_items`, `migrations/0001_init.sql` |
 | Surplus mode | Where the paid surplus of a return goes: `wallet_refund` (out/in of wallets via `return_refund`) or `customer_credit`/`supplier_credit` (stays as available credit) | Refund amount | `credit_note_surplus_mode`, `purchase_return_surplus_mode` |
 | Credit refund | Paying out or receiving back standalone credit the account already held | Return refund (part of a credit note / purchase return) | `credit_refund`, `src/customer_accounts/service.rs`, `src/supplier_accounts/service.rs` |
 | Idempotency key | A client-supplied non-blank string (≤100 chars) unique per `idempotency_scope` across entry types that makes money writes safe to retry | A database id | `MAX_IDEMPOTENCY_KEY_LEN`, `journal_entries_idempotency_uniq` |

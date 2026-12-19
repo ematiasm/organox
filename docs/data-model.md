@@ -24,7 +24,8 @@ status: current
 
 The schema is 27 tables and 2 derived balance views in one Postgres database.
 `migrations/0001_init.sql` is the single consolidated pre-production baseline
-(including `product_groups.share_price` and the operational/ledger actor foreign
+(including `product_groups.share_price`, the composite credit note line-item
+foreign keys and ceiling trigger, and the operational/ledger actor foreign
 keys); later schema changes are new numbered migrations, never edits to an
 applied migration.
 
@@ -110,9 +111,9 @@ erDiagram
 `products` has no stock column. Stock is always the signed sum of
 `stock_movements` (`README.md:62`). A service product has no `min_stock` and no
 `group_id` (`products_service_has_no_min_stock` and
-`products_service_has_no_group`; `migrations/0001_init.sql:694-695`). Every
-product and service has a `unit_id` (`migrations/0001_init.sql:688`),
-defaulting to the seeded whole-number `unit` at `:2975`: a service carries its
+`products_service_has_no_group`; `migrations/0001_init.sql:696-697`). Every
+product and service has a `unit_id` (`migrations/0001_init.sql:690`),
+defaulting to the seeded whole-number `unit` at `:3049-3055`: a service carries its
 unit for display only, and the unit decides whether quantities may be
 fractional (see [Invariants](#invariants)).
 
@@ -176,6 +177,13 @@ erDiagram
         timestamptz updated_at
         timestamptz completed_at
     }
+    sale_items {
+        uuid id PK
+        uuid sale_id FK
+        uuid product_id FK
+        numeric quantity
+        numeric unit_price
+    }
     purchases {
         uuid id PK
         purchase_status status
@@ -201,6 +209,15 @@ erDiagram
         text idempotency_key
         uuid created_by FK
         timestamptz created_at
+    }
+    credit_note_items {
+        uuid id PK
+        uuid credit_note_id FK
+        uuid sale_id FK
+        uuid sale_item_id FK
+        uuid product_id FK
+        numeric quantity
+        numeric unit_price
     }
     purchase_returns {
         uuid id PK
@@ -353,29 +370,29 @@ account's `normal_side` must match its `kind`
 carry a non-blank unique `code` (`ledger_accounts_system_code_required`).
 
 Two SQL views derive live balances from the ledger with zero duplication
-(`migrations/0001_init.sql:1922-1969`):
-- `ledger_wallet_balances` (`migrations/0001_init.sql:1923-1930`): per wallet,
+(`migrations/0001_init.sql:1955-2002`):
+- `ledger_wallet_balances` (`migrations/0001_init.sql:1956-1963`): per wallet,
   `wallet_id`, `account_id`, and
   `balance = COALESCE(SUM(debit - credit), 0)::numeric(14,2)`, so debit is
   inflow and credit is outflow.
-- `ledger_party_balances` (`migrations/0001_init.sql:1934-1969`): one row per
-  `customer_ar` / `supplier_ap` account (`:1969`) with `account_id`,
+- `ledger_party_balances` (`migrations/0001_init.sql:1967-2002`): one row per
+  `customer_ar` / `supplier_ap` account (`:2002`) with `account_id`,
   `account_kind`, `balance`, `charged_total`, `credited_total`,
   `outstanding_total`, and `available_credit`; consumed identically by list,
   detail, receivables/payables reports, and account statement endpoints. Per
-  `migrations/0001_init.sql:1938-1953`:
+  `migrations/0001_init.sql:1971-1986`:
   - `balance = COALESCE(SUM(CASE WHEN normal_side = 'debit' THEN debit - credit ELSE credit - debit END), 0)::numeric(14,2)`:
     `customer_ar` is debit-normal and `supplier_ap` is credit-normal
-    (`migrations/0001_init.sql:923-925`), so a positive `customer_ar` balance
+    (`migrations/0001_init.sql:925-927`), so a positive `customer_ar` balance
     is customer debt and a negative one is credit the business owes the customer;
     a positive `supplier_ap` balance is what the business owes the supplier, and a
     negative one is a prepayment or credit claim against the supplier.
   - `charged_total = COALESCE(SUM(CASE WHEN line_kind = 'charge' THEN debit + credit ELSE 0 END), 0)::numeric(14,2)`.
   - `credited_total = COALESCE(SUM(CASE WHEN line_kind IN ('payment', 'return_credit') THEN debit + credit ELSE 0 END), 0)::numeric(14,2)`.
   - `outstanding_total = (COALESCE(charged_total, 0) - COALESCE(SUM(ledger_allocations.amount targeting a 'charge' line of this account), 0))::numeric(14,2)`
-    (`migrations/0001_init.sql:1941`, `:1957-1962`).
+    (`migrations/0001_init.sql:1974`, `:1990-1995`).
   - `available_credit = (COALESCE(credited_total, 0) - COALESCE(SUM(ledger_allocations.amount sourced from a 'payment' or 'return_credit' line of this account), 0))::numeric(14,2)`
-    (`migrations/0001_init.sql:1942`, `:1963-1968`).
+    (`migrations/0001_init.sql:1975`, `:1996-2001`).
 
 `app_settings` and `business_profile` are singletons (`id boolean PRIMARY KEY
 CHECK (id)`). `app_settings` stores the store `timezone` (validated against
@@ -387,7 +404,7 @@ owner-only bank data, and optional logo bytes (`octet_length(logo_data) <=
 524288`, 512 KiB; `logo_data` and magic-byte-detected `logo_content_type` are
 both `NULL` or both set, with MIME `image/png`, `image/jpeg` or `image/webp`).
 `login_attempts` intentionally has no foreign key to `users` so failed login
-tracking cannot enumerate accounts (`migrations/0001_init.sql:2797`).
+tracking cannot enumerate accounts (`migrations/0001_init.sql:2872`).
 
 ## Conventions shared by every table
 
@@ -407,7 +424,7 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2797`).
   ON DELETE RESTRICT`: `sales.created_by`, `sales.completed_by`,
   `purchases.created_by`, `purchases.completed_by`, `credit_notes.created_by`,
   `purchase_returns.created_by`, `stock_movements.created_by`, and
-  `journal_entries.created_by` (`migrations/0001_init.sql:1391-1451`). Users are
+  `journal_entries.created_by` (`migrations/0001_init.sql:1417-1477`). Users are
   soft-deactivated (`users.is_active`, ADR 0009), never deleted while referenced,
   so historical attribution stays verifiable. `login_attempts.username` remains
   intentionally unlinked from `users` so failed login tracking cannot enumerate
@@ -419,16 +436,16 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2797`).
 |---|---|---|---|---|
 | `products` | The sellable or stockable unit; the atomic SKU | `id uuid PK`, `kind product_kind`, `sku text` (partial unique), `barcode text` (partial unique), `price numeric(12,2)`, `cost numeric(12,2)`, `min_stock numeric(12,3)`, `group_id`, `category_id`, `unit_id NOT NULL` | `catalog::service` | No — mutable; deactivation is a flag |
 | `product_units` | Editable units of measure (`unit`, `g`, `kg`, `ml`, `l`, `m`, plus shop-defined); `code` and `allows_fractional` are immutable | `id uuid PK`, `code text`, `name text`, `allows_fractional boolean`, `is_active boolean` | `catalog::service` | No — `name`/`is_active` only |
-| `product_groups` | Named variant groups with `share_cost`, `share_price` and `share_category` flags; `share_price` (in the `migrations/0001_init.sql` baseline, `:627`) means every member carries one sale price, propagated to all members including inactive ones, and the shared price is never stored on the group | `id uuid PK`, `name text`, `description text`, `share_cost boolean`, `share_price boolean`, `share_category boolean`, `is_active boolean` | `catalog::service` | No |
+| `product_groups` | Named variant groups with `share_cost`, `share_price` and `share_category` flags; `share_price` (in the `migrations/0001_init.sql` baseline, `:629`) means every member carries one sale price, propagated to all members including inactive ones, and the shared price is never stored on the group | `id uuid PK`, `name text`, `description text`, `share_cost boolean`, `share_price boolean`, `share_category boolean`, `is_active boolean` | `catalog::service` | No |
 | `categories` | Flat 1:N taxonomy above products and services | `id uuid PK`, `name text` (case-insensitive unique) | `catalog::service` | No |
 | `stock_movements` | The stock ledger; stock is derived from it, never stored | `id uuid PK`, `product_id`, `reason movement_reason`, `quantity numeric(12,3) > 0`, `unit_cost numeric(12,2)`, `created_by uuid FK` | `catalog`, `sales`, `purchases`, `credit_notes`, `purchase_returns` | **Yes** — `stock_movements_no_update` |
 | `customers` | Counterparty with optional credit limit, optional default payment term, and 1:1 `customer_ar` account | `id uuid PK`, `name text`, `tax_id text`, `credit_limit numeric(14,2)`, `payment_term_days integer` (0 = same day, 1..3650 = +N days, `NULL` = no default), `ledger_account_id uuid UNIQUE` | `customers::service` | No |
 | `suppliers` | Counterparty on the buying side with optional credit limit, optional default payment term, and 1:1 `supplier_ap` account | `id uuid PK`, `name text`, `tax_id text`, `credit_limit numeric(14,2)`, `payment_term_days integer` (0 = same day, 1..3650 = +N days, `NULL` = no default), `ledger_account_id uuid UNIQUE` | `suppliers::service` | No |
 | `product_supplier_costs` | Latest and previous distinct positive unit cost per `(product_id, supplier_id)` | `product_id PK`, `supplier_id PK`, `current_cost`, `previous_cost`, `last_purchase_id` | `purchases::repository::complete` | No — upserted on purchase completion |
 | `sales` | Sale document (`draft`, `completed`, `cancelled`) | `id uuid PK`, `status`, `total numeric(14,2)`, `customer_id`, `customer_name`, `due_date`, `created_by uuid FK`, `completed_by uuid FK` | `sales::service` | Frozen once closed |
-| `sale_items` | Lines of a sale | `id uuid PK`, `sale_id`, `product_id`, `quantity`, `unit_price` | `sales::service` | Frozen once closed |
-| `credit_notes` | Partial or full credit against a completed sale | `id uuid PK`, `sale_id`, `total`, `surplus_mode`, `reason`, `idempotency_key`, `created_by uuid FK` | `credit_notes::service` | **Yes** — `credit_notes_no_update` |
-| `credit_note_items` | Lines of a credit note | `id uuid PK`, `credit_note_id`, `product_id`, `quantity`, `unit_price` | `credit_notes::service` | **Yes** — `credit_note_items_no_update` |
+| `sale_items` | Lines of a sale | `id uuid PK`, `sale_id`, `product_id`, `quantity`, `unit_price`, `UNIQUE (sale_id, id, product_id)` (`migrations/0001_init.sql:1189`) | `sales::service` | Frozen once closed |
+| `credit_notes` | Partial or full credit against a completed sale | `id uuid PK`, `sale_id`, `total`, `surplus_mode`, `reason`, `idempotency_key`, `created_by uuid FK`, `UNIQUE (id, sale_id)` (`migrations/0001_init.sql:1061`) | `credit_notes::service` | **Yes** — `credit_notes_no_update` |
+| `credit_note_items` | Lines of a credit note, pinned to the credited sale line | `id uuid PK`, `credit_note_id`, `sale_id`, `sale_item_id`, `product_id`, `quantity`, `unit_price`, `UNIQUE (credit_note_id, sale_item_id)` (`migrations/0001_init.sql:1045`); composite FKs `(credit_note_id, sale_id) -> credit_notes(id, sale_id)` (`:1245`) and `(sale_id, sale_item_id, product_id) -> sale_items(sale_id, id, product_id)` (`:1253`), both `ON DELETE RESTRICT`; deferred trigger `credit_note_items_fit_sale_line_check` (`:2724-2727`) caps cumulative credited quantity per `sale_item_id` at `sale_items.quantity` and requires the frozen `unit_price` | `credit_notes::service` | **Yes** — `credit_note_items_no_update` |
 | `purchases` | Purchase document (`draft`, `completed`, `cancelled`) | `id uuid PK`, `status`, `total`, `supplier_id`, `supplier_name`, `purchase_date`, `due_date`, `external_reference`, `created_by uuid FK`, `completed_by uuid FK` | `purchases::service` | Frozen once closed |
 | `purchase_items` | Lines of a purchase | `id uuid PK`, `purchase_id`, `product_id`, `quantity`, `unit_cost` | `purchases::service` | Frozen once closed |
 | `purchase_returns` | Partial or full return against a completed purchase | `id uuid PK`, `purchase_id`, `total`, `surplus_mode`, `reason`, `idempotency_key`, `created_by uuid FK` | `purchase_returns::service` | **Yes** — `purchase_returns_no_update` |
@@ -523,12 +540,25 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   sum of its credit notes to the sale `total`;
   `purchase_returns_total_ceiling_check` requires a completed purchase and
   limits the sum of its returns to the purchase `total`.
+- **Credit note line-item integrity**: `credit_note_items` carries
+  `sale_id`/`sale_item_id` (`migrations/0001_init.sql:530-540`).
+  `UNIQUE (credit_note_id, sale_item_id)` (`:1045`) keeps one line per note and
+  original sale item. Composite foreign keys bind each credit note line to its
+  note's sale and to the exact original sale line and product
+  (`credit_note_items_credit_note_sale_fkey` `:1245`,
+  `credit_note_items_sale_item_fkey` `:1253`), both `ON DELETE RESTRICT` and
+  backed by `UNIQUE (id, sale_id)` (`:1061`) and `UNIQUE (sale_id, id,
+  product_id)` (`:1189`). Deferred trigger `credit_note_items_fit_sale_line_check`
+  (`:2724-2727`, function `credit_note_items_fit_sale_line()` at `:2621-2656`)
+  requires the frozen `unit_price` and caps the cumulative credited quantity per
+  original sale line at the sale line's quantity; the btree index
+  `credit_note_items_sale_item_idx` (`:1505`) backs the per-line sum and lookup.
 - **Actor foreign keys**: all eight operational/ledger actor columns
   (`sales.created_by`, `sales.completed_by`, `purchases.created_by`,
   `purchases.completed_by`, `credit_notes.created_by`,
   `purchase_returns.created_by`, `stock_movements.created_by`,
   `journal_entries.created_by`) enforce `REFERENCES public.users(id) ON DELETE
-  RESTRICT` (`migrations/0001_init.sql:1391-1451`), consistent with soft
+  RESTRICT` (`migrations/0001_init.sql:1417-1477`), consistent with soft
   deactivation (`users.is_active`); `login_attempts.username` remains
   intentionally unlinked from `users`.
 
