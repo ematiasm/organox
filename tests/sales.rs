@@ -4602,3 +4602,295 @@ async fn draft_reads_live_snapshots_and_completion_captures_them(pool: PgPool) {
     assert_eq!(sale["items"][0]["product_sku"], "SKU-NEW");
     assert_eq!(sale["items"][0]["unit_code"], "g");
 }
+
+// --- Completion idempotency (S4) ----------------------------------------
+
+async fn sale_movement_count(pool: &PgPool, sale: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM stock_movements WHERE sale_id = $1")
+        .bind(sale)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn sale_journal_entry_count(pool: &PgPool, sale: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM journal_entries WHERE sale_id = $1")
+        .bind(sale)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn stored_sale_idempotency_key(pool: &PgPool, sale: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT idempotency_key FROM sales WHERE id = $1")
+        .bind(sale)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn sale_status(pool: &PgPool, sale: Uuid) -> String {
+    sqlx::query_scalar("SELECT status::text FROM sales WHERE id = $1")
+        .bind(sale)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// A retried keyed completion returns the original response byte-for-byte
+/// (IDs, totals, credit applied, timestamps) and never writes a second stock
+/// movement, journal entry, or credit allocation — even after a later receipt
+/// is allocated to the same sale.
+#[sqlx::test]
+async fn keyed_sale_completion_replays_without_duplicate_writes(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let flour = seed_product(&pool, "Flour", dec!(60)).await;
+    let sugar = seed_product(&pool, "Sugar", dec!(40)).await;
+    stock(&pool, actor, flour, dec!(10)).await;
+    stock(&pool, actor, sugar, dec!(10)).await;
+    let customer = seed_customer(&pool, "Ana Pérez").await;
+    let (draft, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, draft, flour, dec!(1)).await.unwrap();
+    sales::add_item(&pool, draft, sugar, dec!(1)).await.unwrap();
+    sales::set_customer(&pool, draft, Some(customer))
+        .await
+        .unwrap();
+    grant_credit(&pool, actor, customer, dec!(50.00)).await;
+    let method = cash(&pool).await;
+    let cookie = login_cookie(&pool, &password).await;
+
+    let first_response = http_complete(
+        &pool,
+        &cookie,
+        draft,
+        serde_json::json!({
+            "payments": [{ "payment_method_id": method, "amount": "40.00" }],
+            "on_account": "60.00",
+            "idempotency_key": "  sale-retry-1  "
+        }),
+    )
+    .await;
+    assert_eq!(first_response.status(), axum::http::StatusCode::OK);
+    let first = completed_body(first_response).await;
+    assert_eq!(first["total"], "100.00");
+    assert_eq!(first["credit_applied"], "50.00");
+    assert_eq!(
+        stored_sale_idempotency_key(&pool, draft).await.as_deref(),
+        Some("sale-retry-1"),
+        "the key is stored trimmed"
+    );
+
+    // A later receipt allocated to the same sale charge line must not change
+    // what completion's own credit_applied reported.
+    organox::customer_accounts::service::collect(
+        &pool,
+        customer,
+        organox::customer_accounts::service::CollectInput {
+            payment_method_id: method,
+            amount: dec!(10.00),
+            allocations: &[(draft, dec!(10.00))],
+            idempotency_key: None,
+            note: Some("later receipt"),
+            actor,
+        },
+    )
+    .await
+    .expect("later receipt");
+
+    let replay_response = http_complete(
+        &pool,
+        &cookie,
+        draft,
+        serde_json::json!({
+            "payments": [{ "payment_method_id": method, "amount": "40.00" }],
+            "on_account": "60.00",
+            "idempotency_key": "sale-retry-1"
+        }),
+    )
+    .await;
+    assert_eq!(replay_response.status(), axum::http::StatusCode::OK);
+    let replay = completed_body(replay_response).await;
+
+    for field in [
+        "sale_id",
+        "total",
+        "credit_applied",
+        "movement_ids",
+        "payment_movement_ids",
+        "completed_at",
+    ] {
+        assert_eq!(
+            replay[field], first[field],
+            "replayed field {field} must match the original completion"
+        );
+    }
+    assert_eq!(
+        replay["credit_applied"], "50.00",
+        "later receipts must never inflate completion credit_applied"
+    );
+    assert_eq!(sale_movement_count(&pool, draft).await, 2);
+    assert_eq!(sale_journal_entry_count(&pool, draft).await, 1);
+    assert_eq!(current_stock(&pool, flour).await, dec!(9));
+    assert_eq!(current_stock(&pool, sugar).await, dec!(9));
+}
+
+#[sqlx::test]
+async fn repeating_sale_completion_without_matching_key_is_conflict(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let product = seed_product(&pool, "Flour", dec!(100)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let (draft, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, draft, product, dec!(1))
+        .await
+        .unwrap();
+    let method = cash(&pool).await;
+    let cookie = login_cookie(&pool, &password).await;
+
+    let response = http_complete(
+        &pool,
+        &cookie,
+        draft,
+        serde_json::json!({
+            "payments": [{ "payment_method_id": method, "amount": "100.00" }],
+            "idempotency_key": "sale-key-a"
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+
+    for body in [
+        serde_json::json!({
+            "payments": [{ "payment_method_id": method, "amount": "100.00" }]
+        }),
+        serde_json::json!({
+            "payments": [{ "payment_method_id": method, "amount": "100.00" }],
+            "idempotency_key": "sale-key-b"
+        }),
+    ] {
+        let response = http_complete(&pool, &cookie, draft, body).await;
+        assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    }
+    assert_eq!(sale_movement_count(&pool, draft).await, 1);
+    assert_eq!(sale_journal_entry_count(&pool, draft).await, 1);
+}
+
+#[sqlx::test]
+async fn reusing_sale_completion_key_on_another_draft_is_conflict_without_writes(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let product = seed_product(&pool, "Flour", dec!(100)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let method = cash(&pool).await;
+    let cookie = login_cookie(&pool, &password).await;
+
+    let (first, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, first, product, dec!(1))
+        .await
+        .unwrap();
+    let response = http_complete(
+        &pool,
+        &cookie,
+        first,
+        serde_json::json!({
+            "payments": [{ "payment_method_id": method, "amount": "100.00" }],
+            "idempotency_key": "shared-sale-key"
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+
+    let (second, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, second, product, dec!(1))
+        .await
+        .unwrap();
+    let response = http_complete(
+        &pool,
+        &cookie,
+        second,
+        serde_json::json!({
+            "payments": [{ "payment_method_id": method, "amount": "100.00" }],
+            "idempotency_key": "shared-sale-key"
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+
+    assert_eq!(sale_status(&pool, second).await, "draft");
+    assert_eq!(stored_sale_idempotency_key(&pool, second).await, None);
+    assert_eq!(sale_movement_count(&pool, second).await, 0);
+    assert_eq!(sale_journal_entry_count(&pool, second).await, 0);
+    assert_eq!(current_stock(&pool, product).await, dec!(9));
+}
+
+#[sqlx::test]
+async fn blank_and_overlong_sale_idempotency_keys_are_unprocessable(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let product = seed_product(&pool, "Flour", dec!(100)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let (draft, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, draft, product, dec!(1))
+        .await
+        .unwrap();
+    let method = cash(&pool).await;
+    let cookie = login_cookie(&pool, &password).await;
+
+    for key in ["".to_string(), "   ".to_string(), "k".repeat(101)] {
+        let response = http_complete(
+            &pool,
+            &cookie,
+            draft,
+            serde_json::json!({
+                "payments": [{ "payment_method_id": method, "amount": "100.00" }],
+                "idempotency_key": key
+            }),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    assert_eq!(sale_status(&pool, draft).await, "draft");
+    assert_eq!(stored_sale_idempotency_key(&pool, draft).await, None);
+    assert_eq!(sale_movement_count(&pool, draft).await, 0);
+    assert_eq!(sale_journal_entry_count(&pool, draft).await, 0);
+    assert_eq!(current_stock(&pool, product).await, dec!(10));
+}
+
+#[sqlx::test]
+async fn concurrent_keyed_sale_completions_commit_once_and_return_the_same_result(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let product = seed_product(&pool, "Flour", dec!(100)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let (draft, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, draft, product, dec!(1))
+        .await
+        .unwrap();
+    let method = cash(&pool).await;
+    let cookie = login_cookie(&pool, &password).await;
+    let body = serde_json::json!({
+        "payments": [{ "payment_method_id": method, "amount": "100.00" }],
+        "idempotency_key": "concurrent-sale-key"
+    });
+
+    let (first_response, second_response) = tokio::join!(
+        http_complete(&pool, &cookie, draft, body.clone()),
+        http_complete(&pool, &cookie, draft, body)
+    );
+    assert_eq!(first_response.status(), axum::http::StatusCode::OK);
+    assert_eq!(second_response.status(), axum::http::StatusCode::OK);
+    let first = completed_body(first_response).await;
+    let second = completed_body(second_response).await;
+    for field in [
+        "sale_id",
+        "total",
+        "credit_applied",
+        "movement_ids",
+        "payment_movement_ids",
+        "completed_at",
+    ] {
+        assert_eq!(first[field], second[field], "concurrent replay {field}");
+    }
+    assert_eq!(sale_movement_count(&pool, draft).await, 1);
+    assert_eq!(sale_journal_entry_count(&pool, draft).await, 1);
+    assert_eq!(current_stock(&pool, product).await, dec!(9));
+}

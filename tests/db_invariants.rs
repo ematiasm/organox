@@ -4448,3 +4448,170 @@ async fn return_snapshot_checks_reject_blank_values(pool: PgPool) {
     .await
     .expect("a purchase return item with NULL sku and non-blank snapshot text must be accepted");
 }
+
+/// Completion idempotency keys are guarded at the database layer: blank keys
+/// are refused, a non-null key is only allowed on a completed document, and a
+/// non-null key is unique per sales/purchases table while NULL stays reusable.
+#[sqlx::test]
+async fn completion_idempotency_key_checks_reject_invalid_and_duplicate_keys(pool: PgPool) {
+    let actor = seed_actor(&pool, "idem-actor").await;
+    let supplier = seed_supplier(&pool, "Idempotency Supplier").await;
+
+    // 1. Blank keys are refused on completed documents.
+    for blank in ["", "   "] {
+        let err = sqlx::query(
+            "INSERT INTO sales (id, status, created_by, total, completed_at, idempotency_key)
+             VALUES ($1, 'completed', $2, 0, now(), $3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(actor)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank sales.idempotency_key must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("sales_idempotency_key_not_blank"),
+            "{err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO purchases
+                (id, status, created_by, supplier_id, supplier_name, total, completed_at, idempotency_key)
+             VALUES ($1, 'completed', $2, $3, 'Idempotency Supplier', 0, now(), $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(actor)
+        .bind(supplier)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank purchases.idempotency_key must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("purchases_idempotency_key_not_blank"),
+            "{err}"
+        );
+    }
+
+    // 2. A non-null key on a draft or cancelled document is refused.
+    for status in ["draft", "cancelled"] {
+        let err = sqlx::query(
+            "INSERT INTO sales (id, status, created_by, idempotency_key)
+             VALUES ($1, $2::public.sale_status, $3, 'sale-key')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(status)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect_err("a non-completed sale must not store an idempotency key");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("sales_idempotency_key_only_when_completed"),
+            "{err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO purchases (id, status, created_by, idempotency_key)
+             VALUES ($1, $2::public.purchase_status, $3, 'purchase-key')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(status)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect_err("a non-completed purchase must not store an idempotency key");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("purchases_idempotency_key_only_when_completed"),
+            "{err}"
+        );
+    }
+
+    // 3. Completed rows accept one keyed row per key and reject duplicates.
+    sqlx::query(
+        "INSERT INTO sales (id, status, created_by, total, completed_at, idempotency_key)
+         VALUES ($1, 'completed', $2, 0, now(), 'sale-key-1')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("a completed sale with a non-blank key must be accepted");
+
+    let err = sqlx::query(
+        "INSERT INTO sales (id, status, created_by, total, completed_at, idempotency_key)
+         VALUES ($1, 'completed', $2, 0, now(), 'sale-key-1')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("a duplicate sale idempotency key must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23505"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("sales_idempotency_key_unique"),
+        "{err}"
+    );
+
+    sqlx::query(
+        "INSERT INTO purchases
+            (id, status, created_by, supplier_id, supplier_name, total, completed_at, idempotency_key)
+         VALUES ($1, 'completed', $2, $3, 'Idempotency Supplier', 0, now(), 'purchase-key-1')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .bind(supplier)
+    .execute(&pool)
+    .await
+    .expect("a completed purchase with a non-blank key must be accepted");
+
+    let err = sqlx::query(
+        "INSERT INTO purchases
+            (id, status, created_by, supplier_id, supplier_name, total, completed_at, idempotency_key)
+         VALUES ($1, 'completed', $2, $3, 'Idempotency Supplier', 0, now(), 'purchase-key-1')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .bind(supplier)
+    .execute(&pool)
+    .await
+    .expect_err("a duplicate purchase idempotency key must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23505"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("purchases_idempotency_key_unique"),
+        "{err}"
+    );
+
+    // 4. NULL keys stay allowed on any number of completed rows.
+    for _ in 0..2 {
+        sqlx::query(
+            "INSERT INTO sales (id, status, created_by, total, completed_at)
+             VALUES ($1, 'completed', $2, 0, now())",
+        )
+        .bind(Uuid::now_v7())
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect("NULL sale idempotency keys must stay reusable");
+
+        sqlx::query(
+            "INSERT INTO purchases
+                (id, status, created_by, supplier_id, supplier_name, total, completed_at)
+             VALUES ($1, 'completed', $2, $3, 'Idempotency Supplier', 0, now())",
+        )
+        .bind(Uuid::now_v7())
+        .bind(actor)
+        .bind(supplier)
+        .execute(&pool)
+        .await
+        .expect("NULL purchase idempotency keys must stay reusable");
+    }
+}

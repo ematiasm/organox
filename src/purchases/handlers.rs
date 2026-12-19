@@ -225,6 +225,12 @@ pub struct PurchasePaymentRequest {
 pub struct CompletePurchaseRequest {
     #[serde(default)]
     pub payments: Vec<PurchasePaymentRequest>,
+    /// Optional idempotency key for retry safety. Trimmed; blank strings or a
+    /// key longer than 100 characters are rejected with 422. Repeating the
+    /// same key on this completed purchase returns the original completion
+    /// with 200 and writes nothing.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
     /// Portion of the purchase total charged to the supplier's account instead
     /// of paid upfront from a wallet (defaults to `0.00`).
     #[serde(default)]
@@ -588,9 +594,9 @@ async fn remove_item(
          content_type = "application/problem+json"),
         (status = 404, description = "Purchase, supplier or product not found", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "Purchase is closed, supplier is inactive, or product is a service", body = crate::openapi::Problem,
+        (status = 409, description = "Purchase is closed, idempotency key already used by another purchase, supplier is inactive, or product is a service", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 422, description = "Missing supplier, empty purchase, or invalid payments", body = crate::openapi::Problem,
+        (status = 422, description = "Missing supplier, empty purchase, blank or overlong idempotency key, or invalid payments", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
     )
 )]
@@ -609,7 +615,7 @@ async fn complete_purchase(
         })
         .collect();
 
-    let completed = service::complete_with_options(
+    let completed = service::complete_with_options_and_key(
         &state.pool,
         id,
         user.id(),
@@ -619,6 +625,7 @@ async fn complete_purchase(
         body.purchase_date,
         body.external_reference.as_deref(),
         body.due_date,
+        body.idempotency_key.as_deref(),
     )
     .await?;
 
@@ -725,6 +732,7 @@ impl From<PurchaseError> for AppError {
             PurchaseError::ProductInactive
             | PurchaseError::ServiceNotPurchasable
             | PurchaseError::NotEditable
+            | PurchaseError::IdempotencyKeyConflict
             | PurchaseError::SupplierInactive
             | PurchaseError::SupplierAccountBusy => AppError::Conflict(err.to_string()),
             PurchaseError::PaymentMismatch {
@@ -748,6 +756,8 @@ impl From<PurchaseError> for AppError {
                 AppError::Validation(detail)
             }
             PurchaseError::EmptyPurchase
+            | PurchaseError::IdempotencyKeyMissing
+            | PurchaseError::IdempotencyKeyTooLong
             | PurchaseError::SupplierRequired
             | PurchaseError::QuantityNotPositive
             | PurchaseError::QuantityPrecision

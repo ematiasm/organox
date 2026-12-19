@@ -71,7 +71,8 @@ The database pins the snapshot text with `sale_items_product_name_not_blank`,
 
 ```text
 BEGIN
-  SELECT status, customer_id FROM sales WHERE id = ? FOR UPDATE   -- the sale
+  SELECT status, customer_id, total, completed_at, idempotency_key
+    FROM sales WHERE id = ? FOR UPDATE   -- the sale
   load items and read app_settings.allow_out_of_stock_sales
   for each item (ordered by product_id):
     SELECT id FROM products WHERE id = ? FOR UPDATE  -- the product
@@ -85,7 +86,7 @@ BEGIN
   for each item: INSERT stock_movements (reason='sale', sale_id=sale.id)
   UPDATE sale_items SET product_name=?, sku=?, unit_code=? FROM locked products + product_units
   UPDATE sales SET status='completed', total=?, completed_at=now(),
-    customer_name=?, customer_tax_id=?, due_date=...
+    idempotency_key=?, customer_name=?, customer_tax_id=?, due_date=...
   if total > 0:
     POST balanced journal_entry (entry_type='sale_completion', sale_id=sale.id)
     if on_account > 0 → apply_available_credit
@@ -185,6 +186,48 @@ a cash-paid sale: the goods already left, and the snapshot is still taken.
 The registry itself — its fields, deactivation and what it does not have yet —
 is documented in `docs/customers.md`.
 
+## Completion idempotency
+
+`POST /api/v1/sales/{id}/complete` accepts an optional `idempotency_key`
+(string). The key is trimmed with the shared `normalize_idempotency_key` rules:
+a blank string or one longer than 100 characters is rejected with `422` before
+the completion transaction opens or locks any row. Callers that omit the key
+keep the original behavior unchanged.
+
+The key is stored on the completed `sales` row (`sales.idempotency_key`), pinned
+by `sales_idempotency_key_not_blank` and
+`sales_idempotency_key_only_when_completed` (non-null keys exist only on
+`completed` rows), and made unique by the partial index
+`sales_idempotency_key_unique`.
+
+Inside the completion transaction the `sales` row is locked `FOR UPDATE`:
+
+- **Completed row with the same key**: this is a retry, not a second sale. The
+transaction rolls back without writing, and the API answers `200` with the
+original `CompletedSaleResponse` reconstructed from persisted rows: `total` and
+`completed_at` from the locked row, `movement_ids` from `stock_movements.sale_id`,
+`payment_movement_ids` from the `sale_completion` journal entry's `cash_leg`
+lines, and `credit_applied` from the allocations targeting that entry's
+`charge` line whose source entry predates the sale entry. Later customer
+receipts or return credits allocated to the same charge line are never
+included, so `credit_applied` stays what checkout originally reported. No
+second stock movement, journal entry, or allocation is written.
+- **Completed row with no key or a different key**: `409 Conflict` (the sale is
+closed), as before. A cancelled sale is also `409`.
+- **Draft row**: completion proceeds normally and stores the key. If another
+completed sale already owns that key, the partial unique index violation is
+mapped to `409 Conflict` and the entire transaction rolls back, leaving the
+draft open with no stock or ledger writes.
+
+Concurrent keyed completions of the same draft serialize on the `sales` row
+lock: one commits the sale, and the waiting retry observes the completed row
+with the matching key and replays the same response.
+
+The POS screen generates one plain-HTTP-safe UUID per checkout attempt, reuses
+it across retries of the same cart/payment snapshot, and clears it when the
+attempt succeeds or the cart, customer, payment method, on-account amount, or
+batch due date changes.
+
 ## Payment due date
 
 Each sale carries an optional `due_date` (`YYYY-MM-DD`). Attaching a customer
@@ -205,7 +248,7 @@ the row.
 | POST | `/api/v1/sales/{id}/items` | Adds; if it was already there, adds the quantity |
 | PUT | `/api/v1/sales/{id}/items/{product_id}` | Sets the quantity; `0` removes it |
 | DELETE | `/api/v1/sales/{id}/items/{product_id}` | Removes the item |
-| POST | `/api/v1/sales/{id}/complete` | Charges; takes the list of `payments`, the optional `on_account` part, and an optional tri-state `due_date` |
+| POST | `/api/v1/sales/{id}/complete` | Charges; takes the list of `payments`, the optional `on_account` part, an optional tri-state `due_date`, and an optional `idempotency_key`; repeating the same key on this sale replays `200` without writing again, a different/missing key on a closed sale or a key owned by another sale is `409`, and a blank/overlong key is `422` |
 | POST | `/api/v1/sales/{id}/cancel` | Cancels the draft |
 | PUT | `/api/v1/sales/{id}/customer` | Attaches or clears the draft's customer; body `{"customer_id": "<uuid>"}` or `{"customer_id": null}` |
 | PUT | `/api/v1/sales/{id}/due-date` | Sets or clears the draft's `due_date` (`{"due_date": "YYYY-MM-DD"}` or `null`) |

@@ -12,11 +12,14 @@ use uuid::Uuid;
 
 use super::model::{Sale, SaleItem, SalePayment, SalePaymentInput, SaleStatus};
 use crate::catalog::model::StockMovementSource;
+use crate::db::violated_constraint;
 use crate::ledger::{
     self, JournalEntrySource, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry,
     NewJournalLine, SALES_REVENUE_ACCOUNT_ID,
 };
 use crate::payments::repository as payments;
+
+const SALES_IDEMPOTENCY_KEY_UNIQUE: &str = "sales_idempotency_key_unique";
 
 #[derive(Debug, thiserror::Error)]
 pub enum RepoError {
@@ -41,6 +44,9 @@ pub enum RepoError {
 
     #[error("the sale is no longer editable")]
     NotEditable,
+
+    #[error("this idempotency key was already used by another sale")]
+    IdempotencyKeyConflict,
 
     #[error("the sale is empty")]
     EmptySale,
@@ -870,15 +876,22 @@ fn validate_on_account(on_account: Decimal) -> Result<(), RepoError> {
     Ok(())
 }
 
+/// The sale row as completion locks it: the status decides replay vs fresh
+/// completion, and the persisted fields rebuild the response on a keyed retry.
+struct LockedSale {
+    status: SaleStatus,
+    customer_id: Option<Uuid>,
+    total: Option<Decimal>,
+    completed_at: Option<DateTime<Utc>>,
+    idempotency_key: Option<String>,
+}
+
 /// Lock the sale row and confirm the draft can still be completed. Returns
-/// the customer the draft carries, if any: the on-account gate and the
-/// account charge below both need it.
-async fn lock_draft(
-    conn: &mut sqlx::PgConnection,
-    sale_id: Uuid,
-) -> Result<Option<Uuid>, RepoError> {
-    let sale_row = sqlx::query!(
-        r#"SELECT status AS "status: SaleStatus", customer_id
+/// the locked row so completion can tell a fresh draft from a keyed replay.
+async fn lock_draft(conn: &mut sqlx::PgConnection, sale_id: Uuid) -> Result<LockedSale, RepoError> {
+    let row = sqlx::query!(
+        r#"SELECT status AS "status: SaleStatus", customer_id, total, completed_at,
+                  idempotency_key
            FROM sales WHERE id = $1 FOR UPDATE"#,
         sale_id
     )
@@ -886,11 +899,89 @@ async fn lock_draft(
     .await?
     .ok_or(RepoError::NotFound)?;
 
-    if !sale_row.status.is_editable() {
-        return Err(RepoError::NotEditable);
-    }
+    Ok(LockedSale {
+        status: row.status,
+        customer_id: row.customer_id,
+        total: row.total,
+        completed_at: row.completed_at,
+        idempotency_key: row.idempotency_key,
+    })
+}
 
-    Ok(sale_row.customer_id)
+/// Rebuild the completion response from persisted rows after a keyed retry.
+///
+/// The persisted sale row owns `total` and `completed_at`; its stock movements
+/// and the `sale_completion` journal entry own the IDs. Completion-time
+/// `credit_applied` sums only allocations whose source entry predates the
+/// sale entry (`source_entry.seq < je.seq`): those are the pre-existing credit
+/// sources consumed at checkout, never later receipts or return credits
+/// allocated to the same charge line afterwards.
+async fn reconstruct_completed_sale(
+    conn: &mut sqlx::PgConnection,
+    sale_id: Uuid,
+    locked: &LockedSale,
+) -> Result<CompletedSale, RepoError> {
+    let missing = |field: &str| {
+        RepoError::Database(sqlx::Error::Protocol(format!(
+            "completed sale {sale_id} is missing {field}"
+        )))
+    };
+    let total = locked.total.ok_or_else(|| missing("total"))?;
+    let completed_at = locked.completed_at.ok_or_else(|| missing("completed_at"))?;
+
+    let movement_ids: Vec<Uuid> = sqlx::query_scalar!(
+        r#"
+        SELECT id
+        FROM stock_movements
+        WHERE sale_id = $1
+          AND reason = 'sale'
+        ORDER BY product_id ASC, id ASC
+        "#,
+        sale_id
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let payment_movement_ids: Vec<Uuid> = sqlx::query_scalar!(
+        r#"
+        SELECT jl.id
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        WHERE je.sale_id = $1
+          AND je.entry_type = 'sale_completion'
+          AND jl.line_kind = 'cash_leg'
+        ORDER BY je.seq ASC, jl.line_no ASC
+        "#,
+        sale_id
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let credit_applied: Decimal = sqlx::query_scalar!(
+        r#"
+        SELECT COALESCE(SUM(la.amount), 0)::numeric(14,2) AS "credit_applied!"
+        FROM journal_entries je
+        JOIN journal_lines charge ON charge.entry_id = je.id AND charge.line_kind = 'charge'
+        JOIN ledger_allocations la ON la.target_line_id = charge.id
+        JOIN journal_lines source_line ON source_line.id = la.source_line_id
+        JOIN journal_entries source_entry ON source_entry.id = source_line.entry_id
+        WHERE je.sale_id = $1
+          AND je.entry_type = 'sale_completion'
+          AND source_entry.seq < je.seq
+        "#,
+        sale_id
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+
+    Ok(CompletedSale {
+        sale_id,
+        total,
+        credit_applied,
+        movement_ids,
+        payment_movement_ids,
+        completed_at,
+    })
 }
 
 /// A line of the draft as completion reads it: what to deduct, at the price
@@ -1241,6 +1332,7 @@ async fn close_sale(
     total: Decimal,
     actor: Uuid,
     due_date: Option<Option<NaiveDate>>,
+    idempotency_key: Option<&str>,
 ) -> Result<DateTime<Utc>, RepoError> {
     let (replace_due_date, due_date_value) = match due_date {
         Some(value) => (true, value),
@@ -1253,6 +1345,7 @@ async fn close_sale(
         r#"
         UPDATE sales
         SET status = 'completed', total = $2, completed_by = $3, completed_at = now(),
+            idempotency_key = $6,
             -- Freeze the customer name and tax ID in the SAME statement that
             -- closes the sale: the snapshots and the status flip commit
             -- together, so a rename or tax-ID edit racing the checkout cannot
@@ -1271,9 +1364,17 @@ async fn close_sale(
         actor,
         replace_due_date,
         due_date_value,
+        idempotency_key,
     )
     .fetch_optional(&mut *conn)
-    .await?;
+    .await
+    .map_err(|err| {
+        if violated_constraint(&err) == Some(SALES_IDEMPOTENCY_KEY_UNIQUE) {
+            RepoError::IdempotencyKeyConflict
+        } else {
+            RepoError::Database(err)
+        }
+    })?;
 
     match completed_at {
         Some(completed_at) => Ok(completed_at),
@@ -1313,11 +1414,55 @@ pub async fn complete(
     on_account: Decimal,
     due_date: Option<Option<NaiveDate>>,
 ) -> Result<CompletedSale, RepoError> {
-    validate_on_account(on_account)?;
+    complete_with_idempotency(
+        pool,
+        sale_id,
+        actor,
+        payments_input,
+        on_account,
+        due_date,
+        None,
+    )
+    .await
+}
 
+/// Complete the sale with an optional idempotency key.
+///
+/// A completed sale carrying the same key is replayed from its persisted rows
+/// (the lock transaction rolls back with no second write); a completed sale
+/// without a matching key stays `NotEditable`; a key already owned by another
+/// completed sale maps the partial unique index violation to
+/// [`RepoError::IdempotencyKeyConflict`], rolling back the whole transaction.
+#[allow(clippy::too_many_arguments)]
+pub async fn complete_with_idempotency(
+    pool: &PgPool,
+    sale_id: Uuid,
+    actor: Uuid,
+    payments_input: &[SalePaymentInput],
+    on_account: Decimal,
+    due_date: Option<Option<NaiveDate>>,
+    idempotency_key: Option<&str>,
+) -> Result<CompletedSale, RepoError> {
     let mut tx = pool.begin().await?;
 
-    let customer_id = lock_draft(&mut tx, sale_id).await?;
+    let locked = lock_draft(&mut tx, sale_id).await?;
+    match locked.status {
+        SaleStatus::Completed => {
+            if let (Some(requested), Some(stored)) =
+                (idempotency_key, locked.idempotency_key.as_deref())
+                && requested == stored
+            {
+                let completed = reconstruct_completed_sale(&mut tx, sale_id, &locked).await?;
+                tx.rollback().await?;
+                return Ok(completed);
+            }
+            return Err(RepoError::NotEditable);
+        }
+        SaleStatus::Cancelled => return Err(RepoError::NotEditable),
+        SaleStatus::Draft => {}
+    }
+    validate_on_account(on_account)?;
+    let customer_id = locked.customer_id;
     let items = load_draft_lines(&mut tx, sale_id).await?;
     // Read inside the transaction: the sale completes under the policy in
     // force at completion, not when the draft was opened.
@@ -1337,7 +1482,15 @@ pub async fn complete(
     let note = format!("Sale {}", &sale_id.to_string()[..8]);
 
     let movement_ids = insert_stock_movements(&mut tx, sale_id, &items, &note, actor).await?;
-    let completed_at = close_sale(&mut tx, sale_id, total, actor, due_date).await?;
+    let completed_at =
+        match close_sale(&mut tx, sale_id, total, actor, due_date, idempotency_key).await {
+            Ok(completed_at) => completed_at,
+            Err(RepoError::IdempotencyKeyConflict) => {
+                tx.rollback().await?;
+                return Err(RepoError::IdempotencyKeyConflict);
+            }
+            Err(err) => return Err(err),
+        };
     let (payment_movement_ids, credit_applied) = post_sale_ledger_entry(
         &mut tx,
         customer_lock.as_ref(),
@@ -1555,7 +1708,7 @@ mod close_guard_tests {
             .unwrap();
 
         let mut conn = pool.acquire().await.unwrap();
-        close_sale(&mut conn, sale_id, Decimal::ONE, actor, None)
+        close_sale(&mut conn, sale_id, Decimal::ONE, actor, None, None)
             .await
             .unwrap();
         let status: String = sqlx::query_scalar("SELECT status::text FROM sales WHERE id = $1")
@@ -1565,7 +1718,7 @@ mod close_guard_tests {
             .unwrap();
         assert_eq!(status, "completed");
 
-        let err = close_sale(&mut conn, sale_id, Decimal::ONE, actor, None)
+        let err = close_sale(&mut conn, sale_id, Decimal::ONE, actor, None, None)
             .await
             .unwrap_err();
         assert!(

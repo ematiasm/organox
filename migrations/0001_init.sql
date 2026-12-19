@@ -789,9 +789,12 @@ CREATE TABLE public.purchases (
     purchase_date date DEFAULT CURRENT_DATE NOT NULL,
     external_reference text,
     due_date date,
+    idempotency_key text,
     CONSTRAINT purchases_completed_has_supplier CHECK (((status <> 'completed'::public.purchase_status) OR ((supplier_id IS NOT NULL) AND (supplier_name IS NOT NULL)))),
     CONSTRAINT purchases_completed_has_timestamp CHECK (((status <> 'completed'::public.purchase_status) OR (completed_at IS NOT NULL))),
     CONSTRAINT purchases_completed_has_total CHECK (((status <> 'completed'::public.purchase_status) OR (total IS NOT NULL))),
+    CONSTRAINT purchases_idempotency_key_not_blank CHECK (((idempotency_key IS NULL) OR (btrim(idempotency_key) <> ''::text))),
+    CONSTRAINT purchases_idempotency_key_only_when_completed CHECK (((idempotency_key IS NULL) OR (status = 'completed'::public.purchase_status))),
     CONSTRAINT purchases_supplier_name_needs_its_supplier CHECK (((supplier_name IS NULL) OR (supplier_id IS NOT NULL))),
     CONSTRAINT purchases_supplier_tax_id_needs_its_supplier CHECK (((supplier_id IS NOT NULL) OR (supplier_tax_id IS NULL))),
     CONSTRAINT purchases_supplier_tax_id_not_blank CHECK (((supplier_tax_id IS NULL) OR (btrim(supplier_tax_id) <> ''::text))),
@@ -839,11 +842,14 @@ CREATE TABLE public.sales (
     customer_name text,
     customer_tax_id text,
     due_date date,
+    idempotency_key text,
     CONSTRAINT sales_completed_has_timestamp CHECK (((status <> 'completed'::public.sale_status) OR (completed_at IS NOT NULL))),
     CONSTRAINT sales_completed_has_total CHECK (((status <> 'completed'::public.sale_status) OR (total IS NOT NULL))),
     CONSTRAINT sales_customer_name_needs_its_customer CHECK (((customer_id IS NOT NULL) OR (customer_name IS NULL))),
     CONSTRAINT sales_customer_tax_id_needs_its_customer CHECK (((customer_id IS NOT NULL) OR (customer_tax_id IS NULL))),
     CONSTRAINT sales_customer_tax_id_not_blank CHECK (((customer_tax_id IS NULL) OR (btrim(customer_tax_id) <> ''::text))),
+    CONSTRAINT sales_idempotency_key_not_blank CHECK (((idempotency_key IS NULL) OR (btrim(idempotency_key) <> ''::text))),
+    CONSTRAINT sales_idempotency_key_only_when_completed CHECK (((idempotency_key IS NULL) OR (status = 'completed'::public.sale_status))),
     CONSTRAINT sales_total_not_negative CHECK (((total IS NULL) OR (total >= (0)::numeric)))
 );
 
@@ -1870,6 +1876,13 @@ CREATE INDEX purchases_external_reference_trgm_idx ON public.purchases USING gin
 
 --
 
+-- Name: purchases_idempotency_key_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX purchases_idempotency_key_unique ON public.purchases USING btree (idempotency_key) WHERE (idempotency_key IS NOT NULL);
+
+--
+
 -- Name: purchases_one_open_draft_per_user_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1937,6 +1950,13 @@ CREATE INDEX sales_customer_id_idx ON public.sales USING btree (customer_id) WHE
 --
 
 CREATE INDEX sales_due_date_idx ON public.sales USING btree (due_date) WHERE (due_date IS NOT NULL);
+
+--
+
+-- Name: sales_idempotency_key_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX sales_idempotency_key_unique ON public.sales USING btree (idempotency_key) WHERE (idempotency_key IS NOT NULL);
 
 --
 
@@ -3273,6 +3293,13 @@ COMMENT ON COLUMN public.purchases.due_date IS 'Optional payment due date (YYYY-
 
 --
 
+-- Name: COLUMN purchases.idempotency_key; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.purchases.idempotency_key IS 'Client-supplied idempotency key stored when the purchase is completed; NULL while draft/cancelled or when the caller sent none. Unique when present so a keyed retry returns the original completion without writing again.';
+
+--
+
 -- Name: COLUMN sale_items.product_name; Type: COMMENT; Schema: public; Owner: -
 --
 
@@ -3305,6 +3332,13 @@ COMMENT ON COLUMN public.sales.customer_tax_id IS 'Customer tax ID snapshot froz
 --
 
 COMMENT ON COLUMN public.sales.due_date IS 'Optional payment due date (YYYY-MM-DD). Editable while draft; frozen once closed.';
+
+--
+
+-- Name: COLUMN sales.idempotency_key; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.sales.idempotency_key IS 'Client-supplied idempotency key stored when the sale is completed; NULL while draft/cancelled or when the caller sent none. Unique when present so a keyed retry returns the original completion without writing again.';
 
 --
 

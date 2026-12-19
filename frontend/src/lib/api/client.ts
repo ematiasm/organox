@@ -722,16 +722,19 @@ export const api = {
 		onAccount?: string,
 		purchaseDate?: string,
 		externalReference?: string,
-		dueDate?: string | null
+		dueDate?: string | null,
+		idempotencyKey?: string
 	) => {
 		const body: {
 			payments: PurchasePayment[];
+			idempotency_key?: string;
 			note?: string;
 			on_account?: string;
 			purchase_date?: string;
 			external_reference?: string;
 			due_date?: string | null;
 		} = { payments };
+		if (idempotencyKey !== undefined) body.idempotency_key = idempotencyKey;
 		if (note) body.note = note;
 		if (onAccount !== undefined) body.on_account = onAccount;
 		if (purchaseDate) body.purchase_date = purchaseDate;
@@ -912,13 +915,16 @@ export const api = {
 		saleId: string,
 		payments: SalePayment[],
 		onAccount?: string,
-		dueDate?: string | null
+		dueDate?: string | null,
+		idempotencyKey?: string
 	) => {
 		const body: {
 			payments: SalePayment[];
+			idempotency_key?: string;
 			on_account?: string;
 			due_date?: string | null;
 		} = { payments };
+		if (idempotencyKey !== undefined) body.idempotency_key = idempotencyKey;
 		if (onAccount !== undefined) body.on_account = onAccount;
 		// Tri-state: omitted keeps the draft's due date; null clears it; YYYY-MM-DD overrides it.
 		if (dueDate !== undefined) body.due_date = dueDate;

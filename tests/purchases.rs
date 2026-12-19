@@ -3967,3 +3967,325 @@ async fn draft_reads_live_snapshots_and_completion_captures_them(pool: PgPool) {
     assert_eq!(detail["items"][0]["product_sku"], "SKU-NEW");
     assert_eq!(detail["items"][0]["unit_code"], "g");
 }
+
+// --- Completion idempotency (S4) ----------------------------------------
+
+async fn purchase_stock_movement_count(pool: &PgPool, purchase: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM stock_movements WHERE purchase_id = $1")
+        .bind(purchase)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn purchase_journal_entry_count(pool: &PgPool, purchase: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM journal_entries WHERE purchase_id = $1")
+        .bind(purchase)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn stored_purchase_idempotency_key(pool: &PgPool, purchase: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT idempotency_key FROM purchases WHERE id = $1")
+        .bind(purchase)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn purchase_status_text(pool: &PgPool, purchase: Uuid) -> String {
+    sqlx::query_scalar("SELECT status::text FROM purchases WHERE id = $1")
+        .bind(purchase)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn complete_purchase_json(
+    router: &axum::Router,
+    cookie: &str,
+    purchase_id: Uuid,
+    body: Value,
+) -> (StatusCode, Value) {
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/purchases/{purchase_id}/complete"))
+                .header("cookie", cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    (status, json_body(response).await)
+}
+
+/// A retried keyed purchase completion returns the original response without
+/// a second stock inflow, journal entry, or credit allocation — even after a
+/// later supplier payment is allocated to the same purchase. Cost changes are
+/// recomputed from current catalog state: pending until applied, then empty.
+#[sqlx::test]
+async fn keyed_purchase_completion_replays_without_duplicate_writes(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "idem-purch", Role::Manager).await;
+    let supplier = seed_supplier(&pool, "Idem Mill").await;
+    let product = seed_good(&pool, "Flour").await;
+    let (wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    prepay_supplier(&pool, wallet_id, method_id, supplier, dec!(30.00), actor).await;
+
+    let purchase = prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(100.00)).await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "idem-purch", &password).await;
+    let body = json!({
+        "payments": [{ "payment_method_id": method_id, "amount": "50.00" }],
+        "on_account": "50.00",
+        "idempotency_key": "  purch-retry-1  "
+    });
+
+    let (status, first) = complete_purchase_json(&router, &cookie, purchase, body.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first["total"], "100.00");
+    assert_eq!(first["credit_applied"], "30.00");
+    assert_eq!(
+        first["cost_changes"].as_array().map(Vec::len),
+        Some(1),
+        "the initial cost change is pending"
+    );
+    assert_eq!(
+        stored_purchase_idempotency_key(&pool, purchase)
+            .await
+            .as_deref(),
+        Some("purch-retry-1"),
+        "the key is stored trimmed"
+    );
+
+    // A later supplier payment allocated to the same purchase must not change
+    // what completion's own credit_applied reported.
+    organox::supplier_accounts::service::record_payment(
+        &pool,
+        supplier,
+        organox::supplier_accounts::service::RecordPaymentInput {
+            payment_method_id: method_id,
+            amount: dec!(20.00),
+            allocations: &[(purchase, dec!(20.00))],
+            idempotency_key: None,
+            note: Some("later payment"),
+            actor,
+        },
+    )
+    .await
+    .expect("later supplier payment");
+
+    let replay_body = json!({
+        "payments": [{ "payment_method_id": method_id, "amount": "50.00" }],
+        "on_account": "50.00",
+        "idempotency_key": "purch-retry-1"
+    });
+    let (status, replay) = complete_purchase_json(&router, &cookie, purchase, replay_body).await;
+    assert_eq!(status, StatusCode::OK);
+    for field in [
+        "purchase_id",
+        "total",
+        "credit_applied",
+        "movement_ids",
+        "payment_movement_ids",
+        "completed_at",
+        "cost_changes",
+    ] {
+        assert_eq!(
+            replay[field], first[field],
+            "replayed field {field} must match the original completion"
+        );
+    }
+    assert_eq!(
+        replay["credit_applied"], "30.00",
+        "later supplier payments must never inflate completion credit_applied"
+    );
+    assert_eq!(purchase_stock_movement_count(&pool, purchase).await, 1);
+    assert_eq!(purchase_journal_entry_count(&pool, purchase).await, 1);
+    assert_eq!(
+        catalog::get_product(&pool, product).await.unwrap().stock,
+        Some(dec!(1))
+    );
+
+    // Once the operator applies the detected catalog cost, the replay reports
+    // no pending cost changes and still writes nothing.
+    sqlx::query("UPDATE products SET cost = $2 WHERE id = $1")
+        .bind(product)
+        .bind(dec!(100.00))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let replay_body = json!({
+        "payments": [{ "payment_method_id": method_id, "amount": "50.00" }],
+        "on_account": "50.00",
+        "idempotency_key": "purch-retry-1"
+    });
+    let (status, applied) = complete_purchase_json(&router, &cookie, purchase, replay_body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        applied["cost_changes"].as_array().unwrap().is_empty(),
+        "applied costs leave no pending change: {applied}"
+    );
+    assert_eq!(purchase_stock_movement_count(&pool, purchase).await, 1);
+    assert_eq!(purchase_journal_entry_count(&pool, purchase).await, 1);
+}
+
+#[sqlx::test]
+async fn repeating_purchase_completion_without_matching_key_is_conflict(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "idem-repeat", Role::Manager).await;
+    let supplier = seed_supplier(&pool, "Repeat Mill").await;
+    let product = seed_good(&pool, "Flour").await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    let purchase = prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(50.00)).await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "idem-repeat", &password).await;
+
+    let (status, _) = complete_purchase_json(
+        &router,
+        &cookie,
+        purchase,
+        json!({
+            "payments": [{ "payment_method_id": method, "amount": "50.00" }],
+            "idempotency_key": "purch-key-a"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    for body in [
+        json!({ "payments": [{ "payment_method_id": method, "amount": "50.00" }] }),
+        json!({
+            "payments": [{ "payment_method_id": method, "amount": "50.00" }],
+            "idempotency_key": "purch-key-b"
+        }),
+    ] {
+        let (status, _) = complete_purchase_json(&router, &cookie, purchase, body).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    assert_eq!(purchase_stock_movement_count(&pool, purchase).await, 1);
+    assert_eq!(purchase_journal_entry_count(&pool, purchase).await, 1);
+}
+
+#[sqlx::test]
+async fn reusing_purchase_completion_key_on_another_draft_is_conflict_without_writes(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "idem-cross", Role::Manager).await;
+    let supplier = seed_supplier(&pool, "Cross Mill").await;
+    let product = seed_good(&pool, "Flour").await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "idem-cross", &password).await;
+
+    let first = prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(50.00)).await;
+    let (status, _) = complete_purchase_json(
+        &router,
+        &cookie,
+        first,
+        json!({
+            "payments": [{ "payment_method_id": method, "amount": "50.00" }],
+            "idempotency_key": "shared-purch-key"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let second = prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(50.00)).await;
+    let (status, _) = complete_purchase_json(
+        &router,
+        &cookie,
+        second,
+        json!({
+            "payments": [{ "payment_method_id": method, "amount": "50.00" }],
+            "idempotency_key": "shared-purch-key"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    assert_eq!(purchase_status_text(&pool, second).await, "draft");
+    assert_eq!(stored_purchase_idempotency_key(&pool, second).await, None);
+    assert_eq!(purchase_stock_movement_count(&pool, second).await, 0);
+    assert_eq!(purchase_journal_entry_count(&pool, second).await, 0);
+    assert_eq!(
+        catalog::get_product(&pool, product).await.unwrap().stock,
+        Some(dec!(1))
+    );
+}
+
+#[sqlx::test]
+async fn blank_and_overlong_purchase_idempotency_keys_are_unprocessable(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "idem-invalid", Role::Manager).await;
+    let supplier = seed_supplier(&pool, "Invalid Mill").await;
+    let product = seed_good(&pool, "Flour").await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    let purchase = prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(50.00)).await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "idem-invalid", &password).await;
+
+    for key in ["".to_string(), "   ".to_string(), "k".repeat(101)] {
+        let (status, _) = complete_purchase_json(
+            &router,
+            &cookie,
+            purchase,
+            json!({
+                "payments": [{ "payment_method_id": method, "amount": "50.00" }],
+                "idempotency_key": key
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert_eq!(purchase_status_text(&pool, purchase).await, "draft");
+    assert_eq!(stored_purchase_idempotency_key(&pool, purchase).await, None);
+    assert_eq!(purchase_stock_movement_count(&pool, purchase).await, 0);
+    assert_eq!(purchase_journal_entry_count(&pool, purchase).await, 0);
+    assert_eq!(
+        catalog::get_product(&pool, product).await.unwrap().stock,
+        Some(dec!(0))
+    );
+}
+
+#[sqlx::test]
+async fn concurrent_keyed_purchase_completions_commit_once_and_return_the_same_result(
+    pool: PgPool,
+) {
+    let (actor, password) = seed_user(&pool, "idem-race", Role::Manager).await;
+    let supplier = seed_supplier(&pool, "Race Mill").await;
+    let product = seed_good(&pool, "Flour").await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    let purchase = prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(50.00)).await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "idem-race", &password).await;
+    let body = json!({
+        "payments": [{ "payment_method_id": method, "amount": "50.00" }],
+        "idempotency_key": "concurrent-purchase-key"
+    });
+
+    let (first, second) = tokio::join!(
+        complete_purchase_json(&router, &cookie, purchase, body.clone()),
+        complete_purchase_json(&router, &cookie, purchase, body)
+    );
+    assert_eq!(first.0, StatusCode::OK);
+    assert_eq!(second.0, StatusCode::OK);
+    for field in [
+        "purchase_id",
+        "total",
+        "credit_applied",
+        "movement_ids",
+        "payment_movement_ids",
+        "completed_at",
+        "cost_changes",
+    ] {
+        assert_eq!(first.1[field], second.1[field], "concurrent replay {field}");
+    }
+    assert_eq!(purchase_stock_movement_count(&pool, purchase).await, 1);
+    assert_eq!(purchase_journal_entry_count(&pool, purchase).await, 1);
+    assert_eq!(
+        catalog::get_product(&pool, product).await.unwrap().stock,
+        Some(dec!(1))
+    );
+}

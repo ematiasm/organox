@@ -120,6 +120,30 @@
 	let paymentRows = $state<PaymentRow[]>([{ key: 0, paymentMethodId: '', amount: '' }]);
 	let onAccountInput = $state('');
 	let completionNote = $state('');
+	// One idempotency key per completion attempt: kept across retries of the same
+	// draft/payment snapshot and cleared whenever that snapshot changes or the
+	// attempt succeeds.
+	let completionIdempotencyKey: string | null = null;
+
+	$effect(() => {
+		void [
+			draft.id,
+			draft.items,
+			draft.total,
+			draft.supplier_id,
+			draft.supplier_name,
+			draft.purchase_date,
+			draft.due_date,
+			draft.external_reference,
+			paymentRows.map((row) => [row.key, row.paymentMethodId, row.amount]),
+			onAccountInput,
+			completionNote,
+			purchaseDateInput,
+			dueDateInput,
+			externalReferenceInput
+		];
+		completionIdempotencyKey = null;
+	});
 
 	// History detail drawer
 	let inspected = $state<Purchase | null>(null);
@@ -293,6 +317,24 @@
 		const to = data.offset + data.historyItems.length;
 		return tp('purchases.range', data.total, { from, to });
 	});
+
+	/**
+	 * A key that survives one intended completion. `crypto.randomUUID` exists only
+	 * in secure contexts, and this app is served over plain HTTP on a LAN or a
+	 * tailnet on purpose, so fall back to `getRandomValues` and then to a
+	 * timestamp: the server only needs the same string on a retry, not a UUID.
+	 */
+	function newIdempotencyKey(): string {
+		if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+
+		const bytes = new Uint8Array(16);
+		if (typeof crypto.getRandomValues === 'function') {
+			crypto.getRandomValues(bytes);
+			return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+		}
+
+		return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+	}
 
 	function failure(err: unknown, fallback: string): string {
 		if (err instanceof ApiError) {
@@ -718,6 +760,7 @@
 				draft.external_reference
 			);
 			const dueDateParam = dueDateOverrideForComplete(dueDateInput, draft.due_date);
+			completionIdempotencyKey ??= newIdempotencyKey();
 			const result = await api.completePurchase(
 				draft.id,
 				payments,
@@ -725,8 +768,10 @@
 				onAccountParam,
 				dateToSend,
 				externalReferenceParam,
-				dueDateParam
+				dueDateParam,
+				completionIdempotencyKey
 			);
+			completionIdempotencyKey = null;
 			const creditAppliedCents = parseCents(result.credit_applied) ?? 0n;
 			completedBanner = {
 				result,

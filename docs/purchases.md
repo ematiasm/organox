@@ -131,7 +131,8 @@ never a `500`, and never the trigger's own text, which stays in the server log.
 
 ```text
 BEGIN
-  SELECT status, supplier_id FROM purchases WHERE id = ? FOR UPDATE
+  SELECT status, supplier_id, total, completed_at, idempotency_key
+    FROM purchases WHERE id = ? FOR UPDATE
   verify status = 'draft', supplier_id IS NOT NULL, items non-empty
   for each item (ordered by product_id):
     SELECT kind, is_active, cost, price, group share flags FROM products ... FOR UPDATE OF p
@@ -147,7 +148,7 @@ BEGIN
   for each item:
     INSERT stock_movements (reason = 'purchase', quantity, unit_cost, purchase_id = purchases.id)
   UPDATE purchase_items SET product_name = ?, sku = ?, unit_code = ? FROM locked products + product_units
-  UPDATE purchases SET status = 'completed', supplier_name = ?, supplier_tax_id = (SELECT tax_id FROM suppliers WHERE id = purchases.supplier_id), total = ?, completed_by = ?, completed_at = now(), note = ?, purchase_date = COALESCE(?, purchase_date),
+  UPDATE purchases SET status = 'completed', supplier_name = ?, supplier_tax_id = (SELECT tax_id FROM suppliers WHERE id = purchases.supplier_id), total = ?, completed_by = ?, completed_at = now(), idempotency_key = ?, note = ?, purchase_date = COALESCE(?, purchase_date),
     external_reference = CASE WHEN ? THEN ? ELSE external_reference END,
     due_date = CASE WHEN ? THEN ? ELSE due_date END
   for each item with unit_cost > 0: UPSERT product_supplier_costs
@@ -180,6 +181,52 @@ supplier deactivation takes it before updating `suppliers`; none of them lock
 `purchases` or `products`. Because no transaction inverts any pair in that
 hierarchy, concurrent completions, returns, account payments/refunds, and
 deactivations cannot deadlock.
+
+## Completion idempotency
+
+`POST /api/v1/purchases/{id}/complete` accepts an optional `idempotency_key`
+(string). The key is trimmed with the shared `normalize_idempotency_key` rules:
+a blank string or one longer than 100 characters is rejected with `422` before
+the completion transaction opens or locks any row. Callers that omit the key
+keep the original behavior unchanged.
+
+The key is stored on the completed `purchases` row (`purchases.idempotency_key`),
+pinned by `purchases_idempotency_key_not_blank` and
+`purchases_idempotency_key_only_when_completed` (non-null keys exist only on
+`completed` rows), and made unique by the partial index
+`purchases_idempotency_key_unique`.
+
+Inside the completion transaction the `purchases` row is locked `FOR UPDATE`:
+
+- **Completed row with the same key**: this is a retry, not a second purchase.
+The transaction rolls back without writing, and the API answers `200` with the
+original `CompletedPurchaseResponse` reconstructed from persisted rows: `total`
+and `completed_at` from the locked row, `movement_ids` from
+`stock_movements.purchase_id`, `payment_movement_ids` from the
+`purchase_completion` journal entry's `cash_leg` lines, and `credit_applied`
+from the allocations targeting that entry's `charge` line whose source entry
+predates the purchase entry. Later supplier payments or return credits
+allocated to the same charge line are never included, so `credit_applied`
+stays what completion originally reported. `cost_changes` is recomputed from
+the completed lines against the current catalog cost and supplier cost history,
+so a retry before applying pricing still presents the pending cost review and
+a retry after applying it returns an empty list. No second stock movement,
+journal entry, or allocation is written.
+- **Completed row with no key or a different key**: `409 Conflict` (the purchase
+is closed), as before. A cancelled purchase is also `409`.
+- **Draft row**: completion proceeds normally and stores the key. If another
+completed purchase already owns that key, the partial unique index violation is
+mapped to `409 Conflict` and the entire transaction rolls back, leaving the
+draft open with no stock or ledger writes.
+
+Concurrent keyed completions of the same draft serialize on the `purchases` row
+lock: one commits the purchase, and the waiting retry observes the completed row
+with the matching key and replays the same response.
+
+The Purchases screen generates one plain-HTTP-safe UUID per completion attempt,
+reuses it across retries of the same draft/payment snapshot, and clears it when
+the attempt succeeds or the draft, supplier, purchase date, due date, external
+reference, note, payment rows, or on-account amount changes.
 
 ## Supplier snapshot at completion
 
