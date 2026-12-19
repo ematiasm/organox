@@ -14,6 +14,33 @@ use organox::routes::router;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// A valid-shaped Argon2 hash used only by direct-SQL fixtures that need a
+/// `users` row for an actor foreign key and never log in with that account.
+const DB_FIXTURE_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$c29tZWhhc2g";
+
+/// Inserts a minimal user row directly and returns its ID.
+///
+/// Database-level tests need a real `users(id)` target for actor columns but
+/// do not exercise authentication; hashing a password or going through the
+/// auth repository would only slow them down. The username carries the row
+/// UUID so repeated calls in one test never collide.
+pub async fn seed_actor(pool: &PgPool, label: &str) -> Uuid {
+    let id = Uuid::now_v7();
+    let username = format!("{label}-{id}");
+    sqlx::query(
+        "INSERT INTO users (id, username, display_name, password_hash, role)
+         VALUES ($1, $2, $3, $4, 'owner')",
+    )
+    .bind(id)
+    .bind(username)
+    .bind(label)
+    .bind(DB_FIXTURE_PASSWORD_HASH)
+    .execute(pool)
+    .await
+    .expect("seed actor user");
+    id
+}
+
 /// A password generated per test run, so no credential is written down.
 ///
 /// Not a literal on purpose: `rust/hard-coded-cryptographic-value` flags any

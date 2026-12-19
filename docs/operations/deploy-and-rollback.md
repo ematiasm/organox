@@ -115,11 +115,11 @@ flowchart LR
 
 > **Stale (squashed migrations):** this section describes
 > `0016_add_product_units.up.sql` from before migrations were consolidated into
-> `migrations/0001_init.sql` (plus
-> `migrations/0002_add_product_group_share_price.up.sql`). That migration file no
-> longer exists; the product-unit tables and quantity triggers are part of the
-> baseline schema in `migrations/0001_init.sql`, and the runtime conflict sentence
-> is `src/error.rs:57-80`. The historical detail below is kept for databases
+> the single `migrations/0001_init.sql` baseline (which also includes
+> `product_groups.share_price`). That migration file no longer exists; the
+> product-unit tables and quantity triggers are part of the baseline schema in
+> `migrations/0001_init.sql`, and the runtime conflict sentence is
+> `src/error.rs:57-80`. The historical detail below is kept for databases
 > created before the squash and is not an action for a fresh deployment.
 
 Migration `0016` (product units) starts with a preflight scan. If the database
@@ -230,12 +230,10 @@ never migrates on startup on purpose: "A restarting process that migrates races
 itself, and a fresh instance would apply migrations concurrently with the old
 one. One guarded step, then the server." (`src/bin/migrate.rs:13-15`).
 
-The repository contains one `*.down.sql` file
-(`migrations/0002_add_product_group_share_price.down.sql`), but **nothing in a
-deployment runs it**, and no test, script, `Makefile` target or workflow
-references it: there is no `sqlx migrate revert` anywhere in the `Makefile`, the
-scripts, the workflows, or `tests/`. The pre-squash down files were removed when
-the schema was consolidated into `migrations/0001_init.sql`.
+The repository contains **no** `*.down.sql` files: the pre-squash down files
+were removed when the schema was consolidated into the single
+`migrations/0001_init.sql` baseline. There is no `sqlx migrate revert` anywhere
+in the `Makefile`, the scripts, the workflows, or `tests/`.
 
 Consequence: after a release that added a migration, rolling the image back
 leaves the **newer** schema in place and runs the **older** code against it. Any

@@ -836,7 +836,7 @@ async fn supplier_statement_defaults_to_100_entries_per_page(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn supplier_payments_allocated_unallocated_idempotency_and_wallet_outflow(pool: PgPool) {
-    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (owner_id, pw) = seed_owner(&pool).await;
     let (wallet_id, method_id) = seed_method(&pool, "Bank Transfer").await;
     let product_id = seed_good(&pool, "Sugar 50kg").await;
     let app = app(pool.clone());
@@ -1015,7 +1015,7 @@ async fn supplier_payments_allocated_unallocated_idempotency_and_wallet_outflow(
     )
     .bind(Uuid::now_v7())
     .bind(supplier_id)
-    .bind(Uuid::now_v7())
+    .bind(owner_id)
     .execute(&pool)
     .await
     .expect_err("DB CHECK must refuse blank journal_entries.idempotency_key");
@@ -2234,7 +2234,7 @@ async fn payables_report_computes_totals_aging_buckets_and_sorts_open_positions(
 
 #[sqlx::test(migrations = "./migrations")]
 async fn supplier_payment_allocation_rejects_decimal_max_without_panicking(pool: PgPool) {
-    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let product_id = seed_good(&pool, "Grain").await;
     let app = app(pool.clone());
@@ -2309,7 +2309,7 @@ async fn supplier_payment_allocation_rejects_decimal_max_without_panicking(pool:
             idempotency_key: None,
             idempotency_hash: None,
             note: None,
-            created_by: Uuid::now_v7(),
+            created_by: owner_id,
         },
     )
     .await;
@@ -2324,7 +2324,7 @@ async fn supplier_payment_allocation_rejects_decimal_max_without_panicking(pool:
 /// `DuplicateAllocation`, not as an unmapped database error.
 #[sqlx::test(migrations = "./migrations")]
 async fn allocating_the_same_purchase_twice_is_a_typed_conflict(pool: PgPool) {
-    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (owner_id, pw) = seed_owner(&pool).await;
     let (_wallet_id, method_id) = seed_method(&pool, "Bank").await;
     let product_id = seed_good(&pool, "Grain").await;
     let app = app(pool.clone());
@@ -2368,7 +2368,7 @@ async fn allocating_the_same_purchase_twice_is_a_typed_conflict(pool: PgPool) {
             idempotency_key: None,
             idempotency_hash: None,
             note: None,
-            created_by: Uuid::now_v7(),
+            created_by: owner_id,
         },
     )
     .await;

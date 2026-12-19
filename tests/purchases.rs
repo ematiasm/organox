@@ -14,7 +14,7 @@ use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{app, test_password};
+use common::{app, seed_actor, test_password};
 use organox::auth::model::Role;
 use organox::auth::repository::{self as auth_repo, NewUser};
 use organox::auth::{password, validation};
@@ -3071,7 +3071,8 @@ async fn http_external_reference_auth_null_clear_complete_truncation_and_search_
 
     // 4. A supplier-less draft is found by its reference, and the list exposes
     //    the field instead of hiding it behind the supplier filter.
-    let (bare_draft, _) = purchases::open_draft(&pool, Uuid::now_v7()).await.unwrap();
+    let bare_actor = seed_actor(&pool, "bare-buyer").await;
+    let (bare_draft, _) = purchases::open_draft(&pool, bare_actor).await.unwrap();
     purchases::set_external_reference(&pool, bare_draft, Some("Invoice B 900-000001"))
         .await
         .unwrap();
@@ -3148,7 +3149,8 @@ async fn http_external_reference_auth_null_clear_complete_truncation_and_search_
     );
 
     // 6. `%` and `_` typed in the search box are literal text, not wildcards.
-    let (wild_draft, _) = purchases::open_draft(&pool, Uuid::now_v7()).await.unwrap();
+    let wild_actor = seed_actor(&pool, "wild-buyer").await;
+    let (wild_draft, _) = purchases::open_draft(&pool, wild_actor).await.unwrap();
     purchases::set_external_reference(&pool, wild_draft, Some("Invoice C 50%_X"))
         .await
         .unwrap();
@@ -3190,7 +3192,8 @@ async fn purchase_due_date_defaults_smart_shift_override_and_open_account_exposu
     organox::settings::repository::update(&pool, Some("Pacific/Kiritimati"), None, None, None)
         .await
         .unwrap();
-    let (east_draft, _) = purchases::open_draft(&pool, Uuid::now_v7()).await.unwrap();
+    let east_actor = seed_actor(&pool, "east-buyer").await;
+    let (east_draft, _) = purchases::open_draft(&pool, east_actor).await.unwrap();
     let east_date = purchases::get_purchase(&pool, east_draft)
         .await
         .unwrap()
@@ -3199,7 +3202,8 @@ async fn purchase_due_date_defaults_smart_shift_override_and_open_account_exposu
     organox::settings::repository::update(&pool, Some("Pacific/Niue"), None, None, None)
         .await
         .unwrap();
-    let (west_draft, _) = purchases::open_draft(&pool, Uuid::now_v7()).await.unwrap();
+    let west_actor = seed_actor(&pool, "west-buyer").await;
+    let (west_draft, _) = purchases::open_draft(&pool, west_actor).await.unwrap();
     let west_date = purchases::get_purchase(&pool, west_draft)
         .await
         .unwrap()
@@ -3448,7 +3452,9 @@ async fn purchase_due_date_defaults_smart_shift_override_and_open_account_exposu
 }
 
 #[sqlx::test]
-async fn purchase_operator_actor_ref_covers_draft_deactivated_and_missing_user(pool: PgPool) {
+async fn purchase_operator_actor_ref_covers_draft_deactivated_user_and_restrict_delete(
+    pool: PgPool,
+) {
     let (_owner_id, owner_pw) = seed_user(&pool, "owner_ops", Role::Owner).await;
     let mgr_pw = test_password();
     let mgr_id = organox::auth::service::create_user(
@@ -3577,21 +3583,27 @@ async fn purchase_operator_actor_ref_covers_draft_deactivated_and_missing_user(p
         json!({ "id": mgr_id.to_string(), "display_name": "Juan Perez" })
     );
 
-    // 3. Out-of-band deleted user row degrades gracefully to `operator: null`.
-    sqlx::query("DELETE FROM users WHERE id = $1")
+    // 3. A referenced user cannot be deleted out-of-band: ON DELETE RESTRICT
+    //    protects the historical actor attribution.
+    let err = sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(mgr_id)
         .execute(&pool)
         .await
-        .unwrap();
+        .expect_err("deleting a referenced operator must be blocked by RESTRICT");
+    let db_err = err.as_database_error().expect("database error");
+    assert_eq!(db_err.code().as_deref(), Some("23001"));
 
-    let (status, after_del) = get_json(
+    let (status, still_there) = get_json(
         &router,
         &owner_cookie,
         &format!("/api/v1/purchases/{draft_id}"),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(after_del["operator"].is_null());
+    assert_eq!(
+        still_there["operator"],
+        json!({ "id": mgr_id.to_string(), "display_name": "Juan Perez" })
+    );
 }
 
 #[sqlx::test]

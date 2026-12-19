@@ -6,7 +6,6 @@ sources:
   - src/money.rs
   - src/search.rs
   - migrations/0001_init.sql
-  - migrations/0002_add_product_group_share_price.up.sql
   - tests/catalog.rs
 verified: f53bfa9
 status: current
@@ -51,11 +50,17 @@ ERROR:  stock_movements is append-only: record an adjustment instead of rewritin
 An entry error is corrected with an `adjustment` movement, exactly as in a real
 warehouse: it leaves a trace of the correction.
 
-A non-obvious corollary: `created_by` **has no foreign key**. The ledger is
-immutable, so `ON DELETE SET NULL` would have to touch historical rows when a
-user is deleted, and the trigger would reject it. Moreover, a movement's
-attribution should not change because the account is later deleted. It is a
-soft reference, and that is why it is correct.
+`stock_movements.created_by` enforces `REFERENCES public.users(id) ON DELETE
+RESTRICT` (`migrations/0001_init.sql:1450-1451`), matching the other seven
+operational and ledger actor columns — `sales.created_by`,
+`sales.completed_by`, `purchases.created_by`, `purchases.completed_by`,
+`credit_notes.created_by`, `purchase_returns.created_by`, and
+`journal_entries.created_by` (`migrations/0001_init.sql:1391-1451`). Users are
+soft-deactivated (`users.is_active`) rather than deleted, so attribution stays
+verifiable and immutable ledger history is never rewritten or orphaned.
+`ON DELETE SET NULL` would have to touch historical rows, which the append-only
+trigger rejects; `login_attempts.username` remains deliberately unlinked from
+`users` so failed login tracking cannot enumerate accounts.
 
 ## Sign: quantity is always positive
 
@@ -282,8 +287,9 @@ CREATE TABLE public.product_groups (
 );
 ```
 
-The baseline table lives in `migrations/0001_init.sql`; `share_price` is added
-by `migrations/0002_add_product_group_share_price.up.sql`.
+`product_groups` — including `share_price` — is created in
+`migrations/0001_init.sql:618-629`, the single consolidated pre-production
+baseline migration.
 
 `products.group_id` is **nullable** and `ON DELETE RESTRICT`: a standalone
 product and every service have `group_id = NULL`, and a group that still has
@@ -599,7 +605,7 @@ operational work: `owner` and `manager` can do it.
 | PATCH | `/api/v1/products/{id}` | Updates only the fields supplied |
 | POST | `/api/v1/products/{id}/deactivate` | Soft-deactivate, idempotent |
 | GET | `/api/v1/products/{id}/supplier-costs` | Read-only per-supplier cost history (`previous_cost`, `current_cost`, `change_percent`, `current_cost_updated_at`, `last_purchase_id`, supplier name/status) recorded from completed purchases with `unit_cost > 0` |
-| GET | `/api/v1/products/{id}/movements` | History, newest first; each `MovementResponse` carries `operator: { id, display_name } \| null` (`ActorRef`, preserved if deactivated, `null` if the user row is gone) instead of a raw `created_by` UUID |
+| GET | `/api/v1/products/{id}/movements` | History, newest first; each `MovementResponse` carries `operator: { id, display_name } \| null` (`ActorRef`, preserved if deactivated; `null` only when `created_by` is `NULL`, never because a referenced user was deleted) instead of a raw `created_by` UUID |
 | POST | `/api/v1/products/{id}/movements` | Records a movement |
 | GET | `/api/v1/product-units` | The whole unit collection with product counts (`include_inactive`); no pagination, search or `total` |
 | POST | `/api/v1/product-units` | Create a unit (`code`, `name`, `allows_fractional`); `201` |

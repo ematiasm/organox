@@ -12,8 +12,6 @@ sources:
   - scripts/backup.sh
   - src/bin/migrate.rs
   - migrations/0001_init.sql
-  - migrations/0002_add_product_group_share_price.up.sql
-  - migrations/0002_add_product_group_share_price.down.sql
   - .github/workflows/ci.yml
   - .github/workflows/e2e.yml
   - scripts/ci-changes.sh
@@ -140,16 +138,14 @@ running Postgres instance and port `3001` so it can run beside `make dev`
 ### Migrations are forward-only
 
 **A release moves the schema forward; nothing in the repository moves it back.**
-`migrations/0001_init.sql` is the consolidated pre-production baseline
-(`migrations/0001_init.sql:1-13`),
-`migrations/0002_add_product_group_share_price.up.sql` is the first additive
-migration, and `README.md:87` records the rule that migrations are immutable
-versioned SQL. The only entry point applies pending migrations via
-`sqlx::migrate!("./migrations")` and has no revert step
-(`src/bin/migrate.rs:32-47`, `src/bin/migrate.rs:43-44`); the side-by-side
-`migrations/0002_add_product_group_share_price.down.sql` is not invoked by any
-deployment path. Tests apply the migrations forward to fresh databases
-(`tests/schema_baseline.rs:1-6`).
+`migrations/0001_init.sql` is the single consolidated pre-production baseline
+(`migrations/0001_init.sql:1-13`) and includes `product_groups.share_price`; it
+is the only migration file today, and `README.md:87` records the rule that
+migrations are immutable versioned SQL. The only entry point applies pending
+migrations via `sqlx::migrate!("./migrations")` and has no revert step
+(`src/bin/migrate.rs:32-47`, `src/bin/migrate.rs:43-44`), and no `*.down.sql`
+file remains in the repository. Tests apply the migrations forward to fresh
+databases (`tests/schema_baseline.rs:1-6`).
 
 Rolling back is therefore a redeploy of the previous image, not an undo. It works
 only when the newer migration was additive, and nothing in the repository checks

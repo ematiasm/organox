@@ -12,7 +12,7 @@ use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{app, test_password};
+use common::{app, seed_actor, test_password};
 use organox::auth::model::Role;
 use organox::auth::repository::{self, NewUser};
 use organox::auth::{password, validation};
@@ -77,7 +77,7 @@ async fn seed_completed_sale_hours_ago(
     hours_ago: i32,
 ) -> Uuid {
     let id = Uuid::now_v7();
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(pool, "sale-actor").await;
     let name: String = sqlx::query_scalar("SELECT name FROM customers WHERE id = $1")
         .bind(customer_id)
         .fetch_one(pool)
@@ -108,6 +108,7 @@ async fn seed_completed_sale_hours_ago(
 /// `on_account` does. Posts a balanced double-entry `sale_completion` entry.
 async fn charge_sale(pool: &PgPool, customer_id: Uuid, sale_id: Uuid, amount: Decimal) {
     let mut tx = pool.begin().await.expect("transaction");
+    let actor = seed_actor(pool, "ledger-actor").await;
     let lock = ledger::lock_customer(&mut tx, customer_id)
         .await
         .expect("lock");
@@ -123,7 +124,7 @@ async fn charge_sale(pool: &PgPool, customer_id: Uuid, sale_id: Uuid, amount: De
             idempotency_key: None,
             idempotency_hash: None,
             note: None,
-            created_by: Uuid::now_v7(),
+            created_by: actor,
             lines: vec![
                 organox::ledger::NewJournalLine::debit(
                     lock.account_id(),
@@ -694,7 +695,7 @@ async fn a_blank_idempotency_key_is_rejected(pool: PgPool) {
     let (method, wallet) = seed_method(&pool, "Cash").await;
 
     let router = app(pool.clone());
-    let (_owner, owner_password) = seed_owner(&pool).await;
+    let (owner, owner_password) = seed_owner(&pool).await;
     let cookie = login(&router, "owner", &owner_password).await;
 
     for blank in ["", "   "] {
@@ -736,7 +737,7 @@ async fn a_blank_idempotency_key_is_rejected(pool: PgPool) {
     )
     .bind(Uuid::now_v7())
     .bind(customer_account)
-    .bind(Uuid::now_v7())
+    .bind(owner)
     .execute(&pool)
     .await
     .expect_err("DB CHECK must refuse blank journal_entries.idempotency_key");
@@ -1032,7 +1033,7 @@ async fn a_multibyte_key_is_capped_in_characters_not_bytes(pool: PgPool) {
 
 #[sqlx::test]
 async fn receipt_allocation_rejects_decimal_max_without_panicking(pool: PgPool) {
-    let (_actor, password) = seed_owner(&pool).await;
+    let (actor, password) = seed_owner(&pool).await;
     let router = app(pool.clone());
     let cookie = login(&router, "owner", &password).await;
     let (method, _wallet) = seed_method(&pool, "Cash").await;
@@ -1095,7 +1096,7 @@ async fn receipt_allocation_rejects_decimal_max_without_panicking(pool: PgPool) 
             idempotency_key: None,
             idempotency_hash: None,
             note: None,
-            created_by: Uuid::now_v7(),
+            created_by: actor,
         },
     )
     .await;

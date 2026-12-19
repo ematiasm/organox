@@ -54,8 +54,16 @@ deterministic `(journal_entries.seq ASC, journal_lines.line_no ASC)` order:
 | `return_refund` | `return_refund` | `+` (`credit`) | paid return surplus refunded into a wallet | `document_id = purchase_return_id`; `counterpart_line_id` → wallet `cash_leg` (1:1) |
 | `credit_refund` | `credit_refund` | `+` (`credit`) | available advance credit refunded back by the supplier | `counterpart_line_id` → wallet `cash_leg` (1:1) |
 
-`journal_entries.created_by` carries no foreign key to `users`, so deleting or
-deactivating a user never rewrites or orphans ledger history. Append-only
+`journal_entries.created_by` enforces `REFERENCES public.users(id) ON DELETE
+RESTRICT` (`migrations/0001_init.sql:1403`), matching every operational and
+ledger actor column (`sales.created_by`, `sales.completed_by`,
+`purchases.created_by`, `purchases.completed_by`, `credit_notes.created_by`,
+`purchase_returns.created_by`, `stock_movements.created_by`, and
+`journal_entries.created_by`; `migrations/0001_init.sql:1391-1451`). Users are
+soft-deactivated (`users.is_active`), never deleted while history points at
+them, so attribution stays verifiable and ledger history is never rewritten or
+orphaned; `login_attempts.username` remains intentionally unlinked from
+`users`. Append-only
 triggers (`ledger_accounts_append_only`, `journal_entries_append_only`,
 `journal_lines_append_only`, `ledger_allocations_append_only`) refuse `UPDATE`
 and `DELETE`, and deferred constraint triggers (`journal_entries_balance_check`,

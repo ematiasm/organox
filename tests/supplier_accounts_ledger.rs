@@ -8,6 +8,7 @@
 //! (`record_credit_refund`), and agreement between `account_balances`,
 //! `account_position`, and `outstanding_by_purchase`.
 
+use crate::common::seed_actor;
 use organox::ledger::PURCHASES_COST_ACCOUNT_ID;
 use organox::ledger::model::{
     JournalEntryType, JournalLineKind, LedgerAccountKind, NewJournalEntry, NewJournalLine,
@@ -79,7 +80,7 @@ async fn seed_method(pool: &PgPool, name: &str) -> (Uuid, Uuid, Uuid) {
 
 async fn seed_completed_purchase(pool: &PgPool, supplier_id: Uuid, total: Decimal) -> Uuid {
     let purchase_id = Uuid::now_v7();
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(pool, "purchase-actor").await;
     let name: String = sqlx::query_scalar("SELECT name FROM suppliers WHERE id = $1")
         .bind(supplier_id)
         .fetch_one(pool)
@@ -108,6 +109,7 @@ async fn post_purchase_charge(
     amount: Decimal,
 ) -> Uuid {
     let mut tx = pool.begin().await.expect("begin");
+    let actor = seed_actor(pool, "ledger-actor").await;
     let lock = repo::lock_supplier(&mut tx, supplier_id)
         .await
         .expect("lock");
@@ -123,7 +125,7 @@ async fn post_purchase_charge(
             idempotency_key: None,
             idempotency_hash: None,
             note: None,
-            created_by: Uuid::now_v7(),
+            created_by: actor,
             lines: vec![
                 NewJournalLine::debit(
                     PURCHASES_COST_ACCOUNT_ID,
@@ -259,7 +261,7 @@ async fn payments_allocations_position_and_light_balances_stay_consistent(pool: 
     let supplier = seed_supplier(&pool, "Mill A", None).await;
     let other_supplier = seed_supplier(&pool, "Mill B", None).await;
     let (method_id, wallet_id, wallet_acct) = seed_method(&pool, "Bank").await;
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
 
     let p1 = seed_completed_purchase(&pool, supplier, dec!(100.00)).await;
     let p2 = seed_completed_purchase(&pool, supplier, dec!(80.00)).await;
@@ -395,7 +397,7 @@ async fn payments_allocations_position_and_light_balances_stay_consistent(pool: 
 async fn apply_available_credit_consumes_more_than_100_payments_oldest_first(pool: PgPool) {
     let supplier = seed_supplier(&pool, "ManyPayments", None).await;
     let (method_id, _wallet_id, wallet_acct) = seed_method(&pool, "Bank").await;
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
 
     let mut payment_ids = Vec::with_capacity(105);
     for _ in 0..105 {
@@ -463,7 +465,7 @@ async fn credit_refund_prefers_same_wallet_splits_cross_wallet_and_matches_posit
     let supplier = seed_supplier(&pool, "RefundMill", None).await;
     let (cash_method, cash_wallet, cash_acct) = seed_method(&pool, "Cash").await;
     let (bank_method, bank_wallet, bank_acct) = seed_method(&pool, "Bank").await;
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
 
     // Older payment from Bank ($50), newer payment from Cash ($30).
     let mut tx = pool.begin().await.unwrap();

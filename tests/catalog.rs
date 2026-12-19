@@ -8,7 +8,7 @@ use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{app, seed_user_with_password};
+use common::{app, seed_actor, seed_user_with_password};
 use organox::auth::model::Role;
 use organox::catalog::model::{MovementReason, ProductKind};
 use organox::catalog::repository::{self, ProductUpdate};
@@ -2119,7 +2119,7 @@ async fn list_exposes_the_last_completed_purchase_cost(pool: PgPool) {
     //
     // A second author keeps it legal: the schema allows one open draft per user
     // and the 999 draft above stays open for the rest of this test.
-    let tie_author = Uuid::now_v7();
+    let tie_author = seed_actor(&pool, "tie-author").await;
     let tied = Uuid::from_u128(20_002);
     sqlx::query(
         "INSERT INTO purchases (id, supplier_id, supplier_name, created_by)\n         VALUES ($1, $2, 'Molino', $3)",

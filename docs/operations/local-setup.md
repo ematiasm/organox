@@ -18,7 +18,6 @@ sources:
   - tests/deploy.rs
   - .github/workflows/ci.yml
   - migrations/0001_init.sql
-  - migrations/0002_add_product_group_share_price.up.sql
 verified: f53bfa9
 status: current
 ---
@@ -219,10 +218,11 @@ exactly why it is not the tool to reach for when only a lockout is in the way.
 ### `make migrate` stops at migration 0016
 
 > **Stale (squashed migrations):** `0016_add_product_units.up.sql` no longer
-> exists; migrations were consolidated into `migrations/0001_init.sql` (and
-> `migrations/0002_add_product_group_share_price.up.sql`). The product-unit
-> schema and quantity rules are part of the baseline now, so a fresh database
-> cannot hit this preflight. The note below is kept for pre-squash databases.
+> exists; migrations were consolidated into the single
+> `migrations/0001_init.sql` baseline (which also includes
+> `product_groups.share_price`). The product-unit schema and quantity rules are
+> part of the baseline now, so a fresh database cannot hit this preflight. The
+> note below is kept for pre-squash databases.
 
 Migration `0016` (product units) refuses to run over a database that already
 holds fractional quantities or a fractional `min_stock`, and lists the

@@ -13,7 +13,7 @@ use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{app, test_password};
+use common::{app, seed_actor, test_password};
 use organox::auth::model::Role;
 use organox::auth::repository::{self, NewUser};
 use organox::auth::{password, validation};
@@ -127,7 +127,7 @@ async fn seed_customer(pool: &PgPool, name: &str) -> Uuid {
 
 async fn seed_completed_sale(pool: &PgPool, customer_id: Uuid, total: Decimal) -> Uuid {
     let id = Uuid::now_v7();
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(pool, "sale-actor").await;
     let name: String = sqlx::query_scalar("SELECT name FROM customers WHERE id = $1")
         .bind(customer_id)
         .fetch_one(pool)
@@ -155,6 +155,7 @@ async fn seed_completed_sale(pool: &PgPool, customer_id: Uuid, total: Decimal) -
 
 async fn charge_sale(pool: &PgPool, customer_id: Uuid, sale_id: Uuid, amount: Decimal) {
     let mut tx = pool.begin().await.expect("transaction");
+    let actor = seed_actor(pool, "ledger-actor").await;
     let lock = ledger::lock_customer(&mut tx, customer_id)
         .await
         .expect("lock");
@@ -170,7 +171,7 @@ async fn charge_sale(pool: &PgPool, customer_id: Uuid, sale_id: Uuid, amount: De
             idempotency_key: None,
             idempotency_hash: None,
             note: None,
-            created_by: Uuid::now_v7(),
+            created_by: actor,
             lines: vec![
                 organox::ledger::model::NewJournalLine::debit(
                     lock.account_id(),

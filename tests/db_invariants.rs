@@ -4,6 +4,8 @@
 //! These tests exercise raw SQL statements directly against Postgres so the
 //! database invariants are verified independently of Rust application guards.
 
+use crate::common::seed_actor;
+use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -117,9 +119,62 @@ async fn seed_completed_sale(pool: &PgPool, actor: Uuid, customer: Uuid) -> Uuid
     id
 }
 
+async fn seed_completed_purchase_with_item(
+    pool: &PgPool,
+    actor: Uuid,
+    supplier: Uuid,
+    product: Uuid,
+    quantity: Decimal,
+    unit_cost: Decimal,
+    total: Decimal,
+) -> (Uuid, Uuid) {
+    let purchase_id = Uuid::now_v7();
+    sqlx::query("INSERT INTO purchases (id, supplier_id, created_by) VALUES ($1, $2, $3)")
+        .bind(purchase_id)
+        .bind(supplier)
+        .bind(actor)
+        .execute(pool)
+        .await
+        .expect("seed draft purchase");
+
+    let item_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(item_id)
+    .bind(purchase_id)
+    .bind(product)
+    .bind(quantity)
+    .bind(unit_cost)
+    .execute(pool)
+    .await
+    .expect("seed purchase item");
+
+    let supplier_name: String = sqlx::query_scalar("SELECT name FROM suppliers WHERE id = $1")
+        .bind(supplier)
+        .fetch_one(pool)
+        .await
+        .expect("supplier name");
+    sqlx::query(
+        "UPDATE purchases
+         SET status = 'completed', supplier_name = $2, total = $3,
+             completed_by = $4, completed_at = now()
+         WHERE id = $1",
+    )
+    .bind(purchase_id)
+    .bind(supplier_name)
+    .bind(total)
+    .bind(actor)
+    .execute(pool)
+    .await
+    .expect("complete purchase");
+    (purchase_id, item_id)
+}
+
 #[sqlx::test]
 async fn credit_notes_and_items_are_append_only_and_restrict_delete(pool: PgPool) {
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
     let product = seed_product(&pool, "Flour").await;
     let customer = seed_customer(&pool, "Alice").await;
     let sale = seed_completed_sale(&pool, actor, customer).await;
@@ -212,7 +267,7 @@ async fn credit_notes_and_items_are_append_only_and_restrict_delete(pool: PgPool
 
 #[sqlx::test]
 async fn closed_purchases_and_items_are_immutable_and_restrict_delete(pool: PgPool) {
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
     let flour = seed_product(&pool, "Flour").await;
     let sugar = seed_product(&pool, "Sugar").await;
     let supplier = seed_supplier(&pool, "Mill Co").await;
@@ -492,7 +547,7 @@ const PURCHASES_COST_ACCOUNT: &str = "00000000-0000-4000-8000-000000000002";
 
 #[sqlx::test]
 async fn unified_ledger_tables_are_append_only_and_entity_accounts_are_pinned(pool: PgPool) {
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
     let (customer_id, ar_account) = seed_customer_with_account(&pool, "Alice").await;
     let (supplier_id, ap_account) = seed_supplier_with_account(&pool, "Mill Co").await;
     let (wallet_id, wallet_account, method_id) =
@@ -665,7 +720,7 @@ async fn unified_ledger_tables_are_append_only_and_entity_accounts_are_pinned(po
 
 #[sqlx::test]
 async fn journal_entries_enforce_double_entry_balance_and_minimum_lines(pool: PgPool) {
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
     let (_, ar_account) = seed_customer_with_account(&pool, "Balance Check").await;
     let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
 
@@ -758,7 +813,7 @@ async fn journal_entries_enforce_double_entry_balance_and_minimum_lines(pool: Pg
 
 #[sqlx::test]
 async fn journal_reversals_must_mirror_original_and_be_unique(pool: PgPool) {
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
     let (_, ar_account) = seed_customer_with_account(&pool, "Reversal Customer").await;
     let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
 
@@ -875,7 +930,7 @@ async fn journal_reversals_must_mirror_original_and_be_unique(pool: PgPool) {
 
 #[sqlx::test]
 async fn journal_line_counterpart_and_allocations_enforce_bounds_and_kinds(pool: PgPool) {
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
     let (cust_a, ar_a) = seed_customer_with_account(&pool, "Customer A").await;
     let (_, ar_b) = seed_customer_with_account(&pool, "Customer B").await;
     let (_, wallet_account, method_id) =
@@ -1066,7 +1121,7 @@ async fn journal_line_counterpart_and_allocations_enforce_bounds_and_kinds(pool:
 
 #[sqlx::test]
 async fn refund_lines_must_be_fully_attributed_at_commit(pool: PgPool) {
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
     let (_, ar_account) = seed_customer_with_account(&pool, "Refund Attr").await;
     let (_, wallet_account, method_id) =
         seed_wallet_and_method_with_account(&pool, "Drawer", "Cash").await;
@@ -1279,7 +1334,7 @@ async fn refund_lines_must_be_fully_attributed_at_commit(pool: PgPool) {
 
 #[sqlx::test]
 async fn credit_notes_and_purchase_returns_total_ceiling_enforced_at_db_level(pool: PgPool) {
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
     let customer = seed_customer(&pool, "Ceiling Cust").await;
     let supplier = seed_supplier(&pool, "Ceiling Sup").await;
     let sale = seed_completed_sale(&pool, actor, customer).await; // total = 100.00
@@ -1481,8 +1536,10 @@ async fn purchase_external_reference_is_optional_duplicable_and_frozen(pool: PgP
 
     // Two purchases of the same supplier may carry the same reference.
     let supplier = seed_supplier(&pool, "Invoice Co").await;
+    let first_actor = seed_actor(&pool, "buyer-a").await;
+    let second_actor = seed_actor(&pool, "buyer-b").await;
     let mut ids = Vec::new();
-    for actor in [Uuid::now_v7(), Uuid::now_v7()] {
+    for actor in [first_actor, second_actor] {
         let id = Uuid::now_v7();
         sqlx::query(
             "INSERT INTO purchases (id, status, supplier_id, external_reference, created_by)
@@ -1506,7 +1563,7 @@ async fn purchase_external_reference_is_optional_duplicable_and_frozen(pool: PgP
          WHERE id = $1",
     )
     .bind(closed)
-    .bind(Uuid::now_v7())
+    .bind(first_actor)
     .execute(&pool)
     .await
     .expect("closing a draft purchase must succeed");
@@ -1687,7 +1744,7 @@ async fn a_service_cannot_receive_stock_movements(pool: PgPool) {
 
 #[sqlx::test]
 async fn a_service_cannot_be_a_quantity_line(pool: PgPool) {
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
     let service = seed_service(&pool, "Installation").await;
     let customer = seed_customer(&pool, "Alice").await;
     let sale = seed_completed_sale(&pool, actor, customer).await;
@@ -1708,7 +1765,7 @@ async fn a_service_cannot_be_a_quantity_line(pool: PgPool) {
 
 #[sqlx::test]
 async fn whole_quantities_are_enforced_for_a_unit_product(pool: PgPool) {
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
     let bottle = seed_product(&pool, "Bottle of wine").await;
     let customer = seed_customer(&pool, "Alice").await;
     let sale = seed_completed_sale(&pool, actor, customer).await;
@@ -1739,7 +1796,7 @@ async fn whole_quantities_are_enforced_for_a_unit_product(pool: PgPool) {
 
 #[sqlx::test]
 async fn a_measured_unit_allows_fractional_quantities(pool: PgPool) {
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
     let flour = seed_product_in_unit(&pool, "Flour", "g").await;
     let sale = seed_draft_sale(&pool, actor).await;
 
@@ -1782,7 +1839,7 @@ async fn a_unit_change_cannot_orphan_fractional_history(pool: PgPool) {
 #[sqlx::test]
 async fn a_product_with_quantity_history_cannot_become_a_service(pool: PgPool) {
     // A completed movement.
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
     let delivered = seed_product(&pool, "Delivered").await;
     try_movement(&pool, delivered, dec!(1))
         .await
@@ -2011,7 +2068,7 @@ async fn quantity_trigger_leaves_missing_products_to_the_fk(pool: PgPool) {
     // The quantity trigger's `NOT FOUND` branch returns the row untouched so
     // the foreign key, not a crash and not the quantity rule, rejects a
     // line naming a product that does not exist -- even a fractional one.
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
     let customer = seed_customer(&pool, "Alice").await;
     let sale = seed_completed_sale(&pool, actor, customer).await;
     let note = seed_credit_note(&pool, sale, actor).await;
@@ -2044,7 +2101,7 @@ async fn quantity_trigger_leaves_missing_products_to_the_fk(pool: PgPool) {
 #[sqlx::test]
 async fn journal_entry_cannot_reverse_itself(pool: PgPool) {
     let entry_id = Uuid::now_v7();
-    let actor = Uuid::now_v7();
+    let actor = seed_actor(&pool, "actor").await;
     let err = sqlx::query(
         "INSERT INTO journal_entries (id, entry_type, reverses_entry_id, created_by)
          VALUES ($1, 'reversal', $1, $2)",
@@ -2060,4 +2117,256 @@ async fn journal_entry_cannot_reverse_itself(pool: PgPool) {
             .contains("journal_entries_not_self_reversal"),
         "unexpected error: {err}"
     );
+}
+
+#[sqlx::test]
+async fn actor_columns_reject_unknown_users(pool: PgPool) {
+    let actor = seed_actor(&pool, "actor").await;
+    let unknown = Uuid::now_v7();
+    let product = seed_product(&pool, "Flour").await;
+    let customer = seed_customer(&pool, "Alice").await;
+    let supplier = seed_supplier(&pool, "Mill Co").await;
+    let sale = seed_completed_sale(&pool, actor, customer).await;
+    let (purchase, _) = seed_completed_purchase_with_item(
+        &pool,
+        actor,
+        supplier,
+        product,
+        dec!(1),
+        dec!(5.00),
+        dec!(10.00),
+    )
+    .await;
+
+    let err = sqlx::query("INSERT INTO sales (id, created_by) VALUES ($1, $2)")
+        .bind(Uuid::now_v7())
+        .bind(unknown)
+        .execute(&pool)
+        .await
+        .expect_err("sales.created_by must reference an existing user");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    let err = sqlx::query("INSERT INTO sales (id, created_by, completed_by) VALUES ($1, $2, $3)")
+        .bind(Uuid::now_v7())
+        .bind(actor)
+        .bind(unknown)
+        .execute(&pool)
+        .await
+        .expect_err("sales.completed_by must reference an existing user");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    let err = sqlx::query("INSERT INTO purchases (id, created_by) VALUES ($1, $2)")
+        .bind(Uuid::now_v7())
+        .bind(unknown)
+        .execute(&pool)
+        .await
+        .expect_err("purchases.created_by must reference an existing user");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    let err =
+        sqlx::query("INSERT INTO purchases (id, created_by, completed_by) VALUES ($1, $2, $3)")
+            .bind(Uuid::now_v7())
+            .bind(actor)
+            .bind(unknown)
+            .execute(&pool)
+            .await
+            .expect_err("purchases.completed_by must reference an existing user");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    let err = sqlx::query(
+        "INSERT INTO credit_notes (id, sale_id, total, created_by) VALUES ($1, $2, 0.00, $3)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(sale)
+    .bind(unknown)
+    .execute(&pool)
+    .await
+    .expect_err("credit_notes.created_by must reference an existing user");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    let err = sqlx::query(
+        "INSERT INTO purchase_returns (id, purchase_id, total, created_by)
+         VALUES ($1, $2, 0.00, $3)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(purchase)
+    .bind(unknown)
+    .execute(&pool)
+    .await
+    .expect_err("purchase_returns.created_by must reference an existing user");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    let err = sqlx::query(
+        "INSERT INTO stock_movements (id, product_id, reason, quantity, created_by)
+         VALUES ($1, $2, 'purchase', 1, $3)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(product)
+    .bind(unknown)
+    .execute(&pool)
+    .await
+    .expect_err("stock_movements.created_by must reference an existing user");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    let err = sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, created_by)
+         VALUES ($1, 'sale_completion', $2)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(unknown)
+    .execute(&pool)
+    .await
+    .expect_err("journal_entries.created_by must reference an existing user");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+}
+
+#[sqlx::test]
+async fn referenced_users_cannot_be_deleted(pool: PgPool) {
+    let actor = seed_actor(&pool, "actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let customer = seed_customer(&pool, "Alice").await;
+    let supplier = seed_supplier(&pool, "Mill Co").await;
+    let sale = seed_completed_sale(&pool, actor, customer).await;
+    let (purchase, _) = seed_completed_purchase_with_item(
+        &pool,
+        actor,
+        supplier,
+        product,
+        dec!(1),
+        dec!(5.00),
+        dec!(10.00),
+    )
+    .await;
+    let ar_account = seed_ledger_account(&pool, "customer_ar", "debit").await;
+    let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
+
+    for column in [
+        "sales.created_by",
+        "sales.completed_by",
+        "purchases.created_by",
+        "purchases.completed_by",
+        "credit_notes.created_by",
+        "purchase_returns.created_by",
+        "stock_movements.created_by",
+        "journal_entries.created_by",
+    ] {
+        let target = seed_actor(&pool, "target").await;
+        match column {
+            "sales.created_by" => {
+                sqlx::query("INSERT INTO sales (id, created_by) VALUES ($1, $2)")
+                    .bind(Uuid::now_v7())
+                    .bind(target)
+                    .execute(&pool)
+                    .await
+                    .expect("seed sale by target actor");
+            }
+            "sales.completed_by" => {
+                sqlx::query("INSERT INTO sales (id, created_by, completed_by) VALUES ($1, $2, $3)")
+                    .bind(Uuid::now_v7())
+                    .bind(actor)
+                    .bind(target)
+                    .execute(&pool)
+                    .await
+                    .expect("seed sale completed by target actor");
+            }
+            "purchases.created_by" => {
+                sqlx::query("INSERT INTO purchases (id, created_by) VALUES ($1, $2)")
+                    .bind(Uuid::now_v7())
+                    .bind(target)
+                    .execute(&pool)
+                    .await
+                    .expect("seed purchase by target actor");
+            }
+            "purchases.completed_by" => {
+                sqlx::query(
+                    "INSERT INTO purchases (id, created_by, completed_by) VALUES ($1, $2, $3)",
+                )
+                .bind(Uuid::now_v7())
+                .bind(actor)
+                .bind(target)
+                .execute(&pool)
+                .await
+                .expect("seed purchase completed by target actor");
+            }
+            "credit_notes.created_by" => {
+                sqlx::query(
+                    "INSERT INTO credit_notes (id, sale_id, total, created_by)
+                     VALUES ($1, $2, 0.00, $3)",
+                )
+                .bind(Uuid::now_v7())
+                .bind(sale)
+                .bind(target)
+                .execute(&pool)
+                .await
+                .expect("seed credit note by target actor");
+            }
+            "purchase_returns.created_by" => {
+                sqlx::query(
+                    "INSERT INTO purchase_returns (id, purchase_id, total, created_by)
+                     VALUES ($1, $2, 0.00, $3)",
+                )
+                .bind(Uuid::now_v7())
+                .bind(purchase)
+                .bind(target)
+                .execute(&pool)
+                .await
+                .expect("seed purchase return by target actor");
+            }
+            "stock_movements.created_by" => {
+                sqlx::query(
+                    "INSERT INTO stock_movements (id, product_id, reason, quantity, created_by)
+                     VALUES ($1, $2, 'purchase', 1, $3)",
+                )
+                .bind(Uuid::now_v7())
+                .bind(product)
+                .bind(target)
+                .execute(&pool)
+                .await
+                .expect("seed stock movement by target actor");
+            }
+            "journal_entries.created_by" => {
+                let entry_id = Uuid::now_v7();
+                let mut tx = pool.begin().await.expect("begin journal entry tx");
+                sqlx::query(
+                    "INSERT INTO journal_entries (id, entry_type, created_by)
+                     VALUES ($1, 'sale_completion', $2)",
+                )
+                .bind(entry_id)
+                .bind(target)
+                .execute(&mut *tx)
+                .await
+                .expect("seed journal entry by target actor");
+                sqlx::query(
+                    "INSERT INTO journal_lines
+                        (id, entry_id, line_no, account_id, line_kind, debit, credit)
+                     VALUES
+                       ($1, $3, 1, $4, 'charge',      1.00, 0.00),
+                       ($2, $3, 2, $5, 'revenue_leg', 0.00, 1.00)",
+                )
+                .bind(Uuid::now_v7())
+                .bind(Uuid::now_v7())
+                .bind(entry_id)
+                .bind(ar_account)
+                .bind(revenue_account)
+                .execute(&mut *tx)
+                .await
+                .expect("seed journal lines");
+                tx.commit().await.expect("commit balanced journal entry");
+            }
+            other => panic!("unhandled actor column {other}"),
+        }
+
+        let err = sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(target)
+            .execute(&pool)
+            .await
+            .expect_err(&format!(
+                "deleting a user referenced by {column} must be blocked"
+            ));
+        assert_eq!(
+            db_error_code(&err).as_deref(),
+            Some("23001"),
+            "{column}: {err}"
+        );
+    }
 }
