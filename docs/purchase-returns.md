@@ -97,6 +97,28 @@ refunds), `docs/payments.md` (wallets and the double-entry core),
    replay without writing duplicate rows. Any failure rolls back cleanly with
    zero side effects.
 
+## Historical snapshots
+
+Issued return lines never read the live catalog for display. When a return is
+created, each `purchase_return_items` row copies the parent completed purchase
+line's frozen snapshot: `product_name`, optional `sku` (`NULL` preserved), and
+`unit_code`, alongside the frozen `unit_cost`. `item_rows` reads those stored
+columns directly, so renaming a product, changing its SKU, or changing its unit
+later never rewrites a historical return.
+
+The returnable-lines view reads the same `product_name`, `sku`, and `unit_code`
+from the completed parent `purchase_items` row; it still joins
+`products`/`product_units` only for the live `allows_fractional` flag that
+validates fractional-quantity returns. The summary header exposes
+`supplier_tax_id` read directly from frozen `purchases.supplier_tax_id` (never
+`COALESCE` with the live supplier row), so a `NULL` tax ID at purchase
+completion stays `null` even if a tax ID is added later.
+
+The database pins the snapshot text with
+`purchase_return_items_product_name_not_blank`,
+`purchase_return_items_sku_not_blank`, and
+`purchase_return_items_unit_code_not_blank`.
+
 ## Database line-item integrity
 
 `purchase_return_items` carries `purchase_id` and `purchase_item_id` alongside
@@ -145,8 +167,8 @@ directions.
 
 | Method | Route | What it does |
 |---|---|---|
-| GET | `/api/v1/purchases/{id}/returns` | `200` `PurchaseReturnsSummaryResponse`: purchase totals, `purchase_outstanding`, `wallet_refundable_capacity`, returnable lines, and issued returns (each carrying `operator: { id, display_name } \| null` `ActorRef`, preserved even if the issuing user is later deactivated) in a `REPEATABLE READ, READ ONLY` snapshot (`404` unknown purchase) |
-| POST | `/api/v1/purchases/{id}/returns` | Creates a return from `{reason?, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}` (`reason` may be omitted, `null` or blank, at most 500 characters, and is `null` in the response when none was given); `201` fresh / `200` replay `PurchaseReturnResponse` (including `operator: { id, display_name } \| null`) |
+| GET | `/api/v1/purchases/{id}/returns` | `200` `PurchaseReturnsSummaryResponse`: frozen `supplier_tax_id`, purchase totals, `purchase_outstanding`, `wallet_refundable_capacity`, returnable lines (each with `product_name`, `product_sku`, `unit_code` snapshots from the completed purchase), and issued returns (each carrying `operator: { id, display_name } \| null` `ActorRef`, preserved even if the issuing user is later deactivated) in a `REPEATABLE READ, READ ONLY` snapshot (`404` unknown purchase) |
+| POST | `/api/v1/purchases/{id}/returns` | Creates a return from `{reason?, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}` (`reason` may be omitted, `null` or blank, at most 500 characters, and is `null` in the response when none was given); `201` fresh / `200` replay `PurchaseReturnResponse` (including `operator: { id, display_name } \| null` and frozen `product_name`, `product_sku`, `unit_code` on each item) |
 
 ## UI
 

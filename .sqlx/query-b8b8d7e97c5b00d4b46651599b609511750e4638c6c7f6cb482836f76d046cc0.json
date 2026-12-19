@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT pri.id,\n               pri.purchase_return_id,\n               pri.product_id,\n               p.name AS \"product_name!\",\n               pri.quantity,\n               pri.unit_cost\n        FROM purchase_return_items pri\n        JOIN products p ON p.id = pri.product_id\n        WHERE pri.purchase_return_id = ANY($1)\n        ORDER BY p.name, pri.id\n        ",
+  "query": "\n        SELECT pri.id,\n               pri.purchase_return_id,\n               pri.product_id,\n               pri.product_name AS \"product_name!\",\n               pri.sku AS \"product_sku?\",\n               pri.unit_code AS \"unit_code!\",\n               pri.quantity,\n               pri.unit_cost\n        FROM purchase_return_items pri\n        WHERE pri.purchase_return_id = ANY($1)\n        ORDER BY pri.product_name, pri.id\n        ",
   "describe": {
     "columns": [
       {
@@ -42,13 +42,35 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "products",
-            "name": "name"
+            "table": "purchase_return_items",
+            "name": "product_name"
           }
         }
       },
       {
         "ordinal": 4,
+        "name": "product_sku?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "purchase_return_items",
+            "name": "sku"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "unit_code!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "purchase_return_items",
+            "name": "unit_code"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "quantity",
         "type_info": "Numeric",
         "origin": {
@@ -59,7 +81,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 7,
         "name": "unit_cost",
         "type_info": "Numeric",
         "origin": {
@@ -80,9 +102,11 @@
       false,
       false,
       false,
+      true,
+      false,
       false,
       false
     ]
   },
-  "hash": "047e4882d9f9c1ff4f97968f723084d8bf8bd59aee66090159d6f94c5c5ed9ad"
+  "hash": "b8b8d7e97c5b00d4b46651599b609511750e4638c6c7f6cb482836f76d046cc0"
 }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT s.status AS \"status: SaleStatus\",\n               s.total,\n               s.customer_id,\n               COALESCE(s.customer_name, c.name) AS \"customer_name?\"\n        FROM sales s\n        LEFT JOIN customers c ON c.id = s.customer_id\n        WHERE s.id = $1\n        ",
+  "query": "\n        SELECT s.status AS \"status: SaleStatus\",\n               s.total,\n               s.customer_id,\n               COALESCE(s.customer_name, c.name) AS \"customer_name?\",\n               s.customer_tax_id AS \"customer_tax_id?\"\n        FROM sales s\n        LEFT JOIN customers c ON c.id = s.customer_id\n        WHERE s.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -52,6 +52,17 @@
         "name": "customer_name?",
         "type_info": "Text",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "customer_tax_id?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sales",
+            "name": "customer_tax_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -63,8 +74,9 @@
       false,
       true,
       true,
-      null
+      null,
+      true
     ]
   },
-  "hash": "8aea6fec42d00870462732c6ae3b33ee79149fd436ae90d2a63aa2269b91c440"
+  "hash": "e3168352cb6ca7901db8c371583793660d67d28532724847e9a668710c284728"
 }

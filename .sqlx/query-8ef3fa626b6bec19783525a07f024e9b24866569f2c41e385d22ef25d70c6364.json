@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT pi.id AS purchase_item_id,\n               pi.product_id,\n               p.name AS \"product_name!\",\n               pi.quantity,\n               pi.unit_cost,\n               u.code AS \"unit_code!\",\n               u.allows_fractional AS \"unit_allows_fractional!\",\n               COALESCE((\n                   SELECT SUM(pri.quantity)\n                   FROM purchase_return_items pri\n                   WHERE pri.purchase_item_id = pi.id\n               ), 0) AS \"returned_quantity!: Decimal\"\n        FROM purchase_items pi\n        JOIN products p ON p.id = pi.product_id\n        JOIN product_units u ON u.id = p.unit_id\n        WHERE pi.purchase_id = $1\n        ORDER BY pi.created_at, pi.id\n        ",
+  "query": "\n        SELECT pi.id AS purchase_item_id,\n               pi.product_id,\n               pi.product_name AS \"product_name!\",\n               pi.sku AS \"product_sku?\",\n               pi.quantity,\n               pi.unit_cost,\n               pi.unit_code AS \"unit_code!\",\n               u.allows_fractional AS \"unit_allows_fractional!\",\n               COALESCE((\n                   SELECT SUM(pri.quantity)\n                   FROM purchase_return_items pri\n                   WHERE pri.purchase_item_id = pi.id\n               ), 0) AS \"returned_quantity!: Decimal\"\n        FROM purchase_items pi\n        JOIN products p ON p.id = pi.product_id\n        JOIN product_units u ON u.id = p.unit_id\n        WHERE pi.purchase_id = $1\n        ORDER BY pi.created_at, pi.id\n        ",
   "describe": {
     "columns": [
       {
@@ -31,13 +31,24 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "products",
-            "name": "name"
+            "table": "purchase_items",
+            "name": "product_name"
           }
         }
       },
       {
         "ordinal": 3,
+        "name": "product_sku?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "purchase_items",
+            "name": "sku"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "quantity",
         "type_info": "Numeric",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "unit_cost",
         "type_info": "Numeric",
         "origin": {
@@ -59,18 +70,18 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "unit_code!",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "product_units",
-            "name": "code"
+            "table": "purchase_items",
+            "name": "unit_code"
           }
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "unit_allows_fractional!",
         "type_info": "Bool",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "returned_quantity!: Decimal",
         "type_info": "Numeric",
         "origin": "Expression"
@@ -96,6 +107,7 @@
       false,
       false,
       false,
+      true,
       false,
       false,
       false,
@@ -103,5 +115,5 @@
       null
     ]
   },
-  "hash": "a486624217553fb843a9613986e42a0db4a5d8d5bafa4aa2be8ad27ffd77c341"
+  "hash": "8ef3fa626b6bec19783525a07f024e9b24866569f2c41e385d22ef25d70c6364"
 }

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO purchase_return_items\n                (id, purchase_return_id, purchase_id, purchase_item_id, product_id,\n                 product_name, sku, unit_code, quantity, unit_cost)\n            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Numeric",
+        "Numeric"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7c97e838853c08dbe9c1bc3f963c745de82fd57836a99567c614a8283b92aebc"
+}

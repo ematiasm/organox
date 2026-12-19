@@ -7707,6 +7707,7 @@
         "required": [
           "product_id",
           "product_name",
+          "unit_code",
           "quantity",
           "unit_price",
           "subtotal"
@@ -7717,13 +7718,25 @@
             "format": "uuid"
           },
           "product_name": {
-            "type": "string"
+            "type": "string",
+            "description": "Product name snapshot copied from the credited sale line."
+          },
+          "product_sku": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Product SKU snapshot copied from the credited sale line (`null` when\nthe sale line had no SKU)."
           },
           "quantity": {
             "type": "string"
           },
           "subtotal": {
             "type": "string"
+          },
+          "unit_code": {
+            "type": "string",
+            "description": "Product unit code snapshot copied from the credited sale line."
           },
           "unit_price": {
             "type": "string"
@@ -7898,6 +7911,7 @@
         "required": [
           "product_id",
           "product_name",
+          "unit_code",
           "quantity",
           "unit_price",
           "credited_quantity",
@@ -7912,13 +7926,25 @@
             "format": "uuid"
           },
           "product_name": {
-            "type": "string"
+            "type": "string",
+            "description": "Product name snapshot from the completed parent sale line."
+          },
+          "product_sku": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Product SKU snapshot from the completed parent sale line (`null` when\nthe sale line had no SKU)."
           },
           "quantity": {
             "type": "string"
           },
           "returnable_quantity": {
             "type": "string"
+          },
+          "unit_code": {
+            "type": "string",
+            "description": "Product unit code snapshot from the completed parent sale line."
           },
           "unit_price": {
             "type": "string"
@@ -9335,6 +9361,7 @@
         "required": [
           "product_id",
           "product_name",
+          "unit_code",
           "quantity",
           "unit_cost",
           "subtotal"
@@ -9345,13 +9372,25 @@
             "format": "uuid"
           },
           "product_name": {
-            "type": "string"
+            "type": "string",
+            "description": "Product name snapshot copied from the returned purchase line."
+          },
+          "product_sku": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Product SKU snapshot copied from the returned purchase line (`null`\nwhen the purchase line had no SKU)."
           },
           "quantity": {
             "type": "string"
           },
           "subtotal": {
             "type": "string"
+          },
+          "unit_code": {
+            "type": "string",
+            "description": "Product unit code snapshot copied from the returned purchase line."
           },
           "unit_cost": {
             "type": "string"
@@ -9538,6 +9577,13 @@
               "string",
               "null"
             ]
+          },
+          "supplier_tax_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Supplier tax ID snapshot frozen on the parent completed purchase\n(`null` when the supplier had no tax ID at completion)."
           },
           "wallet_refundable_capacity": {
             "type": "string",
@@ -9955,6 +10001,7 @@
         "required": [
           "product_id",
           "product_name",
+          "unit_code",
           "quantity",
           "unit_cost",
           "returned_quantity",
@@ -9966,7 +10013,15 @@
             "format": "uuid"
           },
           "product_name": {
-            "type": "string"
+            "type": "string",
+            "description": "Product name snapshot from the completed parent purchase line."
+          },
+          "product_sku": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Product SKU snapshot from the completed parent purchase line (`null`\nwhen the purchase line had no SKU)."
           },
           "quantity": {
             "type": "string"
@@ -9976,6 +10031,10 @@
           },
           "returned_quantity": {
             "type": "string"
+          },
+          "unit_code": {
+            "type": "string",
+            "description": "Product unit code snapshot from the completed parent purchase line."
           },
           "unit_cost": {
             "type": "string"
@@ -10022,6 +10081,13 @@
               "string",
               "null"
             ]
+          },
+          "customer_tax_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Customer tax ID snapshot frozen on the parent completed sale (`null`\nfor anonymous sales or customers without a tax ID)."
           },
           "items": {
             "type": "array",

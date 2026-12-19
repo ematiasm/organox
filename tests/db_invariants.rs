@@ -262,8 +262,8 @@ async fn credit_notes_and_items_are_append_only_and_restrict_delete(pool: PgPool
     let item_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO credit_note_items
-            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5, 1, 50.00)",
+            (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 50.00)",
     )
     .bind(item_id)
     .bind(note_id)
@@ -1872,8 +1872,8 @@ async fn try_credit_note_item(
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
     sqlx::query(
         "INSERT INTO credit_note_items
-            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5, $6, 10.00)",
+            (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', $6, 10.00)",
     )
     .bind(Uuid::now_v7())
     .bind(note)
@@ -1895,8 +1895,8 @@ async fn try_purchase_return_item(
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
     sqlx::query(
         "INSERT INTO purchase_return_items
-            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, $4, $5, $6, 10.00)",
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', $6, 10.00)",
     )
     .bind(Uuid::now_v7())
     .bind(ret)
@@ -2462,8 +2462,8 @@ async fn credit_note_items_enforce_composite_sale_line_keys(pool: PgPool) {
     // A line matching the note's sale and the exact sale item succeeds.
     sqlx::query(
         "INSERT INTO credit_note_items
-            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+            (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(note)
@@ -2477,8 +2477,8 @@ async fn credit_note_items_enforce_composite_sale_line_keys(pool: PgPool) {
     // A note from another sale cannot take a line paid through this sale.
     let err = sqlx::query(
         "INSERT INTO credit_note_items
-            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+            (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(note)
@@ -2493,8 +2493,8 @@ async fn credit_note_items_enforce_composite_sale_line_keys(pool: PgPool) {
     // The sale must match the chosen sale item too.
     let err = sqlx::query(
         "INSERT INTO credit_note_items
-            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+            (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(note)
@@ -2510,8 +2510,8 @@ async fn credit_note_items_enforce_composite_sale_line_keys(pool: PgPool) {
     let wrong_product_note = seed_credit_note(&pool, sale_a, actor).await;
     let err = sqlx::query(
         "INSERT INTO credit_note_items
-            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+            (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(wrong_product_note)
@@ -2526,8 +2526,8 @@ async fn credit_note_items_enforce_composite_sale_line_keys(pool: PgPool) {
     // A sale item id that does not exist is rejected by the composite FK.
     let err = sqlx::query(
         "INSERT INTO credit_note_items
-            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+            (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(note)
@@ -2542,8 +2542,8 @@ async fn credit_note_items_enforce_composite_sale_line_keys(pool: PgPool) {
     // One note may not name the same sale item twice.
     let err = sqlx::query(
         "INSERT INTO credit_note_items
-            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+            (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(note)
@@ -2575,8 +2575,8 @@ async fn credit_note_items_enforce_price_and_quantity_ceiling(pool: PgPool) {
     let mismatch_note = seed_credit_note(&pool, sale, actor).await;
     let err = sqlx::query(
         "INSERT INTO credit_note_items
-            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5, 1, 4.99)",
+            (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 4.99)",
     )
     .bind(Uuid::now_v7())
     .bind(mismatch_note)
@@ -2595,8 +2595,8 @@ async fn credit_note_items_enforce_price_and_quantity_ceiling(pool: PgPool) {
     let too_much_note = seed_credit_note(&pool, sale, actor).await;
     let err = sqlx::query(
         "INSERT INTO credit_note_items
-            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5, 11, 5.00)",
+            (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 11, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(too_much_note)
@@ -2615,8 +2615,8 @@ async fn credit_note_items_enforce_price_and_quantity_ceiling(pool: PgPool) {
     let first_note = seed_credit_note(&pool, sale, actor).await;
     sqlx::query(
         "INSERT INTO credit_note_items
-            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5, 6, 5.00)",
+            (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 6, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(first_note)
@@ -2630,8 +2630,8 @@ async fn credit_note_items_enforce_price_and_quantity_ceiling(pool: PgPool) {
     let second_note = seed_credit_note(&pool, sale, actor).await;
     let err = sqlx::query(
         "INSERT INTO credit_note_items
-            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5, 5, 5.00)",
+            (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 5, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(second_note)
@@ -2649,8 +2649,8 @@ async fn credit_note_items_enforce_price_and_quantity_ceiling(pool: PgPool) {
     // Reaching the ceiling exactly still succeeds.
     sqlx::query(
         "INSERT INTO credit_note_items
-            (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5, 4, 5.00)",
+            (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 4, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(second_note)
@@ -2686,8 +2686,8 @@ async fn credit_note_ceiling_is_checked_at_commit_not_insert(pool: PgPool) {
     for (note, quantity) in [(first_note, dec!(3)), (second_note, dec!(3))] {
         sqlx::query(
             "INSERT INTO credit_note_items
-                (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
-             VALUES ($1, $2, $3, $4, $5, $6, 5.00)",
+                (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+             VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', $6, 5.00)",
         )
         .bind(Uuid::now_v7())
         .bind(note)
@@ -2740,8 +2740,8 @@ async fn purchase_return_items_enforce_composite_purchase_line_keys(pool: PgPool
     // A line matching the return's purchase and the exact purchase item succeeds.
     sqlx::query(
         "INSERT INTO purchase_return_items
-            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(ret)
@@ -2755,8 +2755,8 @@ async fn purchase_return_items_enforce_composite_purchase_line_keys(pool: PgPool
     // A return from another purchase cannot take a line paid through this one.
     let err = sqlx::query(
         "INSERT INTO purchase_return_items
-            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(ret)
@@ -2771,8 +2771,8 @@ async fn purchase_return_items_enforce_composite_purchase_line_keys(pool: PgPool
     // The purchase must match the chosen purchase item too.
     let err = sqlx::query(
         "INSERT INTO purchase_return_items
-            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(ret)
@@ -2788,8 +2788,8 @@ async fn purchase_return_items_enforce_composite_purchase_line_keys(pool: PgPool
     let wrong_product_return = seed_purchase_return_on(&pool, purchase_a, actor).await;
     let err = sqlx::query(
         "INSERT INTO purchase_return_items
-            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(wrong_product_return)
@@ -2804,8 +2804,8 @@ async fn purchase_return_items_enforce_composite_purchase_line_keys(pool: PgPool
     // A purchase item id that does not exist is rejected by the composite FK.
     let err = sqlx::query(
         "INSERT INTO purchase_return_items
-            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(ret)
@@ -2820,8 +2820,8 @@ async fn purchase_return_items_enforce_composite_purchase_line_keys(pool: PgPool
     // One return may not name the same purchase item twice.
     let err = sqlx::query(
         "INSERT INTO purchase_return_items
-            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(ret)
@@ -2853,8 +2853,8 @@ async fn purchase_return_items_enforce_cost_and_quantity_ceiling(pool: PgPool) {
     let mismatch_return = seed_purchase_return_on(&pool, purchase, actor).await;
     let err = sqlx::query(
         "INSERT INTO purchase_return_items
-            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, $4, $5, 1, 4.99)",
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 4.99)",
     )
     .bind(Uuid::now_v7())
     .bind(mismatch_return)
@@ -2873,8 +2873,8 @@ async fn purchase_return_items_enforce_cost_and_quantity_ceiling(pool: PgPool) {
     let too_much_return = seed_purchase_return_on(&pool, purchase, actor).await;
     let err = sqlx::query(
         "INSERT INTO purchase_return_items
-            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, $4, $5, 11, 5.00)",
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 11, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(too_much_return)
@@ -2893,8 +2893,8 @@ async fn purchase_return_items_enforce_cost_and_quantity_ceiling(pool: PgPool) {
     let first_return = seed_purchase_return_on(&pool, purchase, actor).await;
     sqlx::query(
         "INSERT INTO purchase_return_items
-            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, $4, $5, 6, 5.00)",
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 6, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(first_return)
@@ -2908,8 +2908,8 @@ async fn purchase_return_items_enforce_cost_and_quantity_ceiling(pool: PgPool) {
     let second_return = seed_purchase_return_on(&pool, purchase, actor).await;
     let err = sqlx::query(
         "INSERT INTO purchase_return_items
-            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, $4, $5, 5, 5.00)",
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 5, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(second_return)
@@ -2927,8 +2927,8 @@ async fn purchase_return_items_enforce_cost_and_quantity_ceiling(pool: PgPool) {
     // Reaching the ceiling exactly still succeeds.
     sqlx::query(
         "INSERT INTO purchase_return_items
-            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, $4, $5, 4, 5.00)",
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 4, 5.00)",
     )
     .bind(Uuid::now_v7())
     .bind(second_return)
@@ -2964,8 +2964,8 @@ async fn purchase_return_ceiling_is_checked_at_commit_not_insert(pool: PgPool) {
     for (ret, quantity) in [(first_return, dec!(3)), (second_return, dec!(3))] {
         sqlx::query(
             "INSERT INTO purchase_return_items
-                (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
-             VALUES ($1, $2, $3, $4, $5, $6, 5.00)",
+                (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+             VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', $6, 5.00)",
         )
         .bind(Uuid::now_v7())
         .bind(ret)
@@ -4258,4 +4258,193 @@ async fn purchase_snapshot_checks_reject_dangling_and_blank_values(pool: PgPool)
     .execute(&pool)
     .await
     .expect("a purchase item with NULL sku and non-blank snapshot text must be accepted");
+}
+
+/// The return-line snapshot columns are guarded at the database layer: blank
+/// product names, SKUs and unit codes are refused on both return item tables
+/// while a NULL SKU stays accepted.
+#[sqlx::test]
+async fn return_snapshot_checks_reject_blank_values(pool: PgPool) {
+    let actor = seed_actor(&pool, "return-snapshot-actor").await;
+    let product = seed_product(&pool, "Snapshot Product").await;
+    let customer = seed_customer(&pool, "Snapshot Customer").await;
+    let supplier = seed_supplier(&pool, "Snapshot Supplier").await;
+    let (sale, sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(10),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let note = seed_credit_note(&pool, sale, actor).await;
+    let (purchase, purchase_item) = seed_completed_purchase_with_item(
+        &pool,
+        actor,
+        supplier,
+        product,
+        dec!(10),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let purchase_return = seed_purchase_return_on(&pool, purchase, actor).await;
+
+    for blank in ["", "   "] {
+        let err = sqlx::query(
+            "INSERT INTO credit_note_items
+                (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+             VALUES ($1, $2, $3, $4, $5, $6, NULL, 'unit', 1, 10.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(note)
+        .bind(sale)
+        .bind(sale_item)
+        .bind(product)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank credit_note_items.product_name must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("credit_note_items_product_name_not_blank"),
+            "{err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO credit_note_items
+                (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+             VALUES ($1, $2, $3, $4, $5, 'Product', $6, 'unit', 1, 10.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(note)
+        .bind(sale)
+        .bind(sale_item)
+        .bind(product)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank credit_note_items.sku must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("credit_note_items_sku_not_blank"),
+            "{err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO credit_note_items
+                (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+             VALUES ($1, $2, $3, $4, $5, 'Product', NULL, $6, 1, 10.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(note)
+        .bind(sale)
+        .bind(sale_item)
+        .bind(product)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank credit_note_items.unit_code must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("credit_note_items_unit_code_not_blank"),
+            "{err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO purchase_return_items
+                (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+             VALUES ($1, $2, $3, $4, $5, $6, NULL, 'unit', 1, 10.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(purchase_return)
+        .bind(purchase)
+        .bind(purchase_item)
+        .bind(product)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank purchase_return_items.product_name must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("purchase_return_items_product_name_not_blank"),
+            "{err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO purchase_return_items
+                (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+             VALUES ($1, $2, $3, $4, $5, 'Product', $6, 'unit', 1, 10.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(purchase_return)
+        .bind(purchase)
+        .bind(purchase_item)
+        .bind(product)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank purchase_return_items.sku must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("purchase_return_items_sku_not_blank"),
+            "{err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO purchase_return_items
+                (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+             VALUES ($1, $2, $3, $4, $5, 'Product', NULL, $6, 1, 10.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(purchase_return)
+        .bind(purchase)
+        .bind(purchase_item)
+        .bind(product)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank purchase_return_items.unit_code must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("purchase_return_items_unit_code_not_blank"),
+            "{err}"
+        );
+    }
+
+    sqlx::query(
+        "INSERT INTO credit_note_items
+            (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 10.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(note)
+    .bind(sale)
+    .bind(sale_item)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect("a credit note item with NULL sku and non-blank snapshot text must be accepted");
+
+    sqlx::query(
+        "INSERT INTO purchase_return_items
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 10.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(purchase_return)
+    .bind(purchase)
+    .bind(purchase_item)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect("a purchase return item with NULL sku and non-blank snapshot text must be accepted");
 }

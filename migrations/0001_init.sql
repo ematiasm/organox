@@ -533,9 +533,15 @@ CREATE TABLE public.credit_note_items (
     sale_id uuid NOT NULL,
     sale_item_id uuid NOT NULL,
     product_id uuid NOT NULL,
+    product_name text NOT NULL,
+    sku text,
+    unit_code text NOT NULL,
     quantity numeric(12,3) NOT NULL,
     unit_price numeric(12,2) NOT NULL,
+    CONSTRAINT credit_note_items_product_name_not_blank CHECK ((btrim(product_name) <> ''::text)),
     CONSTRAINT credit_note_items_quantity_positive CHECK ((quantity > (0)::numeric)),
+    CONSTRAINT credit_note_items_sku_not_blank CHECK (((sku IS NULL) OR (btrim(sku) <> ''::text))),
+    CONSTRAINT credit_note_items_unit_code_not_blank CHECK ((btrim(unit_code) <> ''::text)),
     CONSTRAINT credit_note_items_unit_price_not_negative CHECK ((unit_price >= (0)::numeric))
 );
 
@@ -731,9 +737,15 @@ CREATE TABLE public.purchase_return_items (
     purchase_id uuid NOT NULL,
     purchase_item_id uuid NOT NULL,
     product_id uuid NOT NULL,
+    product_name text NOT NULL,
+    sku text,
+    unit_code text NOT NULL,
     quantity numeric(12,3) NOT NULL,
     unit_cost numeric(12,2) NOT NULL,
+    CONSTRAINT purchase_return_items_product_name_not_blank CHECK ((btrim(product_name) <> ''::text)),
     CONSTRAINT purchase_return_items_quantity_positive CHECK ((quantity > (0)::numeric)),
+    CONSTRAINT purchase_return_items_sku_not_blank CHECK (((sku IS NULL) OR (btrim(sku) <> ''::text))),
+    CONSTRAINT purchase_return_items_unit_code_not_blank CHECK ((btrim(unit_code) <> ''::text)),
     CONSTRAINT purchase_return_items_unit_cost_not_negative CHECK ((unit_cost >= (0)::numeric))
 );
 
@@ -3072,6 +3084,27 @@ COMMENT ON COLUMN public.business_profile.logo_content_type IS 'Canonical MIME t
 
 --
 
+-- Name: COLUMN credit_note_items.product_name; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.credit_note_items.product_name IS 'Product name snapshot copied from the credited sale item when the credit note is issued; reads return this frozen value.';
+
+--
+
+-- Name: COLUMN credit_note_items.sku; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.credit_note_items.sku IS 'Product SKU snapshot copied from the credited sale item when the credit note is issued; NULL when the sale line had no SKU; reads return this frozen value.';
+
+--
+
+-- Name: COLUMN credit_note_items.unit_code; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.credit_note_items.unit_code IS 'Product unit code snapshot copied from the credited sale item when the credit note is issued; reads return this frozen value.';
+
+--
+
 -- Name: COLUMN customers.payment_term_days; Type: COMMENT; Schema: public; Owner: -
 --
 
@@ -3188,6 +3221,27 @@ COMMENT ON COLUMN public.purchase_items.sku IS 'Product SKU snapshot refreshed f
 --
 
 COMMENT ON COLUMN public.purchase_items.unit_code IS 'Product unit code snapshot refreshed from the locked catalog at completion; reads of closed purchases return this frozen value.';
+
+--
+
+-- Name: COLUMN purchase_return_items.product_name; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.purchase_return_items.product_name IS 'Product name snapshot copied from the returned purchase item when the purchase return is issued; reads return this frozen value.';
+
+--
+
+-- Name: COLUMN purchase_return_items.sku; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.purchase_return_items.sku IS 'Product SKU snapshot copied from the returned purchase item when the purchase return is issued; NULL when the purchase line had no SKU; reads return this frozen value.';
+
+--
+
+-- Name: COLUMN purchase_return_items.unit_code; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.purchase_return_items.unit_code IS 'Product unit code snapshot copied from the returned purchase item when the purchase return is issued; reads return this frozen value.';
 
 --
 

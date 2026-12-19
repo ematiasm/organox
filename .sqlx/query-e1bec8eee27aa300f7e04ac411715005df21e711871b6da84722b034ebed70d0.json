@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT cni.id,\n               cni.credit_note_id,\n               cni.product_id,\n               p.name AS \"product_name!\",\n               cni.quantity,\n               cni.unit_price\n        FROM credit_note_items cni\n        JOIN products p ON p.id = cni.product_id\n        WHERE cni.credit_note_id = ANY($1)\n        ORDER BY p.name, cni.id\n        ",
+  "query": "\n        SELECT cni.id,\n               cni.credit_note_id,\n               cni.product_id,\n               cni.product_name AS \"product_name!\",\n               cni.sku AS \"product_sku?\",\n               cni.unit_code AS \"unit_code!\",\n               cni.quantity,\n               cni.unit_price\n        FROM credit_note_items cni\n        WHERE cni.credit_note_id = ANY($1)\n        ORDER BY cni.product_name, cni.id\n        ",
   "describe": {
     "columns": [
       {
@@ -42,13 +42,35 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "products",
-            "name": "name"
+            "table": "credit_note_items",
+            "name": "product_name"
           }
         }
       },
       {
         "ordinal": 4,
+        "name": "product_sku?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "credit_note_items",
+            "name": "sku"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "unit_code!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "credit_note_items",
+            "name": "unit_code"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "quantity",
         "type_info": "Numeric",
         "origin": {
@@ -59,7 +81,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 7,
         "name": "unit_price",
         "type_info": "Numeric",
         "origin": {
@@ -80,9 +102,11 @@
       false,
       false,
       false,
+      true,
+      false,
       false,
       false
     ]
   },
-  "hash": "f0dabea0241dedf520a3275e0c76333b09770c9691204d12d0fd043fb0983e5d"
+  "hash": "e1bec8eee27aa300f7e04ac411715005df21e711871b6da84722b034ebed70d0"
 }

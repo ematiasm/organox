@@ -46,7 +46,11 @@ layer:
   and counterparty rows, completion refreshes and freezes the snapshots before
   the status flip, and closed reads use `CASE WHEN status = 'draft' THEN ...
   ELSE ... END` (never `COALESCE`) so a nullable `tax_id` or `sku` added later
-  never leaks onto a closed document.
+  never leaks onto a closed document. Return documents copy the parent frozen
+  line snapshots into `credit_note_items.{product_name,sku,unit_code}` and
+  `purchase_return_items.{product_name,sku,unit_code}`, and their summaries
+  expose the parent's frozen `customer_tax_id` / `supplier_tax_id` (never
+  `COALESCE` with the live registry), keeping a `NULL` tax ID or SKU `NULL`.
 
 ## Catalog and stock
 
@@ -241,6 +245,9 @@ erDiagram
         uuid sale_id FK
         uuid sale_item_id FK
         uuid product_id FK
+        text product_name
+        text sku
+        text unit_code
         numeric quantity
         numeric unit_price
     }
@@ -260,6 +267,9 @@ erDiagram
         uuid purchase_id FK
         uuid purchase_item_id FK
         uuid product_id FK
+        text product_name
+        text sku
+        text unit_code
         numeric quantity
         numeric unit_cost
     }
@@ -480,11 +490,11 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 | `sales` | Sale document (`draft`, `completed`, `cancelled`) | `id uuid PK`, `status`, `total numeric(14,2)`, `customer_id`, `customer_name`, `customer_tax_id`, `due_date`, `created_by uuid FK`, `completed_by uuid FK` | `sales::service` | Frozen once closed |
 | `sale_items` | Lines of a sale | `id uuid PK`, `sale_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_price`, `UNIQUE (sale_id, id, product_id)` (`migrations/0001_init.sql:1207`) | `sales::service` | Frozen once closed |
 | `credit_notes` | Partial or full credit against a completed sale | `id uuid PK`, `sale_id`, `total`, `surplus_mode`, `reason`, `idempotency_key`, `created_by uuid FK`, `UNIQUE (id, sale_id)` (`migrations/0001_init.sql:1063`) | `credit_notes::service` | **Yes** — `credit_notes_no_update` |
-| `credit_note_items` | Lines of a credit note, pinned to the credited sale line | `id uuid PK`, `credit_note_id`, `sale_id`, `sale_item_id`, `product_id`, `quantity`, `unit_price`, `UNIQUE (credit_note_id, sale_item_id)` (`migrations/0001_init.sql:1047`); composite FKs `(credit_note_id, sale_id) -> credit_notes(id, sale_id)` (`:1263`) and `(sale_id, sale_item_id, product_id) -> sale_items(sale_id, id, product_id)` (`:1271`), both `ON DELETE RESTRICT`; deferred trigger `credit_note_items_fit_sale_line_check` (`:2794-2797`) caps cumulative credited quantity per `sale_item_id` at `sale_items.quantity` and requires the frozen `unit_price` | `credit_notes::service` | **Yes** — `credit_note_items_no_update` |
+| `credit_note_items` | Lines of a credit note, pinned to the credited sale line | `id uuid PK`, `credit_note_id`, `sale_id`, `sale_item_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_price`, `UNIQUE (credit_note_id, sale_item_id)` (`migrations/0001_init.sql:1047`); composite FKs `(credit_note_id, sale_id) -> credit_notes(id, sale_id)` (`:1263`) and `(sale_id, sale_item_id, product_id) -> sale_items(sale_id, id, product_id)` (`:1271`), both `ON DELETE RESTRICT`; deferred trigger `credit_note_items_fit_sale_line_check` (`:2794-2797`) caps cumulative credited quantity per `sale_item_id` at `sale_items.quantity` and requires the frozen `unit_price`; `product_name`/`sku`/`unit_code` snapshot the parent `sale_items` line at issue time | `credit_notes::service` | **Yes** — `credit_note_items_no_update` |
 | `purchases` | Purchase document (`draft`, `completed`, `cancelled`) | `id uuid PK`, `status`, `total`, `supplier_id`, `supplier_name`, `supplier_tax_id`, `purchase_date`, `due_date`, `external_reference`, `created_by uuid FK`, `completed_by uuid FK` | `purchases::service` | Frozen once closed |
 | `purchase_items` | Lines of a purchase | `id uuid PK`, `purchase_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_cost`, `UNIQUE (purchase_id, id, product_id)` (`migrations/0001_init.sql:1143`) | `purchases::service` | Frozen once closed |
 | `purchase_returns` | Partial or full return against a completed purchase | `id uuid PK`, `purchase_id`, `total`, `surplus_mode`, `reason`, `idempotency_key`, `created_by uuid FK`, `UNIQUE (id, purchase_id)` (`migrations/0001_init.sql:1175`) | `purchase_returns::service` | **Yes** — `purchase_returns_no_update` |
-| `purchase_return_items` | Lines of a purchase return, pinned to the returned purchase line | `id uuid PK`, `purchase_return_id`, `purchase_id`, `purchase_item_id`, `product_id`, `quantity`, `unit_cost`, `UNIQUE (purchase_return_id, purchase_item_id)` (`migrations/0001_init.sql:1159`); composite FKs `(purchase_return_id, purchase_id) -> purchase_returns(id, purchase_id)` (`:1375`) and `(purchase_id, purchase_item_id, product_id) -> purchase_items(purchase_id, id, product_id)` (`:1383`), both `ON DELETE RESTRICT`; deferred trigger `purchase_return_items_fit_purchase_line_check` (`:2799-2802`) caps cumulative returned quantity per `purchase_item_id` at `purchase_items.quantity` and requires the frozen `unit_cost` | `purchase_returns::service` | **Yes** — `purchase_return_items_no_update` |
+| `purchase_return_items` | Lines of a purchase return, pinned to the returned purchase line | `id uuid PK`, `purchase_return_id`, `purchase_id`, `purchase_item_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_cost`, `UNIQUE (purchase_return_id, purchase_item_id)` (`migrations/0001_init.sql:1159`); composite FKs `(purchase_return_id, purchase_id) -> purchase_returns(id, purchase_id)` (`:1375`) and `(purchase_id, purchase_item_id, product_id) -> purchase_items(purchase_id, id, product_id)` (`:1383`), both `ON DELETE RESTRICT`; deferred trigger `purchase_return_items_fit_purchase_line_check` (`:2799-2802`) caps cumulative returned quantity per `purchase_item_id` at `purchase_items.quantity` and requires the frozen `unit_cost`; `product_name`/`sku`/`unit_code` snapshot the parent `purchase_items` line at issue time | `purchase_returns::service` | **Yes** — `purchase_return_items_no_update` |
 | `wallets` | Where cash sits, backed 1:1 by a `wallet` ledger account | `id uuid PK`, `name`, `ledger_account_id uuid UNIQUE`, `is_active` | `payments::service` | No |
 | `payment_methods` | Named tender pointing at a default wallet | `id uuid PK`, `name`, `wallet_id`, `is_active` | `payments::service` | No |
 | `ledger_accounts` | Unified chart of accounts: wallets, `customer_ar`, `supplier_ap`, and 4 seeded control accounts; system accounts carry a unique non-blank `code`, entity accounts leave it `NULL`, and `normal_side` must match `kind` | `id uuid PK`, `code text UNIQUE`, `kind ledger_account_kind`, `normal_side posting_side` | `ledger::create_account` (called on wallet/customer/supplier creation) + migration seed | **Yes** — `ledger_accounts_append_only` |
@@ -549,6 +559,12 @@ Completed documents enforce completeness at the schema level:
 | `purchase_items_product_name_not_blank` | `btrim(product_name) <> ''` |
 | `purchase_items_sku_not_blank` | `sku IS NULL OR btrim(sku) <> ''` |
 | `purchase_items_unit_code_not_blank` | `btrim(unit_code) <> ''` |
+| `credit_note_items_product_name_not_blank` | `btrim(product_name) <> ''` |
+| `credit_note_items_sku_not_blank` | `sku IS NULL OR btrim(sku) <> ''` |
+| `credit_note_items_unit_code_not_blank` | `btrim(unit_code) <> ''` |
+| `purchase_return_items_product_name_not_blank` | `btrim(product_name) <> ''` |
+| `purchase_return_items_sku_not_blank` | `sku IS NULL OR btrim(sku) <> ''` |
+| `purchase_return_items_unit_code_not_blank` | `btrim(unit_code) <> ''` |
 
 Database triggers enforce the double-entry sub-ledger invariants across rows:
 
@@ -606,9 +622,13 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   frozen `unit_price`/`unit_cost` and cap the cumulative quantity per original
   line item at the original line's quantity; the purchase-return trigger reads
   the purchase line with `FOR NO KEY UPDATE` (`:2703`) so concurrent writers
-  serialize before the sum check. Btree indexes `credit_note_items_sale_item_idx`
-  (`:1531`) and `purchase_return_items_purchase_item_idx` (`:1706`) back the
-  per-line sums and lookups.
+  serialize before the sum check. Both return item tables also freeze the
+  parent line's `product_name`/`sku`/`unit_code` snapshot, pinned by the six
+  not-blank CHECKs above; the credit-note and purchase-return summaries expose
+  the parent's frozen `customer_tax_id` / `supplier_tax_id` directly. Btree
+  indexes `credit_note_items_sale_item_idx` (`:1531`) and
+  `purchase_return_items_purchase_item_idx` (`:1706`) back the per-line sums and
+  lookups.
 - **Actor foreign keys**: all eight operational/ledger actor columns
   (`sales.created_by`, `sales.completed_by`, `purchases.created_by`,
   `purchases.completed_by`, `credit_notes.created_by`,

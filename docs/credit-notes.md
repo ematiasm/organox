@@ -87,6 +87,27 @@ Why:
 The sale's own total, lines and status stay untouched throughout. The note is
 the evidence of what came back and where the money went.
 
+## Historical snapshots
+
+Issued credit-note lines never read the live catalog for display. When a note
+is created, each `credit_note_items` row copies the parent completed sale
+line's frozen snapshot: `product_name`, optional `sku` (`NULL` preserved), and
+`unit_code`, alongside the frozen `unit_price`. `item_rows` reads those stored
+columns directly, so renaming a product, changing its SKU, or changing its unit
+later never rewrites a historical note.
+
+The return screen has the same discipline: `creditable_lines` reads
+`product_name`, `sku`, and `unit_code` from the completed parent `sale_items`
+row. It still joins `products`/`product_units` only for the live
+`allows_fractional` flag that validates fractional-quantity returns. The
+credit-note summary header exposes `customer_tax_id` read directly from the
+frozen `sales.customer_tax_id` (never `COALESCE` with the live customer row), so
+a `NULL` tax ID at sale completion stays `null` even if a tax ID is added later.
+
+The database pins the snapshot text with
+`credit_note_items_product_name_not_blank`, `credit_note_items_sku_not_blank`,
+and `credit_note_items_unit_code_not_blank`.
+
 ## Database line-item integrity
 
 `credit_note_items` carries `sale_id` and `sale_item_id` alongside
@@ -143,19 +164,22 @@ the first response was lost or the two requests arrive at the same time.
   `credit_granted`, `operator` (`{ id, display_name } | null` — `ActorRef` of
   the issuing user, populated on both fresh `201` responses and `GET`/`200`
   replays, preserved even if the user is later deactivated), `created_at`.
-- `items[]`: `product_id`, `product_name`, `quantity`, `unit_price`, `subtotal`.
+- `items[]`: `product_id`, `product_name`, `product_sku` (`null` when the sale
+  line had no SKU), `unit_code`, `quantity`, `unit_price`, `subtotal`.
 - `refunds[]`: `wallet_id`, `wallet_name`, `payment_method_id`,
   `payment_method_name`, `amount`.
 
 `SaleCreditNotesResponse` fields:
 
-- `sale_id`, `sale_status`, `customer_id`, `customer_name`, `sale_total`,
-  `refunded_total` (the notes' totals, never more than `sale_total`),
-  `refundable_total` (`max(sale_total − refunded_total, 0)`: the money
-  allowance create still enforces, so a client sees the same limit the 409
-  raises), `sale_outstanding`, `wallet_refundable_capacity`.
-- `items[]`: `product_id`, `product_name`, `quantity`, `unit_price`,
-  `credited_quantity`, `returnable_quantity`.
+- `sale_id`, `sale_status`, `customer_id`, `customer_name`, `customer_tax_id`
+  (frozen on the parent completed sale; `null` for anonymous sales or
+  customers without a tax ID at completion), `sale_total`, `refunded_total`
+  (the notes' totals, never more than `sale_total`), `refundable_total`
+  (`max(sale_total − refunded_total, 0)`: the money allowance create still
+  enforces, so a client sees the same limit the 409 raises), `sale_outstanding`,
+  `wallet_refundable_capacity`.
+- `items[]`: `product_id`, `product_name`, `product_sku`, `unit_code`,
+  `quantity`, `unit_price`, `credited_quantity`, `returnable_quantity`.
 - `credit_notes[]`: `CreditNoteResponse`.
 
 Quantities and money are two budgets, and a fractional sale can exhaust them

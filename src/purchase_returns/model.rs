@@ -46,12 +46,16 @@ pub struct PurchaseReturn {
     pub operator: Option<crate::auth::ActorRef>,
 }
 
-/// One returned line with the frozen `unit_cost` copied from `purchase_items`.
+/// One returned line with the frozen `product_name`, `product_sku`,
+/// `unit_code`, and `unit_cost` copied from the parent `purchase_items`
+/// snapshot.
 #[derive(Debug, Clone)]
 pub struct PurchaseReturnItem {
     pub id: Uuid,
     pub product_id: Uuid,
     pub product_name: String,
+    pub product_sku: Option<String>,
+    pub unit_code: String,
     pub quantity: Decimal,
     pub unit_cost: Decimal,
 }
@@ -105,13 +109,18 @@ impl std::ops::Deref for CreatedPurchaseReturn {
 pub struct ReturnableLine {
     pub purchase_item_id: Uuid,
     pub product_id: Uuid,
+    /// Product name snapshot from the completed parent `purchase_items` line.
     pub product_name: String,
+    /// Product SKU snapshot from the completed parent `purchase_items` line.
+    pub product_sku: Option<String>,
     pub quantity: Decimal,
     pub unit_cost: Decimal,
     pub returned_quantity: Decimal,
-    /// The product's unit at read time: a return line is a quantity write,
-    /// so it must obey the same whole-quantity rule as the purchase line.
+    /// Unit code snapshot from the completed parent `purchase_items` line: a
+    /// return line is a quantity write, so it must obey the same whole-quantity
+    /// rule as the purchase line.
     pub unit_code: String,
+    /// Live catalog metadata used only for fractional-quantity validation.
     pub unit_allows_fractional: bool,
 }
 
@@ -170,6 +179,7 @@ mod tests {
             purchase_item_id: Uuid::now_v7(),
             product_id: Uuid::now_v7(),
             product_name: "Flour".into(),
+            product_sku: Some("SKU-1".into()),
             quantity: dec!(10),
             unit_cost: dec!(125.50),
             returned_quantity: dec!(3.5),
@@ -182,6 +192,8 @@ mod tests {
             id: Uuid::now_v7(),
             product_id: line.product_id,
             product_name: line.product_name,
+            product_sku: line.product_sku,
+            unit_code: line.unit_code,
             quantity: dec!(2.5),
             unit_cost: dec!(125.50),
         };
