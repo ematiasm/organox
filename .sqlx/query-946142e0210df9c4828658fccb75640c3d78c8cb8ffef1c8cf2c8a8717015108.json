@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO sale_items\n            (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)\n        ON CONFLICT (sale_id, product_id) DO UPDATE\n        SET quantity = sale_items.quantity + EXCLUDED.quantity,\n            product_name = EXCLUDED.product_name,\n            sku = EXCLUDED.sku,\n            unit_code = EXCLUDED.unit_code\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Numeric",
+        "Numeric"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "946142e0210df9c4828658fccb75640c3d78c8cb8ffef1c8cf2c8a8717015108"
+}

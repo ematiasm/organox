@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT p.kind AS \"kind: crate::catalog::model::ProductKind\", p.name, p.price, u.code AS \"unit_code!\", u.allows_fractional AS \"unit_allows_fractional!\"\n        FROM products p\n        JOIN product_units u ON u.id = p.unit_id\n        WHERE p.id = $1 AND p.is_active = true\n        ",
+  "query": "\n        SELECT p.kind AS \"kind: crate::catalog::model::ProductKind\", p.name, p.sku, p.price, u.code AS \"unit_code!\", u.allows_fractional AS \"unit_allows_fractional!\"\n        FROM products p\n        JOIN product_units u ON u.id = p.unit_id\n        WHERE p.id = $1 AND p.is_active = true\n        ",
   "describe": {
     "columns": [
       {
@@ -37,6 +37,17 @@
       },
       {
         "ordinal": 2,
+        "name": "sku",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "sku"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "price",
         "type_info": "Numeric",
         "origin": {
@@ -47,7 +58,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "unit_code!",
         "type_info": "Text",
         "origin": {
@@ -58,7 +69,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "unit_allows_fractional!",
         "type_info": "Bool",
         "origin": {
@@ -78,9 +89,10 @@
       false,
       false,
       true,
+      true,
       false,
       false
     ]
   },
-  "hash": "21117e9ce2b3d73e98477d0bce614180d609cf375de8210896c668df5ce3dff8"
+  "hash": "9f0ca0ed3079abee78dc8e652408e8a23a96ecf5177c461ce102cbd2865a8c84"
 }

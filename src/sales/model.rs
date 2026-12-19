@@ -66,10 +66,17 @@ impl FromStr for SaleStatus {
 pub struct SaleItem {
     pub id: Uuid,
     pub product_id: Uuid,
+    /// Product name: live while the sale is a draft, the snapshot frozen at
+    /// completion once closed.
     pub product_name: String,
+    /// Product SKU: live while draft, the frozen snapshot once closed.
+    pub product_sku: Option<String>,
+    /// Product unit code: live while draft, the frozen snapshot once closed.
+    pub unit_code: String,
     /// The product's unit of measure at read time, joined from
     /// `product_units`: POS reloads an open draft from `GET /sales/{id}`
-    /// and applies the whole-quantity rule from this summary (S4).
+    /// and applies the whole-quantity rule from this summary (S4). On a
+    /// closed sale `code` carries the frozen `unit_code`.
     pub unit: crate::catalog::model::ProductUnitSummary,
     pub quantity: Decimal,
     pub unit_price: Decimal,
@@ -122,6 +129,10 @@ pub struct Sale {
     /// Customer name as reported for THIS sale: the live registry name while
     /// the sale is a draft, the snapshot frozen at completion once closed.
     pub customer_name: Option<String>,
+    /// Customer tax ID as reported for THIS sale: the live registry value
+    /// while draft, the snapshot frozen at completion once closed. `None` for
+    /// anonymous sales and customers without a tax ID.
+    pub customer_tax_id: Option<String>,
     /// Optional payment due date (`YYYY-MM-DD`).
     pub due_date: Option<NaiveDate>,
     /// Public operator attribution: the user who completed the sale, or its
@@ -165,6 +176,8 @@ mod tests {
             id: Uuid::now_v7(),
             product_id: Uuid::now_v7(),
             product_name: "x".into(),
+            product_sku: None,
+            unit_code: "unit".into(),
             unit: crate::catalog::model::ProductUnitSummary {
                 id: Uuid::now_v7(),
                 code: "unit".into(),
@@ -192,6 +205,7 @@ mod tests {
             completed_at: None,
             customer_id: None,
             customer_name: None,
+            customer_tax_id: None,
             due_date: None,
             operator: None,
             payments: vec![],
@@ -213,6 +227,7 @@ mod tests {
             completed_at: Some(Utc::now()),
             customer_id: None,
             customer_name: None,
+            customer_tax_id: None,
             due_date: None,
             operator: None,
             payments: vec![],
@@ -232,6 +247,7 @@ mod tests {
             completed_at: None,
             customer_id: None,
             customer_name: None,
+            customer_tax_id: None,
             due_date: None,
             operator: None,
             payments: vec![],
@@ -261,6 +277,7 @@ mod tests {
             completed_at: Some(Utc::now()),
             customer_id: Some(Uuid::now_v7()),
             customer_name: Some("Ana".into()),
+            customer_tax_id: Some("TAX-1".into()),
             due_date: None,
             operator: None,
             payments: vec![payment(dec!(40))],

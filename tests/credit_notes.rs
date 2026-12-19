@@ -2348,8 +2348,9 @@ async fn a_note_refuses_cash_no_tender_collected(pool: PgPool) {
         .await
         .expect("draft sale");
     sqlx::query(
-        "INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO sale_items
+            (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, 'Flour', NULL, 'unit', $4, $5)",
     )
     .bind(Uuid::now_v7())
     .bind(sale)

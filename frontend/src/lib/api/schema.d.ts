@@ -3231,7 +3231,16 @@ export interface components {
         SaleItemResponse: {
             /** Format: uuid */
             product_id: string;
+            /**
+             * @description Product name: live while the sale is a draft, the frozen snapshot once
+             *     closed so a later catalog rename changes nothing.
+             */
             product_name: string;
+            /**
+             * @description Product SKU: live while the sale is a draft, the frozen snapshot once
+             *     closed (`null` when the product had no SKU at completion).
+             */
+            product_sku?: string | null;
             /**
              * @description Quantity as a string: `numeric(12,3)` does not fit in a float without
              *     losing precision for fractional quantities.
@@ -3240,9 +3249,15 @@ export interface components {
             subtotal: string;
             /**
              * @description The product's unit of measure: POS applies the whole-quantity rule
-             *     from it when it reloads an open draft from `GET /sales/{id}` (S4).
+             *     from it when it reloads an open draft from `GET /sales/{id}` (S4). On a
+             *     closed sale `code` matches the frozen `unit_code`.
              */
             unit: components["schemas"]["ProductUnitSummary"];
+            /**
+             * @description Product unit code: live while the sale is a draft, the frozen snapshot
+             *     once closed so a later unit change changes nothing.
+             */
+            unit_code: string;
             unit_price: string;
         };
         SaleListResponse: {
@@ -3298,6 +3313,12 @@ export interface components {
              *     at completion once closed, so a later rename changes nothing.
              */
             customer_name?: string | null;
+            /**
+             * @description The live registry tax ID while the sale is a draft; the snapshot frozen
+             *     at completion once closed, so a later edit never leaks onto the sale.
+             *     `null` for anonymous sales and customers without a tax ID.
+             */
+            customer_tax_id?: string | null;
             /**
              * Format: date
              * @description Optional payment due date (`YYYY-MM-DD`).

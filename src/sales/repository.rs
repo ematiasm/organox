@@ -215,7 +215,7 @@ pub async fn upsert_item(
     // loaded here.
     let product = sqlx::query!(
         r#"
-        SELECT p.kind AS "kind: crate::catalog::model::ProductKind", p.name, p.price, u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!"
+        SELECT p.kind AS "kind: crate::catalog::model::ProductKind", p.name, p.sku, p.price, u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!"
         FROM products p
         JOIN product_units u ON u.id = p.unit_id
         WHERE p.id = $1 AND p.is_active = true
@@ -282,14 +282,21 @@ pub async fn upsert_item(
 
     sqlx::query!(
         r#"
-        INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO sale_items
+            (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         ON CONFLICT (sale_id, product_id) DO UPDATE
-        SET quantity = sale_items.quantity + EXCLUDED.quantity
+        SET quantity = sale_items.quantity + EXCLUDED.quantity,
+            product_name = EXCLUDED.product_name,
+            sku = EXCLUDED.sku,
+            unit_code = EXCLUDED.unit_code
         "#,
         Uuid::now_v7(),
         sale_id,
         product_id,
+        product.name,
+        product.sku,
+        product.unit_code,
         quantity,
         unit_price,
     )
@@ -545,6 +552,10 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
                -- (non-NULL), which wins; a draft has none yet, so the joined
                -- live name shows and still tracks a rename.
                COALESCE(s.customer_name, c.name) AS "customer_name?",
+               -- Tax ID precedence: drafts read the live customer, closed sales
+               -- read the frozen snapshot even when it is NULL, so a tax ID
+               -- added later never leaks onto a historical sale.
+               CASE WHEN s.status = 'draft' THEN c.tax_id ELSE s.customer_tax_id END AS "customer_tax_id?",
                 s.customer_id,
                 s.due_date,
                 u.id AS "operator_id?",
@@ -563,8 +574,13 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
 
     let items = sqlx::query!(
         r#"
-        SELECT si.id, si.product_id, p.name AS "product_name!", si.quantity, si.unit_price, p.unit_id, u.code AS "unit_code!", u.name AS "unit_name!", u.allows_fractional AS "unit_allows_fractional!"
+        SELECT si.id, si.product_id,
+               CASE WHEN s.status = 'draft' THEN p.name ELSE si.product_name END AS "product_name!",
+               CASE WHEN s.status = 'draft' THEN p.sku ELSE si.sku END AS "product_sku?",
+               CASE WHEN s.status = 'draft' THEN u.code ELSE si.unit_code END AS "unit_code!",
+               si.quantity, si.unit_price, p.unit_id, u.name AS "unit_name!", u.allows_fractional AS "unit_allows_fractional!"
         FROM sale_items si
+        JOIN sales s ON s.id = si.sale_id
         JOIN products p ON p.id = si.product_id
         JOIN product_units u ON u.id = p.unit_id
         WHERE si.sale_id = $1
@@ -603,6 +619,7 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
         completed_at: row.completed_at,
         customer_id: row.customer_id,
         customer_name: row.customer_name,
+        customer_tax_id: row.customer_tax_id,
         due_date: row.due_date,
         operator: crate::auth::ActorRef::from_optional(row.operator_id, row.operator_display_name),
         items: items
@@ -611,6 +628,8 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
                 id: i.id,
                 product_id: i.product_id,
                 product_name: i.product_name,
+                product_sku: i.product_sku,
+                unit_code: i.unit_code.clone(),
                 unit: crate::catalog::model::ProductUnitSummary {
                     id: i.unit_id,
                     code: i.unit_code,
@@ -1180,10 +1199,41 @@ async fn post_sale_ledger_entry(
     }
 }
 
-/// Close the sale: the status flip, the frozen total and the customer-name
-/// snapshot are one statement, so they commit together. The statement
-/// repeats the draft guard (`AND status = 'draft'`): a sale closed after
-/// `lock_draft` read it answers `NotEditable` here instead of tripping
+/// Refresh each line's product snapshot from the locked live catalog rows
+/// before the sale closes. `sales_closed_are_immutable` / `sale_items`
+/// triggers reject editing a closed sale's lines, so the snapshot must be
+/// written while the parent is still a draft, and the statement repeats the
+/// `s.status = 'draft'` guard so a non-draft sale matches zero rows and lets
+/// `close_sale` return `NotEditable` cleanly.
+async fn freeze_item_snapshots(
+    conn: &mut sqlx::PgConnection,
+    sale_id: Uuid,
+) -> Result<(), RepoError> {
+    sqlx::query!(
+        r#"
+        UPDATE sale_items si
+        SET product_name = p.name,
+            sku = p.sku,
+            unit_code = u.code
+        FROM sales s, products p
+        JOIN product_units u ON u.id = p.unit_id
+        WHERE si.sale_id = $1
+          AND s.id = si.sale_id
+          AND s.status = 'draft'
+          AND p.id = si.product_id
+        "#,
+        sale_id
+    )
+    .execute(&mut *conn)
+    .await?;
+
+    Ok(())
+}
+
+/// Close the sale: the status flip, the frozen total and the customer
+/// name/tax-ID snapshots are one statement, so they commit together. The
+/// statement repeats the draft guard (`AND status = 'draft'`): a sale closed
+/// after `lock_draft` read it answers `NotEditable` here instead of tripping
 /// the closed-sales trigger, which stays the last line of defence.
 async fn close_sale(
     conn: &mut sqlx::PgConnection,
@@ -1197,17 +1247,21 @@ async fn close_sale(
         None => (false, None),
     };
 
+    freeze_item_snapshots(conn, sale_id).await?;
+
     let completed_at = sqlx::query_scalar!(
         r#"
         UPDATE sales
         SET status = 'completed', total = $2, completed_by = $3, completed_at = now(),
-            -- Freeze the customer name in the SAME statement that closes the
-            -- sale: the snapshot and the status flip commit together, so a
-            -- rename racing the checkout cannot slip in between. A sale
-            -- without a customer stays NULL (the subquery matches no row), and
-            -- a customer deactivated after the attach does NOT block the sale:
-            -- the goods already left, and the snapshot is still taken.
+            -- Freeze the customer name and tax ID in the SAME statement that
+            -- closes the sale: the snapshots and the status flip commit
+            -- together, so a rename or tax-ID edit racing the checkout cannot
+            -- slip in between. A sale without a customer stays NULL (the
+            -- subquery matches no row), and a customer deactivated after the
+            -- attach does NOT block the sale: the goods already left, and the
+            -- snapshots are still taken.
             customer_name = (SELECT name FROM customers WHERE id = sales.customer_id),
+            customer_tax_id = (SELECT tax_id FROM customers WHERE id = sales.customer_id),
             due_date = CASE WHEN $4::boolean THEN $5::date ELSE due_date END
         WHERE id = $1 AND status = 'draft'
         RETURNING completed_at AS "completed_at!"
@@ -1325,6 +1379,7 @@ pub async fn list_completed(
         SELECT s.id, s.status AS "status: SaleStatus", s.total, s.created_by,
                s.created_at, s.completed_at,
                COALESCE(s.customer_name, c.name) AS "customer_name?",
+               CASE WHEN s.status = 'draft' THEN c.tax_id ELSE s.customer_tax_id END AS "customer_tax_id?",
                 s.customer_id,
                 s.due_date,
                 u.id AS "operator_id?",
@@ -1351,9 +1406,13 @@ pub async fn list_completed(
     let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
     let item_rows = sqlx::query!(
         r#"
-        SELECT si.id, si.sale_id, si.product_id, p.name AS "product_name!",
-               si.quantity, si.unit_price, p.unit_id, u.code AS "unit_code!", u.name AS "unit_name!", u.allows_fractional AS "unit_allows_fractional!"
+        SELECT si.id, si.sale_id, si.product_id,
+               CASE WHEN s.status = 'draft' THEN p.name ELSE si.product_name END AS "product_name!",
+               CASE WHEN s.status = 'draft' THEN p.sku ELSE si.sku END AS "product_sku?",
+               CASE WHEN s.status = 'draft' THEN u.code ELSE si.unit_code END AS "unit_code!",
+               si.quantity, si.unit_price, p.unit_id, u.name AS "unit_name!", u.allows_fractional AS "unit_allows_fractional!"
         FROM sale_items si
+        JOIN sales s ON s.id = si.sale_id
         JOIN products p ON p.id = si.product_id
         JOIN product_units u ON u.id = p.unit_id
         WHERE si.sale_id = ANY($1)
@@ -1375,6 +1434,8 @@ pub async fn list_completed(
                 id: item.id,
                 product_id: item.product_id,
                 product_name: item.product_name,
+                product_sku: item.product_sku,
+                unit_code: item.unit_code.clone(),
                 unit: crate::catalog::model::ProductUnitSummary {
                     id: item.unit_id,
                     code: item.unit_code,
@@ -1402,6 +1463,7 @@ pub async fn list_completed(
             completed_at: row.completed_at,
             customer_id: row.customer_id,
             customer_name: row.customer_name,
+            customer_tax_id: row.customer_tax_id,
             due_date: row.due_date,
             operator: crate::auth::ActorRef::from_optional(
                 row.operator_id,

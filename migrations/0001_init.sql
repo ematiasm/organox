@@ -786,10 +786,16 @@ CREATE TABLE public.sale_items (
     id uuid NOT NULL,
     sale_id uuid NOT NULL,
     product_id uuid NOT NULL,
+    product_name text NOT NULL,
+    sku text,
+    unit_code text NOT NULL,
     quantity numeric(12,3) NOT NULL,
     unit_price numeric(12,2) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT sale_items_product_name_not_blank CHECK ((btrim(product_name) <> ''::text)),
     CONSTRAINT sale_items_quantity_positive CHECK ((quantity > (0)::numeric)),
+    CONSTRAINT sale_items_sku_not_blank CHECK (((sku IS NULL) OR (btrim(sku) <> ''::text))),
+    CONSTRAINT sale_items_unit_code_not_blank CHECK ((btrim(unit_code) <> ''::text)),
     CONSTRAINT sale_items_unit_price_not_negative CHECK ((unit_price >= (0)::numeric))
 );
 
@@ -810,10 +816,13 @@ CREATE TABLE public.sales (
     completed_at timestamp with time zone,
     customer_id uuid,
     customer_name text,
+    customer_tax_id text,
     due_date date,
     CONSTRAINT sales_completed_has_timestamp CHECK (((status <> 'completed'::public.sale_status) OR (completed_at IS NOT NULL))),
     CONSTRAINT sales_completed_has_total CHECK (((status <> 'completed'::public.sale_status) OR (total IS NOT NULL))),
     CONSTRAINT sales_customer_name_needs_its_customer CHECK (((customer_id IS NOT NULL) OR (customer_name IS NULL))),
+    CONSTRAINT sales_customer_tax_id_needs_its_customer CHECK (((customer_id IS NOT NULL) OR (customer_tax_id IS NULL))),
+    CONSTRAINT sales_customer_tax_id_not_blank CHECK (((customer_tax_id IS NULL) OR (btrim(customer_tax_id) <> ''::text))),
     CONSTRAINT sales_total_not_negative CHECK (((total IS NULL) OR (total >= (0)::numeric)))
 );
 
@@ -3170,6 +3179,34 @@ COMMENT ON COLUMN public.purchases.external_reference IS 'Reference to the docum
 --
 
 COMMENT ON COLUMN public.purchases.due_date IS 'Optional payment due date (YYYY-MM-DD). Editable while draft; frozen once closed.';
+
+--
+
+-- Name: COLUMN sale_items.product_name; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.sale_items.product_name IS 'Product name snapshot refreshed from the locked catalog at completion; reads of closed sales return this frozen value.';
+
+--
+
+-- Name: COLUMN sale_items.sku; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.sale_items.sku IS 'Product SKU snapshot refreshed from the locked catalog at completion; NULL when the product has no SKU; reads of closed sales return this frozen value.';
+
+--
+
+-- Name: COLUMN sale_items.unit_code; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.sale_items.unit_code IS 'Product unit code snapshot refreshed from the locked catalog at completion; reads of closed sales return this frozen value.';
+
+--
+
+-- Name: COLUMN sales.customer_tax_id; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.sales.customer_tax_id IS 'Customer tax ID snapshot frozen when the sale is completed; NULL while draft (reads join the live customer) and when the customer has no tax ID or the sale is anonymous.';
 
 --
 
