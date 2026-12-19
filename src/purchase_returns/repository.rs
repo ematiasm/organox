@@ -28,8 +28,8 @@ use super::model::{
 use crate::catalog::model::{MovementReason, StockMovementSource};
 use crate::db::violated_constraint;
 use crate::ledger::{
-    self, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry, NewJournalLine,
-    PURCHASES_COST_ACCOUNT_ID, RefundableTender,
+    self, JournalEntrySource, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry,
+    NewJournalLine, PURCHASES_COST_ACCOUNT_ID, RefundableTender,
 };
 use crate::purchases::model::PurchaseStatus;
 use crate::supplier_accounts::repository as supplier_accounts;
@@ -1118,8 +1118,7 @@ async fn apply_settlement(
         NewJournalEntry {
             id: Uuid::now_v7(),
             entry_type: JournalEntryType::PurchaseReturn,
-            source_type: Some("purchase_return"),
-            source_id: Some(return_id),
+            source: JournalEntrySource::PurchaseReturn(return_id),
             reverses_entry_id: None,
             idempotency_scope: None,
             idempotency_key: None,

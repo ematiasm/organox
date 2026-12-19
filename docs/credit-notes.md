@@ -37,7 +37,7 @@ Why:
    is still the signed sum of its ledger, not a column to adjust.
 3. **Debt is cancelled before any paid surplus is settled (unified double-entry).**
    - **Registered customer sale (Option A)**: the note posts one balanced
-     `journal_entry` (`source_type = 'credit_note'`) with `Dr SalesRevenue (N)`
+     `journal_entry` (`entry_type = 'credit_note'`, `credit_note_id = note.id`) with `Dr SalesRevenue (N)`
      and `Cr CustomerAR (return_credit = N)`, then allocates
      `cancel = min(N, sale_outstanding)` from `return_credit` to the sale's
      `charge` line and settles `surplus = N - cancel` according to `surplus_mode`:

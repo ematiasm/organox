@@ -13,8 +13,8 @@ use uuid::Uuid;
 use super::model::{Sale, SaleItem, SalePayment, SalePaymentInput, SaleStatus};
 use crate::catalog::model::StockMovementSource;
 use crate::ledger::{
-    self, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry, NewJournalLine,
-    SALES_REVENUE_ACCOUNT_ID,
+    self, JournalEntrySource, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry,
+    NewJournalLine, SALES_REVENUE_ACCOUNT_ID,
 };
 use crate::payments::repository as payments;
 
@@ -660,7 +660,7 @@ async fn sale_payments(
 ) -> Result<HashMap<Uuid, Vec<SalePayment>>, RepoError> {
     let rows = sqlx::query!(
         r#"
-        SELECT je.source_id AS "sale_id!",
+        SELECT je.sale_id AS "sale_id!",
                jl.payment_method_id AS "payment_method_id!",
                pm.name AS "payment_method_name!",
                w.id AS "wallet_id!",
@@ -671,11 +671,10 @@ async fn sale_payments(
         JOIN payment_methods pm ON pm.id = jl.payment_method_id
         JOIN wallets w ON w.ledger_account_id = jl.account_id
         WHERE je.entry_type = 'sale_completion'
-          AND je.source_type = 'sale'
-          AND je.source_id = ANY($1)
+          AND je.sale_id = ANY($1)
           AND jl.line_kind = 'cash_leg'
           AND jl.payment_method_id IS NOT NULL
-        ORDER BY je.source_id, je.seq, jl.line_no
+        ORDER BY je.sale_id, je.seq, jl.line_no
         "#,
         sale_ids
     )
@@ -1117,8 +1116,7 @@ async fn post_sale_ledger_entry(
             NewJournalEntry {
                 id: Uuid::now_v7(),
                 entry_type: JournalEntryType::SaleCompletion,
-                source_type: Some("sale"),
-                source_id: Some(sale_id),
+                source: JournalEntrySource::Sale(sale_id),
                 reverses_entry_id: None,
                 idempotency_scope: None,
                 idempotency_key: None,
@@ -1170,8 +1168,7 @@ async fn post_sale_ledger_entry(
             NewJournalEntry {
                 id: Uuid::now_v7(),
                 entry_type: JournalEntryType::SaleCompletion,
-                source_type: Some("sale"),
-                source_id: Some(sale_id),
+                source: JournalEntrySource::Sale(sale_id),
                 reverses_entry_id: None,
                 idempotency_scope: None,
                 idempotency_key: None,

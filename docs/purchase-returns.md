@@ -53,7 +53,7 @@ refunds), `docs/payments.md` (wallets and the double-entry core),
    with `409`.
 4. **Debt is cancelled first; the operator chooses how to settle paid surplus (unified double-entry).**
    Under the supplier's `ledger_account_id` advisory lock, the return posts one
-   balanced `journal_entry` (`source_type = 'purchase_return'`) with
+   balanced `journal_entry` (`entry_type = 'purchase_return'`, `purchase_return_id = return.id`) with
    `Dr SupplierAP (return_credit = total)` and `Cr PurchasesCost (purchases_leg = total)`:
    - `debt_cancelled = min(return_total, max(purchase_outstanding, 0))` —
      allocated in `ledger_allocations` from `return_credit` to the purchase's

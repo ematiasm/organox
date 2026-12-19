@@ -282,8 +282,10 @@ erDiagram
         uuid id PK
         bigint seq
         journal_entry_type entry_type
-        text source_type
-        uuid source_id
+        uuid sale_id FK
+        uuid purchase_id FK
+        uuid credit_note_id FK
+        uuid purchase_return_id FK
         uuid reverses_entry_id FK
         uuid idempotency_scope
         text idempotency_key
@@ -472,7 +474,7 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 | `wallets` | Where cash sits, backed 1:1 by a `wallet` ledger account | `id uuid PK`, `name`, `ledger_account_id uuid UNIQUE`, `is_active` | `payments::service` | No |
 | `payment_methods` | Named tender pointing at a default wallet | `id uuid PK`, `name`, `wallet_id`, `is_active` | `payments::service` | No |
 | `ledger_accounts` | Unified chart of accounts: wallets, `customer_ar`, `supplier_ap`, and 4 seeded control accounts; system accounts carry a unique non-blank `code`, entity accounts leave it `NULL`, and `normal_side` must match `kind` | `id uuid PK`, `code text UNIQUE`, `kind ledger_account_kind`, `normal_side posting_side` | `ledger::create_account` (called on wallet/customer/supplier creation) + migration seed | **Yes** — `ledger_accounts_append_only` |
-| `journal_entries` | Atomic double-entry accounting events with deterministic global `seq` | `id uuid PK`, `seq bigint GENERATED ALWAYS`, `entry_type`, `source_type`, `source_id`, `reverses_entry_id`, `idempotency_scope`, `idempotency_key`, `idempotency_hash`, `created_by uuid FK` | `ledger::post_entry` (called by `payments`, `sales`, `purchases`, `customer_accounts`, `supplier_accounts`, `credit_notes`, `purchase_returns`) | **Yes** — `journal_entries_append_only` |
+| `journal_entries` | Atomic double-entry accounting events with deterministic global `seq` | `id uuid PK`, `seq bigint GENERATED ALWAYS`, `entry_type`, nullable typed document FKs `sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id` (at most one, matching `entry_type`), `reverses_entry_id`, `idempotency_scope`, `idempotency_key`, `idempotency_hash`, `created_by uuid FK` | `ledger::post_entry` (called by `payments`, `sales`, `purchases`, `customer_accounts`, `supplier_accounts`, `credit_notes`, `purchase_returns`) | **Yes** — `journal_entries_append_only` |
 | `journal_lines` | Balanced debit/credit legs of a journal entry; reversal entries use only `reversal_leg` lines | `id uuid PK`, `entry_id`, `line_no`, `account_id`, `line_kind`, `debit numeric(14,2)`, `credit numeric(14,2)`, `document_id`, `payment_method_id`, `counterpart_line_id` | `ledger::post_entry` | **Yes** — `journal_lines_append_only` |
 | `ledger_allocations` | Sub-ledger links from credit sources (`payment`, `return_credit`) to targets (`charge`, `return_refund`, `credit_refund`) | `id uuid PK`, `source_line_id`, `target_line_id` (unique pair), `amount numeric(14,2) > 0` | `ledger::insert_allocations` | **Yes** — `ledger_allocations_append_only` |
 | `ledger_party_balances` (view) | Derived balances per `customer_ar`/`supplier_ap` account: `balance`, charged/credited totals, `outstanding_total`, and `available_credit` | `account_id`, `account_kind`, `balance`, `charged_total`, `credited_total`, `outstanding_total`, `available_credit` | Derived on read | Read-only view |
@@ -603,6 +605,18 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   `credit_note_id`, `purchase_return` a non-null `purchase_return_id`, and
   `adjustment`/`loss` no source. Manual movements leave all four NULL;
   document writers populate their matching FK.
+- **Journal entry document source integrity**: `journal_entries` carries four
+  nullable typed document FKs (`sale_id`, `purchase_id`, `credit_note_id`,
+  `purchase_return_id`), each `REFERENCES ... ON DELETE RESTRICT` and backed by
+  a partial unique btree index (`journal_entries_one_per_sale`,
+  `journal_entries_one_per_purchase`, `journal_entries_one_per_credit_note`,
+  `journal_entries_one_per_purchase_return`) so one document posts at most one
+  entry. `journal_entries_single_source` allows at most one non-null source per
+  entry, and `journal_entries_source_matches_type` requires `sale_completion`
+  to carry `sale_id`, `purchase_completion` `purchase_id`, `credit_note`
+  `credit_note_id`, `purchase_return` `purchase_return_id`, and
+  `receipt`/`payment`/`credit_refund`/`expense`/`wallet_adjustment`/`reversal`
+  all four NULL.
 
 Quantity rules follow the product's unit (`docs/adr/0014-quantity-rules-follow-the-product-unit.md`):
 - **No quantity row for a service** across `stock_movements`, `sale_items`,

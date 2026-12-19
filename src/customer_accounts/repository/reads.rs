@@ -183,14 +183,11 @@ pub async fn list_entries_in(
                    jl.line_kind AS "line_kind: JournalLineKind",
                    (jl.debit - jl.credit)::numeric(14, 2) AS "amount!: Decimal",
                    CASE
-                       WHEN je.source_type = 'sale' THEN je.source_id
-                       WHEN je.source_type = 'credit_note' THEN cn.sale_id
+                       WHEN je.sale_id IS NOT NULL THEN je.sale_id
+                       WHEN je.credit_note_id IS NOT NULL THEN cn.sale_id
                        ELSE NULL
                    END AS sale_id,
-                   CASE
-                       WHEN je.source_type = 'credit_note' THEN je.source_id
-                       ELSE NULL
-                   END AS credit_note_id,
+                   je.credit_note_id,
                    jl.counterpart_line_id AS wallet_movement_id,
                    je.note,
                    je.created_by,
@@ -204,7 +201,7 @@ pub async fn list_entries_in(
                    COUNT(*) OVER () AS "entries_total!"
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
-            LEFT JOIN credit_notes cn ON je.source_type = 'credit_note' AND cn.id = je.source_id
+            LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id
             LEFT JOIN users u ON u.id = je.created_by
             WHERE jl.account_id = $1
             ORDER BY je.seq ASC, jl.line_no ASC
@@ -251,14 +248,11 @@ pub async fn list_entries_in(
                    jl.line_kind AS "line_kind: JournalLineKind",
                    (jl.debit - jl.credit)::numeric(14, 2) AS "amount!: Decimal",
                    CASE
-                       WHEN je.source_type = 'sale' THEN je.source_id
-                       WHEN je.source_type = 'credit_note' THEN cn.sale_id
+                       WHEN je.sale_id IS NOT NULL THEN je.sale_id
+                       WHEN je.credit_note_id IS NOT NULL THEN cn.sale_id
                        ELSE NULL
                    END AS sale_id,
-                   CASE
-                       WHEN je.source_type = 'credit_note' THEN je.source_id
-                       ELSE NULL
-                   END AS credit_note_id,
+                   je.credit_note_id,
                    jl.counterpart_line_id AS wallet_movement_id,
                    je.note,
                    je.created_by,
@@ -272,7 +266,7 @@ pub async fn list_entries_in(
                    COUNT(*) OVER () AS "entries_total!"
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
-            LEFT JOIN credit_notes cn ON je.source_type = 'credit_note' AND cn.id = je.source_id
+            LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id
             LEFT JOIN users u ON u.id = je.created_by
             WHERE jl.account_id = $1
             ORDER BY je.seq DESC, jl.line_no DESC

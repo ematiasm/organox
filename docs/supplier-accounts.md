@@ -169,7 +169,7 @@ enforced as a spending ceiling.
   verifies activity (`409` if deactivated) without enforcing `credit_limit`.
 - Inside the same transaction as `stock_movements`, `product_supplier_costs`,
   and freezing `purchases`, a positive-total completion posts one balanced
-  `journal_entry` (`source_type = 'purchase'`): `Dr PurchasesCost
+  `journal_entry` (`entry_type = 'purchase_completion'`, `purchase_id = purchase.id`): `Dr PurchasesCost
   (purchases_leg)` / `Cr SupplierAP (charge = purchase.total)`, plus for each
   upfront tender `Dr SupplierAP (payment)` / `Cr Wallet (cash_leg)` (1:1
   `counterpart_line_id`) allocated to `charge`.
@@ -182,7 +182,7 @@ enforced as a spending ceiling.
 ## Supplier payments, credit refunds, and deactivation
 
 - **Supplier payments (`POST /api/v1/suppliers/{id}/payments`)**: posts one
-  balanced `journal_entry` (`entry_type = 'payment'`, `source_type` unset) with
+  balanced `journal_entry` (`entry_type = 'payment'`, no document source FK) with
   `Dr SupplierAP (payment)` and `Cr Wallet (cash_leg)` (no wallet-balance floor),
   paired 1:1 via `counterpart_line_id`, plus explicit and oldest-first
   `ledger_allocations` to open purchase `charge` lines. Optional `idempotency_key`
@@ -192,7 +192,7 @@ enforced as a spending ceiling.
   the original payment and current account position, mismatched payload replays
   answer `409`, and cross-kind key collisions answer `409`.
 - **Credit refunds (`POST /api/v1/suppliers/{id}/credit-refunds`)**: posts one
-  balanced `journal_entry` (`entry_type = 'credit_refund'`, `source_type` unset)
+  balanced `journal_entry` (`entry_type = 'credit_refund'`, no document source FK)
   with `Dr Wallet (cash_leg)` and `Cr SupplierAP (credit_refund)` and attributes
   the refund against unapplied credit-source lines — same-wallet sources first,
   then oldest `(seq ASC, line_no ASC)` — so

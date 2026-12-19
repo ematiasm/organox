@@ -18,8 +18,8 @@ use crate::catalog::model::{MovementReason, StockMovementSource};
 use crate::customer_accounts::repository as customer_accounts;
 use crate::db::violated_constraint;
 use crate::ledger::{
-    self, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry, NewJournalLine,
-    RefundableTender, SALES_REVENUE_ACCOUNT_ID,
+    self, JournalEntrySource, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry,
+    NewJournalLine, RefundableTender, SALES_REVENUE_ACCOUNT_ID,
 };
 use crate::sales::model::SaleStatus;
 
@@ -1095,8 +1095,7 @@ async fn apply_settlement(
             NewJournalEntry {
                 id: Uuid::now_v7(),
                 entry_type: JournalEntryType::CreditNote,
-                source_type: Some("credit_note"),
-                source_id: Some(note_id),
+                source: JournalEntrySource::CreditNote(note_id),
                 reverses_entry_id: None,
                 idempotency_scope: None,
                 idempotency_key: None,
@@ -1148,8 +1147,7 @@ async fn apply_settlement(
             NewJournalEntry {
                 id: Uuid::now_v7(),
                 entry_type: JournalEntryType::CreditNote,
-                source_type: Some("credit_note"),
-                source_id: Some(note_id),
+                source: JournalEntrySource::CreditNote(note_id),
                 reverses_entry_id: None,
                 idempotency_scope: None,
                 idempotency_key: None,

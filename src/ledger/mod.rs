@@ -11,10 +11,10 @@ pub mod model;
 pub mod repository;
 
 pub use model::{
-    AccountLock, IdempotentEntry, JournalEntryType, JournalLineKind, LedgerAccountKind,
-    MANUAL_ADJUSTMENTS_ACCOUNT_ID, NewAllocation, NewJournalEntry, NewJournalLine,
-    OPERATING_EXPENSES_ACCOUNT_ID, PURCHASES_COST_ACCOUNT_ID, PartyBalance, PostedEntry,
-    PostingSide, SALES_REVENUE_ACCOUNT_ID, TrialBalanceAccountRow, TrialBalanceReport,
+    AccountLock, IdempotentEntry, JournalEntrySource, JournalEntryType, JournalLineKind,
+    LedgerAccountKind, MANUAL_ADJUSTMENTS_ACCOUNT_ID, NewAllocation, NewJournalEntry,
+    NewJournalLine, OPERATING_EXPENSES_ACCOUNT_ID, PURCHASES_COST_ACCOUNT_ID, PartyBalance,
+    PostedEntry, PostingSide, SALES_REVENUE_ACCOUNT_ID, TrialBalanceAccountRow, TrialBalanceReport,
 };
 pub use repository::{
     RefundableTender, allocated_tenders_for_charge, charge_line_for_document, create_account,

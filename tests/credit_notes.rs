@@ -738,7 +738,7 @@ async fn a_refund_keeps_the_sale_and_the_method_on_the_ledger(pool: PgPool) {
         "SELECT cn.sale_id, jl.payment_method_id, je.note
          FROM journal_lines jl
          JOIN journal_entries je ON je.id = jl.entry_id
-         JOIN credit_notes cn ON cn.id = je.source_id
+         JOIN credit_notes cn ON cn.id = je.credit_note_id
          WHERE je.entry_type = 'credit_note' AND jl.line_kind = 'cash_leg'",
     )
     .fetch_one(&pool)
@@ -852,7 +852,7 @@ async fn every_refund_movement_names_the_note_that_caused_it(pool: PgPool) {
     .expect("credit note");
 
     let links: Vec<Option<Uuid>> = sqlx::query_scalar(
-        "SELECT je.source_id
+        "SELECT je.credit_note_id
          FROM journal_lines jl
          JOIN journal_entries je ON je.id = jl.entry_id
          WHERE je.entry_type = 'credit_note' AND jl.line_kind = 'cash_leg'",
@@ -866,7 +866,7 @@ async fn every_refund_movement_names_the_note_that_caused_it(pool: PgPool) {
         "SELECT count(*)
          FROM journal_entries je
          JOIN journal_lines jl ON jl.entry_id = je.id
-         WHERE je.entry_type = 'sale_completion' AND je.source_type = 'credit_note'",
+         WHERE je.entry_type = 'sale_completion' AND je.credit_note_id IS NOT NULL",
     )
     .fetch_one(&pool)
     .await
@@ -878,24 +878,27 @@ async fn every_refund_movement_names_the_note_that_caused_it(pool: PgPool) {
 async fn a_sale_refund_without_a_note_is_rejected_by_the_database(pool: PgPool) {
     let actor = seed_user(&pool).await;
 
-    // Raw SQL on purpose: a journal entry naming source_type = 'credit_note'
-    // without a source_id is rejected by journal_entries_source_pair.
+    // Raw SQL on purpose: a credit_note entry without its typed
+    // credit_note_id is rejected by journal_entries_source_matches_type.
     let err = sqlx::query(
-        "INSERT INTO journal_entries (id, entry_type, source_type, source_id, created_by)
-         VALUES ($1, 'credit_note', 'credit_note', NULL, $2)",
+        "INSERT INTO journal_entries (id, entry_type, created_by)
+         VALUES ($1, 'credit_note', $2)",
     )
     .bind(Uuid::now_v7())
     .bind(actor)
     .execute(&pool)
     .await
-    .expect_err("a credit_note entry without a source_id");
+    .expect_err("a credit_note entry without a credit_note_id");
 
     let db_err = err.as_database_error().expect("database error");
-    assert_eq!(db_err.constraint(), Some("journal_entries_source_pair"));
+    assert_eq!(
+        db_err.constraint(),
+        Some("journal_entries_source_matches_type")
+    );
 }
 
 #[sqlx::test]
-async fn only_a_sale_refund_may_name_a_credit_note(pool: PgPool) {
+async fn a_non_credit_note_entry_cannot_name_a_credit_note(pool: PgPool) {
     let actor = seed_user(&pool).await;
     let product = seed_product(&pool, "Flour", dec!(100)).await;
     stock(&pool, actor, product, dec!(2)).await;
@@ -904,22 +907,22 @@ async fn only_a_sale_refund_may_name_a_credit_note(pool: PgPool) {
         .await
         .expect("credit note");
 
-    // Raw SQL: an unknown source_type is rejected by journal_entries_source_type_valid.
+    // Raw SQL: a non-document entry type cannot reference a credit note.
     let err = sqlx::query(
-        "INSERT INTO journal_entries (id, entry_type, source_type, source_id, created_by)
-         VALUES ($1, 'expense', 'expense', $2, $3)",
+        "INSERT INTO journal_entries (id, entry_type, credit_note_id, created_by)
+         VALUES ($1, 'expense', $2, $3)",
     )
     .bind(Uuid::now_v7())
     .bind(note.note.id)
     .bind(actor)
     .execute(&pool)
     .await
-    .expect_err("invalid source_type");
+    .expect_err("an expense entry cannot name a credit note");
 
     let db_err = err.as_database_error().expect("database error");
     assert_eq!(
         db_err.constraint(),
-        Some("journal_entries_source_type_valid")
+        Some("journal_entries_source_matches_type")
     );
 }
 
@@ -1980,7 +1983,7 @@ async fn refund_count(pool: &PgPool, sale: Uuid) -> i64 {
         "SELECT COUNT(*)
          FROM journal_lines jl
          JOIN journal_entries je ON je.id = jl.entry_id
-         JOIN credit_notes cn ON cn.id = je.source_id
+         JOIN credit_notes cn ON cn.id = je.credit_note_id
          WHERE je.entry_type = 'credit_note'
            AND jl.line_kind = 'cash_leg'
            AND cn.sale_id = $1",
@@ -2312,7 +2315,7 @@ async fn three_notes_never_refund_more_than_the_sale_charged(pool: PgPool) {
         r#"SELECT COALESCE(SUM(jl.credit), 0) AS "refunded!: Decimal"
            FROM journal_lines jl
            JOIN journal_entries je ON je.id = jl.entry_id
-           JOIN credit_notes cn ON cn.id = je.source_id
+           JOIN credit_notes cn ON cn.id = je.credit_note_id
            WHERE je.entry_type = 'credit_note'
              AND jl.line_kind = 'cash_leg'
              AND cn.sale_id = $1"#,

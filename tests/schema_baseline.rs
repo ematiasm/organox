@@ -528,6 +528,189 @@ async fn baseline_schema_enforces_stock_movement_document_sources(pool: sqlx::Pg
 }
 
 #[sqlx::test]
+async fn baseline_schema_enforces_journal_entry_document_sources(pool: sqlx::PgPool) {
+    // 1. Untyped polymorphic source columns and their legacy constraints are gone.
+    let stale_columns: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_attribute a \
+         JOIN pg_class tbl ON tbl.oid = a.attrelid \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'journal_entries' \
+           AND a.attname IN ('source_type', 'source_id') \
+           AND NOT a.attisdropped",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("catalog introspection query must run");
+    assert_eq!(
+        stale_columns, 0,
+        "baseline schema still carries journal_entries.source_type/source_id"
+    );
+
+    let stale_constraints: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_constraint c \
+         JOIN pg_class tbl ON tbl.oid = c.conrelid \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'journal_entries' \
+           AND c.conname IN ('journal_entries_source_pair', 'journal_entries_source_type_valid')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("catalog introspection query must run");
+    assert_eq!(
+        stale_constraints, 0,
+        "baseline schema still carries legacy journal_entries source constraints"
+    );
+
+    let stale_index: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_class idx \
+         WHERE idx.relnamespace = 'public'::regnamespace \
+           AND idx.relkind = 'i' \
+           AND idx.relname = 'journal_entries_one_per_source'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("catalog introspection query must run");
+    assert_eq!(
+        stale_index, 0,
+        "baseline schema still carries the legacy journal_entries_one_per_source index"
+    );
+
+    // 2. Four nullable uuid document FK columns.
+    for column in [
+        "sale_id",
+        "purchase_id",
+        "credit_note_id",
+        "purchase_return_id",
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_attribute a \
+             JOIN pg_class tbl ON tbl.oid = a.attrelid \
+             JOIN pg_type t ON t.oid = a.atttypid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = 'journal_entries' \
+               AND a.attname = $1 \
+               AND NOT a.attisdropped \
+               AND NOT a.attnotnull \
+               AND t.typname = 'uuid'",
+        )
+        .bind(column)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing nullable uuid journal_entries.{column}"
+        );
+    }
+
+    // 3. Four ON DELETE RESTRICT FKs to the source document tables.
+    for (column, target) in [
+        ("sale_id", "sales"),
+        ("purchase_id", "purchases"),
+        ("credit_note_id", "credit_notes"),
+        ("purchase_return_id", "purchase_returns"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class src ON src.oid = c.conrelid \
+             JOIN pg_class tgt ON tgt.oid = c.confrelid \
+             JOIN pg_attribute sc \
+               ON sc.attrelid = c.conrelid AND sc.attnum = (c.conkey)[1] \
+             JOIN pg_attribute tc \
+               ON tc.attrelid = c.confrelid AND tc.attnum = (c.confkey)[1] \
+             WHERE src.relnamespace = 'public'::regnamespace \
+               AND tgt.relnamespace = 'public'::regnamespace \
+               AND c.contype = 'f' \
+               AND c.confdeltype = 'r' \
+               AND array_length(c.conkey, 1) = 1 \
+               AND array_length(c.confkey, 1) = 1 \
+               AND src.relname = 'journal_entries' \
+               AND tgt.relname = $2 \
+               AND sc.attname = $1 \
+               AND tc.attname = 'id'",
+        )
+        .bind(column)
+        .bind(target)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing ON DELETE RESTRICT FK journal_entries.{column} -> {target}.id"
+        );
+    }
+
+    // 4. Both CHECK constraints are present with the expected names.
+    for constraint in [
+        "journal_entries_single_source",
+        "journal_entries_source_matches_type",
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class tbl ON tbl.oid = c.conrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = 'journal_entries' \
+               AND c.contype = 'c' \
+               AND c.conname = $1",
+        )
+        .bind(constraint)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing CHECK constraint {constraint} on journal_entries"
+        );
+    }
+
+    // 5. Four partial unique btree indexes on the nullable source columns.
+    for (index, column) in [
+        ("journal_entries_one_per_sale", "sale_id"),
+        ("journal_entries_one_per_purchase", "purchase_id"),
+        ("journal_entries_one_per_credit_note", "credit_note_id"),
+        (
+            "journal_entries_one_per_purchase_return",
+            "purchase_return_id",
+        ),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_index i \
+             JOIN pg_class tbl ON tbl.oid = i.indrelid \
+             JOIN pg_class idx ON idx.oid = i.indexrelid \
+             JOIN pg_am am ON am.oid = idx.relam \
+             JOIN pg_attribute a \
+               ON a.attrelid = i.indrelid AND a.attnum = (i.indkey)[0] \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = 'journal_entries' \
+               AND idx.relname = $1 \
+               AND i.indisvalid \
+               AND i.indisunique \
+               AND i.indpred IS NOT NULL \
+               AND i.indnkeyatts = 1 \
+               AND am.amname = 'btree' \
+               AND a.attname = $2 \
+               AND NOT a.attisdropped",
+        )
+        .bind(index)
+        .bind(column)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing partial unique btree index {index} on journal_entries({column})"
+        );
+    }
+}
+
+#[sqlx::test]
 async fn baseline_schema_enforces_line_item_and_actor_integrity(pool: sqlx::PgPool) {
     // 1. `product_groups.share_price` is the consolidated 0002 column: a
     //    non-null boolean defaulting to false with its original comment.

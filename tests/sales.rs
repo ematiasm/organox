@@ -3311,7 +3311,7 @@ async fn concurrent_http_item_mutations_and_complete_preserve_invariants(pool: P
                  FROM journal_lines jl
                  JOIN journal_entries je ON je.id = jl.entry_id
                  WHERE je.entry_type = 'sale_completion'
-                   AND je.source_id = $1
+                   AND je.sale_id = $1
                    AND jl.line_kind = 'cash_leg'",
             )
             .bind(draft)
@@ -3336,7 +3336,7 @@ async fn concurrent_http_item_mutations_and_complete_preserve_invariants(pool: P
                  FROM journal_lines jl
                  JOIN journal_entries je ON je.id = jl.entry_id
                  WHERE je.entry_type = 'sale_completion'
-                   AND je.source_id = $1
+                   AND je.sale_id = $1
                    AND jl.line_kind = 'cash_leg'",
             )
             .bind(draft)

@@ -184,14 +184,11 @@ pub async fn list_entries_in(
                    jl.line_kind AS "line_kind: JournalLineKind",
                    (jl.credit - jl.debit)::numeric(14, 2) AS "amount!: Decimal",
                    CASE
-                       WHEN je.source_type = 'purchase' THEN je.source_id
-                       WHEN je.source_type = 'purchase_return' THEN pr.purchase_id
+                       WHEN je.purchase_id IS NOT NULL THEN je.purchase_id
+                       WHEN je.purchase_return_id IS NOT NULL THEN pr.purchase_id
                        ELSE NULL
                    END AS purchase_id,
-                   CASE
-                       WHEN je.source_type = 'purchase_return' THEN je.source_id
-                       ELSE NULL
-                   END AS purchase_return_id,
+                   je.purchase_return_id,
                    jl.counterpart_line_id AS wallet_movement_id,
                    je.note,
                    je.created_by,
@@ -205,7 +202,7 @@ pub async fn list_entries_in(
                    COUNT(*) OVER () AS "entries_total!"
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
-            LEFT JOIN purchase_returns pr ON je.source_type = 'purchase_return' AND pr.id = je.source_id
+            LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id
             LEFT JOIN users u ON u.id = je.created_by
             WHERE jl.account_id = $1
             ORDER BY je.seq ASC, jl.line_no ASC
@@ -252,14 +249,11 @@ pub async fn list_entries_in(
                    jl.line_kind AS "line_kind: JournalLineKind",
                    (jl.credit - jl.debit)::numeric(14, 2) AS "amount!: Decimal",
                    CASE
-                       WHEN je.source_type = 'purchase' THEN je.source_id
-                       WHEN je.source_type = 'purchase_return' THEN pr.purchase_id
+                       WHEN je.purchase_id IS NOT NULL THEN je.purchase_id
+                       WHEN je.purchase_return_id IS NOT NULL THEN pr.purchase_id
                        ELSE NULL
                    END AS purchase_id,
-                   CASE
-                       WHEN je.source_type = 'purchase_return' THEN je.source_id
-                       ELSE NULL
-                   END AS purchase_return_id,
+                   je.purchase_return_id,
                    jl.counterpart_line_id AS wallet_movement_id,
                    je.note,
                    je.created_by,
@@ -273,7 +267,7 @@ pub async fn list_entries_in(
                    COUNT(*) OVER () AS "entries_total!"
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
-            LEFT JOIN purchase_returns pr ON je.source_type = 'purchase_return' AND pr.id = je.source_id
+            LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id
             LEFT JOIN users u ON u.id = je.created_by
             WHERE jl.account_id = $1
             ORDER BY je.seq DESC, jl.line_no DESC

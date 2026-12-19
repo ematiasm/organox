@@ -118,8 +118,7 @@ async fn post_purchase_charge(
         NewJournalEntry {
             id: Uuid::now_v7(),
             entry_type: JournalEntryType::PurchaseCompletion,
-            source_type: Some("purchase"),
-            source_id: Some(purchase_id),
+            source: organox::ledger::JournalEntrySource::Purchase(purchase_id),
             reverses_entry_id: None,
             idempotency_scope: None,
             idempotency_key: None,
