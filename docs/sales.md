@@ -34,6 +34,8 @@ sum, does not validate and does not decide: it only renders.
 
 A sale writes `stock_movements` and its double-entry `journal_entries` **only at
 checkout**. An abandoned or cancelled draft leaves no trace in either ledger.
+Each sale stock movement carries `sale_id = sale.id` and leaves `purchase_id`,
+`credit_note_id`, and `purchase_return_id` `NULL`.
 
 That is why the `sales` table needs no stock or balance column, and why
 `cancelled` only applies to drafts: there is nothing to revert.
@@ -61,7 +63,7 @@ BEGIN
   if customer_id IS NOT NULL and total > 0:
     lock_customer(customer.ledger_account_id) (SET LOCAL lock_timeout = '5s')
     if on_account > 0 → authorize_credit (active customer + credit_limit)
-  for each item: INSERT stock_movements (reason='sale')
+  for each item: INSERT stock_movements (reason='sale', sale_id=sale.id)
   UPDATE sales SET status='completed', total=?, completed_at=now(),
     customer_name=?, due_date=...
   if total > 0:

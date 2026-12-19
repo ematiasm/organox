@@ -62,6 +62,22 @@ verifiable and immutable ledger history is never rewritten or orphaned.
 trigger rejects; `login_attempts.username` remains deliberately unlinked from
 `users` so failed login tracking cannot enumerate accounts.
 
+## Document source links
+
+Each `stock_movements` row carries at most one nullable typed document source
+foreign key: `sale_id`, `purchase_id`, `credit_note_id`, or
+`purchase_return_id`. All four use `ON DELETE RESTRICT` and have a partial
+btree index (`WHERE <column> IS NOT NULL`). Two CHECK constraints keep the link
+honest: `stock_movements_single_source` permits at most one non-null source,
+and `stock_movements_source_matches_reason` permits `sale_id` only on `sale`,
+`purchase_id` only on `purchase`, requires `credit_note_id` on `return`,
+requires `purchase_return_id` on `purchase_return`, and forbids every source on
+`adjustment` and `loss`. Manual movements recorded through
+`POST /api/v1/products/{id}/movements` leave all four columns `NULL`;
+completed sales, purchases, credit notes, and purchase returns populate their
+matching column (`sale_id`, `purchase_id`, `credit_note_id`, or
+`purchase_return_id`).
+
 ## Sign: quantity is always positive
 
 `quantity` has `CHECK (quantity > 0)`. The reason determines the sign, in one

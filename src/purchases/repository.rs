@@ -15,7 +15,7 @@ use super::model::{
     CostChangeDirection, Purchase, PurchaseCostChange, PurchaseCostChangeGroupSync, PurchaseItem,
     PurchasePaymentInput, PurchaseStatus,
 };
-use crate::catalog::model::ProductKind;
+use crate::catalog::model::{ProductKind, StockMovementSource};
 use crate::ledger::{
     self, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry, NewJournalLine,
     PURCHASES_COST_ACCOUNT_ID,
@@ -1272,17 +1272,21 @@ async fn resolve_supplier_and_payments(
 /// Pass 2: record stock inflows.
 async fn insert_stock_movements(
     conn: &mut sqlx::PgConnection,
+    purchase_id: Uuid,
     items: &[DraftLine],
     ledger_note: &str,
     actor: Uuid,
 ) -> Result<Vec<Uuid>, RepoError> {
     let mut movement_ids = Vec::with_capacity(items.len());
+    let source = StockMovementSource::Purchase(purchase_id);
     for item in items {
         let movement_id = Uuid::now_v7();
         sqlx::query!(
             r#"
-            INSERT INTO stock_movements (id, product_id, reason, quantity, unit_cost, note, created_by)
-            VALUES ($1, $2, 'purchase', $3, $4, $5, $6)
+            INSERT INTO stock_movements
+                (id, product_id, reason, quantity, unit_cost, note, created_by,
+                 sale_id, purchase_id, credit_note_id, purchase_return_id)
+            VALUES ($1, $2, 'purchase', $3, $4, $5, $6, $7, $8, $9, $10)
             "#,
             movement_id,
             item.product_id,
@@ -1290,6 +1294,10 @@ async fn insert_stock_movements(
             Some(item.unit_cost),
             Some(ledger_note),
             actor,
+            source.sale_id(),
+            source.purchase_id(),
+            source.credit_note_id(),
+            source.purchase_return_id(),
         )
         .execute(&mut *conn)
         .await?;
@@ -1623,7 +1631,8 @@ pub async fn complete(
 
     let ledger_note = format!("Purchase {}", &purchase_id.to_string()[..8]);
 
-    let movement_ids = insert_stock_movements(&mut tx, &items, &ledger_note, actor).await?;
+    let movement_ids =
+        insert_stock_movements(&mut tx, purchase_id, &items, &ledger_note, actor).await?;
     let completed_at = close_purchase(
         &mut tx,
         purchase_id,

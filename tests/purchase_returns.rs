@@ -307,6 +307,15 @@ async fn cash_purchase_multi_tender_returns_split_proportionally_and_restore_wal
     assert_eq!(moves[0].quantity, dec!(3));
     assert_eq!(moves[0].signed_quantity, dec!(-3));
     assert_eq!(moves[0].unit_cost, Some(dec!(15.00)));
+    let return_id: Uuid = ret1["id"].as_str().unwrap().parse().unwrap();
+    let source: (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT sale_id, purchase_id, credit_note_id, purchase_return_id \
+         FROM stock_movements WHERE reason = 'purchase_return'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(source, (None, None, None, Some(return_id)));
 
     // Replay with same idempotency key returns 200 and writes nothing new.
     let (status_replay, replay) = call_json(

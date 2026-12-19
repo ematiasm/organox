@@ -25,7 +25,7 @@ use super::model::{
     CreatedPurchaseReturn, PurchaseReturn, PurchaseReturnDetail, PurchaseReturnItem,
     PurchaseReturnRefund, ReturnLine, ReturnableLine, SurplusMode, split_remaining_capacity,
 };
-use crate::catalog::model::MovementReason;
+use crate::catalog::model::{MovementReason, StockMovementSource};
 use crate::db::violated_constraint;
 use crate::ledger::{
     self, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry, NewJournalLine,
@@ -971,6 +971,7 @@ async fn insert_return_items_and_stock(
     new: &NewPurchaseReturn<'_>,
 ) -> Result<Vec<PurchaseReturnItem>, RepoError> {
     let mut items = Vec::with_capacity(accepted.len());
+    let source = StockMovementSource::PurchaseReturn(return_id);
 
     for (purchased, quantity) in accepted {
         let item_id = Uuid::now_v7();
@@ -995,8 +996,9 @@ async fn insert_return_items_and_stock(
         sqlx::query!(
             r#"
             INSERT INTO stock_movements
-                (id, product_id, reason, quantity, unit_cost, note, created_by)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+                (id, product_id, reason, quantity, unit_cost, note, created_by,
+                 sale_id, purchase_id, credit_note_id, purchase_return_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             "#,
             Uuid::now_v7(),
             purchased.product_id,
@@ -1005,6 +1007,10 @@ async fn insert_return_items_and_stock(
             purchased.unit_cost,
             label,
             new.created_by,
+            source.sale_id(),
+            source.purchase_id(),
+            source.credit_note_id(),
+            source.purchase_return_id(),
         )
         .execute(&mut *conn)
         .await?;

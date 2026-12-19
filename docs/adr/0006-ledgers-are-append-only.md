@@ -30,6 +30,8 @@ Each raises on `UPDATE` or `DELETE`. The stock one reads "stock_movements is app
 
 History tables accept inserts only. A wrong entry is answered with a compensating entry — an `adjustment` movement, a return, a new credit note — never with an update.
 
+Document-backed `stock_movements` rows carry at most one nullable typed source FK (`sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id`), enforced by `stock_movements_single_source` and `stock_movements_source_matches_reason`. Each FK uses `ON DELETE RESTRICT`, so a document referenced by stock history cannot be deleted, and manual movements leave all four columns `NULL`.
+
 ## Alternatives considered
 
 | Alternative | Why not | Where |

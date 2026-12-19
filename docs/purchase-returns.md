@@ -46,10 +46,11 @@ refunds), `docs/payments.md` (wallets and the double-entry core),
    produce `total = "0.00"` with no journal entry.
 3. **Returned goods leave stock with an availability check.** Every returned
    line writes a `stock_movements` row with `reason = 'purchase_return'` (sign
-   `-1`), positive `quantity`, and the frozen `unit_cost`. Before any write, the
-   transaction locks `products FOR UPDATE` in deterministic `product_id ASC`
-   order and verifies `available_stock >= quantity`; insufficient stock rejects
-   the whole return with `409`.
+   `-1`), positive `quantity`, the frozen `unit_cost`, and
+   `purchase_return_id = return.id`. Before any write, the transaction locks
+   `products FOR UPDATE` in deterministic `product_id ASC` order and verifies
+   `available_stock >= quantity`; insufficient stock rejects the whole return
+   with `409`.
 4. **Debt is cancelled first; the operator chooses how to settle paid surplus (unified double-entry).**
    Under the supplier's `ledger_account_id` advisory lock, the return posts one
    balanced `journal_entry` (`source_type = 'purchase_return'`) with

@@ -395,6 +395,139 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test]
+async fn baseline_schema_enforces_stock_movement_document_sources(pool: sqlx::PgPool) {
+    // 1. Four nullable uuid document FK columns.
+    for column in [
+        "sale_id",
+        "purchase_id",
+        "credit_note_id",
+        "purchase_return_id",
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_attribute a \
+             JOIN pg_class tbl ON tbl.oid = a.attrelid \
+             JOIN pg_type t ON t.oid = a.atttypid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = 'stock_movements' \
+               AND a.attname = $1 \
+               AND NOT a.attisdropped \
+               AND NOT a.attnotnull \
+               AND t.typname = 'uuid'",
+        )
+        .bind(column)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing nullable uuid stock_movements.{column}"
+        );
+    }
+
+    // 2. Four ON DELETE RESTRICT FKs to the source document tables.
+    for (column, target) in [
+        ("sale_id", "sales"),
+        ("purchase_id", "purchases"),
+        ("credit_note_id", "credit_notes"),
+        ("purchase_return_id", "purchase_returns"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class src ON src.oid = c.conrelid \
+             JOIN pg_class tgt ON tgt.oid = c.confrelid \
+             JOIN pg_attribute sc \
+               ON sc.attrelid = c.conrelid AND sc.attnum = (c.conkey)[1] \
+             JOIN pg_attribute tc \
+               ON tc.attrelid = c.confrelid AND tc.attnum = (c.confkey)[1] \
+             WHERE src.relnamespace = 'public'::regnamespace \
+               AND tgt.relnamespace = 'public'::regnamespace \
+               AND c.contype = 'f' \
+               AND c.confdeltype = 'r' \
+               AND array_length(c.conkey, 1) = 1 \
+               AND array_length(c.confkey, 1) = 1 \
+               AND src.relname = 'stock_movements' \
+               AND tgt.relname = $2 \
+               AND sc.attname = $1 \
+               AND tc.attname = 'id'",
+        )
+        .bind(column)
+        .bind(target)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing ON DELETE RESTRICT FK stock_movements.{column} -> {target}.id"
+        );
+    }
+
+    // 3. Both CHECK constraints are present with the expected names.
+    for constraint in [
+        "stock_movements_single_source",
+        "stock_movements_source_matches_reason",
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class tbl ON tbl.oid = c.conrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = 'stock_movements' \
+               AND c.contype = 'c' \
+               AND c.conname = $1",
+        )
+        .bind(constraint)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing CHECK constraint {constraint} on stock_movements"
+        );
+    }
+
+    // 4. Four partial btree indexes on the nullable source columns.
+    for (index, column) in [
+        ("stock_movements_sale_id_idx", "sale_id"),
+        ("stock_movements_purchase_id_idx", "purchase_id"),
+        ("stock_movements_credit_note_id_idx", "credit_note_id"),
+        (
+            "stock_movements_purchase_return_id_idx",
+            "purchase_return_id",
+        ),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_index i \
+             JOIN pg_class tbl ON tbl.oid = i.indrelid \
+             JOIN pg_class idx ON idx.oid = i.indexrelid \
+             JOIN pg_am am ON am.oid = idx.relam \
+             JOIN pg_attribute a \
+               ON a.attrelid = i.indrelid AND a.attnum = (i.indkey)[0] \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = 'stock_movements' \
+               AND idx.relname = $1 \
+               AND i.indisvalid \
+               AND i.indpred IS NOT NULL \
+               AND i.indnkeyatts = 1 \
+               AND am.amname = 'btree' \
+               AND a.attname = $2 \
+               AND NOT a.attisdropped",
+        )
+        .bind(index)
+        .bind(column)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing partial btree index {index} on stock_movements({column})"
+        );
+    }
+}
+
+#[sqlx::test]
 async fn baseline_schema_enforces_line_item_and_actor_integrity(pool: sqlx::PgPool) {
     // 1. `product_groups.share_price` is the consolidated 0002 column: a
     //    non-null boolean defaulting to false with its original comment.

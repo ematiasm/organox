@@ -17,6 +17,13 @@ fn db_error_code(err: &sqlx::Error) -> Option<String> {
     }
 }
 
+fn db_error_constraint(err: &sqlx::Error) -> Option<String> {
+    match err {
+        sqlx::Error::Database(db_err) => db_err.constraint().map(str::to_string),
+        _ => None,
+    }
+}
+
 async fn seed_product(pool: &PgPool, name: &str) -> Uuid {
     let id = Uuid::now_v7();
     sqlx::query("INSERT INTO products (id, kind, name, price) VALUES ($1, 'product', $2, 100.00)")
@@ -1748,6 +1755,66 @@ async fn try_movement(
     .await
 }
 
+#[derive(Clone, Copy, Default)]
+struct MovementSource {
+    sale_id: Option<Uuid>,
+    purchase_id: Option<Uuid>,
+    credit_note_id: Option<Uuid>,
+    purchase_return_id: Option<Uuid>,
+}
+
+impl MovementSource {
+    fn sale(id: Uuid) -> Self {
+        Self {
+            sale_id: Some(id),
+            ..Self::default()
+        }
+    }
+
+    fn purchase(id: Uuid) -> Self {
+        Self {
+            purchase_id: Some(id),
+            ..Self::default()
+        }
+    }
+
+    fn credit_note(id: Uuid) -> Self {
+        Self {
+            credit_note_id: Some(id),
+            ..Self::default()
+        }
+    }
+
+    fn purchase_return(id: Uuid) -> Self {
+        Self {
+            purchase_return_id: Some(id),
+            ..Self::default()
+        }
+    }
+}
+
+async fn try_sourced_movement(
+    pool: &PgPool,
+    product: Uuid,
+    reason: &str,
+    source: MovementSource,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO stock_movements
+            (id, product_id, reason, quantity, sale_id, purchase_id, credit_note_id, purchase_return_id)
+         VALUES ($1, $2, $3::movement_reason, 1, $4, $5, $6, $7)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(product)
+    .bind(reason)
+    .bind(source.sale_id)
+    .bind(source.purchase_id)
+    .bind(source.credit_note_id)
+    .bind(source.purchase_return_id)
+    .execute(pool)
+    .await
+}
+
 async fn try_sale_item(
     pool: &PgPool,
     sale: Uuid,
@@ -2907,6 +2974,254 @@ async fn purchase_return_ceiling_is_checked_at_commit_not_insert(pool: PgPool) {
         err.to_string().contains("exceeds purchase item"),
         "unexpected error: {err}"
     );
+}
+
+#[sqlx::test]
+async fn stock_movements_enforce_typed_document_sources(pool: PgPool) {
+    let actor = seed_actor(&pool, "actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let customer = seed_customer(&pool, "Alice").await;
+    let supplier = seed_supplier(&pool, "Mill Co").await;
+    let (sale, _) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(10),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let note = seed_credit_note(&pool, sale, actor).await;
+    let (purchase, _) = seed_completed_purchase_with_item(
+        &pool,
+        actor,
+        supplier,
+        product,
+        dec!(10),
+        dec!(5.00),
+        dec!(50.00),
+    )
+    .await;
+    let purchase_return = seed_purchase_return_on(&pool, purchase, actor).await;
+
+    // Manual movements keep all four document FKs NULL.
+    for reason in ["sale", "purchase", "adjustment", "loss"] {
+        try_sourced_movement(&pool, product, reason, MovementSource::default())
+            .await
+            .unwrap_or_else(|err| panic!("manual {reason} movement must be accepted: {err}"));
+    }
+
+    // Document-backed movements accept only their matching FK.
+    for (reason, source) in [
+        ("sale", MovementSource::sale(sale)),
+        ("purchase", MovementSource::purchase(purchase)),
+        ("return", MovementSource::credit_note(note)),
+        (
+            "purchase_return",
+            MovementSource::purchase_return(purchase_return),
+        ),
+    ] {
+        try_sourced_movement(&pool, product, reason, source)
+            .await
+            .unwrap_or_else(|err| {
+                panic!("document-backed {reason} movement must be accepted: {err}")
+            });
+    }
+
+    // More than one non-null source FK is rejected by the single-source CHECK.
+    let multi_source: [(&str, MovementSource); 2] = [
+        (
+            "return",
+            MovementSource {
+                sale_id: Some(sale),
+                credit_note_id: Some(note),
+                ..MovementSource::default()
+            },
+        ),
+        (
+            "purchase_return",
+            MovementSource {
+                purchase_id: Some(purchase),
+                purchase_return_id: Some(purchase_return),
+                ..MovementSource::default()
+            },
+        ),
+    ];
+    for (reason, source) in multi_source {
+        let err = try_sourced_movement(&pool, product, reason, source)
+            .await
+            .expect_err("multiple document source FKs must be rejected");
+        assert_eq!(
+            db_error_code(&err).as_deref(),
+            Some("23514"),
+            "{reason}: {err}"
+        );
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("stock_movements_single_source"),
+            "{reason}: {err}"
+        );
+    }
+
+    // Reason and source FK must agree.
+    let mismatches: [(&str, MovementSource); 6] = [
+        ("purchase", MovementSource::sale(sale)),
+        ("adjustment", MovementSource::sale(sale)),
+        ("loss", MovementSource::sale(sale)),
+        ("sale", MovementSource::purchase(purchase)),
+        ("return", MovementSource::default()),
+        ("purchase_return", MovementSource::default()),
+    ];
+    for (reason, source) in mismatches {
+        let err = try_sourced_movement(&pool, product, reason, source)
+            .await
+            .expect_err("reason and source FK mismatch must be rejected");
+        assert_eq!(
+            db_error_code(&err).as_deref(),
+            Some("23514"),
+            "{reason}: {err}"
+        );
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("stock_movements_source_matches_reason"),
+            "{reason}: {err}"
+        );
+    }
+
+    // Manual movements and document-backed rows coexist: only the 4 manual plus
+    // the 4 document-backed inserts above exist.
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM stock_movements")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 8);
+}
+
+#[sqlx::test]
+async fn stock_movements_document_fks_reject_unknown_ids_and_block_deletes(pool: PgPool) {
+    let actor = seed_actor(&pool, "actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let customer = seed_customer(&pool, "Alice").await;
+    let supplier = seed_supplier(&pool, "Mill Co").await;
+    let (sale, _) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(10),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let note = seed_credit_note(&pool, sale, actor).await;
+    let (purchase, _) = seed_completed_purchase_with_item(
+        &pool,
+        actor,
+        supplier,
+        product,
+        dec!(10),
+        dec!(5.00),
+        dec!(50.00),
+    )
+    .await;
+    let purchase_return = seed_purchase_return_on(&pool, purchase, actor).await;
+    let unknown = Uuid::now_v7();
+
+    for (reason, constraint, source) in [
+        (
+            "sale",
+            "stock_movements_sale_id_fkey",
+            MovementSource::sale(unknown),
+        ),
+        (
+            "purchase",
+            "stock_movements_purchase_id_fkey",
+            MovementSource::purchase(unknown),
+        ),
+        (
+            "return",
+            "stock_movements_credit_note_id_fkey",
+            MovementSource::credit_note(unknown),
+        ),
+        (
+            "purchase_return",
+            "stock_movements_purchase_return_id_fkey",
+            MovementSource::purchase_return(unknown),
+        ),
+    ] {
+        let err = try_sourced_movement(&pool, product, reason, source)
+            .await
+            .expect_err("unknown document id must be rejected by its FK");
+        assert_eq!(
+            db_error_code(&err).as_deref(),
+            Some("23503"),
+            "{reason}: {err}"
+        );
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some(constraint),
+            "{reason}: {err}"
+        );
+    }
+
+    // Valid document-backed rows for deletion probes.
+    for (reason, source) in [
+        ("sale", MovementSource::sale(sale)),
+        ("purchase", MovementSource::purchase(purchase)),
+        ("return", MovementSource::credit_note(note)),
+        (
+            "purchase_return",
+            MovementSource::purchase_return(purchase_return),
+        ),
+    ] {
+        try_sourced_movement(&pool, product, reason, source)
+            .await
+            .expect("valid document-backed movement must insert");
+    }
+
+    // Document tables are append-only and the FKs are ON DELETE RESTRICT, so
+    // deleting any referenced document must fail and leave the row in place.
+    let delete_probes: [(&str, &str, &str, Uuid); 4] = [
+        (
+            "sales",
+            "DELETE FROM sales WHERE id = $1",
+            "SELECT EXISTS (SELECT 1 FROM sales WHERE id = $1)",
+            sale,
+        ),
+        (
+            "purchases",
+            "DELETE FROM purchases WHERE id = $1",
+            "SELECT EXISTS (SELECT 1 FROM purchases WHERE id = $1)",
+            purchase,
+        ),
+        (
+            "credit_notes",
+            "DELETE FROM credit_notes WHERE id = $1",
+            "SELECT EXISTS (SELECT 1 FROM credit_notes WHERE id = $1)",
+            note,
+        ),
+        (
+            "purchase_returns",
+            "DELETE FROM purchase_returns WHERE id = $1",
+            "SELECT EXISTS (SELECT 1 FROM purchase_returns WHERE id = $1)",
+            purchase_return,
+        ),
+    ];
+    for (table, delete_sql, exists_sql, id) in delete_probes {
+        let err = sqlx::query(delete_sql)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .expect_err("deleting a referenced document must be blocked");
+        assert!(db_error_code(&err).is_some(), "{table}: {err}");
+        let exists: bool = sqlx::query_scalar(exists_sql)
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(exists, "{table} must remain after rejected delete");
+    }
 }
 
 #[sqlx::test]
