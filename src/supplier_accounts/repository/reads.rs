@@ -98,7 +98,7 @@ pub async fn outstanding_by_purchase_in(
 
     let rows = sqlx::query!(
         r#"
-        SELECT jl.document_id AS "purchase_id!: Uuid",
+        SELECT je.purchase_id AS "purchase_id!: Uuid",
                p.completed_at AS "completed_at!: DateTime<Utc>",
                p.due_date,
                jl.credit::numeric(14, 2) AS "charged!: Decimal",
@@ -107,7 +107,8 @@ pub async fn outstanding_by_purchase_in(
                (jl.credit - COALESCE(alloc.cancelled, 0) - COALESCE(alloc.allocated, 0))
                    ::numeric(14, 2) AS "outstanding!: Decimal"
         FROM journal_lines jl
-        JOIN purchases p ON p.id = jl.document_id
+        JOIN journal_entries je ON je.id = jl.entry_id
+        JOIN purchases p ON p.id = je.purchase_id
         LEFT JOIN LATERAL (
             SELECT
                 SUM(CASE WHEN src.line_kind = 'return_credit' THEN a.amount ELSE 0 END) AS cancelled,
@@ -119,7 +120,7 @@ pub async fn outstanding_by_purchase_in(
         WHERE jl.account_id = $1
           AND jl.line_kind = 'charge'
           AND jl.credit - COALESCE(alloc.cancelled, 0) - COALESCE(alloc.allocated, 0) > 0
-        ORDER BY p.completed_at ASC, jl.document_id ASC
+        ORDER BY p.completed_at ASC, je.purchase_id ASC
         "#,
         account_id
     )
@@ -478,11 +479,12 @@ pub async fn list_payments_in(
     let alloc_rows = sqlx::query!(
         r#"
         SELECT a.source_line_id AS entry_id,
-               tgt.document_id AS "purchase_id!: Uuid",
+               tgt_je.purchase_id AS "purchase_id!: Uuid",
                a.amount,
                a.created_at
         FROM ledger_allocations a
         JOIN journal_lines tgt ON tgt.id = a.target_line_id
+        JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
         WHERE a.source_line_id = ANY($1)
           AND tgt.line_kind = 'charge'
         ORDER BY a.created_at ASC, a.id ASC
@@ -568,11 +570,12 @@ pub async fn find_payment_in(
 
     let allocations: Vec<SupplierPaymentLogAllocation> = sqlx::query!(
         r#"
-        SELECT tgt.document_id AS "purchase_id!: Uuid",
+        SELECT tgt_je.purchase_id AS "purchase_id!: Uuid",
                a.amount,
                a.created_at
         FROM ledger_allocations a
         JOIN journal_lines tgt ON tgt.id = a.target_line_id
+        JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
         WHERE a.source_line_id = $1
           AND tgt.line_kind = 'charge'
         ORDER BY a.created_at ASC, a.id ASC
@@ -643,7 +646,8 @@ async fn payables_page(
                 (jl.credit - COALESCE(alloc.used, 0)) AS outstanding,
                 FLOOR(EXTRACT(EPOCH FROM (NOW() - p.completed_at)) / 86400)::bigint AS age_days
             FROM journal_lines jl
-            JOIN purchases p ON p.id = jl.document_id
+            JOIN journal_entries je ON je.id = jl.entry_id
+            JOIN purchases p ON p.id = je.purchase_id
             LEFT JOIN LATERAL (
                 SELECT SUM(a.amount) AS used
                 FROM ledger_allocations a
@@ -752,9 +756,10 @@ pub async fn outstanding_for_purchase_in(
             (
                 SELECT (jl.credit - COALESCE(SUM(a.amount), 0))::numeric(14, 2)
                 FROM journal_lines jl
+                JOIN journal_entries je ON je.id = jl.entry_id
                 LEFT JOIN ledger_allocations a ON a.target_line_id = jl.id
                 WHERE jl.line_kind = 'charge'
-                  AND jl.document_id = $1
+                  AND je.purchase_id = $1
                   AND jl.credit > 0
                 GROUP BY jl.id, jl.credit
             ),
@@ -784,13 +789,14 @@ pub async fn payment_by_key_in(
                jl.counterpart_line_id AS "wallet_movement_id!: Uuid",
                je.idempotency_hash,
                COALESCE(
-                   ARRAY_REMOVE(ARRAY_AGG(tgt.document_id ORDER BY a.id), NULL),
+                   ARRAY_REMOVE(ARRAY_AGG(tgt_je.purchase_id ORDER BY a.id), NULL),
                    '{}'
                ) AS "purchase_ids!: Vec<Uuid>"
         FROM journal_entries je
         JOIN journal_lines jl ON jl.entry_id = je.id AND jl.account_id = $1 AND jl.line_kind = 'payment'
         LEFT JOIN ledger_allocations a ON a.source_line_id = jl.id
         LEFT JOIN journal_lines tgt ON tgt.id = a.target_line_id AND tgt.line_kind = 'charge'
+        LEFT JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
         WHERE je.idempotency_scope = $1
           AND je.idempotency_key = $2
           AND je.entry_type = 'payment'

@@ -1,16 +1,16 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT tgt.document_id AS \"sale_id!: Uuid\",\n               a.amount,\n               a.created_at\n        FROM ledger_allocations a\n        JOIN journal_lines tgt ON tgt.id = a.target_line_id\n        WHERE a.source_line_id = $1\n          AND tgt.line_kind = 'charge'\n        ORDER BY a.created_at ASC, a.id ASC\n        ",
+  "query": "\n        SELECT tgt_je.purchase_id AS \"purchase_id!: Uuid\",\n               a.amount,\n               a.created_at\n        FROM ledger_allocations a\n        JOIN journal_lines tgt ON tgt.id = a.target_line_id\n        JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id\n        WHERE a.source_line_id = $1\n          AND tgt.line_kind = 'charge'\n        ORDER BY a.created_at ASC, a.id ASC\n        ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "sale_id!: Uuid",
+        "name": "purchase_id!: Uuid",
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "journal_lines",
-            "name": "document_id"
+            "table": "journal_entries",
+            "name": "purchase_id"
           }
         }
       },
@@ -48,5 +48,5 @@
       false
     ]
   },
-  "hash": "fadd672ef5c23a4399541c2eb2dfd82be368220658ea8a9b21db935b2bff7b0f"
+  "hash": "d7f382c26d3afffe98e88ad313f0a2a48c6fa45b9b9e35096b66be5bb7bab1af"
 }

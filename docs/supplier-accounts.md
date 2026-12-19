@@ -48,10 +48,10 @@ deterministic `(journal_entries.seq ASC, journal_lines.line_no ASC)` order:
 
 | Statement kind | Line kind | Effect (`Cr - Dr`) | Meaning | Counterpart / link |
 |---|---|---|---|---|
-| `purchase_charge` | `charge` | `+` (`credit`) | full total of a completed purchase | `document_id = purchase_id`; opposite `purchases_leg` |
-| `payment` | `payment` | `−` (`debit`) | upfront purchase tender or drawer payment | `counterpart_line_id` → wallet `cash_leg` (1:1); optional `document_id` |
-| `purchase_return` | `return_credit` | `−` (`debit`) | full total of a purchase return | `document_id = purchase_return_id`; opposite `purchases_leg` |
-| `return_refund` | `return_refund` | `+` (`credit`) | paid return surplus refunded into a wallet | `document_id = purchase_return_id`; `counterpart_line_id` → wallet `cash_leg` (1:1) |
+| `purchase_charge` | `charge` | `+` (`credit`) | full total of a completed purchase | `journal_entries.purchase_id = purchase_id`; opposite `purchases_leg` |
+| `payment` | `payment` | `−` (`debit`) | upfront purchase tender or drawer payment | `counterpart_line_id` → wallet `cash_leg` (1:1); no document link |
+| `purchase_return` | `return_credit` | `−` (`debit`) | full total of a purchase return | `journal_entries.purchase_return_id = purchase_return_id`; opposite `purchases_leg` |
+| `return_refund` | `return_refund` | `+` (`credit`) | paid return surplus refunded into a wallet | `journal_entries.purchase_return_id = purchase_return_id`; `counterpart_line_id` → wallet `cash_leg` (1:1) |
 | `credit_refund` | `credit_refund` | `+` (`credit`) | available advance credit refunded back by the supplier | `counterpart_line_id` → wallet `cash_leg` (1:1) |
 
 `journal_entries.created_by` enforces `REFERENCES public.users(id) ON DELETE

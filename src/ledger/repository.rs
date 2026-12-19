@@ -340,6 +340,76 @@ where
     Ok(row.map(|r| (r.id, r.charged, r.allocated)))
 }
 
+/// Look up the `charge` line for a completed sale on an AR account,
+/// returning `(charge_line_id, total_charge, already_allocated)`.
+pub async fn charge_line_for_sale<'e, E>(
+    executor: E,
+    account_id: Uuid,
+    sale_id: Uuid,
+) -> Result<Option<(Uuid, Decimal, Decimal)>, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
+    let row = sqlx::query!(
+        r#"
+        SELECT jl.id,
+               (jl.debit + jl.credit)::numeric(14,2) AS "charged!: Decimal",
+               COALESCE(a.allocated, 0)::numeric(14,2) AS "allocated!: Decimal"
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        LEFT JOIN LATERAL (
+            SELECT SUM(amount) AS allocated
+            FROM ledger_allocations
+            WHERE target_line_id = jl.id
+        ) a ON TRUE
+        WHERE jl.account_id = $1
+          AND jl.line_kind = 'charge'
+          AND je.sale_id = $2
+        "#,
+        account_id,
+        sale_id,
+    )
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(row.map(|r| (r.id, r.charged, r.allocated)))
+}
+
+/// Look up the `charge` line for a completed purchase on an AP account,
+/// returning `(charge_line_id, total_charge, already_allocated)`.
+pub async fn charge_line_for_purchase<'e, E>(
+    executor: E,
+    account_id: Uuid,
+    purchase_id: Uuid,
+) -> Result<Option<(Uuid, Decimal, Decimal)>, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
+    let row = sqlx::query!(
+        r#"
+        SELECT jl.id,
+               (jl.debit + jl.credit)::numeric(14,2) AS "charged!: Decimal",
+               COALESCE(a.allocated, 0)::numeric(14,2) AS "allocated!: Decimal"
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        LEFT JOIN LATERAL (
+            SELECT SUM(amount) AS allocated
+            FROM ledger_allocations
+            WHERE target_line_id = jl.id
+        ) a ON TRUE
+        WHERE jl.account_id = $1
+          AND jl.line_kind = 'charge'
+          AND je.purchase_id = $2
+        "#,
+        account_id,
+        purchase_id,
+    )
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(row.map(|r| (r.id, r.charged, r.allocated)))
+}
+
 /// One cash tender that paid a sale or purchase (upfront or later from the
 /// counterparty drawer — unified under Option A) with its remaining refundable
 /// capacity.

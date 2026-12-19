@@ -97,7 +97,7 @@ pub async fn outstanding_by_sale_in(
 
     let rows = sqlx::query!(
         r#"
-        SELECT jl.document_id AS "sale_id!: Uuid",
+        SELECT je.sale_id AS "sale_id!: Uuid",
                s.completed_at AS "completed_at!: DateTime<Utc>",
                s.due_date,
                jl.debit::numeric(14, 2) AS "charged!: Decimal",
@@ -106,7 +106,8 @@ pub async fn outstanding_by_sale_in(
                (jl.debit - COALESCE(alloc.cancelled, 0) - COALESCE(alloc.allocated, 0))
                    ::numeric(14, 2) AS "outstanding!: Decimal"
         FROM journal_lines jl
-        JOIN sales s ON s.id = jl.document_id
+        JOIN journal_entries je ON je.id = jl.entry_id
+        JOIN sales s ON s.id = je.sale_id
         LEFT JOIN LATERAL (
             SELECT
                 SUM(CASE WHEN src.line_kind = 'return_credit' THEN a.amount ELSE 0 END) AS cancelled,
@@ -118,7 +119,7 @@ pub async fn outstanding_by_sale_in(
         WHERE jl.account_id = $1
           AND jl.line_kind = 'charge'
           AND jl.debit - COALESCE(alloc.cancelled, 0) - COALESCE(alloc.allocated, 0) > 0
-        ORDER BY s.completed_at ASC, jl.document_id ASC
+        ORDER BY s.completed_at ASC, je.sale_id ASC
         "#,
         account_id
     )
@@ -477,11 +478,12 @@ pub async fn list_receipts_in(
     let alloc_rows = sqlx::query!(
         r#"
         SELECT a.source_line_id AS entry_id,
-               tgt.document_id AS "sale_id!: Uuid",
+               tgt_je.sale_id AS "sale_id!: Uuid",
                a.amount,
                a.created_at
         FROM ledger_allocations a
         JOIN journal_lines tgt ON tgt.id = a.target_line_id
+        JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
         WHERE a.source_line_id = ANY($1)
           AND tgt.line_kind = 'charge'
         ORDER BY a.created_at ASC, a.id ASC
@@ -567,11 +569,12 @@ pub async fn find_receipt_in(
 
     let allocations: Vec<ReceiptLogAllocation> = sqlx::query!(
         r#"
-        SELECT tgt.document_id AS "sale_id!: Uuid",
+        SELECT tgt_je.sale_id AS "sale_id!: Uuid",
                a.amount,
                a.created_at
         FROM ledger_allocations a
         JOIN journal_lines tgt ON tgt.id = a.target_line_id
+        JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
         WHERE a.source_line_id = $1
           AND tgt.line_kind = 'charge'
         ORDER BY a.created_at ASC, a.id ASC
@@ -642,7 +645,8 @@ async fn receivables_page(
                 (jl.debit - COALESCE(alloc.used, 0)) AS outstanding,
                 FLOOR(EXTRACT(EPOCH FROM (NOW() - s.completed_at)) / 86400)::bigint AS age_days
             FROM journal_lines jl
-            JOIN sales s ON s.id = jl.document_id
+            JOIN journal_entries je ON je.id = jl.entry_id
+            JOIN sales s ON s.id = je.sale_id
             LEFT JOIN LATERAL (
                 SELECT SUM(a.amount) AS used
                 FROM ledger_allocations a
@@ -752,9 +756,10 @@ pub async fn outstanding_for_sale_in(
             (
                 SELECT (jl.debit - COALESCE(SUM(a.amount), 0))::numeric(14, 2)
                 FROM journal_lines jl
+                JOIN journal_entries je ON je.id = jl.entry_id
                 LEFT JOIN ledger_allocations a ON a.target_line_id = jl.id
                 WHERE jl.line_kind = 'charge'
-                  AND jl.document_id = $1
+                  AND je.sale_id = $1
                   AND jl.debit > 0
                 GROUP BY jl.id, jl.debit
             ),
@@ -784,13 +789,14 @@ pub async fn receipt_by_key_in(
                jl.counterpart_line_id AS "wallet_movement_id!: Uuid",
                je.idempotency_hash,
                COALESCE(
-                   ARRAY_REMOVE(ARRAY_AGG(tgt.document_id ORDER BY a.id), NULL),
+                   ARRAY_REMOVE(ARRAY_AGG(tgt_je.sale_id ORDER BY a.id), NULL),
                    '{}'
                ) AS "sale_ids!: Vec<Uuid>"
         FROM journal_entries je
         JOIN journal_lines jl ON jl.entry_id = je.id AND jl.account_id = $1 AND jl.line_kind = 'payment'
         LEFT JOIN ledger_allocations a ON a.source_line_id = jl.id
         LEFT JOIN journal_lines tgt ON tgt.id = a.target_line_id AND tgt.line_kind = 'charge'
+        LEFT JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
         WHERE je.idempotency_scope = $1
           AND je.idempotency_key = $2
           AND je.entry_type = 'receipt'
