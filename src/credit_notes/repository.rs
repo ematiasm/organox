@@ -193,7 +193,8 @@ where
 {
     let rows = sqlx::query!(
         r#"
-        SELECT si.product_id,
+        SELECT si.id AS sale_item_id,
+               si.product_id,
                p.name AS "product_name!",
                si.quantity,
                si.unit_price,
@@ -202,8 +203,7 @@ where
                COALESCE((
                    SELECT SUM(cni.quantity)
                    FROM credit_note_items cni
-                   JOIN credit_notes cn ON cn.id = cni.credit_note_id
-                   WHERE cn.sale_id = si.sale_id AND cni.product_id = si.product_id
+                   WHERE cni.sale_item_id = si.id
                ), 0) AS "credited_quantity!: Decimal"
         FROM sale_items si
         JOIN products p ON p.id = si.product_id
@@ -219,6 +219,7 @@ where
     Ok(rows
         .into_iter()
         .map(|row| CreditableLine {
+            sale_item_id: row.sale_item_id,
             product_id: row.product_id,
             product_name: row.product_name,
             quantity: row.quantity,
@@ -850,11 +851,14 @@ async fn insert_note_items_and_stock(
 
         sqlx::query!(
             r#"
-            INSERT INTO credit_note_items (id, credit_note_id, product_id, quantity, unit_price)
-            VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO credit_note_items
+                (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             "#,
             item_id,
             note_id,
+            new.sale_id,
+            sold.sale_item_id,
             sold.product_id,
             quantity,
             sold.unit_price,

@@ -530,6 +530,8 @@ CREATE TABLE public.categories (
 CREATE TABLE public.credit_note_items (
     id uuid NOT NULL,
     credit_note_id uuid NOT NULL,
+    sale_id uuid NOT NULL,
+    sale_item_id uuid NOT NULL,
     product_id uuid NOT NULL,
     quantity numeric(12,3) NOT NULL,
     unit_price numeric(12,2) NOT NULL,
@@ -1036,11 +1038,11 @@ ALTER TABLE ONLY public.credit_note_items
 
 --
 
--- Name: credit_note_items credit_note_items_unique_product; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: credit_note_items credit_note_items_unique_sale_item; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.credit_note_items
-    ADD CONSTRAINT credit_note_items_unique_product UNIQUE (credit_note_id, product_id);
+    ADD CONSTRAINT credit_note_items_unique_sale_item UNIQUE (credit_note_id, sale_item_id);
 
 --
 
@@ -1049,6 +1051,14 @@ ALTER TABLE ONLY public.credit_note_items
 
 ALTER TABLE ONLY public.credit_notes
     ADD CONSTRAINT credit_notes_pkey PRIMARY KEY (id);
+
+--
+
+-- Name: credit_notes credit_notes_id_sale_id_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.credit_notes
+    ADD CONSTRAINT credit_notes_id_sale_id_unique UNIQUE (id, sale_id);
 
 --
 
@@ -1172,6 +1182,14 @@ ALTER TABLE ONLY public.sale_items
 
 --
 
+-- Name: sale_items sale_items_sale_id_id_product_id_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sale_items
+    ADD CONSTRAINT sale_items_sale_id_id_product_id_unique UNIQUE (sale_id, id, product_id);
+
+--
+
 -- Name: sales sales_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1220,11 +1238,19 @@ ALTER TABLE ONLY public.wallets
 
 --
 
--- Name: credit_note_items credit_note_items_credit_note_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: credit_note_items credit_note_items_credit_note_sale_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.credit_note_items
-    ADD CONSTRAINT credit_note_items_credit_note_id_fkey FOREIGN KEY (credit_note_id) REFERENCES public.credit_notes(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT credit_note_items_credit_note_sale_fkey FOREIGN KEY (credit_note_id, sale_id) REFERENCES public.credit_notes(id, sale_id) ON DELETE RESTRICT;
+
+--
+
+-- Name: credit_note_items credit_note_items_sale_item_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.credit_note_items
+    ADD CONSTRAINT credit_note_items_sale_item_fkey FOREIGN KEY (sale_id, sale_item_id, product_id) REFERENCES public.sale_items(sale_id, id, product_id) ON DELETE RESTRICT;
 
 --
 
@@ -1470,6 +1496,13 @@ CREATE UNIQUE INDEX categories_name_unique ON public.categories USING btree (low
 --
 
 CREATE INDEX credit_note_items_product_idx ON public.credit_note_items USING btree (product_id);
+
+--
+
+-- Name: credit_note_items credit_note_items_sale_item_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX credit_note_items_sale_item_idx ON public.credit_note_items USING btree (sale_item_id);
 
 --
 
@@ -2585,6 +2618,43 @@ BEGIN
 END;
 $$;
 
+CREATE FUNCTION public.credit_note_items_fit_sale_line() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    v_unit_price numeric(12,2);
+    v_sale_quantity numeric(12,3);
+    v_total_quantity numeric(12,3);
+BEGIN
+    SELECT si.unit_price, si.quantity
+    INTO v_unit_price, v_sale_quantity
+    FROM public.sale_items si
+    WHERE si.id = NEW.sale_item_id
+      AND si.sale_id = NEW.sale_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'sale item % does not exist on sale %', NEW.sale_item_id, NEW.sale_id;
+    END IF;
+
+    IF NEW.unit_price <> v_unit_price THEN
+        RAISE EXCEPTION 'credit note item unit_price (%) does not match sale item % unit_price (%)',
+            NEW.unit_price, NEW.sale_item_id, v_unit_price;
+    END IF;
+
+    SELECT COALESCE(SUM(cni.quantity), 0)
+    INTO v_total_quantity
+    FROM public.credit_note_items cni
+    WHERE cni.sale_item_id = NEW.sale_item_id;
+
+    IF v_total_quantity > v_sale_quantity THEN
+        RAISE EXCEPTION 'credit note items quantity (%) exceeds sale item % quantity (%)',
+            v_total_quantity, NEW.sale_item_id, v_sale_quantity;
+    END IF;
+
+    RETURN NULL;
+END;
+$$;
+
 CREATE TRIGGER ledger_accounts_append_only
     BEFORE DELETE OR UPDATE ON public.ledger_accounts
     FOR EACH ROW EXECUTE FUNCTION public.ledger_is_append_only();
@@ -2650,6 +2720,11 @@ CREATE CONSTRAINT TRIGGER purchase_returns_total_ceiling_check
     AFTER INSERT ON public.purchase_returns
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION public.purchase_returns_fit_purchase_total();
+
+CREATE CONSTRAINT TRIGGER credit_note_items_fit_sale_line_check
+    AFTER INSERT ON public.credit_note_items
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION public.credit_note_items_fit_sale_line();
 
 -- Name: TYPE movement_reason; Type: COMMENT; Schema: public; Owner: -
 --

@@ -127,6 +127,7 @@ impl std::ops::Deref for CreatedCreditNote {
 /// what has already come back, and what can still come back.
 #[derive(Debug, Clone)]
 pub struct CreditableLine {
+    pub sale_item_id: Uuid,
     pub product_id: Uuid,
     pub product_name: String,
     pub quantity: Decimal,
@@ -400,6 +401,7 @@ mod tests {
     #[test]
     fn a_line_reports_what_can_still_come_back() {
         let line = CreditableLine {
+            sale_item_id: Uuid::now_v7(),
             product_id: Uuid::now_v7(),
             product_name: "Harina".into(),
             quantity: dec!(10),
