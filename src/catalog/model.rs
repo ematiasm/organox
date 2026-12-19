@@ -143,6 +143,50 @@ impl FromStr for MovementReason {
     }
 }
 
+/// Which document produced a stock movement, if any.
+///
+/// Mirrors the four nullable document foreign keys on `stock_movements`.
+/// Manual movements carry `Manual` and leave all four columns NULL; document
+/// writers set only the column matching their document type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StockMovementSource {
+    Manual,
+    Sale(Uuid),
+    Purchase(Uuid),
+    CreditNote(Uuid),
+    PurchaseReturn(Uuid),
+}
+
+impl StockMovementSource {
+    pub fn sale_id(self) -> Option<Uuid> {
+        match self {
+            Self::Sale(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn purchase_id(self) -> Option<Uuid> {
+        match self {
+            Self::Purchase(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn credit_note_id(self) -> Option<Uuid> {
+        match self {
+            Self::CreditNote(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn purchase_return_id(self) -> Option<Uuid> {
+        match self {
+            Self::PurchaseReturn(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 /// A product group as stored in the DB.
 ///
 /// One row above `products` (1:N), so variants of one retail item or the

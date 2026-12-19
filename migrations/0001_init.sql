@@ -844,9 +844,21 @@ CREATE TABLE public.stock_movements (
     unit_cost numeric(12,2),
     note text,
     created_by uuid,
+    sale_id uuid,
+    purchase_id uuid,
+    credit_note_id uuid,
+    purchase_return_id uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT stock_movements_quantity_positive CHECK ((quantity > (0)::numeric)),
-    CONSTRAINT stock_movements_unit_cost_not_negative CHECK (((unit_cost IS NULL) OR (unit_cost >= (0)::numeric)))
+    CONSTRAINT stock_movements_unit_cost_not_negative CHECK (((unit_cost IS NULL) OR (unit_cost >= (0)::numeric))),
+    CONSTRAINT stock_movements_single_source CHECK (num_nonnulls(sale_id, purchase_id, credit_note_id, purchase_return_id) <= 1),
+    CONSTRAINT stock_movements_source_matches_reason CHECK (
+        (reason = 'sale' AND purchase_id IS NULL AND credit_note_id IS NULL AND purchase_return_id IS NULL)
+        OR (reason = 'purchase' AND sale_id IS NULL AND credit_note_id IS NULL AND purchase_return_id IS NULL)
+        OR (reason = 'return' AND credit_note_id IS NOT NULL)
+        OR (reason = 'purchase_return' AND purchase_return_id IS NOT NULL)
+        OR (reason IN ('adjustment', 'loss') AND num_nonnulls(sale_id, purchase_id, credit_note_id, purchase_return_id) = 0)
+    )
 );
 
 --
@@ -1440,6 +1452,38 @@ ALTER TABLE ONLY public.stock_movements
 
 --
 
+-- Name: stock_movements stock_movements_sale_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stock_movements
+    ADD CONSTRAINT stock_movements_sale_id_fkey FOREIGN KEY (sale_id) REFERENCES public.sales(id) ON DELETE RESTRICT;
+
+--
+
+-- Name: stock_movements stock_movements_purchase_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stock_movements
+    ADD CONSTRAINT stock_movements_purchase_id_fkey FOREIGN KEY (purchase_id) REFERENCES public.purchases(id) ON DELETE RESTRICT;
+
+--
+
+-- Name: stock_movements stock_movements_credit_note_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stock_movements
+    ADD CONSTRAINT stock_movements_credit_note_id_fkey FOREIGN KEY (credit_note_id) REFERENCES public.credit_notes(id) ON DELETE RESTRICT;
+
+--
+
+-- Name: stock_movements stock_movements_purchase_return_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stock_movements
+    ADD CONSTRAINT stock_movements_purchase_return_id_fkey FOREIGN KEY (purchase_return_id) REFERENCES public.purchase_returns(id) ON DELETE RESTRICT;
+
+--
+
 -- Name: credit_notes credit_notes_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1865,6 +1909,34 @@ CREATE INDEX stock_movements_created_at_idx ON public.stock_movements USING btre
 --
 
 CREATE INDEX stock_movements_product_idx ON public.stock_movements USING btree (product_id, created_at DESC);
+
+--
+
+-- Name: stock_movements_sale_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stock_movements_sale_id_idx ON public.stock_movements USING btree (sale_id) WHERE (sale_id IS NOT NULL);
+
+--
+
+-- Name: stock_movements_purchase_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stock_movements_purchase_id_idx ON public.stock_movements USING btree (purchase_id) WHERE (purchase_id IS NOT NULL);
+
+--
+
+-- Name: stock_movements_credit_note_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stock_movements_credit_note_id_idx ON public.stock_movements USING btree (credit_note_id) WHERE (credit_note_id IS NOT NULL);
+
+--
+
+-- Name: stock_movements_purchase_return_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stock_movements_purchase_return_id_idx ON public.stock_movements USING btree (purchase_return_id) WHERE (purchase_return_id IS NOT NULL);
 
 --
 

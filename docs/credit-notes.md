@@ -32,9 +32,9 @@ Why:
    names the money allowance left, and the note is refused whole — never
    clamped into a smaller one.
 2. **Returned goods always go back to stock.** Every credited line writes a new
-   `stock_movements` row with reason `return`, in the same transaction as the
-   note. `stock_movements` stays append-only: stock is still the signed sum of
-   its ledger, not a column to adjust.
+   `stock_movements` row with reason `return` and `credit_note_id = note.id`, in
+   the same transaction as the note. `stock_movements` stays append-only: stock
+   is still the signed sum of its ledger, not a column to adjust.
 3. **Debt is cancelled before any paid surplus is settled (unified double-entry).**
    - **Registered customer sale (Option A)**: the note posts one balanced
      `journal_entry` (`source_type = 'credit_note'`) with `Dr SalesRevenue (N)`

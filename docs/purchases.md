@@ -33,7 +33,7 @@ Why:
 Each line in `purchase_items` records `product_id`, `quantity` (`> 0`, up to 3
 decimals), and `unit_cost` (`>= 0`, up to 2 decimals). When the purchase
 completes, `unit_cost` is copied onto the resulting `stock_movements` row
-(`reason = 'purchase'`).
+(`reason = 'purchase'`, `purchase_id = purchases.id`).
 
 A purchase **never** overwrites `products.cost` automatically — the catalog cost
 stays operator-controlled (`docs/catalog.md`). Instead, the purchase workflow
@@ -145,7 +145,7 @@ BEGIN
   if on_account == 0:
     resolve payments (active payment methods / wallets; Σ payments + on_account == total)
   for each item:
-    INSERT stock_movements (reason = 'purchase', quantity, unit_cost)
+    INSERT stock_movements (reason = 'purchase', quantity, unit_cost, purchase_id = purchases.id)
   UPDATE purchases SET status = 'completed', supplier_name = ?, total = ?, completed_by = ?, completed_at = now(), note = ?, purchase_date = COALESCE(?, purchase_date),
     external_reference = CASE WHEN ? THEN ? ELSE external_reference END,
     due_date = CASE WHEN ? THEN ? ELSE due_date END

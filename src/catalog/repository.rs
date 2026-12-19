@@ -14,6 +14,7 @@ use super::model::{
     CatalogItem, CatalogItemKind, Category, CategorySummary, CategoryWithProductCount,
     MovementReason, Product, ProductGroup, ProductGroupSummary, ProductGroupWithMemberCount,
     ProductKind, ProductUnit, ProductUnitSummary, ProductUnitWithProductCount, ProductWithStock,
+    StockMovementSource,
 };
 use super::validation::ValidationError;
 
@@ -1183,6 +1184,7 @@ pub struct NewMovement<'a> {
     pub unit_cost: Option<Decimal>,
     pub note: Option<&'a str>,
     pub created_by: Option<Uuid>,
+    pub source: StockMovementSource,
 }
 
 /// Generic over the executor to participate in the service transaction: the
@@ -1195,8 +1197,10 @@ where
 
     sqlx::query!(
         r#"
-        INSERT INTO stock_movements (id, product_id, reason, quantity, unit_cost, note, created_by)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        INSERT INTO stock_movements
+            (id, product_id, reason, quantity, unit_cost, note, created_by,
+             sale_id, purchase_id, credit_note_id, purchase_return_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         "#,
         id,
         new.product_id,
@@ -1205,6 +1209,10 @@ where
         new.unit_cost,
         new.note,
         new.created_by,
+        new.source.sale_id(),
+        new.source.purchase_id(),
+        new.source.credit_note_id(),
+        new.source.purchase_return_id(),
     )
     .execute(executor)
     .await

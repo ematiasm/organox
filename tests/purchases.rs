@@ -484,6 +484,14 @@ async fn completes_a_purchase_atomically_adding_stock_and_deducting_wallets(pool
     assert_eq!(stock_moves[0].reason, MovementReason::Purchase);
     assert_eq!(stock_moves[0].quantity, dec!(10));
     assert_eq!(stock_moves[0].unit_cost, Some(dec!(125.50)));
+    let source: (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT sale_id, purchase_id, credit_note_id, purchase_return_id \
+         FROM stock_movements WHERE reason = 'purchase'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(source, (None, Some(draft_id), None, None));
 
     // Wallets deducted with purchase_payment linked to this purchase.
     let cash = payments::get_wallet(&pool, cash_wallet).await.unwrap();

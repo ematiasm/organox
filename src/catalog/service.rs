@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::model::{
     CatalogItem, CategoryWithProductCount, MovementReason, ProductGroupWithMemberCount,
-    ProductKind, ProductUnitWithProductCount, ProductWithStock,
+    ProductKind, ProductUnitWithProductCount, ProductWithStock, StockMovementSource,
 };
 use super::repository::{
     self, CategoryUpdate, GroupUpdate, MovementRow, NewCategory, NewGroup, NewMovement, NewProduct,
@@ -2294,6 +2294,7 @@ pub async fn record_movement(
             unit_cost,
             note: note.as_deref(),
             created_by: Some(input.actor_id),
+            source: StockMovementSource::Manual,
         },
     )
     .await

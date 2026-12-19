@@ -395,6 +395,15 @@ async fn completing_a_sale_discounts_stock_exactly_once(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(sale_movements, 1);
+
+    let source: (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT sale_id, purchase_id, credit_note_id, purchase_return_id \
+         FROM stock_movements WHERE reason = 'sale'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(source, (Some(draft), None, None, None));
 }
 
 #[sqlx::test]

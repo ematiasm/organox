@@ -220,6 +220,16 @@ async fn a_full_return_gives_back_the_stock_and_the_money(pool: PgPool) {
     assert_eq!(note.items[0].unit_price, dec!(1500.50));
     assert_eq!(note.items[0].subtotal(), dec!(4501.50));
 
+    let source: (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT sale_id, purchase_id, credit_note_id, purchase_return_id \
+         FROM stock_movements WHERE product_id = $1 AND reason = 'return'",
+    )
+    .bind(product)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(source, (None, None, Some(note.note.id), None));
+
     assert_eq!(note.refunds.len(), 1);
     assert_eq!(note.refunds[0].wallet_id, wallet);
     assert_eq!(note.refunds[0].wallet_name, "Caja");

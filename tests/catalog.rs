@@ -364,6 +364,41 @@ async fn failed_movement_leaves_no_partial_state(pool: PgPool) {
     assert_eq!(count, 0);
 }
 
+#[sqlx::test]
+async fn manual_movements_leave_document_fks_null(pool: PgPool) {
+    let actor = seed_user(&pool, "user_a", Role::Owner).await;
+    let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
+
+    for reason in [
+        MovementReason::Purchase,
+        MovementReason::Sale,
+        MovementReason::Adjustment,
+        MovementReason::Loss,
+    ] {
+        move_stock(&pool, actor, product, reason, dec!(1))
+            .await
+            .unwrap();
+    }
+
+    let sourced: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM stock_movements \
+         WHERE sale_id IS NOT NULL OR purchase_id IS NOT NULL \
+            OR credit_note_id IS NOT NULL OR purchase_return_id IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        sourced, 0,
+        "manual movements must leave all four document FKs NULL"
+    );
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM stock_movements")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(total, 4);
+}
+
 // --- Update and deactivation --------------------------------------------
 
 #[sqlx::test]

@@ -103,6 +103,10 @@ erDiagram
         numeric unit_cost
         text note
         uuid created_by FK
+        uuid sale_id FK
+        uuid purchase_id FK
+        uuid credit_note_id FK
+        uuid purchase_return_id FK
         timestamptz created_at
     }
 ```
@@ -453,7 +457,7 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 | `product_units` | Editable units of measure (`unit`, `g`, `kg`, `ml`, `l`, `m`, plus shop-defined); `code` and `allows_fractional` are immutable | `id uuid PK`, `code text`, `name text`, `allows_fractional boolean`, `is_active boolean` | `catalog::service` | No — `name`/`is_active` only |
 | `product_groups` | Named variant groups with `share_cost`, `share_price` and `share_category` flags; `share_price` (in the `migrations/0001_init.sql` baseline, `:629`) means every member carries one sale price, propagated to all members including inactive ones, and the shared price is never stored on the group | `id uuid PK`, `name text`, `description text`, `share_cost boolean`, `share_price boolean`, `share_category boolean`, `is_active boolean` | `catalog::service` | No |
 | `categories` | Flat 1:N taxonomy above products and services | `id uuid PK`, `name text` (case-insensitive unique) | `catalog::service` | No |
-| `stock_movements` | The stock ledger; stock is derived from it, never stored | `id uuid PK`, `product_id`, `reason movement_reason`, `quantity numeric(12,3) > 0`, `unit_cost numeric(12,2)`, `created_by uuid FK` | `catalog`, `sales`, `purchases`, `credit_notes`, `purchase_returns` | **Yes** — `stock_movements_no_update` |
+| `stock_movements` | The stock ledger; stock is derived from it, never stored | `id uuid PK`, `product_id`, `reason movement_reason`, `quantity numeric(12,3) > 0`, `unit_cost numeric(12,2)`, `created_by uuid FK`, nullable typed source FKs `sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id` (at most one, matching `reason`) | `catalog`, `sales`, `purchases`, `credit_notes`, `purchase_returns` | **Yes** — `stock_movements_no_update` |
 | `customers` | Counterparty with optional credit limit, optional default payment term, and 1:1 `customer_ar` account | `id uuid PK`, `name text`, `tax_id text`, `credit_limit numeric(14,2)`, `payment_term_days integer` (0 = same day, 1..3650 = +N days, `NULL` = no default), `ledger_account_id uuid UNIQUE` | `customers::service` | No |
 | `suppliers` | Counterparty on the buying side with optional credit limit, optional default payment term, and 1:1 `supplier_ap` account | `id uuid PK`, `name text`, `tax_id text`, `credit_limit numeric(14,2)`, `payment_term_days integer` (0 = same day, 1..3650 = +N days, `NULL` = no default), `ledger_account_id uuid UNIQUE` | `suppliers::service` | No |
 | `product_supplier_costs` | Latest and previous distinct positive unit cost per `(product_id, supplier_id)` | `product_id PK`, `supplier_id PK`, `current_cost`, `previous_cost`, `last_purchase_id` | `purchases::repository::complete` | No — upserted on purchase completion |
@@ -587,6 +591,18 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   RESTRICT` (`migrations/0001_init.sql:1443-1503`), consistent with soft
   deactivation (`users.is_active`); `login_attempts.username` remains
   intentionally unlinked from `users`.
+- **Stock movement source integrity**: `stock_movements` carries four nullable
+  typed document FKs (`sale_id`, `purchase_id`, `credit_note_id`,
+  `purchase_return_id`), each `REFERENCES ... ON DELETE RESTRICT` and backed by
+  a partial btree index (`stock_movements_sale_id_idx`,
+  `stock_movements_purchase_id_idx`, `stock_movements_credit_note_id_idx`,
+  `stock_movements_purchase_return_id_idx`). `stock_movements_single_source`
+  allows at most one non-null source per movement, and
+  `stock_movements_source_matches_reason` requires `sale` to allow only
+  `sale_id`, `purchase` only `purchase_id`, `return` a non-null
+  `credit_note_id`, `purchase_return` a non-null `purchase_return_id`, and
+  `adjustment`/`loss` no source. Manual movements leave all four NULL;
+  document writers populate their matching FK.
 
 Quantity rules follow the product's unit (`docs/adr/0014-quantity-rules-follow-the-product-unit.md`):
 - **No quantity row for a service** across `stock_movements`, `sale_items`,

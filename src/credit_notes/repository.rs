@@ -14,7 +14,7 @@ use super::model::{
     CreatedCreditNote, CreditNote, CreditNoteDetail, CreditNoteItem, CreditNoteRefund,
     CreditNoteSurplusMode, CreditableLine, ReturnLine, split_cash_refund,
 };
-use crate::catalog::model::MovementReason;
+use crate::catalog::model::{MovementReason, StockMovementSource};
 use crate::customer_accounts::repository as customer_accounts;
 use crate::db::violated_constraint;
 use crate::ledger::{
@@ -845,6 +845,7 @@ async fn insert_note_items_and_stock(
     new: &NewCreditNote<'_>,
 ) -> Result<Vec<CreditNoteItem>, RepoError> {
     let mut items = Vec::with_capacity(accepted.len());
+    let source = StockMovementSource::CreditNote(note_id);
 
     for (sold, quantity) in accepted {
         let item_id = Uuid::now_v7();
@@ -870,8 +871,10 @@ async fn insert_note_items_and_stock(
         // movement; the reason carries the sign.
         sqlx::query!(
             r#"
-            INSERT INTO stock_movements (id, product_id, reason, quantity, note, created_by)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            INSERT INTO stock_movements
+                (id, product_id, reason, quantity, note, created_by,
+                 sale_id, purchase_id, credit_note_id, purchase_return_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             "#,
             Uuid::now_v7(),
             sold.product_id,
@@ -879,6 +882,10 @@ async fn insert_note_items_and_stock(
             quantity,
             label,
             new.created_by,
+            source.sale_id(),
+            source.purchase_id(),
+            source.credit_note_id(),
+            source.purchase_return_id(),
         )
         .execute(&mut *conn)
         .await?;
