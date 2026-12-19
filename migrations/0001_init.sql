@@ -624,6 +624,7 @@ CREATE TABLE public.product_groups (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     share_category boolean DEFAULT false NOT NULL,
+    share_price boolean DEFAULT false NOT NULL,
     CONSTRAINT product_groups_name_not_blank CHECK ((btrim(name) <> ''::text))
 );
 
@@ -1384,6 +1385,70 @@ ALTER TABLE ONLY public.sessions
 
 ALTER TABLE ONLY public.stock_movements
     ADD CONSTRAINT stock_movements_product_id_fkey FOREIGN KEY (product_id) REFERENCES public.products(id) ON DELETE RESTRICT;
+
+--
+
+-- Name: credit_notes credit_notes_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.credit_notes
+    ADD CONSTRAINT credit_notes_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id) ON DELETE RESTRICT;
+
+--
+
+-- Name: journal_entries journal_entries_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.journal_entries
+    ADD CONSTRAINT journal_entries_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id) ON DELETE RESTRICT;
+
+--
+
+-- Name: purchase_returns purchase_returns_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.purchase_returns
+    ADD CONSTRAINT purchase_returns_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id) ON DELETE RESTRICT;
+
+--
+
+-- Name: purchases purchases_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.purchases
+    ADD CONSTRAINT purchases_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id) ON DELETE RESTRICT;
+
+--
+
+-- Name: purchases purchases_completed_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.purchases
+    ADD CONSTRAINT purchases_completed_by_fkey FOREIGN KEY (completed_by) REFERENCES public.users(id) ON DELETE RESTRICT;
+
+--
+
+-- Name: sales sales_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales
+    ADD CONSTRAINT sales_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id) ON DELETE RESTRICT;
+
+--
+
+-- Name: sales sales_completed_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales
+    ADD CONSTRAINT sales_completed_by_fkey FOREIGN KEY (completed_by) REFERENCES public.users(id) ON DELETE RESTRICT;
+
+--
+
+-- Name: stock_movements stock_movements_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stock_movements
+    ADD CONSTRAINT stock_movements_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id) ON DELETE RESTRICT;
 
 --
 
@@ -2737,6 +2802,13 @@ COMMENT ON COLUMN public.login_attempts.username IS 'Normalized login username t
 --
 
 COMMENT ON COLUMN public.product_groups.share_category IS 'When true every member of the group carries one category. Enforced by propagation to all members, inactive ones included; the shared category itself is never stored on the group.';
+
+--
+
+-- Name: COLUMN product_groups.share_price; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.product_groups.share_price IS 'When true every member of the group carries one sale price. Enforced by propagation to all members, inactive ones included; the shared price itself is never stored on the group.';
 
 --
 

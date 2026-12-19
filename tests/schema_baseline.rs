@@ -393,3 +393,82 @@ async fn baseline_schema_enforces_identity_and_history(pool: sqlx::PgPool) {
         );
     }
 }
+
+#[sqlx::test]
+async fn baseline_schema_enforces_share_price_and_actor_integrity(pool: sqlx::PgPool) {
+    // 1. `product_groups.share_price` is absorbed into the single consolidated
+    //    baseline: a non-null boolean defaulting to false with its original
+    //    comment.
+    expect_present(
+        &pool,
+        "SELECT count(*) \
+         FROM information_schema.columns \
+         WHERE table_schema = 'public' \
+           AND table_name = 'product_groups' \
+           AND column_name = 'share_price' \
+           AND data_type = 'boolean' \
+           AND is_nullable = 'NO' \
+           AND column_default = 'false'",
+        "product_groups.share_price boolean NOT NULL DEFAULT false",
+        "group-wide shared sale price propagation has nowhere to be stored",
+    )
+    .await;
+    expect_present(
+        &pool,
+        "SELECT count(*) \
+         FROM pg_attribute a \
+         JOIN pg_class tbl ON tbl.oid = a.attrelid \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'product_groups' \
+           AND a.attname = 'share_price' \
+           AND NOT a.attisdropped \
+           AND col_description(tbl.oid, a.attnum) = 'When true every member of the group carries one sale price. Enforced by propagation to all members, inactive ones included; the shared price itself is never stored on the group.'",
+        "the preserved product_groups.share_price column comment",
+        "the consolidated column loses its documented contract",
+    )
+    .await;
+
+    // 2. Every operational and ledger actor column references users(id) with
+    //    ON DELETE RESTRICT, so actors cannot dangle or be erased from history.
+    let actor_columns: [(&str, &str); 8] = [
+        ("sales", "created_by"),
+        ("sales", "completed_by"),
+        ("purchases", "created_by"),
+        ("purchases", "completed_by"),
+        ("credit_notes", "created_by"),
+        ("purchase_returns", "created_by"),
+        ("stock_movements", "created_by"),
+        ("journal_entries", "created_by"),
+    ];
+    for (table, column) in actor_columns {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class src ON src.oid = c.conrelid \
+             JOIN pg_class tgt ON tgt.oid = c.confrelid \
+             JOIN pg_attribute sc \
+               ON sc.attrelid = c.conrelid AND sc.attnum = (c.conkey)[1] \
+             JOIN pg_attribute tc \
+               ON tc.attrelid = c.confrelid AND tc.attnum = (c.confkey)[1] \
+             WHERE src.relnamespace = 'public'::regnamespace \
+               AND tgt.relnamespace = 'public'::regnamespace \
+               AND c.contype = 'f' \
+               AND c.confdeltype = 'r' \
+               AND array_length(c.conkey, 1) = 1 \
+               AND array_length(c.confkey, 1) = 1 \
+               AND src.relname = $1 \
+               AND tgt.relname = 'users' \
+               AND sc.attname = $2 \
+               AND tc.attname = 'id'",
+        )
+        .bind(table)
+        .bind(column)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing ON DELETE RESTRICT FK {table}.{column} -> users.id"
+        );
+    }
+}

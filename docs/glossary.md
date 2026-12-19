@@ -4,7 +4,6 @@ owner: TBD
 sources:
   - src/**
   - migrations/0001_init.sql
-  - migrations/0002_add_product_group_share_price.up.sql
   - docs/adr/0015-unified-double-entry-sub-ledger.md
 verified: 8619aae
 status: current
@@ -24,14 +23,14 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Setup | The one-time first-run flow that creates the initial owner when no user exists, optionally storing initial settings and business profile fields in the same transaction | User management | `needs_setup`, `setup_initial_owner`, `src/auth/service.rs` |
 | Session | A row in `sessions` plus an opaque cookie token. The database stores only the token's SHA-256 | An access token / JWT (there is none) | `sessions` table, `src/auth/token.rs` |
 | Login attempt | A recorded failure used by rate limiting; survives logout | Audit log (there is none) | `login_attempts`, `src/ratelimit/account.rs` |
-| Operator attribution | Public attribution of a user on business documents: `{ id, display_name }` only, never username, email or role | A `users` row or login identity | `ActorRef`, `src/auth/model.rs` |
+| Operator attribution | Public attribution of a user on business documents: `{ id, display_name }` only, never username, email or role | A `users` row or login identity | `ActorRef`, `src/auth/model.rs`; the eight operational/ledger actor columns enforce `REFERENCES public.users(id) ON DELETE RESTRICT` (`migrations/0001_init.sql:1391-1451`) |
 
 ## Catalog and stock
 
 | Term | Meaning | Not to be confused with | In code |
 |---|---|---|---|
 | Product | A catalog item that is either a physical good or a service | Service (a `products` row with `kind = 'service'`) | `products`, `product_kind`, `migrations/0001_init.sql` |
-| Product group | A named set of products that share policy flags (`share_cost`, `share_price`, `share_category`) with their members | Category | `product_groups`, `migrations/0001_init.sql`, `migrations/0002_add_product_group_share_price.up.sql` |
+| Product group | A named set of products that share policy flags (`share_cost`, `share_price`, `share_category`) with their members | Category | `product_groups`, `migrations/0001_init.sql` |
 | Category | A single classification value assigned to a product | Product group | `categories`, `migrations/0001_init.sql` |
 | Unit of measure | The editable row in `product_units` that says how a product or service is measured (`unit`, `g`, `kg`, `ml`, `l`, `m`, or a shop-created code); `products.unit_id` points at it and defaults to the seeded `unit` | An enum, or `allows_fractional` on its own | `product_units`, `products.unit_id`, `migrations/0001_init.sql` |
 | Measured unit | A unit with `allows_fractional = true` (`g`, `kg`, `ml`, `l`, `m` as seeded): its products record fractional quantities | Whole unit | `product_units.allows_fractional` |
