@@ -193,21 +193,28 @@ the two cannot drift.
 Unlike the item mutations, this route answers `204`, not the recalculated
 sale: attaching a customer changes nothing the ticket recalculates.
 
-## The name is snapshotted at completion
+## The name and tax ID are snapshotted at completion
 
-While the sale is a draft, `SaleResponse.customer_name` is the **live** name:
-a `LEFT JOIN` with `COALESCE(sales.customer_name, customers.name)`, so
-renaming the customer shows on the open draft. At checkout, the **same
-`UPDATE`** that flips `status = 'completed'` and freezes `total` also freezes
-the name onto `sales.customer_name`. After that the snapshot wins: renaming the
-customer never rewrites what a charged sale says.
+While the sale is a draft, `SaleResponse.customer_name` and
+`SaleResponse.customer_tax_id` are the **live** registry values: the name comes
+from a `LEFT JOIN` with `COALESCE(sales.customer_name, customers.name)`, and the
+tax ID from `CASE WHEN sales.status = 'draft' THEN customers.tax_id ELSE
+sales.customer_tax_id END`, so renaming the customer or editing its document
+shows on the open draft. At checkout, the **same `UPDATE`** that flips
+`status = 'completed'` and freezes `total` also freezes the name onto
+`sales.customer_name` and the tax ID onto `sales.customer_tax_id`. After that
+the snapshot wins: renaming the customer or editing its tax ID never rewrites
+what a charged sale says. The `CASE` (never `COALESCE`) preserves a `NULL` tax
+ID: an anonymous sale, or a customer without a `tax_id` at completion, stays
+`null` even if a tax ID is added to the registry later.
 
 The reason is the one that rules the whole sale slice: a completed sale is a
 fact, and `sale_items.unit_price` already freezes the price the same way. The
 rejected alternative — always joining the live name — is exactly the history
-rewrite this feature exists to prevent. The database pins the pair with
-`sales_customer_name_needs_its_customer`: a snapshot cannot exist without the
-customer it froze.
+rewrite this feature exists to prevent. The database pins the pairs with
+`sales_customer_name_needs_its_customer`, `sales_customer_tax_id_needs_its_customer`
+(a snapshot cannot exist without the customer it froze), and
+`sales_customer_tax_id_not_blank`.
 
 ## A customer deactivated mid-draft does not block a cash checkout
 

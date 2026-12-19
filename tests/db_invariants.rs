@@ -150,8 +150,9 @@ async fn seed_completed_sale_with_item(
 
     let item_id = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO sale_items
+            (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', $4, $5)",
     )
     .bind(item_id)
     .bind(sale_id)
@@ -1823,8 +1824,9 @@ async fn try_sale_item(
     quantity: Decimal,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
     sqlx::query(
-        "INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, 10.00)",
+        "INSERT INTO sale_items
+            (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', $4, 10.00)",
     )
     .bind(Uuid::now_v7())
     .bind(sale)
@@ -3981,4 +3983,138 @@ async fn referenced_users_cannot_be_deleted(pool: PgPool) {
             "{column}: {err}"
         );
     }
+}
+
+/// The sale snapshot columns are guarded at the database layer: a customer
+/// tax ID snapshot needs its customer, and the line snapshots cannot be blank.
+#[sqlx::test]
+async fn sale_snapshot_checks_reject_dangling_and_blank_values(pool: PgPool) {
+    let actor = seed_actor(&pool, "snapshot-actor").await;
+    let customer = seed_customer(&pool, "Snapshot Customer").await;
+    let product = seed_product(&pool, "Snapshot Product").await;
+
+    // 1. sales_customer_tax_id_needs_its_customer: a tax-ID snapshot on an
+    //    anonymous sale is refused.
+    let err = sqlx::query(
+        "INSERT INTO sales (id, created_by, customer_tax_id)
+         VALUES ($1, $2, 'TAX-1')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("customer_tax_id without customer_id must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("sales_customer_tax_id_needs_its_customer"),
+        "{err}"
+    );
+
+    // 2. sales_customer_tax_id_not_blank: blank tax IDs are refused even when
+    //    the customer is attached, while a non-blank one is accepted.
+    for blank in ["", "   "] {
+        let err = sqlx::query(
+            "INSERT INTO sales (id, created_by, customer_id, customer_tax_id)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(actor)
+        .bind(customer)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank sales.customer_tax_id must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("sales_customer_tax_id_not_blank"),
+            "{err}"
+        );
+    }
+    let valid_sale = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO sales (id, status, created_by, customer_id, customer_tax_id)
+         VALUES ($1, 'cancelled', $2, $3, 'TAX-1')",
+    )
+    .bind(valid_sale)
+    .bind(actor)
+    .bind(customer)
+    .execute(&pool)
+    .await
+    .expect("non-blank customer_tax_id with its customer must be accepted");
+
+    // 3. sale_items snapshot not-blank checks reject empty and whitespace-only
+    //    values, while a NULL sku is allowed.
+    let sale = seed_draft_sale(&pool, actor).await;
+    for blank in ["", "   "] {
+        let err = sqlx::query(
+            "INSERT INTO sale_items
+                (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+             VALUES ($1, $2, $3, $4, NULL, 'unit', 1, 10.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(sale)
+        .bind(product)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank sale_items.product_name must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("sale_items_product_name_not_blank"),
+            "{err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO sale_items
+                (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+             VALUES ($1, $2, $3, 'Product', $4, 'unit', 1, 10.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(sale)
+        .bind(product)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank sale_items.sku must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("sale_items_sku_not_blank"),
+            "{err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO sale_items
+                (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+             VALUES ($1, $2, $3, 'Product', NULL, $4, 1, 10.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(sale)
+        .bind(product)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank sale_items.unit_code must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("sale_items_unit_code_not_blank"),
+            "{err}"
+        );
+    }
+
+    sqlx::query(
+        "INSERT INTO sale_items
+            (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 1, 10.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(sale)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect("a sale item with NULL sku and non-blank snapshot text must be accepted");
 }

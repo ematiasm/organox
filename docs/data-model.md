@@ -39,7 +39,13 @@ layer:
   with at least two lines per `journal_entries` row (`DEFERRABLE INITIALLY DEFERRED`),
   exact allocation ceilings, and full refund attribution inside Postgres.
 - **Closed-document immutability** freezes a `sales` or `purchases` header and
-  its line items the moment it leaves `draft`.
+  its line items the moment it leaves `draft`. Sale headers and lines also
+  carry historical snapshots (`sales.customer_tax_id`, `sale_items.product_name`,
+  `sale_items.sku`, `sale_items.unit_code`): drafts read the live catalog and
+  customer rows, completion refreshes and freezes the snapshots before the
+  status flip, and closed reads use `CASE WHEN status = 'draft' THEN ... ELSE
+  ... END` (never `COALESCE`) so a nullable `tax_id` or `sku` added later never
+  leaks onto a closed sale.
 
 ## Catalog and stock
 
@@ -172,6 +178,7 @@ erDiagram
         numeric total
         uuid customer_id FK
         text customer_name
+        text customer_tax_id
         date due_date
         uuid created_by FK
         uuid completed_by FK
@@ -184,6 +191,9 @@ erDiagram
         uuid id PK
         uuid sale_id FK
         uuid product_id FK
+        text product_name
+        text sku
+        text unit_code
         numeric quantity
         numeric unit_price
     }
@@ -462,8 +472,8 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 | `customers` | Counterparty with optional credit limit, optional default payment term, and 1:1 `customer_ar` account | `id uuid PK`, `name text`, `tax_id text`, `credit_limit numeric(14,2)`, `payment_term_days integer` (0 = same day, 1..3650 = +N days, `NULL` = no default), `ledger_account_id uuid UNIQUE` | `customers::service` | No |
 | `suppliers` | Counterparty on the buying side with optional credit limit, optional default payment term, and 1:1 `supplier_ap` account | `id uuid PK`, `name text`, `tax_id text`, `credit_limit numeric(14,2)`, `payment_term_days integer` (0 = same day, 1..3650 = +N days, `NULL` = no default), `ledger_account_id uuid UNIQUE` | `suppliers::service` | No |
 | `product_supplier_costs` | Latest and previous distinct positive unit cost per `(product_id, supplier_id)` | `product_id PK`, `supplier_id PK`, `current_cost`, `previous_cost`, `last_purchase_id` | `purchases::repository::complete` | No — upserted on purchase completion |
-| `sales` | Sale document (`draft`, `completed`, `cancelled`) | `id uuid PK`, `status`, `total numeric(14,2)`, `customer_id`, `customer_name`, `due_date`, `created_by uuid FK`, `completed_by uuid FK` | `sales::service` | Frozen once closed |
-| `sale_items` | Lines of a sale | `id uuid PK`, `sale_id`, `product_id`, `quantity`, `unit_price`, `UNIQUE (sale_id, id, product_id)` (`migrations/0001_init.sql:1207`) | `sales::service` | Frozen once closed |
+| `sales` | Sale document (`draft`, `completed`, `cancelled`) | `id uuid PK`, `status`, `total numeric(14,2)`, `customer_id`, `customer_name`, `customer_tax_id`, `due_date`, `created_by uuid FK`, `completed_by uuid FK` | `sales::service` | Frozen once closed |
+| `sale_items` | Lines of a sale | `id uuid PK`, `sale_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_price`, `UNIQUE (sale_id, id, product_id)` (`migrations/0001_init.sql:1207`) | `sales::service` | Frozen once closed |
 | `credit_notes` | Partial or full credit against a completed sale | `id uuid PK`, `sale_id`, `total`, `surplus_mode`, `reason`, `idempotency_key`, `created_by uuid FK`, `UNIQUE (id, sale_id)` (`migrations/0001_init.sql:1063`) | `credit_notes::service` | **Yes** — `credit_notes_no_update` |
 | `credit_note_items` | Lines of a credit note, pinned to the credited sale line | `id uuid PK`, `credit_note_id`, `sale_id`, `sale_item_id`, `product_id`, `quantity`, `unit_price`, `UNIQUE (credit_note_id, sale_item_id)` (`migrations/0001_init.sql:1047`); composite FKs `(credit_note_id, sale_id) -> credit_notes(id, sale_id)` (`:1263`) and `(sale_id, sale_item_id, product_id) -> sale_items(sale_id, id, product_id)` (`:1271`), both `ON DELETE RESTRICT`; deferred trigger `credit_note_items_fit_sale_line_check` (`:2794-2797`) caps cumulative credited quantity per `sale_item_id` at `sale_items.quantity` and requires the frozen `unit_price` | `credit_notes::service` | **Yes** — `credit_note_items_no_update` |
 | `purchases` | Purchase document (`draft`, `completed`, `cancelled`) | `id uuid PK`, `status`, `total`, `supplier_id`, `supplier_name`, `purchase_date`, `due_date`, `external_reference`, `created_by uuid FK`, `completed_by uuid FK` | `purchases::service` | Frozen once closed |
@@ -518,7 +528,12 @@ Completed documents enforce completeness at the schema level:
 | `sales_completed_has_timestamp` | `status <> 'completed' OR completed_at IS NOT NULL` |
 | `sales_completed_has_total` | `status <> 'completed' OR total IS NOT NULL` |
 | `sales_customer_name_needs_its_customer` | `customer_id IS NOT NULL OR customer_name IS NULL` |
+| `sales_customer_tax_id_needs_its_customer` | `customer_id IS NOT NULL OR customer_tax_id IS NULL` |
+| `sales_customer_tax_id_not_blank` | `customer_tax_id IS NULL OR btrim(customer_tax_id) <> ''` |
 | `sales_total_not_negative` | `total IS NULL OR total >= 0` |
+| `sale_items_product_name_not_blank` | `btrim(product_name) <> ''` |
+| `sale_items_sku_not_blank` | `sku IS NULL OR btrim(sku) <> ''` |
+| `sale_items_unit_code_not_blank` | `btrim(unit_code) <> ''` |
 | `purchases_completed_has_supplier` | `status <> 'completed' OR (supplier_id IS NOT NULL AND supplier_name IS NOT NULL)` |
 | `purchases_completed_has_timestamp` | `status <> 'completed' OR completed_at IS NOT NULL` |
 | `purchases_completed_has_total` | `status <> 'completed' OR total IS NOT NULL` |

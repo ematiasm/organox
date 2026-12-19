@@ -10047,6 +10047,7 @@
         "required": [
           "product_id",
           "product_name",
+          "unit_code",
           "unit",
           "quantity",
           "unit_price",
@@ -10058,7 +10059,15 @@
             "format": "uuid"
           },
           "product_name": {
-            "type": "string"
+            "type": "string",
+            "description": "Product name: live while the sale is a draft, the frozen snapshot once\nclosed so a later catalog rename changes nothing."
+          },
+          "product_sku": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Product SKU: live while the sale is a draft, the frozen snapshot once\nclosed (`null` when the product had no SKU at completion)."
           },
           "quantity": {
             "type": "string",
@@ -10069,7 +10078,11 @@
           },
           "unit": {
             "$ref": "#/components/schemas/ProductUnitSummary",
-            "description": "The product's unit of measure: POS applies the whole-quantity rule\nfrom it when it reloads an open draft from `GET /sales/{id}` (S4)."
+            "description": "The product's unit of measure: POS applies the whole-quantity rule\nfrom it when it reloads an open draft from `GET /sales/{id}` (S4). On a\nclosed sale `code` matches the frozen `unit_code`."
+          },
+          "unit_code": {
+            "type": "string",
+            "description": "Product unit code: live while the sale is a draft, the frozen snapshot\nonce closed so a later unit change changes nothing."
           },
           "unit_price": {
             "type": "string"
@@ -10194,6 +10207,13 @@
               "null"
             ],
             "description": "The live registry name while the sale is a draft; the snapshot frozen\nat completion once closed, so a later rename changes nothing."
+          },
+          "customer_tax_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The live registry tax ID while the sale is a draft; the snapshot frozen\nat completion once closed, so a later edit never leaks onto the sale.\n`null` for anonymous sales and customers without a tax ID."
           },
           "due_date": {
             "type": [

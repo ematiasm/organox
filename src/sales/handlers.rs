@@ -44,9 +44,18 @@ pub fn router() -> Router<AppState> {
 #[derive(Serialize, ToSchema)]
 pub struct SaleItemResponse {
     pub product_id: Uuid,
+    /// Product name: live while the sale is a draft, the frozen snapshot once
+    /// closed so a later catalog rename changes nothing.
     pub product_name: String,
+    /// Product SKU: live while the sale is a draft, the frozen snapshot once
+    /// closed (`null` when the product had no SKU at completion).
+    pub product_sku: Option<String>,
+    /// Product unit code: live while the sale is a draft, the frozen snapshot
+    /// once closed so a later unit change changes nothing.
+    pub unit_code: String,
     /// The product's unit of measure: POS applies the whole-quantity rule
-    /// from it when it reloads an open draft from `GET /sales/{id}` (S4).
+    /// from it when it reloads an open draft from `GET /sales/{id}` (S4). On a
+    /// closed sale `code` matches the frozen `unit_code`.
     pub unit: crate::catalog::model::ProductUnitSummary,
     /// Quantity as a string: `numeric(12,3)` does not fit in a float without
     /// losing precision for fractional quantities.
@@ -81,6 +90,10 @@ pub struct SaleResponse {
     /// The live registry name while the sale is a draft; the snapshot frozen
     /// at completion once closed, so a later rename changes nothing.
     pub customer_name: Option<String>,
+    /// The live registry tax ID while the sale is a draft; the snapshot frozen
+    /// at completion once closed, so a later edit never leaks onto the sale.
+    /// `null` for anonymous sales and customers without a tax ID.
+    pub customer_tax_id: Option<String>,
     /// Optional payment due date (`YYYY-MM-DD`).
     pub due_date: Option<NaiveDate>,
     pub created_at: DateTime<Utc>,
@@ -556,6 +569,8 @@ fn to_response(sale: Sale) -> SaleResponse {
         .map(|i| SaleItemResponse {
             product_id: i.product_id,
             product_name: i.product_name.clone(),
+            product_sku: i.product_sku.clone(),
+            unit_code: i.unit_code.clone(),
             unit: i.unit.clone(),
             quantity: format_quantity(i.quantity),
             unit_price: format_money(i.unit_price),
@@ -585,6 +600,7 @@ fn to_response(sale: Sale) -> SaleResponse {
         on_account,
         customer_id: sale.customer_id,
         customer_name: sale.customer_name,
+        customer_tax_id: sale.customer_tax_id,
         due_date: sale.due_date,
         created_at: sale.created_at,
         completed_at: sale.completed_at,

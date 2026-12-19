@@ -48,6 +48,25 @@ If the product goes up in price while the cashier is charging, the cart total
 **does not move**. On a completed sale that number is the price charged, and that
 is how it stays audited.
 
+## Product name, SKU, and unit freeze at checkout
+
+Each `sale_items` row also keeps the historical product presentation:
+`product_name`, optional `sku`, and `unit_code`, exposed as
+`SaleItemResponse.product_name`, `product_sku`, and `unit_code`. Adding a line
+copies the current values from the live `products` row and its `product_units`
+unit. While the sale is a draft, reads return the live catalog values, so a
+rename or SKU update is reflected immediately. Completion refreshes every line
+from the locked live catalog rows **before** flipping `sales.status` to
+`completed` (the immutability triggers would reject any edit once closed). From
+then on, `find_sale` and `list_sales` return the frozen snapshot with
+`CASE WHEN status = 'draft' THEN live ELSE snapshot END`; a nullable `sku` that
+was `NULL` at completion stays `NULL` even if a SKU is added later. The line's
+`unit` summary remains populated for the draft whole-quantity rule, and on a
+closed sale its `code` matches the frozen `unit_code`.
+
+The database pins the snapshot text with `sale_items_product_name_not_blank`,
+`sale_items_sku_not_blank`, and `sale_items_unit_code_not_blank`.
+
 ## Checkout: one transaction, with the product locked
 
 ```text
@@ -64,8 +83,9 @@ BEGIN
     lock_customer(customer.ledger_account_id) (SET LOCAL lock_timeout = '5s')
     if on_account > 0 → authorize_credit (active customer + credit_limit)
   for each item: INSERT stock_movements (reason='sale', sale_id=sale.id)
+  UPDATE sale_items SET product_name=?, sku=?, unit_code=? FROM locked products + product_units
   UPDATE sales SET status='completed', total=?, completed_at=now(),
-    customer_name=?, due_date=...
+    customer_name=?, customer_tax_id=?, due_date=...
   if total > 0:
     POST balanced journal_entry (entry_type='sale_completion', sale_id=sale.id)
     if on_account > 0 → apply_available_credit
@@ -138,7 +158,7 @@ message `the quantity conflicts with the product's unit or recorded history;
 reload the product and try again` — never a `500`, and never the trigger's own
 text, which stays in the server log.
 
-## The customer is optional, and its name freezes at checkout
+## The customer is optional, and its name and tax ID freeze at checkout
 
 A sale may name the customer it serves: `PUT /sales/{id}/customer` attaches or
 clears one, and only on a draft — a completed or cancelled sale is a fact that
@@ -146,12 +166,18 @@ takes no new customer (`409`). The customer must exist (`404`) and be active
 (`409`): those checks reuse the customers module's own rule, not a copy in
 sales SQL.
 
-`SaleResponse.customer_name` follows the live registry while the sale is a
-draft — the sale is still editable, so the name is too. The moment the sale
-completes, the same `UPDATE` that flips `status` and freezes `total` also
-freezes the name onto `sales.customer_name`. After that the snapshot wins, so
-renaming the customer never rewrites what a charged sale says. Same discipline
-as `sale_items.unit_price`.
+`SaleResponse.customer_name` and `SaleResponse.customer_tax_id` follow the live
+registry while the sale is a draft — the sale is still editable, so both are
+too. The moment the sale completes, the same `UPDATE` that flips `status` and
+freezes `total` also freezes the name onto `sales.customer_name` and the tax ID
+onto `sales.customer_tax_id`. After that the snapshot wins, so renaming the
+customer or editing its tax ID never rewrites what a charged sale says. Closed
+reads select `CASE WHEN status = 'draft' THEN c.tax_id ELSE s.customer_tax_id
+END` (never `COALESCE`), so an anonymous sale or a customer without a tax ID at
+completion stays `null` even if a tax ID is added later. The same discipline
+applies as to `sale_items.unit_price`. The database pins the pair with
+`sales_customer_tax_id_needs_its_customer` and
+`sales_customer_tax_id_not_blank`.
 
 A customer deactivated between the attach and the checkout does **not** block
 a cash-paid sale: the goods already left, and the snapshot is still taken.
@@ -175,7 +201,7 @@ the row.
 | Method | Route | What it does |
 |---|---|---|
 | POST | `/api/v1/sales/draft` | Opens a draft or returns the open one (`reused: true`) |
-| GET | `/api/v1/sales/{id}` | Sale with items (each carrying its product's `unit`), total, `payments` (each tender as `{payment_method_id, payment_method_name, wallet_id, wallet_name, amount}`), `on_account`, `customer_id`, `customer_name`, `due_date`, and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the sale, or its creator while draft; preserved if deactivated, `null` only if the user row is gone) |
+| GET | `/api/v1/sales/{id}` | Sale with items (each carrying `product_name`, `product_sku`, `unit_code`, and its product's `unit`), total, `payments` (each tender as `{payment_method_id, payment_method_name, wallet_id, wallet_name, amount}`), `on_account`, `customer_id`, `customer_name`, `customer_tax_id`, `due_date`, and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the sale, or its creator while draft; preserved if deactivated, `null` only if the user row is gone) |
 | POST | `/api/v1/sales/{id}/items` | Adds; if it was already there, adds the quantity |
 | PUT | `/api/v1/sales/{id}/items/{product_id}` | Sets the quantity; `0` removes it |
 | DELETE | `/api/v1/sales/{id}/items/{product_id}` | Removes the item |

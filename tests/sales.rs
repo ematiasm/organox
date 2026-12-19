@@ -2860,8 +2860,9 @@ async fn closed_sales_and_their_items_are_immutable_in_db(pool: PgPool) {
 
     // Direct mutations on sale_items belonging to the completed sale are rejected.
     let err = sqlx::query(
-        "INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO sale_items
+            (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', $4, $5)",
     )
     .bind(Uuid::now_v7())
     .bind(completed)
@@ -2954,8 +2955,9 @@ async fn closed_sales_and_their_items_are_immutable_in_db(pool: PgPool) {
     );
 
     let err = sqlx::query(
-        "INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO sale_items
+            (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', $4, $5)",
     )
     .bind(Uuid::now_v7())
     .bind(open_draft)
@@ -3036,8 +3038,9 @@ async fn sales_immutability_trigger_edge_cases(pool: PgPool) {
 
     // 2. Non-existent sale_id still surfaces standard FK violation (23503).
     let err = sqlx::query(
-        "INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO sale_items
+            (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', $4, $5)",
     )
     .bind(Uuid::now_v7())
     .bind(Uuid::now_v7())
@@ -3062,8 +3065,9 @@ async fn sales_immutability_trigger_edge_cases(pool: PgPool) {
         .unwrap();
 
     let upsert_err = sqlx::query(
-        "INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5)
+        "INSERT INTO sale_items
+            (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', $4, $5)
          ON CONFLICT (sale_id, product_id) DO UPDATE
          SET quantity = sale_items.quantity + EXCLUDED.quantity",
     )
@@ -3101,8 +3105,9 @@ async fn sales_immutability_trigger_edge_cases(pool: PgPool) {
     let pool_clone = pool.clone();
     let raw_insert = tokio::spawn(async move {
         sqlx::query(
-            "INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price)
-             VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO sale_items
+                (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+             VALUES ($1, $2, $3, 'Product', NULL, 'unit', $4, $5)",
         )
         .bind(Uuid::now_v7())
         .bind(cancelling)
@@ -3791,8 +3796,9 @@ async fn midpoint_rounding_line_subtotals_and_frozen_total_stay_consistent(pool:
         .unwrap();
     for prod in [p_a, p_b] {
         sqlx::query(
-            "INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price)
-             VALUES ($1, $2, $3, 0.500, 1.01)",
+            "INSERT INTO sale_items
+                (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+             VALUES ($1, $2, $3, 'Product', NULL, 'unit', 0.500, 1.01)",
         )
         .bind(Uuid::now_v7())
         .bind(legacy_sale)
@@ -4262,4 +4268,337 @@ async fn http_selling_a_product_without_a_price_says_so(pool: PgPool) {
         "the operator must learn about the price, not about services: {message}"
     );
     assert!(!message.contains("service"), "{message}");
+}
+
+// --- Historical snapshots (S1) ------------------------------------------
+
+async fn seed_customer_with_tax_id(pool: &PgPool, name: &str, tax_id: Option<&str>) -> Uuid {
+    customers::create_customer(
+        pool,
+        CreateCustomerInput {
+            name: name.to_string(),
+            tax_id: tax_id.map(str::to_string),
+            email: None,
+            phone: None,
+            credit_limit: None,
+            payment_term_days: None,
+        },
+    )
+    .await
+    .expect("customer")
+}
+
+async fn set_customer_tax_id(pool: &PgPool, id: Uuid, tax_id: &str) {
+    customers::update_customer(
+        pool,
+        id,
+        UpdateCustomerInput {
+            name: None,
+            tax_id: Some(tax_id.to_string()),
+            email: None,
+            phone: None,
+            is_active: None,
+            credit_limit: None,
+            payment_term_days: None,
+        },
+    )
+    .await
+    .expect("set tax id");
+}
+
+async fn seed_product_with_sku(
+    pool: &PgPool,
+    name: &str,
+    sku: Option<&str>,
+    price: Decimal,
+) -> Uuid {
+    catalog::create_product(
+        pool,
+        CreateProductInput {
+            kind: ProductKind::Product,
+            sku: sku.map(str::to_string),
+            barcode: None,
+            name: name.to_string(),
+            description: None,
+            cost: None,
+            price: Some(price),
+            markup_percent: None,
+            min_stock: None,
+        },
+    )
+    .await
+    .expect("product")
+}
+
+async fn update_product_identity(pool: &PgPool, id: Uuid, name: Option<&str>, sku: Option<&str>) {
+    catalog::update_product(
+        pool,
+        id,
+        catalog::UpdateProductInput {
+            sku: sku.map(str::to_string),
+            barcode: None,
+            name: name.map(str::to_string),
+            description: None,
+            cost: None,
+            price: None,
+            markup_percent: None,
+            min_stock: None,
+            is_active: None,
+        },
+    )
+    .await
+    .expect("update product identity");
+}
+
+async fn assign_unit_by_code(pool: &PgPool, product: Uuid, code: &str) {
+    sqlx::query(
+        "UPDATE products
+         SET unit_id = (SELECT id FROM product_units WHERE code = $1)
+         WHERE id = $2",
+    )
+    .bind(code)
+    .bind(product)
+    .execute(pool)
+    .await
+    .expect("assign unit");
+}
+
+async fn stored_customer_tax_id(pool: &PgPool, sale: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT customer_tax_id FROM sales WHERE id = $1")
+        .bind(sale)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn stored_item_snapshot(pool: &PgPool, sale: Uuid) -> (String, Option<String>, String) {
+    sqlx::query_as("SELECT product_name, sku, unit_code FROM sale_items WHERE sale_id = $1")
+        .bind(sale)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn http_sale_json(pool: &PgPool, cookie: &str, sale: Uuid) -> serde_json::Value {
+    use tower::ServiceExt;
+    let response = app(pool.clone())
+        .oneshot(
+            with_session("GET", &format!("/api/v1/sales/{sale}"), cookie)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    completed_body(response).await
+}
+
+async fn http_sales_list_json(pool: &PgPool, cookie: &str) -> serde_json::Value {
+    use tower::ServiceExt;
+    let response = app(pool.clone())
+        .oneshot(
+            with_session("GET", "/api/v1/sales", cookie)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    completed_body(response).await
+}
+
+/// Completed sales freeze the customer tax ID and each line's product name,
+/// SKU and unit code; later catalog or customer edits never rewrite them.
+#[sqlx::test]
+async fn completed_sale_freezes_customer_tax_id_and_item_snapshots(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let cookie = login_cookie(&pool, &password).await;
+    let customer = seed_customer_with_tax_id(&pool, "Ana Pérez", Some("TAX-OLD")).await;
+    let product = seed_product_with_sku(&pool, "Flour", Some("SKU-OLD"), dec!(100)).await;
+    assign_unit_by_code(&pool, product, "g").await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let method = cash(&pool).await;
+
+    let (draft, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, draft, product, dec!(1))
+        .await
+        .unwrap();
+    sales::set_customer(&pool, draft, Some(customer))
+        .await
+        .unwrap();
+    let response = http_complete(
+        &pool,
+        &cookie,
+        draft,
+        serde_json::json!({
+            "payments": [{ "payment_method_id": method, "amount": "100.00" }]
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+
+    assert_eq!(
+        stored_customer_tax_id(&pool, draft).await.as_deref(),
+        Some("TAX-OLD")
+    );
+    assert_eq!(
+        stored_item_snapshot(&pool, draft).await,
+        (
+            "Flour".to_string(),
+            Some("SKU-OLD".to_string()),
+            "g".to_string()
+        )
+    );
+
+    set_customer_tax_id(&pool, customer, "TAX-NEW").await;
+    update_product_identity(&pool, product, Some("Harina"), Some("SKU-NEW")).await;
+    assign_unit_by_code(&pool, product, "unit").await;
+
+    let sale = http_sale_json(&pool, &cookie, draft).await;
+    assert_eq!(sale["customer_name"], "Ana Pérez");
+    assert_eq!(sale["customer_tax_id"], "TAX-OLD");
+    assert_eq!(sale["items"][0]["product_name"], "Flour");
+    assert_eq!(sale["items"][0]["product_sku"], "SKU-OLD");
+    assert_eq!(sale["items"][0]["unit_code"], "g");
+    assert_eq!(sale["items"][0]["unit"]["code"], "g");
+
+    let list = http_sales_list_json(&pool, &cookie).await;
+    let listed = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"].as_str() == Some(draft.to_string().as_str()))
+        .expect("completed sale in list");
+    assert_eq!(listed["customer_tax_id"], "TAX-OLD");
+    assert_eq!(listed["items"][0]["product_name"], "Flour");
+    assert_eq!(listed["items"][0]["product_sku"], "SKU-OLD");
+    assert_eq!(listed["items"][0]["unit_code"], "g");
+}
+
+/// A NULL snapshot must stay NULL: adding a customer tax ID or product SKU
+/// after completion does not retroactively appear on the closed sale.
+#[sqlx::test]
+async fn completed_sale_keeps_null_tax_id_and_sku_after_later_catalog_updates(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let cookie = login_cookie(&pool, &password).await;
+    let customer = seed_customer_with_tax_id(&pool, "Ana Pérez", None).await;
+    let product = seed_product_with_sku(&pool, "Flour", None, dec!(100)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let method = cash(&pool).await;
+
+    let (draft, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, draft, product, dec!(1))
+        .await
+        .unwrap();
+    sales::set_customer(&pool, draft, Some(customer))
+        .await
+        .unwrap();
+    let response = http_complete(
+        &pool,
+        &cookie,
+        draft,
+        serde_json::json!({
+            "payments": [{ "payment_method_id": method, "amount": "100.00" }]
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+
+    assert_eq!(stored_customer_tax_id(&pool, draft).await, None);
+    assert_eq!(
+        stored_item_snapshot(&pool, draft).await,
+        ("Flour".to_string(), None, "unit".to_string())
+    );
+
+    set_customer_tax_id(&pool, customer, "TAX-LATE").await;
+    update_product_identity(&pool, product, None, Some("SKU-LATE")).await;
+
+    let sale = http_sale_json(&pool, &cookie, draft).await;
+    assert_eq!(sale["customer_tax_id"], serde_json::Value::Null);
+    assert_eq!(sale["items"][0]["product_sku"], serde_json::Value::Null);
+    assert_eq!(sale["items"][0]["product_name"], "Flour");
+    assert_eq!(sale["items"][0]["unit_code"], "unit");
+
+    let list = http_sales_list_json(&pool, &cookie).await;
+    let listed = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"].as_str() == Some(draft.to_string().as_str()))
+        .expect("completed sale in list");
+    assert_eq!(listed["customer_tax_id"], serde_json::Value::Null);
+    assert_eq!(listed["items"][0]["product_sku"], serde_json::Value::Null);
+}
+
+/// Drafts read live customer and catalog values; completion captures the
+/// then-current values and freezes them.
+#[sqlx::test]
+async fn draft_reads_live_snapshots_and_completion_captures_them(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let cookie = login_cookie(&pool, &password).await;
+    let customer = seed_customer_with_tax_id(&pool, "Ana Pérez", Some("TAX-OLD")).await;
+    let product = seed_product_with_sku(&pool, "Flour", Some("SKU-OLD"), dec!(100)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let method = cash(&pool).await;
+
+    let (draft, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, draft, product, dec!(1))
+        .await
+        .unwrap();
+    sales::set_customer(&pool, draft, Some(customer))
+        .await
+        .unwrap();
+
+    set_customer_tax_id(&pool, customer, "TAX-NEW").await;
+    update_product_identity(&pool, product, Some("Harina"), Some("SKU-NEW")).await;
+    assign_unit_by_code(&pool, product, "g").await;
+
+    assert_eq!(
+        stored_item_snapshot(&pool, draft).await,
+        (
+            "Flour".to_string(),
+            Some("SKU-OLD".to_string()),
+            "unit".to_string()
+        ),
+        "add_item stores the catalog at add time; draft reads stay live"
+    );
+    assert_eq!(stored_customer_tax_id(&pool, draft).await, None);
+    let sale = http_sale_json(&pool, &cookie, draft).await;
+    assert_eq!(sale["customer_tax_id"], "TAX-NEW");
+    assert_eq!(sale["items"][0]["product_name"], "Harina");
+    assert_eq!(sale["items"][0]["product_sku"], "SKU-NEW");
+    assert_eq!(sale["items"][0]["unit_code"], "g");
+    assert_eq!(sale["items"][0]["unit"]["code"], "g");
+
+    let response = http_complete(
+        &pool,
+        &cookie,
+        draft,
+        serde_json::json!({
+            "payments": [{ "payment_method_id": method, "amount": "100.00" }]
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+
+    assert_eq!(
+        stored_customer_tax_id(&pool, draft).await.as_deref(),
+        Some("TAX-NEW")
+    );
+    assert_eq!(
+        stored_item_snapshot(&pool, draft).await,
+        (
+            "Harina".to_string(),
+            Some("SKU-NEW".to_string()),
+            "g".to_string()
+        )
+    );
+
+    set_customer_tax_id(&pool, customer, "TAX-AFTER").await;
+    update_product_identity(&pool, product, Some("After"), Some("SKU-AFTER")).await;
+    let sale = http_sale_json(&pool, &cookie, draft).await;
+    assert_eq!(sale["customer_tax_id"], "TAX-NEW");
+    assert_eq!(sale["items"][0]["product_name"], "Harina");
+    assert_eq!(sale["items"][0]["product_sku"], "SKU-NEW");
+    assert_eq!(sale["items"][0]["unit_code"], "g");
 }
