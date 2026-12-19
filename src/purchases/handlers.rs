@@ -52,8 +52,15 @@ pub fn router() -> Router<AppState> {
 #[derive(Serialize, ToSchema)]
 pub struct PurchaseItemResponse {
     pub product_id: Uuid,
+    /// Product name: live while the purchase is a draft, the frozen snapshot
+    /// once closed so a later catalog rename changes nothing.
     pub product_name: String,
+    /// Product SKU: live while the purchase is a draft, the frozen snapshot
+    /// once closed (`null` when the product had no SKU at completion).
     pub product_sku: Option<String>,
+    /// Product unit code: live while the purchase is a draft, the frozen
+    /// snapshot once closed so a later unit change changes nothing.
+    pub unit_code: String,
     /// Current catalog unit cost (`products.cost`), or `null` when unset.
     #[schema(value_type = Option<String>, example = "100.00")]
     pub catalog_cost: Option<String>,
@@ -76,6 +83,10 @@ pub struct PurchaseResponse {
     pub supplier_id: Option<Uuid>,
     /// Live registry name while draft; frozen snapshot once completed.
     pub supplier_name: Option<String>,
+    /// The live registry tax ID while the purchase is a draft; the snapshot
+    /// frozen at completion once closed, so a later edit never leaks onto the
+    /// purchase. `null` for suppliers without a tax ID.
+    pub supplier_tax_id: Option<String>,
     /// Business/invoice date (`YYYY-MM-DD`).
     pub purchase_date: NaiveDate,
     /// Optional payment due date (`YYYY-MM-DD`).
@@ -682,6 +693,7 @@ fn to_response(purchase: Purchase) -> PurchaseResponse {
                 product_id: item.product_id,
                 product_name: item.product_name,
                 product_sku: item.product_sku,
+                unit_code: item.unit_code,
                 catalog_cost: item.catalog_cost.map(format_money),
                 quantity: item.quantity.normalize().to_string(),
                 unit_cost: format_money(item.unit_cost),
@@ -691,6 +703,7 @@ fn to_response(purchase: Purchase) -> PurchaseResponse {
         item_count,
         supplier_id: purchase.supplier_id,
         supplier_name: purchase.supplier_name,
+        supplier_tax_id: purchase.supplier_tax_id,
         purchase_date: purchase.purchase_date,
         due_date: purchase.due_date,
         note: purchase.note,

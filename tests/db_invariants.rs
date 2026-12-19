@@ -197,8 +197,9 @@ async fn seed_completed_purchase_with_item(
 
     let item_id = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO purchase_items
+            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', $4, $5)",
     )
     .bind(item_id)
     .bind(purchase_id)
@@ -359,8 +360,9 @@ async fn closed_purchases_and_items_are_immutable_and_restrict_delete(pool: PgPo
 
     let completed_item_id = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, 3, 50.00)",
+        "INSERT INTO purchase_items
+            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 3, 50.00)",
     )
     .bind(completed_item_id)
     .bind(completed_id)
@@ -396,8 +398,9 @@ async fn closed_purchases_and_items_are_immutable_and_restrict_delete(pool: PgPo
 
     let draft_item_id = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, 2, 40.00)",
+        "INSERT INTO purchase_items
+            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 2, 40.00)",
     )
     .bind(draft_item_id)
     .bind(draft_id)
@@ -461,8 +464,9 @@ async fn closed_purchases_and_items_are_immutable_and_restrict_delete(pool: PgPo
 
     // ON CONFLICT DO UPDATE against an existing item of a completed purchase is also blocked.
     let err = sqlx::query(
-        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, 9, 50.00)
+        "INSERT INTO purchase_items
+            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 9, 50.00)
          ON CONFLICT (purchase_id, product_id) DO UPDATE SET quantity = EXCLUDED.quantity",
     )
     .bind(Uuid::now_v7())
@@ -478,8 +482,9 @@ async fn closed_purchases_and_items_are_immutable_and_restrict_delete(pool: PgPo
 
     // 2. Items of a completed purchase cannot be inserted, updated, deleted, or reparented.
     let err = sqlx::query(
-        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, 1, 20.00)",
+        "INSERT INTO purchase_items
+            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 1, 20.00)",
     )
     .bind(Uuid::now_v7())
     .bind(completed_id)
@@ -556,8 +561,9 @@ async fn closed_purchases_and_items_are_immutable_and_restrict_delete(pool: PgPo
     );
 
     let err = sqlx::query(
-        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, 1, 20.00)",
+        "INSERT INTO purchase_items
+            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 1, 20.00)",
     )
     .bind(Uuid::now_v7())
     .bind(cancelled_id)
@@ -596,8 +602,9 @@ async fn closed_purchases_and_items_are_immutable_and_restrict_delete(pool: PgPo
 
     // 5. Non-existent purchase_id surfaces FK violation 23503.
     let err = sqlx::query(
-        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, 1, 10.00)",
+        "INSERT INTO purchase_items
+            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 1, 10.00)",
     )
     .bind(Uuid::now_v7())
     .bind(Uuid::now_v7())
@@ -1843,8 +1850,9 @@ async fn try_purchase_item(
     quantity: Decimal,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
     sqlx::query(
-        "INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, $4, 10.00)",
+        "INSERT INTO purchase_items
+            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', $4, 10.00)",
     )
     .bind(Uuid::now_v7())
     .bind(purchase)
@@ -4117,4 +4125,137 @@ async fn sale_snapshot_checks_reject_dangling_and_blank_values(pool: PgPool) {
     .execute(&pool)
     .await
     .expect("a sale item with NULL sku and non-blank snapshot text must be accepted");
+}
+
+/// The purchase snapshot columns are guarded at the database layer: a supplier
+/// tax ID snapshot needs its supplier, and the line snapshots cannot be blank.
+#[sqlx::test]
+async fn purchase_snapshot_checks_reject_dangling_and_blank_values(pool: PgPool) {
+    let actor = seed_actor(&pool, "purchase-snapshot-actor").await;
+    let supplier = seed_supplier(&pool, "Snapshot Supplier").await;
+    let product = seed_product(&pool, "Snapshot Product").await;
+
+    // 1. purchases_supplier_tax_id_needs_its_supplier: a tax-ID snapshot
+    //    without its supplier is refused.
+    let err = sqlx::query(
+        "INSERT INTO purchases (id, created_by, supplier_tax_id)
+         VALUES ($1, $2, 'TAX-1')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("supplier_tax_id without supplier_id must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("purchases_supplier_tax_id_needs_its_supplier"),
+        "{err}"
+    );
+
+    // 2. purchases_supplier_tax_id_not_blank: blank tax IDs are refused even
+    //    when the supplier is attached, while a non-blank one is accepted.
+    for blank in ["", "   "] {
+        let err = sqlx::query(
+            "INSERT INTO purchases (id, created_by, supplier_id, supplier_tax_id)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(actor)
+        .bind(supplier)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank purchases.supplier_tax_id must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("purchases_supplier_tax_id_not_blank"),
+            "{err}"
+        );
+    }
+    sqlx::query(
+        "INSERT INTO purchases (id, status, created_by, supplier_id, supplier_tax_id)
+         VALUES ($1, 'cancelled', $2, $3, 'TAX-1')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .bind(supplier)
+    .execute(&pool)
+    .await
+    .expect("non-blank supplier_tax_id with its supplier must be accepted");
+
+    // 3. purchase_items snapshot not-blank checks reject empty and
+    //    whitespace-only values, while a NULL sku is allowed.
+    let purchase = seed_draft_purchase(&pool, actor).await;
+    for blank in ["", "   "] {
+        let err = sqlx::query(
+            "INSERT INTO purchase_items
+                (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+             VALUES ($1, $2, $3, $4, NULL, 'unit', 1, 10.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(purchase)
+        .bind(product)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank purchase_items.product_name must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("purchase_items_product_name_not_blank"),
+            "{err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO purchase_items
+                (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+             VALUES ($1, $2, $3, 'Product', $4, 'unit', 1, 10.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(purchase)
+        .bind(product)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank purchase_items.sku must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("purchase_items_sku_not_blank"),
+            "{err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO purchase_items
+                (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+             VALUES ($1, $2, $3, 'Product', NULL, $4, 1, 10.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(purchase)
+        .bind(product)
+        .bind(blank)
+        .execute(&pool)
+        .await
+        .expect_err("blank purchase_items.unit_code must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("purchase_items_unit_code_not_blank"),
+            "{err}"
+        );
+    }
+
+    sqlx::query(
+        "INSERT INTO purchase_items
+            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 1, 10.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(purchase)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect("a purchase item with NULL sku and non-blank snapshot text must be accepted");
 }

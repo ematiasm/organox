@@ -1107,3 +1107,65 @@ async fn baseline_schema_enforces_sale_snapshots(pool: sqlx::PgPool) {
         );
     }
 }
+
+#[sqlx::test]
+async fn baseline_schema_enforces_purchase_snapshots(pool: sqlx::PgPool) {
+    // 1. Snapshot columns and their nullability: supplier_tax_id is optional
+    //    (suppliers without a tax ID), sku is optional, while product_name and
+    //    unit_code are mandatory on every purchase line.
+    for (table, column, data_type, nullable) in [
+        ("purchases", "supplier_tax_id", "text", "YES"),
+        ("purchase_items", "product_name", "text", "NO"),
+        ("purchase_items", "sku", "text", "YES"),
+        ("purchase_items", "unit_code", "text", "NO"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM information_schema.columns \
+             WHERE table_schema = 'public' \
+               AND table_name = $1 \
+               AND column_name = $2 \
+               AND data_type = $3 \
+               AND is_nullable = $4",
+        )
+        .bind(table)
+        .bind(column)
+        .bind(data_type)
+        .bind(nullable)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing column {table}.{column} ({data_type}, nullable={nullable})"
+        );
+    }
+
+    // 2. Five snapshot CHECK constraints exist with their contract names.
+    for (table, constraint) in [
+        ("purchases", "purchases_supplier_tax_id_needs_its_supplier"),
+        ("purchases", "purchases_supplier_tax_id_not_blank"),
+        ("purchase_items", "purchase_items_product_name_not_blank"),
+        ("purchase_items", "purchase_items_sku_not_blank"),
+        ("purchase_items", "purchase_items_unit_code_not_blank"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class tbl ON tbl.oid = c.conrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND c.contype = 'c' \
+               AND c.conname = $2",
+        )
+        .bind(table)
+        .bind(constraint)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing CHECK constraint {constraint} on {table}"
+        );
+    }
+}

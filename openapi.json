@@ -9133,6 +9133,7 @@
         "required": [
           "product_id",
           "product_name",
+          "unit_code",
           "quantity",
           "unit_cost",
           "subtotal"
@@ -9151,13 +9152,15 @@
             "format": "uuid"
           },
           "product_name": {
-            "type": "string"
+            "type": "string",
+            "description": "Product name: live while the purchase is a draft, the frozen snapshot\nonce closed so a later catalog rename changes nothing."
           },
           "product_sku": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Product SKU: live while the purchase is a draft, the frozen snapshot\nonce closed (`null` when the product had no SKU at completion)."
           },
           "quantity": {
             "type": "string",
@@ -9166,6 +9169,10 @@
           "subtotal": {
             "type": "string",
             "example": "1255.00"
+          },
+          "unit_code": {
+            "type": "string",
+            "description": "Product unit code: live while the purchase is a draft, the frozen\nsnapshot once closed so a later unit change changes nothing."
           },
           "unit_cost": {
             "type": "string",
@@ -9309,6 +9316,13 @@
               "null"
             ],
             "description": "Live registry name while draft; frozen snapshot once completed."
+          },
+          "supplier_tax_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The live registry tax ID while the purchase is a draft; the snapshot\nfrozen at completion once closed, so a later edit never leaks onto the\npurchase. `null` for suppliers without a tax ID."
           },
           "total": {
             "type": "string",

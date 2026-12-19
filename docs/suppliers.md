@@ -158,9 +158,16 @@ The supplier must exist (`404`) and be active (`409`).
 Unlike sales (where a walk-in buyer is anonymous), completing a purchase
 **requires** an active supplier: `POST /purchases/{id}/complete` rejects a
 missing supplier (`422`) or a supplier deactivated mid-draft (`409`), and
-freezes `supplier_name` onto the purchase row in the same `UPDATE` that flips
-`status = 'completed'`. After that the snapshot wins, so renaming a supplier
-never rewrites historical purchases.
+freezes `supplier_name` and `supplier_tax_id` onto the purchase row in the same
+`UPDATE` that flips `status = 'completed'`. While the purchase is a draft,
+`PurchaseResponse.supplier_name` and `supplier_tax_id` read the live registry
+values; once closed, reads use `CASE WHEN purchases.status = 'draft' THEN
+suppliers.tax_id ELSE purchases.supplier_tax_id END` (never `COALESCE`), so
+renaming a supplier or editing its tax ID never rewrites historical purchases,
+and a supplier without a `tax_id` at completion stays `null` even if a tax ID
+is added later. The database pins the tax-ID snapshot with
+`purchases_supplier_tax_id_needs_its_supplier` and
+`purchases_supplier_tax_id_not_blank`.
 
 ## API
 

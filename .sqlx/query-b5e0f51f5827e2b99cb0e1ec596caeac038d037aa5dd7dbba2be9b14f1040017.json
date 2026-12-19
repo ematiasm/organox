@@ -1,0 +1,109 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            pi.id,\n            pi.purchase_id,\n            pi.product_id,\n            CASE WHEN p.status = 'draft' THEN pr.name ELSE pi.product_name END AS \"product_name!\",\n            CASE WHEN p.status = 'draft' THEN pr.sku ELSE pi.sku END AS \"product_sku?\",\n            CASE WHEN p.status = 'draft' THEN u.code ELSE pi.unit_code END AS \"unit_code!\",\n            pr.cost AS catalog_cost,\n            pi.quantity,\n            pi.unit_cost\n        FROM purchase_items pi\n        JOIN purchases p ON p.id = pi.purchase_id\n        JOIN products pr ON pr.id = pi.product_id\n        JOIN product_units u ON u.id = pr.unit_id\n        WHERE pi.purchase_id = ANY($1)\n        ORDER BY pi.created_at ASC, pi.id ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchase_items",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "purchase_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchase_items",
+            "name": "purchase_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "product_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchase_items",
+            "name": "product_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "product_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "product_sku?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "unit_code!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "catalog_cost",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "cost"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "quantity",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "purchase_items",
+            "name": "quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "unit_cost",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "purchase_items",
+            "name": "unit_cost"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "b5e0f51f5827e2b99cb0e1ec596caeac038d037aa5dd7dbba2be9b14f1040017"
+}
