@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COALESCE(SUM(la.amount), 0)::numeric(14,2) AS \"credit_applied!\"\n        FROM journal_entries je\n        JOIN journal_lines charge ON charge.entry_id = je.id AND charge.line_kind = 'charge'\n        JOIN ledger_allocations la ON la.target_line_id = charge.id\n        JOIN journal_lines source_line ON source_line.id = la.source_line_id\n        JOIN journal_entries source_entry ON source_entry.id = source_line.entry_id\n        WHERE je.purchase_id = $1\n          AND je.entry_type = 'purchase_completion'\n          AND source_entry.seq < je.seq\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "credit_applied!",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1a79613bae6d8963974de1aeb5e2fb8bda3d657c10e0d9a50376786d3b2692ff"
+}

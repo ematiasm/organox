@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT jl.id\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        WHERE je.sale_id = $1\n          AND je.entry_type = 'sale_completion'\n          AND jl.line_kind = 'cash_leg'\n        ORDER BY je.seq ASC, jl.line_no ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b0c31d8266cd88c6a72188724711ade9942b3b996512918fc1eb84d48a326258"
+}

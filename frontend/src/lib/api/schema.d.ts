@@ -1962,6 +1962,13 @@ export interface components {
              *     provided value is trimmed and applied (a blank string clears it).
              */
             external_reference?: string | null;
+            /**
+             * @description Optional idempotency key for retry safety. Trimmed; blank strings or a
+             *     key longer than 100 characters are rejected with 422. Repeating the
+             *     same key on this completed purchase returns the original completion
+             *     with 200 and writes nothing.
+             */
+            idempotency_key?: string | null;
             note?: string | null;
             /**
              * @description Portion of the purchase total charged to the supplier's account instead
@@ -1988,6 +1995,13 @@ export interface components {
              *     draft's current `due_date`; explicit `null` clears it; a date overrides it.
              */
             due_date?: string | null;
+            /**
+             * @description Optional idempotency key for retry safety. Trimmed; blank strings or a
+             *     key longer than 100 characters are rejected with 422. Repeating the
+             *     same key on this completed sale returns the original completion with
+             *     200 and writes nothing.
+             */
+            idempotency_key?: string | null;
             /**
              * @description Part of the total charged to the customer's account instead of
              *     collected at the till. Optional and defaults to 0; never negative and
@@ -6684,7 +6698,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Purchase is closed, supplier is inactive, or product is a service */
+            /** @description Purchase is closed, idempotency key already used by another purchase, supplier is inactive, or product is a service */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6693,7 +6707,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Missing supplier, empty purchase, or invalid payments */
+            /** @description Missing supplier, empty purchase, blank or overlong idempotency key, or invalid payments */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7436,7 +7450,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Insufficient stock, sale already closed, busy customer account, or an on-account amount beyond the customer's credit limit (the remaining credit is named in the message) */
+            /** @description Insufficient stock, sale already closed, idempotency key already used by another sale, busy customer account, or an on-account amount beyond the customer's credit limit (the remaining credit is named in the message) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7445,7 +7459,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Sale empty, wrong sum, unusable method, or an on-account amount without an active customer */
+            /** @description Sale empty, blank or overlong idempotency key, wrong sum, unusable method, or an on-account amount without an active customer */
             422: {
                 headers: {
                     [name: string]: unknown;

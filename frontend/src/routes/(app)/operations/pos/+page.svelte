@@ -40,6 +40,10 @@
 	let onAccountInput = $state('');
 	let error = $state<string | null>(null);
 	let busy = $state(false);
+	// One idempotency key per checkout attempt: kept across retries of the same
+	// cart/payment snapshot and cleared whenever that snapshot changes or the
+	// attempt succeeds.
+	let checkoutIdempotencyKey: string | null = null;
 	let scanInput: HTMLInputElement | undefined = $state();
 	let completed = $state<{
 		total: string;
@@ -51,6 +55,20 @@
 	} | null>(null);
 	// Nothing is preselected: a charge must name a method explicitly.
 	let paymentMethodId = $state('');
+
+	$effect(() => {
+		void [
+			sale.id,
+			sale.items,
+			sale.total,
+			sale.customer_id,
+			sale.due_date,
+			paymentMethodId,
+			onAccountInput,
+			dueDateInput
+		];
+		checkoutIdempotencyKey = null;
+	});
 
 	// --- Customer picker ---
 	//
@@ -182,6 +200,24 @@
 		error = null;
 	}
 
+	/**
+	 * A key that survives one intended checkout. `crypto.randomUUID` exists only
+	 * in secure contexts, and this app is served over plain HTTP on a LAN or a
+	 * tailnet on purpose, so fall back to `getRandomValues` and then to a
+	 * timestamp: the server only needs the same string on a retry, not a UUID.
+	 */
+	function newIdempotencyKey(): string {
+		if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+
+		const bytes = new Uint8Array(16);
+		if (typeof crypto.getRandomValues === 'function') {
+			crypto.getRandomValues(bytes);
+			return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+		}
+
+		return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+	}
+
 	async function run(action: () => Promise<Sale>) {
 		if (busy) return;
 		busy = true;
@@ -262,7 +298,15 @@
 					: [];
 
 			const dueDateParam = dueDateOverrideForComplete(dueDateInput, sale.due_date);
-			const done = await api.completeSale(sale.id, payments, onAccountParam, dueDateParam);
+			checkoutIdempotencyKey ??= newIdempotencyKey();
+			const done = await api.completeSale(
+				sale.id,
+				payments,
+				onAccountParam,
+				dueDateParam,
+				checkoutIdempotencyKey
+			);
+			checkoutIdempotencyKey = null;
 			// The sale moved the customer's balance, credit and limit preview;
 			// read the account again instead of showing pre-sale numbers.
 			if (sale.customer_id) {

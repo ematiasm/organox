@@ -16,11 +16,14 @@ use super::model::{
     PurchasePaymentInput, PurchaseStatus,
 };
 use crate::catalog::model::{ProductKind, StockMovementSource};
+use crate::db::violated_constraint;
 use crate::ledger::{
     self, JournalEntrySource, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry,
     NewJournalLine, PURCHASES_COST_ACCOUNT_ID,
 };
 use crate::payments::repository as payments;
+
+const PURCHASES_IDEMPOTENCY_KEY_UNIQUE: &str = "purchases_idempotency_key_unique";
 
 #[derive(Debug, thiserror::Error)]
 pub enum RepoError {
@@ -38,6 +41,9 @@ pub enum RepoError {
 
     #[error("the purchase is already closed and cannot be modified")]
     NotEditable,
+
+    #[error("this idempotency key was already used by another purchase")]
+    IdempotencyKeyConflict,
 
     #[error("the purchase is empty and cannot be completed")]
     EmptyPurchase,
@@ -1061,16 +1067,25 @@ fn map_account_write_error(err: crate::supplier_accounts::repository::RepoError)
     }
 }
 
+/// The purchase row as completion locks it: the status decides replay vs fresh
+/// completion, and the persisted fields rebuild the response on a keyed retry.
+struct LockedPurchase {
+    status: PurchaseStatus,
+    supplier_id: Option<Uuid>,
+    total: Option<Decimal>,
+    completed_at: Option<DateTime<Utc>>,
+    idempotency_key: Option<String>,
+}
+
 /// Lock the purchase row and confirm the draft can still be completed.
-/// Returns the supplier the draft names, if any: completion requires one,
-/// so the caller turns `None` into `SupplierRequired`.
 async fn lock_draft(
     conn: &mut sqlx::PgConnection,
     purchase_id: Uuid,
-) -> Result<Option<Uuid>, RepoError> {
-    let purchase_row = sqlx::query!(
+) -> Result<LockedPurchase, RepoError> {
+    let row = sqlx::query!(
         r#"
-        SELECT status AS "status: PurchaseStatus", supplier_id
+        SELECT status AS "status: PurchaseStatus", supplier_id, total, completed_at,
+               idempotency_key
         FROM purchases
         WHERE id = $1
         FOR UPDATE
@@ -1081,11 +1096,13 @@ async fn lock_draft(
     .await?
     .ok_or(RepoError::NotFound)?;
 
-    if !purchase_row.status.is_editable() {
-        return Err(RepoError::NotEditable);
-    }
-
-    Ok(purchase_row.supplier_id)
+    Ok(LockedPurchase {
+        status: row.status,
+        supplier_id: row.supplier_id,
+        total: row.total,
+        completed_at: row.completed_at,
+        idempotency_key: row.idempotency_key,
+    })
 }
 
 /// A line of the draft as completion reads it: how much stock arrives, at
@@ -1139,6 +1156,29 @@ struct LockedLineProduct {
     group_sync: Option<PurchaseCostChangeGroupSync>,
 }
 
+fn group_sync_for(
+    group_id: Option<Uuid>,
+    group_name: Option<String>,
+    share_cost: Option<bool>,
+    share_price: Option<bool>,
+    sibling_count: i64,
+) -> Option<PurchaseCostChangeGroupSync> {
+    let share_cost = share_cost.unwrap_or(false);
+    let share_price = share_price.unwrap_or(false);
+    match (group_id, group_name) {
+        (Some(group_id), Some(group_name)) if (share_cost || share_price) && sibling_count > 0 => {
+            Some(PurchaseCostChangeGroupSync {
+                group_id,
+                group_name,
+                sibling_count,
+                share_cost,
+                share_price,
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Pass 1: lock each product, confirm still active and stock-tracked, compute total,
 /// and capture the locked pricing/group snapshot for post-completion cost-change detection.
 async fn lock_products_and_compute_total(
@@ -1190,22 +1230,13 @@ async fn lock_products_and_compute_total(
         total =
             crate::money::checked_add_amount(total, subtotal).ok_or(RepoError::TotalTooLarge)?;
 
-        let share_cost = product.group_share_cost.unwrap_or(false);
-        let share_price = product.group_share_price.unwrap_or(false);
-        let group_sync = match (product.group_id, product.group_name) {
-            (Some(group_id), Some(group_name))
-                if (share_cost || share_price) && product.sibling_count > 0 =>
-            {
-                Some(PurchaseCostChangeGroupSync {
-                    group_id,
-                    group_name,
-                    sibling_count: product.sibling_count,
-                    share_cost,
-                    share_price,
-                })
-            }
-            _ => None,
-        };
+        let group_sync = group_sync_for(
+            product.group_id,
+            product.group_name,
+            product.group_share_cost,
+            product.group_share_price,
+            product.sibling_count,
+        );
 
         snapshots.push(LockedLineProduct {
             product_id: item.product_id,
@@ -1476,6 +1507,7 @@ async fn close_purchase(
     purchase_date: Option<NaiveDate>,
     external_reference: Option<Option<&str>>,
     due_date: Option<Option<NaiveDate>>,
+    idempotency_key: Option<&str>,
 ) -> Result<DateTime<Utc>, RepoError> {
     let (replace_reference, reference) = match external_reference {
         Some(value) => (true, value),
@@ -1497,6 +1529,7 @@ async fn close_purchase(
             supplier_tax_id = (SELECT tax_id FROM suppliers WHERE id = purchases.supplier_id),
             completed_by  = $4,
             completed_at  = now(),
+            idempotency_key = $11,
             note          = $5,
             purchase_date = COALESCE($6, purchase_date),
             external_reference = CASE WHEN $7::boolean THEN $8::text ELSE external_reference END,
@@ -1514,9 +1547,17 @@ async fn close_purchase(
         reference,
         replace_due_date,
         due_date_value,
+        idempotency_key,
     )
     .fetch_optional(&mut *conn)
-    .await?;
+    .await
+    .map_err(|err| {
+        if violated_constraint(&err) == Some(PURCHASES_IDEMPOTENCY_KEY_UNIQUE) {
+            RepoError::IdempotencyKeyConflict
+        } else {
+            RepoError::Database(err)
+        }
+    })?;
 
     match completed_at {
         Some(completed_at) => Ok(completed_at),
@@ -1654,6 +1695,154 @@ fn detect_cost_changes(
     changes
 }
 
+/// Rebuild the completion response from persisted rows after a keyed retry.
+///
+/// `credit_applied` sums only allocations whose source entry predates the
+/// `purchase_completion` entry (`source_entry.seq < je.seq`): those are the
+/// pre-existing supplier credit sources consumed at completion, never later
+/// supplier payments allocated to the same charge line afterwards.
+/// `cost_changes` is recomputed from the completed lines and current catalog
+/// state, so a retry before applying pricing still shows the pending review
+/// and once applied returns empty.
+async fn replay_cost_changes(
+    conn: &mut sqlx::PgConnection,
+    purchase_id: Uuid,
+    supplier_id: Uuid,
+) -> Result<Vec<PurchaseCostChange>, RepoError> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT pi.product_id,
+               p.name,
+               p.sku,
+               p.cost,
+               p.price,
+               pi.unit_cost,
+               p.group_id,
+               g.name AS "group_name?",
+               g.share_cost AS "group_share_cost?",
+               g.share_price AS "group_share_price?",
+               (
+                   SELECT COUNT(*)
+                   FROM products s
+                   WHERE s.group_id = p.group_id
+                     AND s.id <> p.id
+               ) AS "sibling_count!",
+               psc.previous_cost
+        FROM purchase_items pi
+        JOIN products p ON p.id = pi.product_id
+        LEFT JOIN product_groups g ON g.id = p.group_id
+        LEFT JOIN product_supplier_costs psc
+          ON psc.product_id = p.id
+         AND psc.supplier_id = $2
+        WHERE pi.purchase_id = $1
+          AND pi.unit_cost > 0
+        ORDER BY pi.product_id
+        "#,
+        purchase_id,
+        supplier_id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut supplier_prev = HashMap::with_capacity(rows.len());
+    let snapshots: Vec<LockedLineProduct> = rows
+        .into_iter()
+        .map(|row| {
+            let group_sync = group_sync_for(
+                row.group_id,
+                row.group_name,
+                row.group_share_cost,
+                row.group_share_price,
+                row.sibling_count,
+            );
+            supplier_prev.insert(row.product_id, row.previous_cost);
+            LockedLineProduct {
+                product_id: row.product_id,
+                name: row.name,
+                sku: row.sku,
+                cost: row.cost,
+                price: row.price,
+                unit_cost: row.unit_cost,
+                group_sync,
+            }
+        })
+        .collect();
+
+    Ok(detect_cost_changes(snapshots, &supplier_prev))
+}
+
+async fn reconstruct_completed_purchase(
+    conn: &mut sqlx::PgConnection,
+    purchase_id: Uuid,
+    locked: &LockedPurchase,
+) -> Result<CompletedPurchase, RepoError> {
+    let missing = |field: &str| {
+        RepoError::Database(sqlx::Error::Protocol(format!(
+            "completed purchase {purchase_id} is missing {field}"
+        )))
+    };
+    let total = locked.total.ok_or_else(|| missing("total"))?;
+    let completed_at = locked.completed_at.ok_or_else(|| missing("completed_at"))?;
+    let supplier_id = locked.supplier_id.ok_or_else(|| missing("supplier_id"))?;
+
+    let movement_ids: Vec<Uuid> = sqlx::query_scalar!(
+        r#"
+        SELECT id
+        FROM stock_movements
+        WHERE purchase_id = $1
+          AND reason = 'purchase'
+        ORDER BY product_id ASC, id ASC
+        "#,
+        purchase_id
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let payment_movement_ids: Vec<Uuid> = sqlx::query_scalar!(
+        r#"
+        SELECT jl.id
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        WHERE je.purchase_id = $1
+          AND je.entry_type = 'purchase_completion'
+          AND jl.line_kind = 'cash_leg'
+        ORDER BY je.seq ASC, jl.line_no ASC
+        "#,
+        purchase_id
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let credit_applied: Decimal = sqlx::query_scalar!(
+        r#"
+        SELECT COALESCE(SUM(la.amount), 0)::numeric(14,2) AS "credit_applied!"
+        FROM journal_entries je
+        JOIN journal_lines charge ON charge.entry_id = je.id AND charge.line_kind = 'charge'
+        JOIN ledger_allocations la ON la.target_line_id = charge.id
+        JOIN journal_lines source_line ON source_line.id = la.source_line_id
+        JOIN journal_entries source_entry ON source_entry.id = source_line.entry_id
+        WHERE je.purchase_id = $1
+          AND je.entry_type = 'purchase_completion'
+          AND source_entry.seq < je.seq
+        "#,
+        purchase_id
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+
+    let cost_changes = replay_cost_changes(&mut *conn, purchase_id, supplier_id).await?;
+
+    Ok(CompletedPurchase {
+        purchase_id,
+        total,
+        movement_ids,
+        payment_movement_ids,
+        credit_applied,
+        completed_at,
+        cost_changes,
+    })
+}
+
 /// Complete a draft purchase in one atomic transaction.
 #[allow(clippy::too_many_arguments)]
 pub async fn complete(
@@ -1667,11 +1856,55 @@ pub async fn complete(
     external_reference: Option<Option<&str>>,
     due_date: Option<Option<NaiveDate>>,
 ) -> Result<CompletedPurchase, RepoError> {
+    complete_with_idempotency(
+        pool,
+        purchase_id,
+        actor,
+        payments_input,
+        on_account,
+        note,
+        purchase_date,
+        external_reference,
+        due_date,
+        None,
+    )
+    .await
+}
+
+/// Complete a draft purchase with an optional idempotency key.
+#[allow(clippy::too_many_arguments)]
+pub async fn complete_with_idempotency(
+    pool: &PgPool,
+    purchase_id: Uuid,
+    actor: Uuid,
+    payments_input: &[PurchasePaymentInput],
+    on_account: Decimal,
+    note: Option<&str>,
+    purchase_date: Option<NaiveDate>,
+    external_reference: Option<Option<&str>>,
+    due_date: Option<Option<NaiveDate>>,
+    idempotency_key: Option<&str>,
+) -> Result<CompletedPurchase, RepoError> {
     let mut tx = pool.begin().await?;
 
-    let supplier_id = lock_draft(&mut tx, purchase_id)
-        .await?
-        .ok_or(RepoError::SupplierRequired)?;
+    let locked = lock_draft(&mut tx, purchase_id).await?;
+    match locked.status {
+        PurchaseStatus::Completed => {
+            if let (Some(requested), Some(stored)) =
+                (idempotency_key, locked.idempotency_key.as_deref())
+                && requested == stored
+            {
+                let completed =
+                    reconstruct_completed_purchase(&mut tx, purchase_id, &locked).await?;
+                tx.rollback().await?;
+                return Ok(completed);
+            }
+            return Err(RepoError::NotEditable);
+        }
+        PurchaseStatus::Cancelled => return Err(RepoError::NotEditable),
+        PurchaseStatus::Draft => {}
+    }
+    let supplier_id = locked.supplier_id.ok_or(RepoError::SupplierRequired)?;
     let items = load_draft_lines(&mut tx, purchase_id).await?;
     let (total, snapshots) = lock_products_and_compute_total(&mut tx, &items).await?;
     let (charges, supplier_name, supplier_lock) =
@@ -1682,7 +1915,7 @@ pub async fn complete(
 
     let movement_ids =
         insert_stock_movements(&mut tx, purchase_id, &items, &ledger_note, actor).await?;
-    let completed_at = close_purchase(
+    let completed_at = match close_purchase(
         &mut tx,
         purchase_id,
         total,
@@ -1692,8 +1925,17 @@ pub async fn complete(
         purchase_date,
         external_reference,
         due_date,
+        idempotency_key,
     )
-    .await?;
+    .await
+    {
+        Ok(completed_at) => completed_at,
+        Err(RepoError::IdempotencyKeyConflict) => {
+            tx.rollback().await?;
+            return Err(RepoError::IdempotencyKeyConflict);
+        }
+        Err(err) => return Err(err),
+    };
     let supplier_prev =
         upsert_product_supplier_costs(&mut tx, supplier_id, purchase_id, completed_at, &items)
             .await?;
@@ -1817,6 +2059,7 @@ mod close_guard_tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1833,6 +2076,7 @@ mod close_guard_tests {
             Decimal::ONE,
             "Close Guard Supplier",
             actor,
+            None,
             None,
             None,
             None,

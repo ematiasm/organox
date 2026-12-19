@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::model::{Purchase, PurchasePaymentInput, PurchaseStatus};
 use super::repository::{self, CompletedPurchase, RepoError};
+use crate::accounts::{IdempotencyKeyError, MAX_IDEMPOTENCY_KEY_LEN};
 
 /// Maximum `numeric(12, 3)` quantity accepted at the boundary.
 fn max_quantity() -> Decimal {
@@ -34,6 +35,15 @@ pub enum PurchaseError {
 
     #[error("the purchase is already closed and cannot be modified")]
     NotEditable,
+
+    #[error("this idempotency key was already used by another purchase")]
+    IdempotencyKeyConflict,
+
+    #[error("an idempotency key cannot be blank")]
+    IdempotencyKeyMissing,
+
+    #[error("the idempotency key is longer than {MAX_IDEMPOTENCY_KEY_LEN} characters")]
+    IdempotencyKeyTooLong,
 
     #[error("the purchase is empty and cannot be completed")]
     EmptyPurchase,
@@ -350,6 +360,16 @@ pub async fn complete_with_reference(
     .await
 }
 
+/// Validate and trim an optional idempotency key using the shared account
+/// rules: whitespace is not an identity, blank strings are rejected (`422`),
+/// and the 100-character cap counts trimmed characters.
+pub fn normalize_idempotency_key(raw: Option<&str>) -> Result<Option<&str>, PurchaseError> {
+    crate::accounts::normalize_idempotency_key(raw).map_err(|err| match err {
+        IdempotencyKeyError::Missing => PurchaseError::IdempotencyKeyMissing,
+        IdempotencyKeyError::TooLong => PurchaseError::IdempotencyKeyTooLong,
+    })
+}
+
 /// Complete a draft, optionally replacing its `purchase_date`,
 /// `external_reference`, and/or `due_date`.
 #[allow(clippy::too_many_arguments)]
@@ -364,10 +384,41 @@ pub async fn complete_with_options(
     external_reference: Option<&str>,
     due_date: Option<Option<NaiveDate>>,
 ) -> Result<CompletedPurchase, PurchaseError> {
+    complete_with_options_and_key(
+        pool,
+        purchase_id,
+        actor,
+        payments,
+        on_account,
+        note,
+        purchase_date,
+        external_reference,
+        due_date,
+        None,
+    )
+    .await
+}
+
+/// Complete a draft, optionally replacing its `purchase_date`,
+/// `external_reference`, and/or `due_date`, with an optional idempotency key.
+#[allow(clippy::too_many_arguments)]
+pub async fn complete_with_options_and_key(
+    pool: &PgPool,
+    purchase_id: Uuid,
+    actor: Uuid,
+    payments: &[PurchasePaymentInput],
+    on_account: Decimal,
+    note: Option<&str>,
+    purchase_date: Option<NaiveDate>,
+    external_reference: Option<&str>,
+    due_date: Option<Option<NaiveDate>>,
+    idempotency_key: Option<&str>,
+) -> Result<CompletedPurchase, PurchaseError> {
+    let idempotency_key = normalize_idempotency_key(idempotency_key)?;
     let clean_note = crate::text::truncate_note(note);
     let clean_reference =
         external_reference.map(|raw| crate::text::truncate_external_reference(Some(raw)));
-    repository::complete(
+    repository::complete_with_idempotency(
         pool,
         purchase_id,
         actor,
@@ -377,6 +428,7 @@ pub async fn complete_with_options(
         purchase_date,
         clean_reference.as_ref().map(|value| value.as_deref()),
         due_date,
+        idempotency_key,
     )
     .await
     .map_err(map_repo_error)
@@ -395,6 +447,7 @@ fn map_repo_error(err: RepoError) -> PurchaseError {
         RepoError::ProductInactive => PurchaseError::ProductInactive,
         RepoError::ProductDoesNotTrackStock => PurchaseError::ServiceNotPurchasable,
         RepoError::NotEditable => PurchaseError::NotEditable,
+        RepoError::IdempotencyKeyConflict => PurchaseError::IdempotencyKeyConflict,
         RepoError::EmptyPurchase => PurchaseError::EmptyPurchase,
         RepoError::SupplierRequired => PurchaseError::SupplierRequired,
         RepoError::SupplierNotFound => PurchaseError::SupplierNotFound,

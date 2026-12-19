@@ -51,6 +51,10 @@ layer:
   `purchase_return_items.{product_name,sku,unit_code}`, and their summaries
   expose the parent's frozen `customer_tax_id` / `supplier_tax_id` (never
   `COALESCE` with the live registry), keeping a `NULL` tax ID or SKU `NULL`.
+  Completed sale and purchase headers also carry an optional completion
+  `idempotency_key` (non-blank, completed-only, unique per document table when
+  non-null) so a keyed completion retry replays the original result without a
+  second stock or ledger write.
 
 ## Catalog and stock
 
@@ -185,6 +189,7 @@ erDiagram
         text customer_name
         text customer_tax_id
         date due_date
+        text idempotency_key
         uuid created_by FK
         uuid completed_by FK
         text note
@@ -212,6 +217,7 @@ erDiagram
         date purchase_date
         date due_date
         text external_reference
+        text idempotency_key
         uuid created_by FK
         uuid completed_by FK
         text note
@@ -487,11 +493,11 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 | `customers` | Counterparty with optional credit limit, optional default payment term, and 1:1 `customer_ar` account | `id uuid PK`, `name text`, `tax_id text`, `credit_limit numeric(14,2)`, `payment_term_days integer` (0 = same day, 1..3650 = +N days, `NULL` = no default), `ledger_account_id uuid UNIQUE` | `customers::service` | No |
 | `suppliers` | Counterparty on the buying side with optional credit limit, optional default payment term, and 1:1 `supplier_ap` account | `id uuid PK`, `name text`, `tax_id text`, `credit_limit numeric(14,2)`, `payment_term_days integer` (0 = same day, 1..3650 = +N days, `NULL` = no default), `ledger_account_id uuid UNIQUE` | `suppliers::service` | No |
 | `product_supplier_costs` | Latest and previous distinct positive unit cost per `(product_id, supplier_id)` | `product_id PK`, `supplier_id PK`, `current_cost`, `previous_cost`, `last_purchase_id` | `purchases::repository::complete` | No — upserted on purchase completion |
-| `sales` | Sale document (`draft`, `completed`, `cancelled`) | `id uuid PK`, `status`, `total numeric(14,2)`, `customer_id`, `customer_name`, `customer_tax_id`, `due_date`, `created_by uuid FK`, `completed_by uuid FK` | `sales::service` | Frozen once closed |
+| `sales` | Sale document (`draft`, `completed`, `cancelled`) | `id uuid PK`, `status`, `total numeric(14,2)`, `customer_id`, `customer_name`, `customer_tax_id`, `due_date`, `idempotency_key text` (nullable, completed-only, partial unique), `created_by uuid FK`, `completed_by uuid FK` | `sales::service` | Frozen once closed |
 | `sale_items` | Lines of a sale | `id uuid PK`, `sale_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_price`, `UNIQUE (sale_id, id, product_id)` (`migrations/0001_init.sql:1207`) | `sales::service` | Frozen once closed |
 | `credit_notes` | Partial or full credit against a completed sale | `id uuid PK`, `sale_id`, `total`, `surplus_mode`, `reason`, `idempotency_key`, `created_by uuid FK`, `UNIQUE (id, sale_id)` (`migrations/0001_init.sql:1063`) | `credit_notes::service` | **Yes** — `credit_notes_no_update` |
 | `credit_note_items` | Lines of a credit note, pinned to the credited sale line | `id uuid PK`, `credit_note_id`, `sale_id`, `sale_item_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_price`, `UNIQUE (credit_note_id, sale_item_id)` (`migrations/0001_init.sql:1047`); composite FKs `(credit_note_id, sale_id) -> credit_notes(id, sale_id)` (`:1263`) and `(sale_id, sale_item_id, product_id) -> sale_items(sale_id, id, product_id)` (`:1271`), both `ON DELETE RESTRICT`; deferred trigger `credit_note_items_fit_sale_line_check` (`:2794-2797`) caps cumulative credited quantity per `sale_item_id` at `sale_items.quantity` and requires the frozen `unit_price`; `product_name`/`sku`/`unit_code` snapshot the parent `sale_items` line at issue time | `credit_notes::service` | **Yes** — `credit_note_items_no_update` |
-| `purchases` | Purchase document (`draft`, `completed`, `cancelled`) | `id uuid PK`, `status`, `total`, `supplier_id`, `supplier_name`, `supplier_tax_id`, `purchase_date`, `due_date`, `external_reference`, `created_by uuid FK`, `completed_by uuid FK` | `purchases::service` | Frozen once closed |
+| `purchases` | Purchase document (`draft`, `completed`, `cancelled`) | `id uuid PK`, `status`, `total`, `supplier_id`, `supplier_name`, `supplier_tax_id`, `purchase_date`, `due_date`, `external_reference`, `idempotency_key text` (nullable, completed-only, partial unique), `created_by uuid FK`, `completed_by uuid FK` | `purchases::service` | Frozen once closed |
 | `purchase_items` | Lines of a purchase | `id uuid PK`, `purchase_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_cost`, `UNIQUE (purchase_id, id, product_id)` (`migrations/0001_init.sql:1143`) | `purchases::service` | Frozen once closed |
 | `purchase_returns` | Partial or full return against a completed purchase | `id uuid PK`, `purchase_id`, `total`, `surplus_mode`, `reason`, `idempotency_key`, `created_by uuid FK`, `UNIQUE (id, purchase_id)` (`migrations/0001_init.sql:1175`) | `purchase_returns::service` | **Yes** — `purchase_returns_no_update` |
 | `purchase_return_items` | Lines of a purchase return, pinned to the returned purchase line | `id uuid PK`, `purchase_return_id`, `purchase_id`, `purchase_item_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_cost`, `UNIQUE (purchase_return_id, purchase_item_id)` (`migrations/0001_init.sql:1159`); composite FKs `(purchase_return_id, purchase_id) -> purchase_returns(id, purchase_id)` (`:1375`) and `(purchase_id, purchase_item_id, product_id) -> purchase_items(purchase_id, id, product_id)` (`:1383`), both `ON DELETE RESTRICT`; deferred trigger `purchase_return_items_fit_purchase_line_check` (`:2799-2802`) caps cumulative returned quantity per `purchase_item_id` at `purchase_items.quantity` and requires the frozen `unit_cost`; `product_name`/`sku`/`unit_code` snapshot the parent `purchase_items` line at issue time | `purchase_returns::service` | **Yes** — `purchase_return_items_no_update` |
@@ -545,6 +551,8 @@ Completed documents enforce completeness at the schema level:
 | `sales_customer_name_needs_its_customer` | `customer_id IS NOT NULL OR customer_name IS NULL` |
 | `sales_customer_tax_id_needs_its_customer` | `customer_id IS NOT NULL OR customer_tax_id IS NULL` |
 | `sales_customer_tax_id_not_blank` | `customer_tax_id IS NULL OR btrim(customer_tax_id) <> ''` |
+| `sales_idempotency_key_not_blank` | `idempotency_key IS NULL OR btrim(idempotency_key) <> ''` |
+| `sales_idempotency_key_only_when_completed` | `idempotency_key IS NULL OR status = 'completed'` |
 | `sales_total_not_negative` | `total IS NULL OR total >= 0` |
 | `sale_items_product_name_not_blank` | `btrim(product_name) <> ''` |
 | `sale_items_sku_not_blank` | `sku IS NULL OR btrim(sku) <> ''` |
@@ -555,6 +563,8 @@ Completed documents enforce completeness at the schema level:
 | `purchases_supplier_name_needs_its_supplier` | `supplier_name IS NULL OR supplier_id IS NOT NULL` |
 | `purchases_supplier_tax_id_needs_its_supplier` | `supplier_id IS NOT NULL OR supplier_tax_id IS NULL` |
 | `purchases_supplier_tax_id_not_blank` | `supplier_tax_id IS NULL OR btrim(supplier_tax_id) <> ''` |
+| `purchases_idempotency_key_not_blank` | `idempotency_key IS NULL OR btrim(idempotency_key) <> ''` |
+| `purchases_idempotency_key_only_when_completed` | `idempotency_key IS NULL OR status = 'completed'` |
 | `purchases_total_not_negative` | `total IS NULL OR total >= 0` |
 | `purchase_items_product_name_not_blank` | `btrim(product_name) <> ''` |
 | `purchase_items_sku_not_blank` | `sku IS NULL OR btrim(sku) <> ''` |
@@ -586,6 +596,10 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   `idempotency_scope` and non-blank `idempotency_key` to be set together (or
   all three idempotency columns `NULL`), with a partial unique index
   `journal_entries_idempotency_uniq` on `(idempotency_scope, idempotency_key)`.
+  Completion retries use `sales.idempotency_key` / `purchases.idempotency_key`,
+  each guarded by the matching not-blank and completed-only CHECKs and a partial
+  unique index (`sales_idempotency_key_unique`, `purchases_idempotency_key_unique`)
+  that allows any number of `NULL` keys.
 - **Allocation validation & ceilings**: `ledger_allocations` only connects a
   credit source (`payment`, `return_credit`) to a valid target (`charge`,
   `return_refund`, `credit_refund`) on the **same `ledger_accounts.id`**

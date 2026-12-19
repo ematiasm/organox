@@ -157,6 +157,12 @@ pub struct SalePaymentRequest {
 #[derive(Deserialize, ToSchema)]
 pub struct CompleteSaleRequest {
     pub payments: Vec<SalePaymentRequest>,
+    /// Optional idempotency key for retry safety. Trimmed; blank strings or a
+    /// key longer than 100 characters are rejected with 422. Repeating the
+    /// same key on this completed sale returns the original completion with
+    /// 200 and writes nothing.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
     /// Part of the total charged to the customer's account instead of
     /// collected at the till. Optional and defaults to 0; never negative and
     /// at most two decimals. The payments plus this amount must equal the
@@ -379,9 +385,9 @@ async fn remove_item(
          content_type = "application/problem+json"),
         (status = 404, description = "Not found", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "Insufficient stock, sale already closed, busy customer account, or an on-account amount beyond the customer's credit limit (the remaining credit is named in the message)", body = crate::openapi::Problem,
+        (status = 409, description = "Insufficient stock, sale already closed, idempotency key already used by another sale, busy customer account, or an on-account amount beyond the customer's credit limit (the remaining credit is named in the message)", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 422, description = "Sale empty, wrong sum, unusable method, or an on-account amount without an active customer", body = crate::openapi::Problem,
+        (status = 422, description = "Sale empty, blank or overlong idempotency key, wrong sum, unusable method, or an on-account amount without an active customer", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
     )
 )]
@@ -400,13 +406,14 @@ async fn complete_sale(
         })
         .collect();
 
-    let done = service::complete_with_options(
+    let done = service::complete_with_options_and_key(
         &state.pool,
         id,
         user.id(),
         &payments,
         body.on_account,
         body.due_date,
+        body.idempotency_key.as_deref(),
     )
     .await?;
     Ok(Json(CompletedSaleResponse {
@@ -620,7 +627,9 @@ impl From<SalesError> for AppError {
             | SalesError::QuantityPrecision
             | SalesError::QuantityTooLarge
             | SalesError::QuantityNotWhole { .. }
-            | SalesError::TotalTooLarge => AppError::Validation(err.to_string()),
+            | SalesError::TotalTooLarge
+            | SalesError::IdempotencyKeyMissing
+            | SalesError::IdempotencyKeyTooLong => AppError::Validation(err.to_string()),
             SalesError::InsufficientStock {
                 product_name,
                 available,
@@ -630,7 +639,9 @@ impl From<SalesError> for AppError {
                 format_quantity(available),
                 format_quantity(requested)
             )),
-            SalesError::NotEditable => AppError::Conflict(err.to_string()),
+            SalesError::NotEditable | SalesError::IdempotencyKeyConflict => {
+                AppError::Conflict(err.to_string())
+            }
             SalesError::EmptySale => AppError::Validation(err.to_string()),
             SalesError::PaymentAmountNotPositive
             | SalesError::PaymentAmountPrecision

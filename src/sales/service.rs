@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use super::model::{Sale, SalePaymentInput};
 use super::repository::{self, CompletedSale, RepoError};
+use crate::accounts::{IdempotencyKeyError, MAX_IDEMPOTENCY_KEY_LEN};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SalesError {
@@ -41,6 +42,15 @@ pub enum SalesError {
 
     #[error("the sale is already closed and cannot be modified")]
     NotEditable,
+
+    #[error("this idempotency key was already used by another sale")]
+    IdempotencyKeyConflict,
+
+    #[error("an idempotency key cannot be blank")]
+    IdempotencyKeyMissing,
+
+    #[error("the idempotency key is longer than {MAX_IDEMPOTENCY_KEY_LEN} characters")]
+    IdempotencyKeyTooLong,
 
     #[error("the sale is empty and cannot be completed")]
     EmptySale,
@@ -129,6 +139,7 @@ fn map_repo_error(err: RepoError) -> SalesError {
             requested,
         },
         RepoError::NotEditable => SalesError::NotEditable,
+        RepoError::IdempotencyKeyConflict => SalesError::IdempotencyKeyConflict,
         RepoError::EmptySale => SalesError::EmptySale,
         RepoError::QuantityNotPositive => SalesError::QuantityNotPositive,
         RepoError::QuantityNegative => SalesError::QuantityNegative,
@@ -308,6 +319,16 @@ pub async fn complete_with_on_account(
     complete_with_options(pool, sale_id, actor, payments, on_account, None).await
 }
 
+/// Validate and trim an optional idempotency key using the shared account
+/// rules: whitespace is not an identity, blank strings are rejected (`422`),
+/// and the 100-character cap counts trimmed characters.
+pub fn normalize_idempotency_key(raw: Option<&str>) -> Result<Option<&str>, SalesError> {
+    crate::accounts::normalize_idempotency_key(raw).map_err(|err| match err {
+        IdempotencyKeyError::Missing => SalesError::IdempotencyKeyMissing,
+        IdempotencyKeyError::TooLong => SalesError::IdempotencyKeyTooLong,
+    })
+}
+
 /// Complete the sale with optional on-account portion and tri-state `due_date`
 /// override (`None` keeps draft's value, `Some(None)` clears, `Some(Some(d))` overrides).
 pub async fn complete_with_options(
@@ -318,14 +339,38 @@ pub async fn complete_with_options(
     on_account: Decimal,
     due_date: Option<Option<chrono::NaiveDate>>,
 ) -> Result<CompletedSale, SalesError> {
+    complete_with_options_and_key(pool, sale_id, actor, payments, on_account, due_date, None).await
+}
+
+/// Complete the sale with optional on-account portion, tri-state `due_date`
+/// override, and an optional idempotency key.
+pub async fn complete_with_options_and_key(
+    pool: &PgPool,
+    sale_id: Uuid,
+    actor: Uuid,
+    payments: &[SalePaymentInput],
+    on_account: Decimal,
+    due_date: Option<Option<chrono::NaiveDate>>,
+    idempotency_key: Option<&str>,
+) -> Result<CompletedSale, SalesError> {
+    let idempotency_key = normalize_idempotency_key(idempotency_key)?;
+
     let sale = get(pool, sale_id).await?;
     if sale.items.is_empty() {
         return Err(SalesError::EmptySale);
     }
 
-    repository::complete(pool, sale_id, actor, payments, on_account, due_date)
-        .await
-        .map_err(map_repo_error)
+    repository::complete_with_idempotency(
+        pool,
+        sale_id,
+        actor,
+        payments,
+        on_account,
+        due_date,
+        idempotency_key,
+    )
+    .await
+    .map_err(map_repo_error)
 }
 
 /// Completed sales, most recent first, plus the total number of completed

@@ -1246,3 +1246,94 @@ async fn baseline_schema_enforces_return_snapshots(pool: sqlx::PgPool) {
         );
     }
 }
+
+#[sqlx::test]
+async fn baseline_schema_enforces_completion_idempotency_keys(pool: sqlx::PgPool) {
+    // 1. Both document headers carry a nullable idempotency key.
+    for (table, column, data_type, nullable) in [
+        ("sales", "idempotency_key", "text", "YES"),
+        ("purchases", "idempotency_key", "text", "YES"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM information_schema.columns \
+             WHERE table_schema = 'public' \
+               AND table_name = $1 \
+               AND column_name = $2 \
+               AND data_type = $3 \
+               AND is_nullable = $4",
+        )
+        .bind(table)
+        .bind(column)
+        .bind(data_type)
+        .bind(nullable)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing column {table}.{column} ({data_type}, nullable={nullable})"
+        );
+    }
+
+    // 2. Four CHECK constraints pin non-blank keys and completed-only storage.
+    for (table, constraint) in [
+        ("sales", "sales_idempotency_key_not_blank"),
+        ("sales", "sales_idempotency_key_only_when_completed"),
+        ("purchases", "purchases_idempotency_key_not_blank"),
+        ("purchases", "purchases_idempotency_key_only_when_completed"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class tbl ON tbl.oid = c.conrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND c.contype = 'c' \
+               AND c.conname = $2",
+        )
+        .bind(table)
+        .bind(constraint)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing CHECK constraint {constraint} on {table}"
+        );
+    }
+
+    // 3. Partial unique indexes make every non-null key unique per document
+    //    table while allowing any number of NULL keys.
+    for (table, index) in [
+        ("sales", "sales_idempotency_key_unique"),
+        ("purchases", "purchases_idempotency_key_unique"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_index i \
+             JOIN pg_class tbl ON tbl.oid = i.indrelid \
+             JOIN pg_class idx ON idx.oid = i.indexrelid \
+             JOIN pg_attribute a \
+               ON a.attrelid = i.indrelid AND a.attnum = (i.indkey)[0] \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND idx.relname = $2 \
+               AND i.indisunique \
+               AND i.indisvalid \
+               AND i.indpred IS NOT NULL \
+               AND i.indnkeyatts = 1 \
+               AND a.attname = 'idempotency_key' \
+               AND NOT a.attisdropped",
+        )
+        .bind(table)
+        .bind(index)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing the partial unique index {index} on {table}.idempotency_key"
+        );
+    }
+}
