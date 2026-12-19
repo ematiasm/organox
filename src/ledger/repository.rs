@@ -102,8 +102,8 @@ pub async fn post_entry(
             r#"
             INSERT INTO journal_lines
                 (id, entry_id, line_no, account_id, line_kind, debit, credit,
-                 payment_method_id, counterpart_line_id, document_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                 payment_method_id, counterpart_line_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             "#,
             line.id,
             entry.id,
@@ -114,7 +114,6 @@ pub async fn post_entry(
             line.credit,
             line.payment_method_id,
             line.counterpart_line_id,
-            line.document_id,
         )
         .execute(&mut *conn)
         .await?;
@@ -306,40 +305,6 @@ pub async fn unapplied_credit_sources(
         .collect())
 }
 
-/// Look up the `charge` line for a completed sale or purchase on an AR/AP
-/// account, returning `(charge_line_id, total_charge, already_allocated)`.
-pub async fn charge_line_for_document<'e, E>(
-    executor: E,
-    account_id: Uuid,
-    document_id: Uuid,
-) -> Result<Option<(Uuid, Decimal, Decimal)>, sqlx::Error>
-where
-    E: PgExecutor<'e>,
-{
-    let row = sqlx::query!(
-        r#"
-        SELECT jl.id,
-               (jl.debit + jl.credit)::numeric(14,2) AS "charged!: Decimal",
-               COALESCE(a.allocated, 0)::numeric(14,2) AS "allocated!: Decimal"
-        FROM journal_lines jl
-        LEFT JOIN LATERAL (
-            SELECT SUM(amount) AS allocated
-            FROM ledger_allocations
-            WHERE target_line_id = jl.id
-        ) a ON TRUE
-        WHERE jl.account_id = $1
-          AND jl.line_kind = 'charge'
-          AND jl.document_id = $2
-        "#,
-        account_id,
-        document_id,
-    )
-    .fetch_optional(executor)
-    .await?;
-
-    Ok(row.map(|r| (r.id, r.charged, r.allocated)))
-}
-
 /// Look up the `charge` line for a completed sale on an AR account,
 /// returning `(charge_line_id, total_charge, already_allocated)`.
 pub async fn charge_line_for_sale<'e, E>(
@@ -410,6 +375,14 @@ where
     Ok(row.map(|r| (r.id, r.charged, r.allocated)))
 }
 
+/// Which typed return document owns the refund `cash_leg` lines that reduce a
+/// tender's remaining refundable capacity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReturnDocumentKind {
+    CreditNote,
+    PurchaseReturn,
+}
+
 /// One cash tender that paid a sale or purchase (upfront or later from the
 /// counterparty drawer — unified under Option A) with its remaining refundable
 /// capacity.
@@ -434,64 +407,65 @@ pub struct RefundableTender {
 pub async fn allocated_tenders_for_charge<'e, E>(
     executor: E,
     charge_line_id: Uuid,
-    return_document_ids: &[Uuid],
+    return_document_kind: ReturnDocumentKind,
+    return_ids: &[Uuid],
 ) -> Result<Vec<RefundableTender>, sqlx::Error>
 where
     E: PgExecutor<'e>,
 {
-    let rows = sqlx::query!(
-        r#"
-        WITH paid_by_tender AS (
-            SELECT w.id AS wallet_id,
-                   w.ledger_account_id AS wallet_account_id,
-                   cp.payment_method_id,
-                   SUM(a.amount) AS paid,
-                   MIN(je.seq) AS first_seq,
-                   MIN(jl.line_no) AS first_line_no
-            FROM ledger_allocations a
-            JOIN journal_lines jl ON jl.id = a.source_line_id
-            JOIN journal_entries je ON je.id = jl.entry_id
-            JOIN journal_lines cp ON cp.id = jl.counterpart_line_id
-            JOIN wallets w ON w.ledger_account_id = cp.account_id
-            WHERE a.target_line_id = $1
-              AND jl.line_kind = 'payment'
-              AND cp.payment_method_id IS NOT NULL
-            GROUP BY w.id, w.ledger_account_id, cp.payment_method_id
-        ),
-        refunded_by_tender AS (
-            SELECT w.id AS wallet_id,
-                   jl.payment_method_id,
-                   SUM(jl.debit + jl.credit) AS refunded
-            FROM journal_lines jl
-            JOIN wallets w ON w.ledger_account_id = jl.account_id
-            WHERE jl.line_kind = 'cash_leg'
-              AND jl.document_id = ANY($2::uuid[])
-              AND jl.payment_method_id IS NOT NULL
-            GROUP BY w.id, jl.payment_method_id
+    let rows = match return_document_kind {
+        ReturnDocumentKind::CreditNote => sqlx::query!(
+            r#"
+            WITH paid_by_tender AS (
+                SELECT w.id AS wallet_id,
+                       w.ledger_account_id AS wallet_account_id,
+                       cp.payment_method_id,
+                       SUM(a.amount) AS paid,
+                       MIN(je.seq) AS first_seq,
+                       MIN(jl.line_no) AS first_line_no
+                FROM ledger_allocations a
+                JOIN journal_lines jl ON jl.id = a.source_line_id
+                JOIN journal_entries je ON je.id = jl.entry_id
+                JOIN journal_lines cp ON cp.id = jl.counterpart_line_id
+                JOIN wallets w ON w.ledger_account_id = cp.account_id
+                WHERE a.target_line_id = $1
+                  AND jl.line_kind = 'payment'
+                  AND cp.payment_method_id IS NOT NULL
+                GROUP BY w.id, w.ledger_account_id, cp.payment_method_id
+            ),
+            refunded_by_tender AS (
+                SELECT w.id AS wallet_id,
+                       jl.payment_method_id,
+                       SUM(jl.debit + jl.credit) AS refunded
+                FROM journal_lines jl
+                JOIN journal_entries je ON je.id = jl.entry_id
+                JOIN wallets w ON w.ledger_account_id = jl.account_id
+                WHERE jl.line_kind = 'cash_leg'
+                  AND je.credit_note_id = ANY($2::uuid[])
+                  AND jl.payment_method_id IS NOT NULL
+                GROUP BY w.id, jl.payment_method_id
+            )
+            SELECT p.wallet_id AS "wallet_id!: Uuid",
+                   p.wallet_account_id AS "wallet_account_id!: Uuid",
+                   w.name AS "wallet_name!",
+                   p.payment_method_id AS "payment_method_id!: Uuid",
+                   pm.name AS "payment_method_name!",
+                   GREATEST(p.paid - COALESCE(r.refunded, 0), 0)::numeric(14,2)
+                       AS "remaining!: Decimal"
+            FROM paid_by_tender p
+            JOIN wallets w ON w.id = p.wallet_id
+            JOIN payment_methods pm ON pm.id = p.payment_method_id
+            LEFT JOIN refunded_by_tender r
+                   ON r.wallet_id = p.wallet_id
+                  AND r.payment_method_id = p.payment_method_id
+            WHERE p.paid - COALESCE(r.refunded, 0) > 0
+            ORDER BY p.first_seq ASC, p.first_line_no ASC, p.wallet_id ASC, p.payment_method_id ASC
+            "#,
+            charge_line_id,
+            return_ids,
         )
-        SELECT p.wallet_id AS "wallet_id!: Uuid",
-               p.wallet_account_id AS "wallet_account_id!: Uuid",
-               w.name AS "wallet_name!",
-               p.payment_method_id AS "payment_method_id!: Uuid",
-               pm.name AS "payment_method_name!",
-               GREATEST(p.paid - COALESCE(r.refunded, 0), 0)::numeric(14,2)
-                   AS "remaining!: Decimal"
-        FROM paid_by_tender p
-        JOIN wallets w ON w.id = p.wallet_id
-        JOIN payment_methods pm ON pm.id = p.payment_method_id
-        LEFT JOIN refunded_by_tender r
-               ON r.wallet_id = p.wallet_id
-              AND r.payment_method_id = p.payment_method_id
-        WHERE p.paid - COALESCE(r.refunded, 0) > 0
-        ORDER BY p.first_seq ASC, p.first_line_no ASC, p.wallet_id ASC, p.payment_method_id ASC
-        "#,
-        charge_line_id,
-        return_document_ids,
-    )
-    .fetch_all(executor)
-    .await?;
-
-    Ok(rows
+        .fetch_all(executor)
+        .await?
         .into_iter()
         .map(|r| RefundableTender {
             wallet_id: r.wallet_id,
@@ -501,7 +475,72 @@ where
             payment_method_name: r.payment_method_name,
             remaining: r.remaining,
         })
-        .collect())
+        .collect(),
+        ReturnDocumentKind::PurchaseReturn => sqlx::query!(
+            r#"
+            WITH paid_by_tender AS (
+                SELECT w.id AS wallet_id,
+                       w.ledger_account_id AS wallet_account_id,
+                       cp.payment_method_id,
+                       SUM(a.amount) AS paid,
+                       MIN(je.seq) AS first_seq,
+                       MIN(jl.line_no) AS first_line_no
+                FROM ledger_allocations a
+                JOIN journal_lines jl ON jl.id = a.source_line_id
+                JOIN journal_entries je ON je.id = jl.entry_id
+                JOIN journal_lines cp ON cp.id = jl.counterpart_line_id
+                JOIN wallets w ON w.ledger_account_id = cp.account_id
+                WHERE a.target_line_id = $1
+                  AND jl.line_kind = 'payment'
+                  AND cp.payment_method_id IS NOT NULL
+                GROUP BY w.id, w.ledger_account_id, cp.payment_method_id
+            ),
+            refunded_by_tender AS (
+                SELECT w.id AS wallet_id,
+                       jl.payment_method_id,
+                       SUM(jl.debit + jl.credit) AS refunded
+                FROM journal_lines jl
+                JOIN journal_entries je ON je.id = jl.entry_id
+                JOIN wallets w ON w.ledger_account_id = jl.account_id
+                WHERE jl.line_kind = 'cash_leg'
+                  AND je.purchase_return_id = ANY($2::uuid[])
+                  AND jl.payment_method_id IS NOT NULL
+                GROUP BY w.id, jl.payment_method_id
+            )
+            SELECT p.wallet_id AS "wallet_id!: Uuid",
+                   p.wallet_account_id AS "wallet_account_id!: Uuid",
+                   w.name AS "wallet_name!",
+                   p.payment_method_id AS "payment_method_id!: Uuid",
+                   pm.name AS "payment_method_name!",
+                   GREATEST(p.paid - COALESCE(r.refunded, 0), 0)::numeric(14,2)
+                       AS "remaining!: Decimal"
+            FROM paid_by_tender p
+            JOIN wallets w ON w.id = p.wallet_id
+            JOIN payment_methods pm ON pm.id = p.payment_method_id
+            LEFT JOIN refunded_by_tender r
+                   ON r.wallet_id = p.wallet_id
+                  AND r.payment_method_id = p.payment_method_id
+            WHERE p.paid - COALESCE(r.refunded, 0) > 0
+            ORDER BY p.first_seq ASC, p.first_line_no ASC, p.wallet_id ASC, p.payment_method_id ASC
+            "#,
+            charge_line_id,
+            return_ids,
+        )
+        .fetch_all(executor)
+        .await?
+        .into_iter()
+        .map(|r| RefundableTender {
+            wallet_id: r.wallet_id,
+            wallet_account_id: r.wallet_account_id,
+            wallet_name: r.wallet_name,
+            payment_method_id: r.payment_method_id,
+            payment_method_name: r.payment_method_name,
+            remaining: r.remaining,
+        })
+        .collect(),
+    };
+
+    Ok(rows)
 }
 
 /// Remaining cash-refundable capacity per `(wallet, payment_method)` for an
@@ -537,9 +576,10 @@ where
                    jl.payment_method_id,
                    SUM(jl.credit) AS refunded
             FROM journal_lines jl
+            JOIN journal_entries je ON je.id = jl.entry_id
             JOIN wallets w ON w.ledger_account_id = jl.account_id
             WHERE jl.line_kind = 'cash_leg'
-              AND jl.document_id = ANY($2::uuid[])
+              AND je.credit_note_id = ANY($2::uuid[])
               AND jl.payment_method_id IS NOT NULL
             GROUP BY w.id, jl.payment_method_id
         )

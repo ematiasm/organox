@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT id\n            FROM journal_lines\n            WHERE line_kind = 'charge'\n              AND document_id = $1\n              AND debit > 0\n            ",
+  "query": "\n            SELECT jl.id\n            FROM journal_lines jl\n            JOIN journal_entries je ON je.id = jl.entry_id\n            WHERE jl.line_kind = 'charge'\n              AND je.sale_id = $1\n              AND jl.debit > 0\n            ",
   "describe": {
     "columns": [
       {
@@ -24,5 +24,5 @@
       false
     ]
   },
-  "hash": "f3c0092641066718b395107a5c372e3f1bf0b74a12bfb3da4348998179b0ecc8"
+  "hash": "9f25175edcd4c65326492cdb91eba79600890005a09c753c457a2b3b6838ddd8"
 }

@@ -1337,10 +1337,8 @@ async fn post_purchase_ledger_entry(
         PURCHASES_COST_ACCOUNT_ID,
         JournalLineKind::PurchasesLeg,
         total,
-    )
-    .with_document(purchase_id);
-    let charge_line = NewJournalLine::credit(lock.account_id(), JournalLineKind::Charge, total)
-        .with_document(purchase_id);
+    );
+    let charge_line = NewJournalLine::credit(lock.account_id(), JournalLineKind::Charge, total);
     let charge_line_id = charge_line.id;
 
     let mut lines = Vec::with_capacity(2 + charges.len() * 2);
@@ -1356,12 +1354,10 @@ async fn post_purchase_ledger_entry(
             JournalLineKind::CashLeg,
             charge.amount,
         )
-        .with_payment_method(Some(charge.payment_method_id))
-        .with_document(purchase_id);
+        .with_payment_method(Some(charge.payment_method_id));
         let payment_line =
             NewJournalLine::debit(lock.account_id(), JournalLineKind::Payment, charge.amount)
-                .with_counterpart(cash_line.id)
-                .with_document(purchase_id);
+                .with_counterpart(cash_line.id);
 
         payment_movement_ids.push(cash_line.id);
         allocs.push(NewAllocation {

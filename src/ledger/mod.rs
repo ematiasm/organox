@@ -17,8 +17,8 @@ pub use model::{
     PostedEntry, PostingSide, SALES_REVENUE_ACCOUNT_ID, TrialBalanceAccountRow, TrialBalanceReport,
 };
 pub use repository::{
-    RefundableTender, allocated_tenders_for_charge, charge_line_for_document,
-    charge_line_for_purchase, charge_line_for_sale, create_account, find_idempotent_entry,
-    insert_allocations, lock_account, party_balance, post_entry, trial_balance,
-    unapplied_credit_sources, walkin_tenders_for_sale, wallet_balance,
+    RefundableTender, ReturnDocumentKind, allocated_tenders_for_charge, charge_line_for_purchase,
+    charge_line_for_sale, create_account, find_idempotent_entry, insert_allocations, lock_account,
+    party_balance, post_entry, trial_balance, unapplied_credit_sources, walkin_tenders_for_sale,
+    wallet_balance,
 };

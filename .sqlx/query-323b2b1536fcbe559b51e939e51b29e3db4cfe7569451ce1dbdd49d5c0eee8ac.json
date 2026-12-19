@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(SUM(la.amount), 0) AS \"cancelled!: Decimal\"\n           FROM ledger_allocations la\n           JOIN journal_lines src ON src.id = la.source_line_id\n           JOIN journal_lines tgt ON tgt.id = la.target_line_id\n           JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id\n           WHERE src.line_kind = 'return_credit'\n             AND tgt.line_kind = 'charge'\n             AND tgt_je.sale_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "cancelled!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "323b2b1536fcbe559b51e939e51b29e3db4cfe7569451ce1dbdd49d5c0eee8ac"
+}

@@ -237,11 +237,12 @@ async fn remaining_tenders(
 
     let charge_line_id: Option<Uuid> = sqlx::query_scalar!(
         r#"
-        SELECT id
-        FROM journal_lines
-        WHERE line_kind = 'charge'
-          AND document_id = $1
-          AND credit > 0
+        SELECT jl.id
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        WHERE jl.line_kind = 'charge'
+          AND je.purchase_id = $1
+          AND jl.credit > 0
         "#,
         purchase_id
     )
@@ -251,7 +252,13 @@ async fn remaining_tenders(
     let Some(charge_line_id) = charge_line_id else {
         return Ok(Vec::new());
     };
-    Ok(ledger::allocated_tenders_for_charge(&mut *conn, charge_line_id, &return_ids).await?)
+    Ok(ledger::allocated_tenders_for_charge(
+        &mut *conn,
+        charge_line_id,
+        ledger::ReturnDocumentKind::PurchaseReturn,
+        &return_ids,
+    )
+    .await?)
 }
 
 async fn return_rows<'e, E>(
@@ -400,7 +407,7 @@ where
 
     let rows = sqlx::query!(
         r#"
-        SELECT jl.document_id AS "purchase_return_id!: Uuid",
+        SELECT je.purchase_return_id AS "purchase_return_id!: Uuid",
                w.id AS wallet_id,
                w.name AS "wallet_name!",
                jl.payment_method_id AS "payment_method_id!: Uuid",
@@ -412,7 +419,7 @@ where
         JOIN payment_methods pm ON pm.id = jl.payment_method_id
         WHERE je.entry_type = 'purchase_return'
           AND jl.line_kind = 'cash_leg'
-          AND jl.document_id = ANY($1)
+          AND je.purchase_return_id = ANY($1)
         ORDER BY je.seq ASC, jl.line_no ASC
         "#,
         return_ids
@@ -457,7 +464,7 @@ where
                COALESCE(
                    SUM(
                        CASE
-                           WHEN tgt.line_kind = 'charge' AND tgt.document_id = pr.purchase_id
+                           WHEN tgt.line_kind = 'charge' AND tgt_je.purchase_id = pr.purchase_id
                            THEN a.amount
                            ELSE 0
                        END
@@ -469,7 +476,7 @@ where
                        - COALESCE(
                            SUM(
                                CASE
-                                   WHEN (tgt.line_kind = 'charge' AND tgt.document_id = pr.purchase_id)
+                                   WHEN (tgt.line_kind = 'charge' AND tgt_je.purchase_id = pr.purchase_id)
                                      OR tgt.line_kind = 'return_refund'
                                    THEN a.amount
                                    ELSE 0
@@ -480,11 +487,15 @@ where
                    0
                )::numeric(14, 2) AS "credit_granted!: Decimal"
         FROM purchase_returns pr
+        JOIN journal_entries pr_je
+          ON pr_je.purchase_return_id = pr.id
+         AND pr_je.entry_type = 'purchase_return'
         JOIN journal_lines rc
-          ON rc.document_id = pr.id
+          ON rc.entry_id = pr_je.id
          AND rc.line_kind = 'return_credit'
         LEFT JOIN ledger_allocations a ON a.source_line_id = rc.id
         LEFT JOIN journal_lines tgt ON tgt.id = a.target_line_id
+        LEFT JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
         WHERE pr.id = ANY($1)
         GROUP BY pr.id, rc.debit
         "#,
@@ -1057,11 +1068,9 @@ async fn apply_settlement(
         PURCHASES_COST_ACCOUNT_ID,
         JournalLineKind::PurchasesLeg,
         total,
-    )
-    .with_document(return_id);
+    );
     let return_credit_line =
-        NewJournalLine::debit(lock.account_id(), JournalLineKind::ReturnCredit, total)
-            .with_document(return_id);
+        NewJournalLine::debit(lock.account_id(), JournalLineKind::ReturnCredit, total);
     let return_credit_id = return_credit_line.id;
 
     let mut lines = Vec::with_capacity(2 + plan.planned_refunds.len() * 2);
@@ -1071,7 +1080,7 @@ async fn apply_settlement(
     let mut allocs = Vec::new();
     if plan.debt_cancelled > Decimal::ZERO {
         let (charge_line_id, _, _) =
-            ledger::charge_line_for_document(&mut *conn, lock.account_id(), new.purchase_id)
+            ledger::charge_line_for_purchase(&mut *conn, lock.account_id(), new.purchase_id)
                 .await?
                 .ok_or_else(|| {
                     RepoError::Database(sqlx::Error::Protocol(
@@ -1089,12 +1098,10 @@ async fn apply_settlement(
     for (tender, share) in plan.planned_refunds {
         let cash_line =
             NewJournalLine::debit(tender.wallet_account_id, JournalLineKind::CashLeg, share)
-                .with_payment_method(Some(tender.payment_method_id))
-                .with_document(return_id);
+                .with_payment_method(Some(tender.payment_method_id));
         let refund_line =
             NewJournalLine::credit(lock.account_id(), JournalLineKind::ReturnRefund, share)
-                .with_counterpart(cash_line.id)
-                .with_document(return_id);
+                .with_counterpart(cash_line.id);
 
         allocs.push(NewAllocation {
             source_line_id: return_credit_id,

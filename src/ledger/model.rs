@@ -126,7 +126,6 @@ pub struct NewJournalLine {
     pub credit: Decimal,
     pub payment_method_id: Option<Uuid>,
     pub counterpart_line_id: Option<Uuid>,
-    pub document_id: Option<Uuid>,
 }
 
 impl NewJournalLine {
@@ -139,7 +138,6 @@ impl NewJournalLine {
             credit: Decimal::ZERO,
             payment_method_id: None,
             counterpart_line_id: None,
-            document_id: None,
         }
     }
 
@@ -152,7 +150,6 @@ impl NewJournalLine {
             credit: amount,
             payment_method_id: None,
             counterpart_line_id: None,
-            document_id: None,
         }
     }
 
@@ -163,11 +160,6 @@ impl NewJournalLine {
 
     pub fn with_counterpart(mut self, counterpart_line_id: Uuid) -> Self {
         self.counterpart_line_id = Some(counterpart_line_id);
-        self
-    }
-
-    pub fn with_document(mut self, document_id: Uuid) -> Self {
-        self.document_id = Some(document_id);
         self
     }
 }

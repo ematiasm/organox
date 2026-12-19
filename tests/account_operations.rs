@@ -176,14 +176,12 @@ async fn charge_sale(pool: &PgPool, customer_id: Uuid, sale_id: Uuid, amount: De
                     lock.account_id(),
                     organox::ledger::model::JournalLineKind::Charge,
                     amount,
-                )
-                .with_document(sale_id),
+                ),
                 organox::ledger::model::NewJournalLine::credit(
                     organox::ledger::SALES_REVENUE_ACCOUNT_ID,
                     organox::ledger::model::JournalLineKind::RevenueLeg,
                     amount,
-                )
-                .with_document(sale_id),
+                ),
             ],
         },
     )

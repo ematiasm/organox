@@ -135,14 +135,12 @@ async fn post_sale_charge(
             note: None,
             created_by: actor,
             lines: vec![
-                NewJournalLine::debit(lock.account_id(), JournalLineKind::Charge, amount)
-                    .with_document(sale_id),
+                NewJournalLine::debit(lock.account_id(), JournalLineKind::Charge, amount),
                 NewJournalLine::credit(
                     SALES_REVENUE_ACCOUNT_ID,
                     JournalLineKind::RevenueLeg,
                     amount,
-                )
-                .with_document(sale_id),
+                ),
             ],
         },
     )

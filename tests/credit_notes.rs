@@ -2095,9 +2095,10 @@ async fn a_note_cancels_debt_before_refunding_cash(pool: PgPool) {
            FROM ledger_allocations la
            JOIN journal_lines src ON src.id = la.source_line_id
            JOIN journal_lines tgt ON tgt.id = la.target_line_id
+           JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
            WHERE src.line_kind = 'return_credit'
              AND tgt.line_kind = 'charge'
-             AND tgt.document_id = $1"#,
+             AND tgt_je.sale_id = $1"#,
         sale
     )
     .fetch_one(&pool)
@@ -2196,9 +2197,10 @@ async fn a_note_refunds_only_the_money_actually_collected(pool: PgPool) {
          FROM ledger_allocations la
          JOIN journal_lines src ON src.id = la.source_line_id
          JOIN journal_lines tgt ON tgt.id = la.target_line_id
+         JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
          WHERE src.line_kind = 'return_credit'
            AND tgt.line_kind = 'charge'
-           AND tgt.document_id = $1",
+           AND tgt_je.sale_id = $1",
     )
     .bind(sale)
     .fetch_one(&pool)
