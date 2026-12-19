@@ -103,6 +103,7 @@ impl std::ops::Deref for CreatedPurchaseReturn {
 /// returnable quantities.
 #[derive(Debug, Clone)]
 pub struct ReturnableLine {
+    pub purchase_item_id: Uuid,
     pub product_id: Uuid,
     pub product_name: String,
     pub quantity: Decimal,
@@ -166,6 +167,7 @@ mod tests {
     #[test]
     fn line_returnable_quantity_and_subtotal_use_frozen_cost() {
         let line = ReturnableLine {
+            purchase_item_id: Uuid::now_v7(),
             product_id: Uuid::now_v7(),
             product_name: "Flour".into(),
             quantity: dec!(10),

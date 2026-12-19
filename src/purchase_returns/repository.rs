@@ -182,7 +182,8 @@ where
 {
     let rows = sqlx::query!(
         r#"
-        SELECT pi.product_id,
+        SELECT pi.id AS purchase_item_id,
+               pi.product_id,
                p.name AS "product_name!",
                pi.quantity,
                pi.unit_cost,
@@ -191,8 +192,7 @@ where
                COALESCE((
                    SELECT SUM(pri.quantity)
                    FROM purchase_return_items pri
-                   JOIN purchase_returns pr ON pr.id = pri.purchase_return_id
-                   WHERE pr.purchase_id = pi.purchase_id AND pri.product_id = pi.product_id
+                   WHERE pri.purchase_item_id = pi.id
                ), 0) AS "returned_quantity!: Decimal"
         FROM purchase_items pi
         JOIN products p ON p.id = pi.product_id
@@ -208,6 +208,7 @@ where
     Ok(rows
         .into_iter()
         .map(|row| ReturnableLine {
+            purchase_item_id: row.purchase_item_id,
             product_id: row.product_id,
             product_name: row.product_name,
             quantity: row.quantity,
@@ -977,11 +978,13 @@ async fn insert_return_items_and_stock(
         sqlx::query!(
             r#"
             INSERT INTO purchase_return_items
-                (id, purchase_return_id, product_id, quantity, unit_cost)
-            VALUES ($1, $2, $3, $4, $5)
+                (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             "#,
             item_id,
             return_id,
+            new.purchase_id,
+            purchased.purchase_item_id,
             purchased.product_id,
             quantity,
             purchased.unit_cost,
