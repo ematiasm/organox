@@ -722,6 +722,8 @@ CREATE TABLE public.purchase_items (
 CREATE TABLE public.purchase_return_items (
     id uuid NOT NULL,
     purchase_return_id uuid NOT NULL,
+    purchase_id uuid NOT NULL,
+    purchase_item_id uuid NOT NULL,
     product_id uuid NOT NULL,
     quantity numeric(12,3) NOT NULL,
     unit_cost numeric(12,2) NOT NULL,
@@ -1134,6 +1136,14 @@ ALTER TABLE ONLY public.purchase_items
 
 --
 
+-- Name: purchase_items purchase_items_purchase_id_id_product_id_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.purchase_items
+    ADD CONSTRAINT purchase_items_purchase_id_id_product_id_unique UNIQUE (purchase_id, id, product_id);
+
+--
+
 -- Name: purchase_return_items purchase_return_items_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1146,7 +1156,7 @@ ALTER TABLE ONLY public.purchase_return_items
 --
 
 ALTER TABLE ONLY public.purchase_return_items
-    ADD CONSTRAINT purchase_return_items_unique_product UNIQUE (purchase_return_id, product_id);
+    ADD CONSTRAINT purchase_return_items_unique_purchase_item UNIQUE (purchase_return_id, purchase_item_id);
 
 --
 
@@ -1155,6 +1165,14 @@ ALTER TABLE ONLY public.purchase_return_items
 
 ALTER TABLE ONLY public.purchase_returns
     ADD CONSTRAINT purchase_returns_pkey PRIMARY KEY (id);
+
+--
+
+-- Name: purchase_returns purchase_returns_id_purchase_id_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.purchase_returns
+    ADD CONSTRAINT purchase_returns_id_purchase_id_unique UNIQUE (id, purchase_id);
 
 --
 
@@ -1350,11 +1368,19 @@ ALTER TABLE ONLY public.purchase_return_items
 
 --
 
--- Name: purchase_return_items purchase_return_items_purchase_return_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: purchase_return_items purchase_return_items_purchase_return_purchase_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.purchase_return_items
-    ADD CONSTRAINT purchase_return_items_purchase_return_id_fkey FOREIGN KEY (purchase_return_id) REFERENCES public.purchase_returns(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT purchase_return_items_purchase_return_purchase_fkey FOREIGN KEY (purchase_return_id, purchase_id) REFERENCES public.purchase_returns(id, purchase_id) ON DELETE RESTRICT;
+
+--
+
+-- Name: purchase_return_items purchase_return_items_purchase_item_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.purchase_return_items
+    ADD CONSTRAINT purchase_return_items_purchase_item_fkey FOREIGN KEY (purchase_id, purchase_item_id, product_id) REFERENCES public.purchase_items(purchase_id, id, product_id) ON DELETE RESTRICT;
 
 --
 
@@ -1671,6 +1697,13 @@ CREATE INDEX purchase_items_product_id_idx ON public.purchase_items USING btree 
 --
 
 CREATE INDEX purchase_return_items_product_idx ON public.purchase_return_items USING btree (product_id);
+
+--
+
+-- Name: purchase_return_items purchase_return_items_purchase_item_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX purchase_return_items_purchase_item_idx ON public.purchase_return_items USING btree (purchase_item_id);
 
 --
 
@@ -2655,6 +2688,43 @@ BEGIN
 END;
 $$;
 
+CREATE FUNCTION public.purchase_return_items_fit_purchase_line() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    v_unit_cost numeric(12,2);
+    v_purchase_quantity numeric(12,3);
+    v_total_quantity numeric(12,3);
+BEGIN
+    SELECT pi.unit_cost, pi.quantity
+    INTO v_unit_cost, v_purchase_quantity
+    FROM public.purchase_items pi
+    WHERE pi.id = NEW.purchase_item_id
+      AND pi.purchase_id = NEW.purchase_id FOR NO KEY UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'purchase item % does not exist on purchase %', NEW.purchase_item_id, NEW.purchase_id;
+    END IF;
+
+    IF NEW.unit_cost <> v_unit_cost THEN
+        RAISE EXCEPTION 'purchase return item unit_cost (%) does not match purchase item % unit_cost (%)',
+            NEW.unit_cost, NEW.purchase_item_id, v_unit_cost;
+    END IF;
+
+    SELECT COALESCE(SUM(pri.quantity), 0)
+    INTO v_total_quantity
+    FROM public.purchase_return_items pri
+    WHERE pri.purchase_item_id = NEW.purchase_item_id;
+
+    IF v_total_quantity > v_purchase_quantity THEN
+        RAISE EXCEPTION 'purchase return items quantity (%) exceeds purchase item % quantity (%)',
+            v_total_quantity, NEW.purchase_item_id, v_purchase_quantity;
+    END IF;
+
+    RETURN NULL;
+END;
+$$;
+
 CREATE TRIGGER ledger_accounts_append_only
     BEFORE DELETE OR UPDATE ON public.ledger_accounts
     FOR EACH ROW EXECUTE FUNCTION public.ledger_is_append_only();
@@ -2725,6 +2795,11 @@ CREATE CONSTRAINT TRIGGER credit_note_items_fit_sale_line_check
     AFTER INSERT ON public.credit_note_items
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION public.credit_note_items_fit_sale_line();
+
+CREATE CONSTRAINT TRIGGER purchase_return_items_fit_purchase_line_check
+    AFTER INSERT ON public.purchase_return_items
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION public.purchase_return_items_fit_purchase_line();
 
 -- Name: TYPE movement_reason; Type: COMMENT; Schema: public; Owner: -
 --

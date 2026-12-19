@@ -96,6 +96,46 @@ refunds), `docs/payments.md` (wallets and the double-entry core),
    replay without writing duplicate rows. Any failure rolls back cleanly with
    zero side effects.
 
+## Database line-item integrity
+
+`purchase_return_items` carries `purchase_id` and `purchase_item_id` alongside
+`purchase_return_id` and `product_id` (`migrations/0001_init.sql:722-732`) so
+the schema itself binds every returned line to the purchase line it reverses:
+
+- `UNIQUE (purchase_return_id, purchase_item_id)`
+  (`purchase_return_items_unique_purchase_item`,
+  `migrations/0001_init.sql:1159`): one return names each purchase line at most
+  once.
+- Composite foreign key `(purchase_return_id, purchase_id) REFERENCES
+  purchase_returns(id, purchase_id)`
+  (`purchase_return_items_purchase_return_purchase_fkey`,
+  `migrations/0001_init.sql:1375`), backed by `UNIQUE (id, purchase_id)` on
+  `purchase_returns` (`:1175`), keeps the returned line on the return's own
+  purchase.
+- Composite foreign key `(purchase_id, purchase_item_id, product_id)
+  REFERENCES purchase_items(purchase_id, id, product_id)`
+  (`purchase_return_items_purchase_item_fkey`, `migrations/0001_init.sql:1383`),
+  backed by `UNIQUE (purchase_id, id, product_id)` on `purchase_items`
+  (`:1143`), rejects any line whose purchase, purchase item and product
+  disagree.
+- Deferred constraint trigger `purchase_return_items_fit_purchase_line_check`
+  (`migrations/0001_init.sql:2799-2802`, function
+  `purchase_return_items_fit_purchase_line()` at `:2691-2726`) runs at commit,
+  requires `purchase_return_items.unit_cost = purchase_items.unit_cost`, and
+  caps `SUM(purchase_return_items.quantity)` per `purchase_item_id` at
+  `purchase_items.quantity` across every return of the purchase. The trigger
+  reads the purchase line with `FOR NO KEY UPDATE` (`:2703`), so concurrent
+  writers against the same `purchase_item_id` serialize before summing the
+  returned quantity instead of both acting on a stale total.
+- Btree index `purchase_return_items_purchase_item_idx`
+  (`migrations/0001_init.sql:1706`) backs the per-line quantity sum and the
+  composite foreign-key lookups on `purchase_item_id`.
+
+Both composite foreign keys use `ON DELETE RESTRICT`. The service already
+enforces these rules and answers `409`/`422`; the schema is the backstop. The
+money ceiling remains `purchase_returns_total_ceiling_check`
+(`migrations/0001_init.sql:2789-2792`).
+
 ## API
 
 All routes require an authenticated session (`401` without a cookie) and use

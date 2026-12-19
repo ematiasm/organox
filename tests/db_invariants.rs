@@ -1717,20 +1717,7 @@ async fn seed_credit_note(pool: &PgPool, sale: Uuid, actor: Uuid) -> Uuid {
     id
 }
 
-async fn seed_purchase_return(pool: &PgPool, actor: Uuid) -> Uuid {
-    let supplier = seed_supplier(pool, "Return Supplier").await;
-    let purchase = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO purchases (id, status, supplier_id, supplier_name, total, created_by, completed_by, completed_at)
-         VALUES ($1, 'completed', $2, 'Return Supplier', 100.00, $3, $3, now())",
-    )
-    .bind(purchase)
-    .bind(supplier)
-    .bind(actor)
-    .execute(pool)
-    .await
-    .expect("seed completed purchase for return");
-
+async fn seed_purchase_return_on(pool: &PgPool, purchase: Uuid, actor: Uuid) -> Uuid {
     let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO purchase_returns (id, purchase_id, total, surplus_mode, reason, created_by)
@@ -1822,16 +1809,21 @@ async fn try_credit_note_item(
 
 async fn try_purchase_return_item(
     pool: &PgPool,
-    purchase_return: Uuid,
+    ret: Uuid,
+    purchase: Uuid,
+    purchase_item: Uuid,
     product: Uuid,
     quantity: Decimal,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
     sqlx::query(
-        "INSERT INTO purchase_return_items (id, purchase_return_id, product_id, quantity, unit_cost)
-         VALUES ($1, $2, $3, $4, 10.00)",
+        "INSERT INTO purchase_return_items
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, $6, 10.00)",
     )
     .bind(Uuid::now_v7())
-    .bind(purchase_return)
+    .bind(ret)
+    .bind(purchase)
+    .bind(purchase_item)
     .bind(product)
     .bind(quantity)
     .execute(pool)
@@ -1859,6 +1851,7 @@ async fn a_service_cannot_be_a_quantity_line(pool: PgPool) {
     let service = seed_service(&pool, "Installation").await;
     let carrier = seed_product(&pool, "Carrier").await;
     let customer = seed_customer(&pool, "Alice").await;
+    let supplier = seed_supplier(&pool, "Mill Co").await;
     let (completed_sale, completed_sale_item) = seed_completed_sale_with_item(
         &pool,
         actor,
@@ -1871,8 +1864,18 @@ async fn a_service_cannot_be_a_quantity_line(pool: PgPool) {
     .await;
     let note = seed_credit_note(&pool, completed_sale, actor).await;
     let draft_sale = seed_draft_sale(&pool, actor).await;
+    let (completed_purchase, completed_purchase_item) = seed_completed_purchase_with_item(
+        &pool,
+        actor,
+        supplier,
+        carrier,
+        dec!(1),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let purchase_return = seed_purchase_return_on(&pool, completed_purchase, actor).await;
     let draft_purchase = seed_draft_purchase(&pool, actor).await;
-    let purchase_return = seed_purchase_return(&pool, actor).await;
 
     let err = try_sale_item(&pool, draft_sale, service, dec!(1))
         .await
@@ -1896,9 +1899,16 @@ async fn a_service_cannot_be_a_quantity_line(pool: PgPool) {
     .expect_err("a service produces no credit note quantity row");
     assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
 
-    let err = try_purchase_return_item(&pool, purchase_return, service, dec!(1))
-        .await
-        .expect_err("a service produces no purchase return quantity row");
+    let err = try_purchase_return_item(
+        &pool,
+        purchase_return,
+        completed_purchase,
+        completed_purchase_item,
+        service,
+        dec!(1),
+    )
+    .await
+    .expect_err("a service produces no purchase return quantity row");
     assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
 }
 
@@ -1907,6 +1917,7 @@ async fn whole_quantities_are_enforced_for_a_unit_product(pool: PgPool) {
     let actor = seed_actor(&pool, "actor").await;
     let bottle = seed_product(&pool, "Bottle of wine").await;
     let customer = seed_customer(&pool, "Alice").await;
+    let supplier = seed_supplier(&pool, "Mill Co").await;
     let (completed_sale, completed_sale_item) = seed_completed_sale_with_item(
         &pool,
         actor,
@@ -1919,8 +1930,18 @@ async fn whole_quantities_are_enforced_for_a_unit_product(pool: PgPool) {
     .await;
     let note = seed_credit_note(&pool, completed_sale, actor).await;
     let draft_sale = seed_draft_sale(&pool, actor).await;
+    let (completed_purchase, completed_purchase_item) = seed_completed_purchase_with_item(
+        &pool,
+        actor,
+        supplier,
+        bottle,
+        dec!(1),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let purchase_return = seed_purchase_return_on(&pool, completed_purchase, actor).await;
     let draft_purchase = seed_draft_purchase(&pool, actor).await;
-    let purchase_return = seed_purchase_return(&pool, actor).await;
 
     let err = try_movement(&pool, bottle, dec!(1.5))
         .await
@@ -1949,9 +1970,16 @@ async fn whole_quantities_are_enforced_for_a_unit_product(pool: PgPool) {
     .expect_err("1.5 bottles is not a credit note line either");
     assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
 
-    let err = try_purchase_return_item(&pool, purchase_return, bottle, dec!(1.5))
-        .await
-        .expect_err("1.5 bottles is not a purchase return line either");
+    let err = try_purchase_return_item(
+        &pool,
+        purchase_return,
+        completed_purchase,
+        completed_purchase_item,
+        bottle,
+        dec!(1.5),
+    )
+    .await
+    .expect_err("1.5 bottles is not a purchase return line either");
     assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
 
     // Integral is integral whatever the scale the client typed: 2.000 is two.
@@ -2237,6 +2265,7 @@ async fn quantity_trigger_leaves_missing_products_to_the_fk(pool: PgPool) {
     let actor = seed_actor(&pool, "actor").await;
     let carrier = seed_product(&pool, "Carrier").await;
     let customer = seed_customer(&pool, "Alice").await;
+    let supplier = seed_supplier(&pool, "Mill Co").await;
     let (completed_sale, completed_sale_item) = seed_completed_sale_with_item(
         &pool,
         actor,
@@ -2249,8 +2278,18 @@ async fn quantity_trigger_leaves_missing_products_to_the_fk(pool: PgPool) {
     .await;
     let note = seed_credit_note(&pool, completed_sale, actor).await;
     let draft_sale = seed_draft_sale(&pool, actor).await;
+    let (completed_purchase, completed_purchase_item) = seed_completed_purchase_with_item(
+        &pool,
+        actor,
+        supplier,
+        carrier,
+        dec!(1),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let purchase_return = seed_purchase_return_on(&pool, completed_purchase, actor).await;
     let draft_purchase = seed_draft_purchase(&pool, actor).await;
-    let purchase_return = seed_purchase_return(&pool, actor).await;
     let missing = Uuid::now_v7();
 
     let err = try_sale_item(&pool, draft_sale, missing, dec!(1.5))
@@ -2275,9 +2314,16 @@ async fn quantity_trigger_leaves_missing_products_to_the_fk(pool: PgPool) {
     .expect_err("a missing product must fail the credit note line foreign key");
     assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
 
-    let err = try_purchase_return_item(&pool, purchase_return, missing, dec!(1.5))
-        .await
-        .expect_err("a missing product must fail the purchase return line foreign key");
+    let err = try_purchase_return_item(
+        &pool,
+        purchase_return,
+        completed_purchase,
+        completed_purchase_item,
+        missing,
+        dec!(1.5),
+    )
+    .await
+    .expect_err("a missing product must fail the purchase return line foreign key");
     assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
 
     let err = try_movement(&pool, missing, dec!(1.5))
@@ -2581,6 +2627,284 @@ async fn credit_note_ceiling_is_checked_at_commit_not_insert(pool: PgPool) {
         .expect_err("cumulative credits exceeding the sale line must fail at COMMIT");
     assert!(
         err.to_string().contains("exceeds sale item"),
+        "unexpected error: {err}"
+    );
+}
+
+#[sqlx::test]
+async fn purchase_return_items_enforce_composite_purchase_line_keys(pool: PgPool) {
+    let actor = seed_actor(&pool, "actor").await;
+    let product_a = seed_product(&pool, "Product A").await;
+    let product_b = seed_product(&pool, "Product B").await;
+    let supplier = seed_supplier(&pool, "Mill Co").await;
+    let (purchase_a, item_a) = seed_completed_purchase_with_item(
+        &pool,
+        actor,
+        supplier,
+        product_a,
+        dec!(10),
+        dec!(5.00),
+        dec!(100.00),
+    )
+    .await;
+    let (purchase_b, item_b) = seed_completed_purchase_with_item(
+        &pool,
+        actor,
+        supplier,
+        product_b,
+        dec!(10),
+        dec!(5.00),
+        dec!(100.00),
+    )
+    .await;
+    let ret = seed_purchase_return_on(&pool, purchase_a, actor).await;
+
+    // A line matching the return's purchase and the exact purchase item succeeds.
+    sqlx::query(
+        "INSERT INTO purchase_return_items
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(ret)
+    .bind(purchase_a)
+    .bind(item_a)
+    .bind(product_a)
+    .execute(&pool)
+    .await
+    .expect("a matching purchase line must insert");
+
+    // A return from another purchase cannot take a line paid through this one.
+    let err = sqlx::query(
+        "INSERT INTO purchase_return_items
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(ret)
+    .bind(purchase_b)
+    .bind(item_b)
+    .bind(product_b)
+    .execute(&pool)
+    .await
+    .expect_err("purchase return and item purchase mismatch must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    // The purchase must match the chosen purchase item too.
+    let err = sqlx::query(
+        "INSERT INTO purchase_return_items
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(ret)
+    .bind(purchase_a)
+    .bind(item_b)
+    .bind(product_b)
+    .execute(&pool)
+    .await
+    .expect_err("purchase item from another purchase must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    // The product must be the purchase item's product.
+    let wrong_product_return = seed_purchase_return_on(&pool, purchase_a, actor).await;
+    let err = sqlx::query(
+        "INSERT INTO purchase_return_items
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(wrong_product_return)
+    .bind(purchase_a)
+    .bind(item_a)
+    .bind(product_b)
+    .execute(&pool)
+    .await
+    .expect_err("wrong product for the purchase item must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    // A purchase item id that does not exist is rejected by the composite FK.
+    let err = sqlx::query(
+        "INSERT INTO purchase_return_items
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(ret)
+    .bind(purchase_a)
+    .bind(Uuid::now_v7())
+    .bind(product_a)
+    .execute(&pool)
+    .await
+    .expect_err("non-existent purchase item must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+
+    // One return may not name the same purchase item twice.
+    let err = sqlx::query(
+        "INSERT INTO purchase_return_items
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 1, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(ret)
+    .bind(purchase_a)
+    .bind(item_a)
+    .bind(product_a)
+    .execute(&pool)
+    .await
+    .expect_err("duplicate purchase item in one return must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23505"), "{err}");
+}
+
+#[sqlx::test]
+async fn purchase_return_items_enforce_cost_and_quantity_ceiling(pool: PgPool) {
+    let actor = seed_actor(&pool, "actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let supplier = seed_supplier(&pool, "Mill Co").await;
+    let (purchase, purchase_item) = seed_completed_purchase_with_item(
+        &pool,
+        actor,
+        supplier,
+        product,
+        dec!(10),
+        dec!(5.00),
+        dec!(100.00),
+    )
+    .await;
+
+    let mismatch_return = seed_purchase_return_on(&pool, purchase, actor).await;
+    let err = sqlx::query(
+        "INSERT INTO purchase_return_items
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 1, 4.99)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(mismatch_return)
+    .bind(purchase)
+    .bind(purchase_item)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect_err("a mismatched unit_cost must be rejected");
+    assert!(
+        err.to_string().contains("does not match purchase item"),
+        "unexpected error: {err}"
+    );
+
+    // A single return may not exceed the purchase line quantity.
+    let too_much_return = seed_purchase_return_on(&pool, purchase, actor).await;
+    let err = sqlx::query(
+        "INSERT INTO purchase_return_items
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 11, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(too_much_return)
+    .bind(purchase)
+    .bind(purchase_item)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect_err("returning more than the purchase line quantity must be rejected");
+    assert!(
+        err.to_string().contains("exceeds purchase item"),
+        "unexpected error: {err}"
+    );
+
+    // Cumulative returns across two documents share the same ceiling.
+    let first_return = seed_purchase_return_on(&pool, purchase, actor).await;
+    sqlx::query(
+        "INSERT INTO purchase_return_items
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 6, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(first_return)
+    .bind(purchase)
+    .bind(purchase_item)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect("a partial purchase return must insert");
+
+    let second_return = seed_purchase_return_on(&pool, purchase, actor).await;
+    let err = sqlx::query(
+        "INSERT INTO purchase_return_items
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 5, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(second_return)
+    .bind(purchase)
+    .bind(purchase_item)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect_err("cumulative returns exceeding the purchase line must be rejected");
+    assert!(
+        err.to_string().contains("exceeds purchase item"),
+        "unexpected error: {err}"
+    );
+
+    // Reaching the ceiling exactly still succeeds.
+    sqlx::query(
+        "INSERT INTO purchase_return_items
+            (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, 4, 5.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(second_return)
+    .bind(purchase)
+    .bind(purchase_item)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect("returns reaching the exact purchase line quantity must insert");
+}
+
+#[sqlx::test]
+async fn purchase_return_ceiling_is_checked_at_commit_not_insert(pool: PgPool) {
+    let actor = seed_actor(&pool, "actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let supplier = seed_supplier(&pool, "Mill Co").await;
+    let (purchase, purchase_item) = seed_completed_purchase_with_item(
+        &pool,
+        actor,
+        supplier,
+        product,
+        dec!(5),
+        dec!(5.00),
+        dec!(25.00),
+    )
+    .await;
+    let first_return = seed_purchase_return_on(&pool, purchase, actor).await;
+    let second_return = seed_purchase_return_on(&pool, purchase, actor).await;
+
+    // Both inserts individually fit the quantity-5 purchase line; the cumulative
+    // ceiling only trips when the deferred constraint trigger fires at COMMIT.
+    let mut tx = pool.begin().await.expect("begin tx");
+    for (ret, quantity) in [(first_return, dec!(3)), (second_return, dec!(3))] {
+        sqlx::query(
+            "INSERT INTO purchase_return_items
+                (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
+             VALUES ($1, $2, $3, $4, $5, $6, 5.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(ret)
+        .bind(purchase)
+        .bind(purchase_item)
+        .bind(product)
+        .bind(quantity)
+        .execute(&mut *tx)
+        .await
+        .expect("each purchase return item individually fits the purchase line");
+    }
+    let err = tx
+        .commit()
+        .await
+        .expect_err("cumulative returns exceeding the purchase line must fail at COMMIT");
+    assert!(
+        err.to_string().contains("exceeds purchase item"),
         "unexpected error: {err}"
     );
 }
