@@ -50,10 +50,10 @@ on the customer's AR account are projected with signed effect `debit - credit`
 
 | Statement kind | Line kind | Effect (`Dr - Cr`) | Meaning | Counterpart / link |
 |---|---|---|---|---|
-| `sale_charge` | `charge` | `+` (`debit`) | full total of a completed sale | `document_id = sale_id`; opposite `revenue_leg` |
-| `receipt` | `payment` | `−` (`credit`) | upfront checkout tender or drawer collection | `counterpart_line_id` → wallet `cash_leg` (1:1); optional `document_id` |
-| `credit_note` | `return_credit` | `−` (`credit`) | full total of a credit note | `document_id = credit_note_id`; opposite `revenue_leg` |
-| `return_refund` | `return_refund` | `+` (`debit`) | paid return surplus refunded out of a wallet | `document_id = credit_note_id`; `counterpart_line_id` → wallet `cash_leg` (1:1) |
+| `sale_charge` | `charge` | `+` (`debit`) | full total of a completed sale | `journal_entries.sale_id = sale_id`; opposite `revenue_leg` |
+| `receipt` | `payment` | `−` (`credit`) | upfront checkout tender or drawer collection | `counterpart_line_id` → wallet `cash_leg` (1:1); no document link |
+| `credit_note` | `return_credit` | `−` (`credit`) | full total of a credit note | `journal_entries.credit_note_id = credit_note_id`; opposite `revenue_leg` |
+| `return_refund` | `return_refund` | `+` (`debit`) | paid return surplus refunded out of a wallet | `journal_entries.credit_note_id = credit_note_id`; `counterpart_line_id` → wallet `cash_leg` (1:1) |
 | `credit_refund` | `credit_refund` | `+` (`debit`) | available advance credit handed back to the customer | `counterpart_line_id` → wallet `cash_leg` (1:1) |
 
 `journal_entries.created_by` enforces `REFERENCES public.users(id) ON DELETE

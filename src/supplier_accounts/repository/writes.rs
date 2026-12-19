@@ -194,10 +194,11 @@ async fn open_charge_lines(
     let rows = sqlx::query!(
         r#"
         SELECT jl.id AS charge_line_id,
-               jl.document_id AS "purchase_id!: Uuid",
+               je.purchase_id AS "purchase_id!: Uuid",
                (jl.credit - COALESCE(a.used, 0))::numeric(14, 2) AS "outstanding!: Decimal"
         FROM journal_lines jl
-        JOIN purchases p ON p.id = jl.document_id
+        JOIN journal_entries je ON je.id = jl.entry_id
+        JOIN purchases p ON p.id = je.purchase_id
         LEFT JOIN LATERAL (
             SELECT SUM(amount) AS used
             FROM ledger_allocations
@@ -206,7 +207,7 @@ async fn open_charge_lines(
         WHERE jl.account_id = $1
           AND jl.line_kind = 'charge'
           AND jl.credit - COALESCE(a.used, 0) > 0
-        ORDER BY p.completed_at ASC, jl.document_id ASC
+        ORDER BY p.completed_at ASC, je.purchase_id ASC
         "#,
         account_id
     )
@@ -259,7 +260,7 @@ pub async fn record_payment(
         }
 
         let Some((_, charged, used)) =
-            ledger::charge_line_for_document(&mut *conn, lock.account_id(), purchase_id).await?
+            ledger::charge_line_for_purchase(&mut *conn, lock.account_id(), purchase_id).await?
         else {
             return Err(RepoError::OutstandingExceeded {
                 requested: amount,
