@@ -2214,9 +2214,17 @@ export interface components {
         CreditNoteItemResponse: {
             /** Format: uuid */
             product_id: string;
+            /** @description Product name snapshot copied from the credited sale line. */
             product_name: string;
+            /**
+             * @description Product SKU snapshot copied from the credited sale line (`null` when
+             *     the sale line had no SKU).
+             */
+            product_sku?: string | null;
             quantity: string;
             subtotal: string;
+            /** @description Product unit code snapshot copied from the credited sale line. */
+            unit_code: string;
             unit_price: string;
         };
         /** @description One line to return. The price is not sent: it is the one charged on the sale. */
@@ -2297,9 +2305,17 @@ export interface components {
             credited_quantity: string;
             /** Format: uuid */
             product_id: string;
+            /** @description Product name snapshot from the completed parent sale line. */
             product_name: string;
+            /**
+             * @description Product SKU snapshot from the completed parent sale line (`null` when
+             *     the sale line had no SKU).
+             */
+            product_sku?: string | null;
             quantity: string;
             returnable_quantity: string;
+            /** @description Product unit code snapshot from the completed parent sale line. */
+            unit_code: string;
             unit_price: string;
         };
         /**
@@ -2964,9 +2980,17 @@ export interface components {
         PurchaseReturnItemResponse: {
             /** Format: uuid */
             product_id: string;
+            /** @description Product name snapshot copied from the returned purchase line. */
             product_name: string;
+            /**
+             * @description Product SKU snapshot copied from the returned purchase line (`null`
+             *     when the purchase line had no SKU).
+             */
+            product_sku?: string | null;
             quantity: string;
             subtotal: string;
+            /** @description Product unit code snapshot copied from the returned purchase line. */
+            unit_code: string;
             unit_cost: string;
         };
         /**
@@ -3024,6 +3048,11 @@ export interface components {
             /** Format: uuid */
             supplier_id?: string | null;
             supplier_name?: string | null;
+            /**
+             * @description Supplier tax ID snapshot frozen on the parent completed purchase
+             *     (`null` when the supplier had no tax ID at completion).
+             */
+            supplier_tax_id?: string | null;
             /** @description Maximum paid surplus that can still be refunded to wallets for this purchase. */
             wallet_refundable_capacity: string;
         };
@@ -3213,10 +3242,18 @@ export interface components {
         ReturnablePurchaseLineResponse: {
             /** Format: uuid */
             product_id: string;
+            /** @description Product name snapshot from the completed parent purchase line. */
             product_name: string;
+            /**
+             * @description Product SKU snapshot from the completed parent purchase line (`null`
+             *     when the purchase line had no SKU).
+             */
+            product_sku?: string | null;
             quantity: string;
             returnable_quantity: string;
             returned_quantity: string;
+            /** @description Product unit code snapshot from the completed parent purchase line. */
+            unit_code: string;
             unit_cost: string;
         };
         /** @enum {string} */
@@ -3230,6 +3267,11 @@ export interface components {
             /** Format: uuid */
             customer_id?: string | null;
             customer_name?: string | null;
+            /**
+             * @description Customer tax ID snapshot frozen on the parent completed sale (`null`
+             *     for anonymous sales or customers without a tax ID).
+             */
+            customer_tax_id?: string | null;
             items: components["schemas"]["CreditableLineResponse"][];
             /**
              * @description The money allowance create still enforces: `sale_total` minus

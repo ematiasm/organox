@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT p.status AS \"status!: PurchaseStatus\",\n               p.total,\n               p.supplier_id,\n               COALESCE(p.supplier_name, s.name) AS supplier_name\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        WHERE p.id = $1\n        ",
+  "query": "\n        SELECT p.status AS \"status!: PurchaseStatus\",\n               p.total,\n               p.supplier_id,\n               COALESCE(p.supplier_name, s.name) AS supplier_name,\n               p.supplier_tax_id AS \"supplier_tax_id?\"\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        WHERE p.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -52,6 +52,17 @@
         "name": "supplier_name",
         "type_info": "Text",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "supplier_tax_id?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "supplier_tax_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -63,8 +74,9 @@
       false,
       true,
       true,
-      null
+      null,
+      true
     ]
   },
-  "hash": "0355c1e4ccd187bb53fb8f2e7cf029519fb124051d7d7068c93dc148bea5292e"
+  "hash": "86af930d29ca42c2021a73d225eefba3388b80d5085f0e7d9b97c755747902e7"
 }

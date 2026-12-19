@@ -202,10 +202,11 @@ where
         r#"
         SELECT si.id AS sale_item_id,
                si.product_id,
-               p.name AS "product_name!",
+               si.product_name AS "product_name!",
+               si.sku AS "product_sku?",
                si.quantity,
                si.unit_price,
-               u.code AS "unit_code!",
+               si.unit_code AS "unit_code!",
                u.allows_fractional AS "unit_allows_fractional!",
                COALESCE((
                    SELECT SUM(cni.quantity)
@@ -229,6 +230,7 @@ where
             sale_item_id: row.sale_item_id,
             product_id: row.product_id,
             product_name: row.product_name,
+            product_sku: row.product_sku,
             quantity: row.quantity,
             unit_price: row.unit_price,
             credited_quantity: row.credited_quantity,
@@ -246,6 +248,8 @@ pub struct SaleCreditSummary {
     pub sale_status: SaleStatus,
     pub customer_id: Option<Uuid>,
     pub customer_name: Option<String>,
+    /// Customer tax ID snapshot frozen on the parent completed sale.
+    pub customer_tax_id: Option<String>,
     pub sale_total: Decimal,
     pub refunded_total: Decimal,
     /// The money allowance create still enforces: what the sale charged minus
@@ -284,7 +288,8 @@ pub async fn for_sale(
         SELECT s.status AS "status: SaleStatus",
                s.total,
                s.customer_id,
-               COALESCE(s.customer_name, c.name) AS "customer_name?"
+               COALESCE(s.customer_name, c.name) AS "customer_name?",
+               s.customer_tax_id AS "customer_tax_id?"
         FROM sales s
         LEFT JOIN customers c ON c.id = s.customer_id
         WHERE s.id = $1
@@ -332,6 +337,7 @@ pub async fn for_sale(
         sale_status: sale.status,
         customer_id: sale.customer_id,
         customer_name: sale.customer_name,
+        customer_tax_id: sale.customer_tax_id,
         sale_total,
         refunded_total,
         refundable_total,
@@ -464,13 +470,14 @@ where
         SELECT cni.id,
                cni.credit_note_id,
                cni.product_id,
-               p.name AS "product_name!",
+               cni.product_name AS "product_name!",
+               cni.sku AS "product_sku?",
+               cni.unit_code AS "unit_code!",
                cni.quantity,
                cni.unit_price
         FROM credit_note_items cni
-        JOIN products p ON p.id = cni.product_id
         WHERE cni.credit_note_id = ANY($1)
-        ORDER BY p.name, cni.id
+        ORDER BY cni.product_name, cni.id
         "#,
         note_ids
     )
@@ -485,6 +492,8 @@ where
                 id: row.id,
                 product_id: row.product_id,
                 product_name: row.product_name,
+                product_sku: row.product_sku,
+                unit_code: row.unit_code,
                 quantity: row.quantity,
                 unit_price: row.unit_price,
             });
@@ -864,14 +873,18 @@ async fn insert_note_items_and_stock(
         sqlx::query!(
             r#"
             INSERT INTO credit_note_items
-                (id, credit_note_id, sale_id, sale_item_id, product_id, quantity, unit_price)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+                (id, credit_note_id, sale_id, sale_item_id, product_id,
+                 product_name, sku, unit_code, quantity, unit_price)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             "#,
             item_id,
             note_id,
             new.sale_id,
             sold.sale_item_id,
             sold.product_id,
+            sold.product_name.as_str(),
+            sold.product_sku.as_deref(),
+            sold.unit_code.as_str(),
             quantity,
             sold.unit_price,
         )
@@ -905,6 +918,8 @@ async fn insert_note_items_and_stock(
             id: item_id,
             product_id: sold.product_id,
             product_name: sold.product_name.clone(),
+            product_sku: sold.product_sku.clone(),
+            unit_code: sold.unit_code.clone(),
             quantity,
             unit_price: sold.unit_price,
         });

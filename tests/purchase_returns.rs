@@ -9,12 +9,14 @@ use organox::auth::model::Role;
 use organox::auth::repository::{self as auth_repo, NewUser};
 use organox::auth::{password, validation};
 use organox::catalog::model::{MovementReason, ProductKind};
-use organox::catalog::service::{self as catalog, CreateProductInput, RecordMovementInput};
+use organox::catalog::service::{
+    self as catalog, CreateProductInput, RecordMovementInput, UpdateProductInput,
+};
 use organox::payments::service::{self as payments, CreateMethodInput, CreateWalletInput};
 use organox::purchases::model::PurchasePaymentInput;
 use organox::purchases::service as purchases;
 use organox::supplier_accounts::repository as supplier_accounts;
-use organox::suppliers::service::{self as suppliers, CreateSupplierInput};
+use organox::suppliers::service::{self as suppliers, CreateSupplierInput, UpdateSupplierInput};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde_json::{Value, json};
@@ -1628,4 +1630,218 @@ async fn http_fractional_purchase_return_line_on_whole_unit_product_is_422(pool:
     );
     let view = catalog::get_product(&pool, whole).await.unwrap();
     assert_eq!(view.stock, Some(dec!(2)));
+}
+
+// --- Historical return snapshots (S3) -----------------------------------
+
+async fn seed_supplier_with_tax_id(pool: &PgPool, name: &str, tax_id: Option<&str>) -> Uuid {
+    suppliers::create_supplier(
+        pool,
+        CreateSupplierInput {
+            name: name.to_string(),
+            tax_id: tax_id.map(str::to_string),
+            email: None,
+            phone: None,
+            credit_limit: None,
+            payment_term_days: None,
+        },
+    )
+    .await
+    .expect("supplier")
+}
+
+async fn set_supplier_tax_id(pool: &PgPool, id: Uuid, tax_id: &str) {
+    suppliers::update_supplier(
+        pool,
+        id,
+        UpdateSupplierInput {
+            name: None,
+            tax_id: Some(tax_id.to_string()),
+            email: None,
+            phone: None,
+            is_active: None,
+            credit_limit: None,
+            payment_term_days: None,
+        },
+    )
+    .await
+    .expect("set supplier tax id");
+}
+
+async fn seed_product_with_sku(pool: &PgPool, name: &str, sku: Option<&str>) -> Uuid {
+    catalog::create_product(
+        pool,
+        CreateProductInput {
+            kind: ProductKind::Product,
+            sku: sku.map(str::to_string),
+            barcode: None,
+            name: name.to_string(),
+            description: None,
+            cost: None,
+            price: Some(dec!(50.00)),
+            markup_percent: None,
+            min_stock: None,
+        },
+    )
+    .await
+    .expect("product")
+}
+
+async fn update_product_identity(pool: &PgPool, id: Uuid, name: Option<&str>, sku: Option<&str>) {
+    catalog::update_product(
+        pool,
+        id,
+        UpdateProductInput {
+            sku: sku.map(str::to_string),
+            barcode: None,
+            name: name.map(str::to_string),
+            description: None,
+            cost: None,
+            price: None,
+            markup_percent: None,
+            min_stock: None,
+            is_active: None,
+        },
+    )
+    .await
+    .expect("update product identity");
+}
+
+async fn assign_unit_by_code(pool: &PgPool, product: Uuid, code: &str) {
+    sqlx::query(
+        "UPDATE products
+         SET unit_id = (SELECT id FROM product_units WHERE code = $1)
+         WHERE id = $2",
+    )
+    .bind(code)
+    .bind(product)
+    .execute(pool)
+    .await
+    .expect("assign unit");
+}
+
+/// Returnable lines, the summary header and issued return items all keep the
+/// parent purchase's frozen snapshots after supplier/catalog renames.
+#[sqlx::test]
+async fn purchase_returns_preserve_parent_purchase_snapshots_after_catalog_renames(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "snap-return", Role::Owner).await;
+    let app = app(pool.clone());
+    let cookie = login_cookie(&app, "snap-return", &password).await;
+    let supplier = seed_supplier_with_tax_id(&pool, "Molino Norte", Some("TAX-OLD")).await;
+    let product = seed_product_with_sku(&pool, "Flour", Some("SKU-OLD")).await;
+    assign_unit_by_code(&pool, product, "g").await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+
+    let purchase = complete_purchase(
+        &pool,
+        actor,
+        supplier,
+        &[(product, dec!(2), dec!(50.00))],
+        &[(method, dec!(100.00))],
+        dec!(0.00),
+    )
+    .await;
+
+    set_supplier_tax_id(&pool, supplier, "TAX-NEW").await;
+    update_product_identity(&pool, product, Some("Harina"), Some("SKU-NEW")).await;
+    assign_unit_by_code(&pool, product, "unit").await;
+
+    let (status, summary) = call_json(
+        &app,
+        Some(&cookie),
+        "GET",
+        &format!("/api/v1/purchases/{purchase}/returns"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "summary: {summary}");
+    assert_eq!(summary["supplier_tax_id"], "TAX-OLD");
+    assert_eq!(summary["items"][0]["product_name"], "Flour");
+    assert_eq!(summary["items"][0]["product_sku"], "SKU-OLD");
+    assert_eq!(summary["items"][0]["unit_code"], "g");
+
+    let (status, created) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/purchases/{purchase}/returns"),
+        Some(json!({
+            "reason": "Damaged goods",
+            "items": [{ "product_id": product, "quantity": "1" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create: {created}");
+    assert_eq!(created["items"][0]["product_name"], "Flour");
+    assert_eq!(created["items"][0]["product_sku"], "SKU-OLD");
+    assert_eq!(created["items"][0]["unit_code"], "g");
+
+    let (status, after) = call_json(
+        &app,
+        Some(&cookie),
+        "GET",
+        &format!("/api/v1/purchases/{purchase}/returns"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "after: {after}");
+    assert_eq!(after["supplier_tax_id"], "TAX-OLD");
+    assert_eq!(after["returns"][0]["items"][0]["product_name"], "Flour");
+    assert_eq!(after["returns"][0]["items"][0]["product_sku"], "SKU-OLD");
+    assert_eq!(after["returns"][0]["items"][0]["unit_code"], "g");
+}
+
+/// A NULL supplier tax ID or product SKU at purchase completion stays null on
+/// both the returnable-line view and issued return items after later edits.
+#[sqlx::test]
+async fn purchase_returns_keep_null_parent_purchase_snapshots(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "snap-return-null", Role::Owner).await;
+    let app = app(pool.clone());
+    let cookie = login_cookie(&app, "snap-return-null", &password).await;
+    let supplier = seed_supplier_with_tax_id(&pool, "Molino Norte", None).await;
+    let product = seed_product_with_sku(&pool, "Flour", None).await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+
+    let purchase = complete_purchase(
+        &pool,
+        actor,
+        supplier,
+        &[(product, dec!(2), dec!(50.00))],
+        &[(method, dec!(100.00))],
+        dec!(0.00),
+    )
+    .await;
+
+    set_supplier_tax_id(&pool, supplier, "TAX-LATE").await;
+    update_product_identity(&pool, product, None, Some("SKU-LATE")).await;
+
+    let (status, summary) = call_json(
+        &app,
+        Some(&cookie),
+        "GET",
+        &format!("/api/v1/purchases/{purchase}/returns"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "summary: {summary}");
+    assert_eq!(summary["supplier_tax_id"], Value::Null);
+    assert_eq!(summary["items"][0]["product_name"], "Flour");
+    assert_eq!(summary["items"][0]["product_sku"], Value::Null);
+    assert_eq!(summary["items"][0]["unit_code"], "unit");
+
+    let (status, created) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/purchases/{purchase}/returns"),
+        Some(json!({
+            "reason": "Damaged goods",
+            "items": [{ "product_id": product, "quantity": "1" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create: {created}");
+    assert_eq!(created["items"][0]["product_name"], "Flour");
+    assert_eq!(created["items"][0]["product_sku"], Value::Null);
+    assert_eq!(created["items"][0]["unit_code"], "unit");
 }

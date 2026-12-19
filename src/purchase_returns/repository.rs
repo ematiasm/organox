@@ -141,6 +141,8 @@ pub struct PurchaseReturnsSummary {
     pub purchase_status: PurchaseStatus,
     pub supplier_id: Option<Uuid>,
     pub supplier_name: Option<String>,
+    /// Supplier tax ID snapshot frozen on the parent completed purchase.
+    pub supplier_tax_id: Option<String>,
     pub purchase_total: Decimal,
     pub returned_total: Decimal,
     pub returnable_total: Decimal,
@@ -184,10 +186,11 @@ where
         r#"
         SELECT pi.id AS purchase_item_id,
                pi.product_id,
-               p.name AS "product_name!",
+               pi.product_name AS "product_name!",
+               pi.sku AS "product_sku?",
                pi.quantity,
                pi.unit_cost,
-               u.code AS "unit_code!",
+               pi.unit_code AS "unit_code!",
                u.allows_fractional AS "unit_allows_fractional!",
                COALESCE((
                    SELECT SUM(pri.quantity)
@@ -211,6 +214,7 @@ where
             purchase_item_id: row.purchase_item_id,
             product_id: row.product_id,
             product_name: row.product_name,
+            product_sku: row.product_sku,
             quantity: row.quantity,
             unit_cost: row.unit_cost,
             returned_quantity: row.returned_quantity,
@@ -364,13 +368,14 @@ where
         SELECT pri.id,
                pri.purchase_return_id,
                pri.product_id,
-               p.name AS "product_name!",
+               pri.product_name AS "product_name!",
+               pri.sku AS "product_sku?",
+               pri.unit_code AS "unit_code!",
                pri.quantity,
                pri.unit_cost
         FROM purchase_return_items pri
-        JOIN products p ON p.id = pri.product_id
         WHERE pri.purchase_return_id = ANY($1)
-        ORDER BY p.name, pri.id
+        ORDER BY pri.product_name, pri.id
         "#,
         return_ids
     )
@@ -385,6 +390,8 @@ where
                 id: row.id,
                 product_id: row.product_id,
                 product_name: row.product_name,
+                product_sku: row.product_sku,
+                unit_code: row.unit_code,
                 quantity: row.quantity,
                 unit_cost: row.unit_cost,
             });
@@ -591,7 +598,8 @@ pub async fn for_purchase(
         SELECT p.status AS "status!: PurchaseStatus",
                p.total,
                p.supplier_id,
-               COALESCE(p.supplier_name, s.name) AS supplier_name
+               COALESCE(p.supplier_name, s.name) AS supplier_name,
+               p.supplier_tax_id AS "supplier_tax_id?"
         FROM purchases p
         LEFT JOIN suppliers s ON s.id = p.supplier_id
         WHERE p.id = $1
@@ -637,6 +645,7 @@ pub async fn for_purchase(
         purchase_status: purchase.status,
         supplier_id: purchase.supplier_id,
         supplier_name: purchase.supplier_name,
+        supplier_tax_id: purchase.supplier_tax_id,
         purchase_total,
         returned_total,
         returnable_total,
@@ -990,14 +999,18 @@ async fn insert_return_items_and_stock(
         sqlx::query!(
             r#"
             INSERT INTO purchase_return_items
-                (id, purchase_return_id, purchase_id, purchase_item_id, product_id, quantity, unit_cost)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+                (id, purchase_return_id, purchase_id, purchase_item_id, product_id,
+                 product_name, sku, unit_code, quantity, unit_cost)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             "#,
             item_id,
             return_id,
             new.purchase_id,
             purchased.purchase_item_id,
             purchased.product_id,
+            purchased.product_name.as_str(),
+            purchased.product_sku.as_deref(),
+            purchased.unit_code.as_str(),
             quantity,
             purchased.unit_cost,
         )
@@ -1030,6 +1043,8 @@ async fn insert_return_items_and_stock(
             id: item_id,
             product_id: purchased.product_id,
             product_name: purchased.product_name.clone(),
+            product_sku: purchased.product_sku.clone(),
+            unit_code: purchased.unit_code.clone(),
             quantity,
             unit_cost: purchased.unit_cost,
         });

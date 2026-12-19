@@ -62,7 +62,13 @@ pub struct CreatePurchaseReturnRequest {
 #[derive(Serialize, ToSchema)]
 pub struct PurchaseReturnItemResponse {
     pub product_id: Uuid,
+    /// Product name snapshot copied from the returned purchase line.
     pub product_name: String,
+    /// Product SKU snapshot copied from the returned purchase line (`null`
+    /// when the purchase line had no SKU).
+    pub product_sku: Option<String>,
+    /// Product unit code snapshot copied from the returned purchase line.
+    pub unit_code: String,
     pub quantity: String,
     pub unit_cost: String,
     pub subtotal: String,
@@ -102,7 +108,13 @@ pub struct PurchaseReturnResponse {
 #[derive(Serialize, ToSchema)]
 pub struct ReturnablePurchaseLineResponse {
     pub product_id: Uuid,
+    /// Product name snapshot from the completed parent purchase line.
     pub product_name: String,
+    /// Product SKU snapshot from the completed parent purchase line (`null`
+    /// when the purchase line had no SKU).
+    pub product_sku: Option<String>,
+    /// Product unit code snapshot from the completed parent purchase line.
+    pub unit_code: String,
     pub quantity: String,
     pub unit_cost: String,
     pub returned_quantity: String,
@@ -116,6 +128,9 @@ pub struct PurchaseReturnsSummaryResponse {
     pub purchase_status: PurchaseStatus,
     pub supplier_id: Option<Uuid>,
     pub supplier_name: Option<String>,
+    /// Supplier tax ID snapshot frozen on the parent completed purchase
+    /// (`null` when the supplier had no tax ID at completion).
+    pub supplier_tax_id: Option<String>,
     pub purchase_total: String,
     pub returned_total: String,
     pub returnable_total: String,
@@ -221,6 +236,7 @@ async fn purchase_returns(
         purchase_status: summary.purchase_status,
         supplier_id: summary.supplier_id,
         supplier_name: summary.supplier_name,
+        supplier_tax_id: summary.supplier_tax_id,
         purchase_total: format_money(summary.purchase_total),
         returned_total: format_money(summary.returned_total),
         returnable_total: format_money(summary.returnable_total),
@@ -234,6 +250,8 @@ async fn purchase_returns(
                 ReturnablePurchaseLineResponse {
                     product_id: line.product_id,
                     product_name: line.product_name,
+                    product_sku: line.product_sku,
+                    unit_code: line.unit_code,
                     quantity: format_quantity(line.quantity),
                     unit_cost: format_money(line.unit_cost),
                     returned_quantity: format_quantity(line.returned_quantity),
@@ -266,6 +284,8 @@ fn to_response(detail: PurchaseReturnDetail) -> PurchaseReturnResponse {
                 PurchaseReturnItemResponse {
                     product_id: item.product_id,
                     product_name: item.product_name,
+                    product_sku: item.product_sku,
+                    unit_code: item.unit_code,
                     quantity: format_quantity(item.quantity),
                     unit_cost: format_money(item.unit_cost),
                     subtotal,

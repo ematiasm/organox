@@ -64,7 +64,13 @@ pub struct CreateCreditNoteRequest {
 #[derive(Serialize, ToSchema)]
 pub struct CreditNoteItemResponse {
     pub product_id: Uuid,
+    /// Product name snapshot copied from the credited sale line.
     pub product_name: String,
+    /// Product SKU snapshot copied from the credited sale line (`null` when
+    /// the sale line had no SKU).
+    pub product_sku: Option<String>,
+    /// Product unit code snapshot copied from the credited sale line.
+    pub unit_code: String,
     pub quantity: String,
     pub unit_price: String,
     pub subtotal: String,
@@ -107,7 +113,13 @@ pub struct CreditNoteResponse {
 #[derive(Serialize, ToSchema)]
 pub struct CreditableLineResponse {
     pub product_id: Uuid,
+    /// Product name snapshot from the completed parent sale line.
     pub product_name: String,
+    /// Product SKU snapshot from the completed parent sale line (`null` when
+    /// the sale line had no SKU).
+    pub product_sku: Option<String>,
+    /// Product unit code snapshot from the completed parent sale line.
+    pub unit_code: String,
     pub quantity: String,
     pub unit_price: String,
     pub credited_quantity: String,
@@ -122,6 +134,9 @@ pub struct SaleCreditNotesResponse {
     pub sale_status: SaleStatus,
     pub customer_id: Option<Uuid>,
     pub customer_name: Option<String>,
+    /// Customer tax ID snapshot frozen on the parent completed sale (`null`
+    /// for anonymous sales or customers without a tax ID).
+    pub customer_tax_id: Option<String>,
     pub sale_total: String,
     pub refunded_total: String,
     /// The money allowance create still enforces: `sale_total` minus
@@ -239,6 +254,7 @@ async fn sale_credit_notes(
         sale_status: summary.sale_status,
         customer_id: summary.customer_id,
         customer_name: summary.customer_name,
+        customer_tax_id: summary.customer_tax_id,
         sale_total: format_money(summary.sale_total),
         refunded_total: format_money(summary.refunded_total),
         refundable_total: format_money(summary.refundable_total),
@@ -252,6 +268,8 @@ async fn sale_credit_notes(
                 CreditableLineResponse {
                     product_id: line.product_id,
                     product_name: line.product_name,
+                    product_sku: line.product_sku,
+                    unit_code: line.unit_code,
                     quantity: format_quantity(line.quantity),
                     unit_price: format_money(line.unit_price),
                     credited_quantity: format_quantity(line.credited_quantity),
@@ -284,6 +302,8 @@ fn to_response(detail: CreditNoteDetail) -> CreditNoteResponse {
                 CreditNoteItemResponse {
                     product_id: item.product_id,
                     product_name: item.product_name,
+                    product_sku: item.product_sku,
+                    unit_code: item.unit_code,
                     quantity: format_quantity(item.quantity),
                     unit_price: format_money(item.unit_price),
                     subtotal,

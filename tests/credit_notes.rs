@@ -13,10 +13,13 @@ use crate::common;
 use common::{app, seed_user_with_password};
 use organox::auth::model::Role;
 use organox::catalog::model::{MovementReason, ProductKind};
-use organox::catalog::service::{self as catalog, CreateProductInput, RecordMovementInput};
+use organox::catalog::service::{
+    self as catalog, CreateProductInput, RecordMovementInput, UpdateProductInput,
+};
 use organox::credit_notes::model::ReturnLine;
 use organox::credit_notes::service::{self as credit_notes, CreditNotesError};
 use organox::customer_accounts::repository as ledger;
+use organox::customers::service::{self as customers, CreateCustomerInput, UpdateCustomerInput};
 use organox::payments::service::{self as payments, CreateMethodInput, CreateWalletInput};
 use organox::sales::model::SalePaymentInput;
 use organox::sales::service as sales;
@@ -3120,4 +3123,257 @@ async fn http_fractional_credit_note_line_on_whole_unit_product_is_422(pool: PgP
     let (sale, _, _) = charged_sale(&pool, actor, measured, dec!(2.5)).await;
     let (status, detail) = note_http(&pool, &cookie, sale, measured, dec!(1.5)).await;
     assert_eq!(status, axum::http::StatusCode::CREATED, "detail: {detail}");
+}
+
+// --- Historical return snapshots (S3) -----------------------------------
+
+async fn seed_customer_with_tax_id(pool: &PgPool, name: &str, tax_id: Option<&str>) -> Uuid {
+    customers::create_customer(
+        pool,
+        CreateCustomerInput {
+            name: name.to_string(),
+            tax_id: tax_id.map(str::to_string),
+            email: None,
+            phone: None,
+            credit_limit: None,
+            payment_term_days: None,
+        },
+    )
+    .await
+    .expect("customer")
+}
+
+async fn set_customer_tax_id(pool: &PgPool, id: Uuid, tax_id: &str) {
+    customers::update_customer(
+        pool,
+        id,
+        UpdateCustomerInput {
+            name: None,
+            tax_id: Some(tax_id.to_string()),
+            email: None,
+            phone: None,
+            is_active: None,
+            credit_limit: None,
+            payment_term_days: None,
+        },
+    )
+    .await
+    .expect("set customer tax id");
+}
+
+async fn seed_product_with_sku(
+    pool: &PgPool,
+    name: &str,
+    sku: Option<&str>,
+    price: Decimal,
+) -> Uuid {
+    catalog::create_product(
+        pool,
+        CreateProductInput {
+            kind: ProductKind::Product,
+            sku: sku.map(str::to_string),
+            barcode: None,
+            name: name.to_string(),
+            description: None,
+            cost: None,
+            price: Some(price),
+            markup_percent: None,
+            min_stock: None,
+        },
+    )
+    .await
+    .expect("product")
+}
+
+async fn update_product_identity(pool: &PgPool, id: Uuid, name: Option<&str>, sku: Option<&str>) {
+    catalog::update_product(
+        pool,
+        id,
+        UpdateProductInput {
+            sku: sku.map(str::to_string),
+            barcode: None,
+            name: name.map(str::to_string),
+            description: None,
+            cost: None,
+            price: None,
+            markup_percent: None,
+            min_stock: None,
+            is_active: None,
+        },
+    )
+    .await
+    .expect("update product identity");
+}
+
+async fn assign_unit_by_code(pool: &PgPool, product: Uuid, code: &str) {
+    sqlx::query(
+        "UPDATE products
+         SET unit_id = (SELECT id FROM product_units WHERE code = $1)
+         WHERE id = $2",
+    )
+    .bind(code)
+    .bind(product)
+    .execute(pool)
+    .await
+    .expect("assign unit");
+}
+
+async fn get_json(
+    pool: &PgPool,
+    cookie: &str,
+    uri: &str,
+) -> (axum::http::StatusCode, serde_json::Value) {
+    use tower::ServiceExt;
+
+    let response = app(pool.clone())
+        .oneshot(
+            with_session("GET", uri, cookie)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+/// Complete a cash sale to a named customer, using as many units as requested.
+async fn charged_customer_sale(
+    pool: &PgPool,
+    actor: Uuid,
+    customer: Uuid,
+    product: Uuid,
+    quantity: Decimal,
+) -> Uuid {
+    let (sale, _) = sales::open_draft(pool, actor).await.expect("draft");
+    sales::add_item(pool, sale, product, quantity)
+        .await
+        .expect("item");
+    sales::set_customer(pool, sale, Some(customer))
+        .await
+        .expect("customer");
+    let total = sales::get(pool, sale).await.expect("sale").total();
+    let method = cash(pool).await;
+    sales::complete(
+        pool,
+        sale,
+        actor,
+        &[SalePaymentInput {
+            payment_method_id: method,
+            amount: total,
+        }],
+    )
+    .await
+    .expect("charge");
+    sale
+}
+
+/// Creditable lines, the summary header and issued credit-note items all keep
+/// the parent sale's frozen snapshots after customer/catalog renames.
+#[sqlx::test]
+async fn credit_notes_preserve_parent_sale_snapshots_after_catalog_renames(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let cookie = login_cookie(&pool, &password).await;
+    let customer = seed_customer_with_tax_id(&pool, "Ana", Some("TAX-OLD")).await;
+    let product = seed_product_with_sku(&pool, "Flour", Some("SKU-OLD"), dec!(50.00)).await;
+    assign_unit_by_code(&pool, product, "g").await;
+    stock(&pool, actor, product, dec!(10)).await;
+
+    let sale = charged_customer_sale(&pool, actor, customer, product, dec!(2)).await;
+
+    set_customer_tax_id(&pool, customer, "TAX-NEW").await;
+    update_product_identity(&pool, product, Some("Harina"), Some("SKU-NEW")).await;
+    assign_unit_by_code(&pool, product, "unit").await;
+
+    let (status, summary) = get_json(
+        &pool,
+        &cookie,
+        &format!("/api/v1/sales/{sale}/credit-notes"),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "summary: {summary}");
+    assert_eq!(summary["customer_tax_id"], "TAX-OLD");
+    assert_eq!(summary["items"][0]["product_name"], "Flour");
+    assert_eq!(summary["items"][0]["product_sku"], "SKU-OLD");
+    assert_eq!(summary["items"][0]["unit_code"], "g");
+
+    let (status, created) = post_json(
+        &pool,
+        &cookie,
+        format!("/api/v1/sales/{sale}/credit-notes"),
+        serde_json::json!({
+            "reason": "Customer changed their mind",
+            "items": [{ "product_id": product, "quantity": "1" }],
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED, "create: {created}");
+    assert_eq!(created["items"][0]["product_name"], "Flour");
+    assert_eq!(created["items"][0]["product_sku"], "SKU-OLD");
+    assert_eq!(created["items"][0]["unit_code"], "g");
+
+    let (status, after) = get_json(
+        &pool,
+        &cookie,
+        &format!("/api/v1/sales/{sale}/credit-notes"),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "after: {after}");
+    assert_eq!(after["customer_tax_id"], "TAX-OLD");
+    assert_eq!(
+        after["credit_notes"][0]["items"][0]["product_name"],
+        "Flour"
+    );
+    assert_eq!(
+        after["credit_notes"][0]["items"][0]["product_sku"],
+        "SKU-OLD"
+    );
+    assert_eq!(after["credit_notes"][0]["items"][0]["unit_code"], "g");
+}
+
+/// A NULL customer tax ID or product SKU at completion stays null on both the
+/// creditable-line view and issued credit notes after later registry edits.
+#[sqlx::test]
+async fn credit_notes_keep_null_parent_sale_snapshots(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let cookie = login_cookie(&pool, &password).await;
+    let customer = seed_customer_with_tax_id(&pool, "Ana", None).await;
+    let product = seed_product_with_sku(&pool, "Flour", None, dec!(50.00)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+
+    let sale = charged_customer_sale(&pool, actor, customer, product, dec!(2)).await;
+
+    set_customer_tax_id(&pool, customer, "TAX-LATE").await;
+    update_product_identity(&pool, product, None, Some("SKU-LATE")).await;
+
+    let (status, summary) = get_json(
+        &pool,
+        &cookie,
+        &format!("/api/v1/sales/{sale}/credit-notes"),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "summary: {summary}");
+    assert_eq!(summary["customer_tax_id"], serde_json::Value::Null);
+    assert_eq!(summary["items"][0]["product_name"], "Flour");
+    assert_eq!(summary["items"][0]["product_sku"], serde_json::Value::Null);
+    assert_eq!(summary["items"][0]["unit_code"], "unit");
+
+    let (status, created) = post_json(
+        &pool,
+        &cookie,
+        format!("/api/v1/sales/{sale}/credit-notes"),
+        serde_json::json!({
+            "reason": "Customer changed their mind",
+            "items": [{ "product_id": product, "quantity": "1" }],
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED, "create: {created}");
+    assert_eq!(created["items"][0]["product_name"], "Flour");
+    assert_eq!(created["items"][0]["product_sku"], serde_json::Value::Null);
+    assert_eq!(created["items"][0]["unit_code"], "unit");
 }

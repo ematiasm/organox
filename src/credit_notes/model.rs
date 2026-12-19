@@ -60,13 +60,16 @@ pub struct CreditNote {
     pub operator: Option<crate::auth::ActorRef>,
 }
 
-/// One returned line. `unit_price` is the price on the sale line, copied when
-/// the note is issued, never read from the product again.
+/// One returned line. `product_name`, `product_sku`, `unit_code`, and
+/// `unit_price` are copied from the parent `sale_items` snapshot when the note
+/// is issued, never read from the live catalog again.
 #[derive(Debug, Clone)]
 pub struct CreditNoteItem {
     pub id: Uuid,
     pub product_id: Uuid,
     pub product_name: String,
+    pub product_sku: Option<String>,
+    pub unit_code: String,
     pub quantity: Decimal,
     pub unit_price: Decimal,
 }
@@ -129,13 +132,18 @@ impl std::ops::Deref for CreatedCreditNote {
 pub struct CreditableLine {
     pub sale_item_id: Uuid,
     pub product_id: Uuid,
+    /// Product name snapshot from the completed parent `sale_items` line.
     pub product_name: String,
+    /// Product SKU snapshot from the completed parent `sale_items` line.
+    pub product_sku: Option<String>,
     pub quantity: Decimal,
     pub unit_price: Decimal,
     pub credited_quantity: Decimal,
-    /// The product's unit at read time: a return line is a quantity write,
-    /// so it must obey the same whole-quantity rule as the sale line did.
+    /// Unit code snapshot from the completed parent `sale_items` line: a
+    /// return line is a quantity write, so it must obey the same
+    /// whole-quantity rule as the sale line did.
     pub unit_code: String,
+    /// Live catalog metadata used only for fractional-quantity validation.
     pub unit_allows_fractional: bool,
 }
 
@@ -404,6 +412,7 @@ mod tests {
             sale_item_id: Uuid::now_v7(),
             product_id: Uuid::now_v7(),
             product_name: "Harina".into(),
+            product_sku: Some("SKU-1".into()),
             quantity: dec!(10),
             unit_price: dec!(1500.50),
             credited_quantity: dec!(4),
@@ -419,6 +428,8 @@ mod tests {
             id: Uuid::now_v7(),
             product_id: Uuid::now_v7(),
             product_name: "Harina".into(),
+            product_sku: Some("SKU-1".into()),
+            unit_code: "g".into(),
             quantity: dec!(2.5),
             unit_price: dec!(1500.50),
         };
