@@ -12,8 +12,8 @@ use uuid::Uuid;
 use super::model::{PaymentMethod, Wallet, WalletMovement, WalletMovementKind, WalletWithBalance};
 use crate::db::violated_constraint;
 use crate::ledger::{
-    self, JournalEntryType, JournalLineKind, LedgerAccountKind, MANUAL_ADJUSTMENTS_ACCOUNT_ID,
-    NewJournalEntry, NewJournalLine, OPERATING_EXPENSES_ACCOUNT_ID,
+    self, JournalEntrySource, JournalEntryType, JournalLineKind, LedgerAccountKind,
+    MANUAL_ADJUSTMENTS_ACCOUNT_ID, NewJournalEntry, NewJournalLine, OPERATING_EXPENSES_ACCOUNT_ID,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -408,8 +408,7 @@ pub async fn insert_manual_movement(
         NewJournalEntry {
             id: Uuid::now_v7(),
             entry_type,
-            source_type: None,
-            source_id: None,
+            source: JournalEntrySource::None,
             reverses_entry_id: None,
             idempotency_scope: None,
             idempotency_key: None,
@@ -453,13 +452,13 @@ pub async fn list_movements(
                    jl.debit,
                    jl.credit,
                    CASE
-                       WHEN je.source_type = 'sale' THEN je.source_id
-                       WHEN je.source_type = 'credit_note' THEN cn.sale_id
+                       WHEN je.sale_id IS NOT NULL THEN je.sale_id
+                       WHEN je.credit_note_id IS NOT NULL THEN cn.sale_id
                        ELSE NULL
                    END AS sale_id,
                    CASE
-                       WHEN je.source_type = 'purchase' THEN je.source_id
-                       WHEN je.source_type = 'purchase_return' THEN pr.purchase_id
+                       WHEN je.purchase_id IS NOT NULL THEN je.purchase_id
+                       WHEN je.purchase_return_id IS NOT NULL THEN pr.purchase_id
                        ELSE NULL
                    END AS purchase_id,
                    jl.payment_method_id,
@@ -470,8 +469,8 @@ pub async fn list_movements(
                    je.posted_at
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
-            LEFT JOIN credit_notes cn ON je.source_type = 'credit_note' AND cn.id = je.source_id
-            LEFT JOIN purchase_returns pr ON je.source_type = 'purchase_return' AND pr.id = je.source_id
+            LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id
+            LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id
             LEFT JOIN users u ON u.id = je.created_by
             WHERE jl.account_id = $1
             ORDER BY je.seq DESC, jl.line_no DESC
@@ -533,13 +532,13 @@ pub async fn list_movements(
                        jl.debit,
                        jl.credit,
                        CASE
-                           WHEN je.source_type = 'sale' THEN je.source_id
-                           WHEN je.source_type = 'credit_note' THEN cn.sale_id
+                           WHEN je.sale_id IS NOT NULL THEN je.sale_id
+                           WHEN je.credit_note_id IS NOT NULL THEN cn.sale_id
                            ELSE NULL
                        END AS sale_id,
                        CASE
-                           WHEN je.source_type = 'purchase' THEN je.source_id
-                           WHEN je.source_type = 'purchase_return' THEN pr.purchase_id
+                           WHEN je.purchase_id IS NOT NULL THEN je.purchase_id
+                           WHEN je.purchase_return_id IS NOT NULL THEN pr.purchase_id
                            ELSE NULL
                        END AS purchase_id,
                        jl.payment_method_id,
@@ -550,8 +549,8 @@ pub async fn list_movements(
                        je.posted_at
                 FROM journal_lines jl
                 JOIN journal_entries je ON je.id = jl.entry_id
-                LEFT JOIN credit_notes cn ON je.source_type = 'credit_note' AND cn.id = je.source_id
-                LEFT JOIN purchase_returns pr ON je.source_type = 'purchase_return' AND pr.id = je.source_id
+                LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id
+                LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id
                 LEFT JOIN users u ON u.id = je.created_by
                 WHERE jl.account_id = $1
                   AND (je.seq, jl.line_no) < ($2, $3)

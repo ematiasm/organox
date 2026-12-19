@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT jl.id,\n                   je.id AS journal_entry_id,\n                   je.seq,\n                   jl.line_no,\n                   jl.line_kind AS \"line_kind: JournalLineKind\",\n                   (jl.debit - jl.credit)::numeric(14, 2) AS \"amount!: Decimal\",\n                   CASE\n                       WHEN je.source_type = 'sale' THEN je.source_id\n                       WHEN je.source_type = 'credit_note' THEN cn.sale_id\n                       ELSE NULL\n                   END AS sale_id,\n                   CASE\n                       WHEN je.source_type = 'credit_note' THEN je.source_id\n                       ELSE NULL\n                   END AS credit_note_id,\n                   jl.counterpart_line_id AS wallet_movement_id,\n                   je.note,\n                   je.created_by,\n                   u.id AS \"operator_id?\",\n                   u.display_name AS \"operator_display_name?\",\n                   je.posted_at,\n                   (SUM(jl.debit - jl.credit) OVER (\n                       ORDER BY je.seq ASC, jl.line_no ASC\n                       ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\n                   ))::numeric(14, 2) AS \"running_balance!: Decimal\",\n                   COUNT(*) OVER () AS \"entries_total!\"\n            FROM journal_lines jl\n            JOIN journal_entries je ON je.id = jl.entry_id\n            LEFT JOIN credit_notes cn ON je.source_type = 'credit_note' AND cn.id = je.source_id\n            LEFT JOIN users u ON u.id = je.created_by\n            WHERE jl.account_id = $1\n            ORDER BY je.seq DESC, jl.line_no DESC\n            LIMIT $2 OFFSET $3\n            ",
+  "query": "\n            SELECT jl.id,\n                   je.id AS journal_entry_id,\n                   je.seq,\n                   jl.line_no,\n                   jl.line_kind AS \"line_kind: JournalLineKind\",\n                   (jl.credit - jl.debit)::numeric(14, 2) AS \"amount!: Decimal\",\n                   CASE\n                       WHEN je.purchase_id IS NOT NULL THEN je.purchase_id\n                       WHEN je.purchase_return_id IS NOT NULL THEN pr.purchase_id\n                       ELSE NULL\n                   END AS purchase_id,\n                   je.purchase_return_id,\n                   jl.counterpart_line_id AS wallet_movement_id,\n                   je.note,\n                   je.created_by,\n                   u.id AS \"operator_id?\",\n                   u.display_name AS \"operator_display_name?\",\n                   je.posted_at,\n                   (SUM(jl.credit - jl.debit) OVER (\n                       ORDER BY je.seq ASC, jl.line_no ASC\n                       ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\n                   ))::numeric(14, 2) AS \"running_balance!: Decimal\",\n                   COUNT(*) OVER () AS \"entries_total!\"\n            FROM journal_lines jl\n            JOIN journal_entries je ON je.id = jl.entry_id\n            LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id\n            LEFT JOIN users u ON u.id = je.created_by\n            WHERE jl.account_id = $1\n            ORDER BY je.seq ASC, jl.line_no ASC\n            LIMIT $2 OFFSET $3\n            ",
   "describe": {
     "columns": [
       {
@@ -85,15 +85,20 @@
       },
       {
         "ordinal": 6,
-        "name": "sale_id",
+        "name": "purchase_id",
         "type_info": "Uuid",
         "origin": "Expression"
       },
       {
         "ordinal": 7,
-        "name": "credit_note_id",
+        "name": "purchase_return_id",
         "type_info": "Uuid",
-        "origin": "Expression"
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "purchase_return_id"
+          }
+        }
       },
       {
         "ordinal": 8,
@@ -189,7 +194,7 @@
       false,
       null,
       null,
-      null,
+      true,
       true,
       true,
       false,
@@ -200,5 +205,5 @@
       null
     ]
   },
-  "hash": "bfaabf76a1322473070c90223d750abde140f2c7ea4630a3f29ea9a2cf14e732"
+  "hash": "b3c0a3a6ced5bb0ce6619c8b00bd1e975d15929897bdbad4210f89f84eab05c4"
 }

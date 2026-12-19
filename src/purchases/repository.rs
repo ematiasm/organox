@@ -17,8 +17,8 @@ use super::model::{
 };
 use crate::catalog::model::{ProductKind, StockMovementSource};
 use crate::ledger::{
-    self, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry, NewJournalLine,
-    PURCHASES_COST_ACCOUNT_ID,
+    self, JournalEntrySource, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry,
+    NewJournalLine, PURCHASES_COST_ACCOUNT_ID,
 };
 use crate::payments::repository as payments;
 
@@ -1378,8 +1378,7 @@ async fn post_purchase_ledger_entry(
         NewJournalEntry {
             id: Uuid::now_v7(),
             entry_type: JournalEntryType::PurchaseCompletion,
-            source_type: Some("purchase"),
-            source_id: Some(purchase_id),
+            source: JournalEntrySource::Purchase(purchase_id),
             reverses_entry_id: None,
             idempotency_scope: None,
             idempotency_key: None,

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT je.source_id AS \"sale_id!\",\n               jl.payment_method_id AS \"payment_method_id!\",\n               pm.name AS \"payment_method_name!\",\n               w.id AS \"wallet_id!\",\n               w.name AS \"wallet_name!\",\n               jl.debit::numeric(14,2) AS \"amount!: Decimal\"\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        JOIN payment_methods pm ON pm.id = jl.payment_method_id\n        JOIN wallets w ON w.ledger_account_id = jl.account_id\n        WHERE je.entry_type = 'sale_completion'\n          AND je.source_type = 'sale'\n          AND je.source_id = ANY($1)\n          AND jl.line_kind = 'cash_leg'\n          AND jl.payment_method_id IS NOT NULL\n        ORDER BY je.source_id, je.seq, jl.line_no\n        ",
+  "query": "\n        SELECT je.sale_id AS \"sale_id!\",\n               jl.payment_method_id AS \"payment_method_id!\",\n               pm.name AS \"payment_method_name!\",\n               w.id AS \"wallet_id!\",\n               w.name AS \"wallet_name!\",\n               jl.debit::numeric(14,2) AS \"amount!: Decimal\"\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        JOIN payment_methods pm ON pm.id = jl.payment_method_id\n        JOIN wallets w ON w.ledger_account_id = jl.account_id\n        WHERE je.entry_type = 'sale_completion'\n          AND je.sale_id = ANY($1)\n          AND jl.line_kind = 'cash_leg'\n          AND jl.payment_method_id IS NOT NULL\n        ORDER BY je.sale_id, je.seq, jl.line_no\n        ",
   "describe": {
     "columns": [
       {
@@ -10,7 +10,7 @@
         "origin": {
           "Table": {
             "table": "journal_entries",
-            "name": "source_id"
+            "name": "sale_id"
           }
         }
       },
@@ -84,5 +84,5 @@
       false
     ]
   },
-  "hash": "a56aa0ad5f917dee956369907617858473f1c01a4f2fcc4593a9848fc3520941"
+  "hash": "8c9826c6f610c5e83f85e961ec9cdf850e1a605f9c18c17759fb070480bb4117"
 }

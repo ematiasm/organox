@@ -67,7 +67,7 @@ BEGIN
   UPDATE sales SET status='completed', total=?, completed_at=now(),
     customer_name=?, due_date=...
   if total > 0:
-    POST balanced journal_entry (source_type='sale')
+    POST balanced journal_entry (entry_type='sale_completion', sale_id=sale.id)
     if on_account > 0 → apply_available_credit
 COMMIT
 ```
@@ -197,10 +197,10 @@ The same screen in the app pages through that envelope
 Charging requires that `Σ payments + on_account == sale.total`.
 
 - **Walk-in sale (`customer_id IS NULL`)**: `on_account` must be `0`. Checkout
-  posts one balanced `journal_entry` (`source_type = 'sale'`): `Dr Wallet (cash_leg)`
+  posts one balanced `journal_entry` (`entry_type = 'sale_completion'`, `sale_id = sale.id`): `Dr Wallet (cash_leg)`
   for each tender and `Cr SalesRevenue (revenue_leg)` for `sale.total`.
 - **Registered customer sale (`customer_id IS NOT NULL`, Option A)**: checkout
-  posts one balanced `journal_entry` (`source_type = 'sale'`):
+  posts one balanced `journal_entry` (`entry_type = 'sale_completion'`, `sale_id = sale.id`):
   `Dr CustomerAR (charge = sale.total)` / `Cr SalesRevenue (revenue_leg)`, plus
   for each upfront tender `Dr Wallet (cash_leg)` / `Cr CustomerAR (payment)`
   (paired 1:1 via `counterpart_line_id`) allocated immediately to `charge`.

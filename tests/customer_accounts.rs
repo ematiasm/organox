@@ -127,8 +127,7 @@ async fn post_sale_charge(
         NewJournalEntry {
             id: Uuid::now_v7(),
             entry_type: JournalEntryType::SaleCompletion,
-            source_type: Some("sale"),
-            source_id: Some(sale_id),
+            source: organox::ledger::JournalEntrySource::Sale(sale_id),
             reverses_entry_id: None,
             idempotency_scope: None,
             idempotency_key: None,

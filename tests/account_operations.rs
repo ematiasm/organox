@@ -164,8 +164,7 @@ async fn charge_sale(pool: &PgPool, customer_id: Uuid, sale_id: Uuid, amount: De
         organox::ledger::model::NewJournalEntry {
             id: Uuid::now_v7(),
             entry_type: organox::ledger::model::JournalEntryType::SaleCompletion,
-            source_type: Some("sale"),
-            source_id: Some(sale_id),
+            source: organox::ledger::JournalEntrySource::Sale(sale_id),
             reverses_entry_id: None,
             idempotency_scope: None,
             idempotency_key: None,
@@ -341,8 +340,10 @@ async fn refunding_credit_writes_the_outflow_and_moves_balance_toward_zero(pool:
 
     // Exact cash_leg shape on the journal entry: customer_credit_refund carrying method,
     // no source document.
-    let movement: (String, Decimal, Option<Uuid>, Option<String>, Option<Uuid>) = sqlx::query_as(
-        "SELECT je.entry_type::text, jl.credit, jl.payment_method_id, je.source_type, je.source_id
+    let movement: (String, Decimal, Option<Uuid>, bool) = sqlx::query_as(
+        "SELECT je.entry_type::text, jl.credit, jl.payment_method_id,
+                (je.sale_id IS NULL AND je.purchase_id IS NULL
+                 AND je.credit_note_id IS NULL AND je.purchase_return_id IS NULL)
          FROM journal_lines jl
          JOIN journal_entries je ON je.id = jl.entry_id
          WHERE jl.id = $1",
@@ -354,8 +355,7 @@ async fn refunding_credit_writes_the_outflow_and_moves_balance_toward_zero(pool:
     assert_eq!(movement.0, "credit_refund");
     assert_eq!(movement.1, dec!(50.00));
     assert_eq!(movement.2, Some(method));
-    assert_eq!(movement.3, None);
-    assert_eq!(movement.4, None);
+    assert!(movement.3);
 
     // Party AR line links directly to the cash_leg via counterpart_line_id.
     let entry: (String, Decimal, Option<Uuid>) = sqlx::query_as(

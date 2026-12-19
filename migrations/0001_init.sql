@@ -950,8 +950,10 @@ CREATE TABLE public.journal_entries (
     id uuid NOT NULL,
     seq bigint GENERATED ALWAYS AS IDENTITY NOT NULL,
     entry_type public.journal_entry_type NOT NULL,
-    source_type text,
-    source_id uuid,
+    sale_id uuid,
+    purchase_id uuid,
+    credit_note_id uuid,
+    purchase_return_id uuid,
     reverses_entry_id uuid,
     idempotency_scope uuid,
     idempotency_key text,
@@ -963,9 +965,16 @@ CREATE TABLE public.journal_entries (
     CONSTRAINT journal_entries_seq_key UNIQUE (seq),
     CONSTRAINT journal_entries_reverses_entry_id_key UNIQUE (reverses_entry_id),
     CONSTRAINT journal_entries_reverses_entry_id_fkey FOREIGN KEY (reverses_entry_id) REFERENCES public.journal_entries(id) ON DELETE RESTRICT,
-    CONSTRAINT journal_entries_source_pair CHECK ((source_type IS NULL) = (source_id IS NULL)),
-    CONSTRAINT journal_entries_source_type_valid CHECK (
-        source_type IS NULL OR source_type IN ('sale', 'purchase', 'credit_note', 'purchase_return')
+    CONSTRAINT journal_entries_single_source CHECK (num_nonnulls(sale_id, purchase_id, credit_note_id, purchase_return_id) <= 1),
+    CONSTRAINT journal_entries_source_matches_type CHECK (
+        (entry_type = 'sale_completion' AND sale_id IS NOT NULL)
+        OR (entry_type = 'purchase_completion' AND purchase_id IS NOT NULL)
+        OR (entry_type = 'credit_note' AND credit_note_id IS NOT NULL)
+        OR (entry_type = 'purchase_return' AND purchase_return_id IS NOT NULL)
+        OR (
+            entry_type IN ('receipt', 'payment', 'credit_refund', 'expense', 'wallet_adjustment', 'reversal')
+            AND num_nonnulls(sale_id, purchase_id, credit_note_id, purchase_return_id) = 0
+        )
     ),
     CONSTRAINT journal_entries_reversal_link CHECK (
         (entry_type = 'reversal' AND reverses_entry_id IS NOT NULL)
@@ -1489,6 +1498,38 @@ ALTER TABLE ONLY public.stock_movements
 
 ALTER TABLE ONLY public.credit_notes
     ADD CONSTRAINT credit_notes_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id) ON DELETE RESTRICT;
+
+--
+
+-- Name: journal_entries journal_entries_sale_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.journal_entries
+    ADD CONSTRAINT journal_entries_sale_id_fkey FOREIGN KEY (sale_id) REFERENCES public.sales(id) ON DELETE RESTRICT;
+
+--
+
+-- Name: journal_entries journal_entries_purchase_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.journal_entries
+    ADD CONSTRAINT journal_entries_purchase_id_fkey FOREIGN KEY (purchase_id) REFERENCES public.purchases(id) ON DELETE RESTRICT;
+
+--
+
+-- Name: journal_entries journal_entries_credit_note_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.journal_entries
+    ADD CONSTRAINT journal_entries_credit_note_id_fkey FOREIGN KEY (credit_note_id) REFERENCES public.credit_notes(id) ON DELETE RESTRICT;
+
+--
+
+-- Name: journal_entries journal_entries_purchase_return_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.journal_entries
+    ADD CONSTRAINT journal_entries_purchase_return_id_fkey FOREIGN KEY (purchase_return_id) REFERENCES public.purchase_returns(id) ON DELETE RESTRICT;
 
 --
 
@@ -2022,9 +2063,21 @@ ALTER TABLE ONLY public.suppliers
     ADD CONSTRAINT suppliers_ledger_account_id_fkey
     FOREIGN KEY (ledger_account_id) REFERENCES public.ledger_accounts(id) ON DELETE RESTRICT;
 
-CREATE UNIQUE INDEX journal_entries_one_per_source
-    ON public.journal_entries (source_type, source_id)
-    WHERE source_type IS NOT NULL AND entry_type <> 'reversal';
+CREATE UNIQUE INDEX journal_entries_one_per_sale
+    ON public.journal_entries USING btree (sale_id)
+    WHERE (sale_id IS NOT NULL);
+
+CREATE UNIQUE INDEX journal_entries_one_per_purchase
+    ON public.journal_entries USING btree (purchase_id)
+    WHERE (purchase_id IS NOT NULL);
+
+CREATE UNIQUE INDEX journal_entries_one_per_credit_note
+    ON public.journal_entries USING btree (credit_note_id)
+    WHERE (credit_note_id IS NOT NULL);
+
+CREATE UNIQUE INDEX journal_entries_one_per_purchase_return
+    ON public.journal_entries USING btree (purchase_return_id)
+    WHERE (purchase_return_id IS NOT NULL);
 
 CREATE UNIQUE INDEX journal_entries_idempotency_uniq
     ON public.journal_entries (idempotency_scope, idempotency_key)

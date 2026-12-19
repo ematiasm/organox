@@ -88,6 +88,16 @@ pub enum JournalLineKind {
     ReversalLeg,
 }
 
+/// Typed document source for a journal entry; at most one document per entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JournalEntrySource {
+    None,
+    Sale(Uuid),
+    Purchase(Uuid),
+    CreditNote(Uuid),
+    PurchaseReturn(Uuid),
+}
+
 /// Proof that the active database transaction holds the advisory lock for one
 /// `ledger_accounts.id`. Private constructor forces callers through
 /// [`super::lock_account`].
@@ -167,8 +177,7 @@ impl NewJournalLine {
 pub struct NewJournalEntry<'a> {
     pub id: Uuid,
     pub entry_type: JournalEntryType,
-    pub source_type: Option<&'a str>,
-    pub source_id: Option<Uuid>,
+    pub source: JournalEntrySource,
     pub reverses_entry_id: Option<Uuid>,
     pub idempotency_scope: Option<Uuid>,
     pub idempotency_key: Option<&'a str>,

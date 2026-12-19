@@ -175,7 +175,7 @@ prevents deactivation from racing a sale.
     customer holding advance credit spends their own credit before the limit
     applies.
   - Inside the same transaction as stock deduction and closing `sales`, posts one
-    balanced `journal_entry` (`source_type = 'sale'`): `Dr CustomerAR (charge = sale.total)` /
+    balanced `journal_entry` (`entry_type = 'sale_completion'`, `sale_id = sale.id`): `Dr CustomerAR (charge = sale.total)` /
     `Cr SalesRevenue`, plus for each upfront tender `Dr Wallet (cash_leg)` /
     `Cr CustomerAR (payment)` allocated to `charge`.
   - When `on_account > 0`, immediately runs `apply_available_credit` oldest-first
@@ -188,7 +188,7 @@ prevents deactivation from racing a sale.
 
 When `POST /api/v1/sales/{id}/credit-notes` credits `N` against a registered
 customer's sale with `outstanding = O`, it posts one balanced `journal_entry`
-(`source_type = 'credit_note'`):
+(`entry_type = 'credit_note'`, `credit_note_id = note.id`):
 
 1. Always posts `Dr SalesRevenue (N)` / `Cr CustomerAR (return_credit = N)`.
 2. Cancels open debt first: allocates `cancel = min(N, O)` from `return_credit`
@@ -214,7 +214,7 @@ Walk-in sales (no customer) post `Dr SalesRevenue / Cr Wallet` directly. See
 ## Collections, credit refunds, and deactivation
 
 - **Collections (`POST /api/v1/customers/{id}/receipts`)**: posts one balanced
-  `journal_entry` (`entry_type = 'receipt'`, `source_type` unset) with
+  `journal_entry` (`entry_type = 'receipt'`, no document source FK) with
   `Dr Wallet (cash_leg)` and `Cr CustomerAR (payment)`, paired 1:1 via
   `counterpart_line_id`, plus explicit and oldest-first `ledger_allocations` to
   open sale `charge` lines. Optional `idempotency_key` (trimmed, 1..=100 chars,
@@ -225,7 +225,7 @@ Walk-in sales (no customer) post `Dr SalesRevenue / Cr Wallet` directly. See
   mismatched payload replays answer `409`, and cross-kind key collisions answer
   `409`.
 - **Credit refunds (`POST /api/v1/customers/{id}/credit-refunds`)**: posts one
-  balanced `journal_entry` (`entry_type = 'credit_refund'`, `source_type` unset)
+  balanced `journal_entry` (`entry_type = 'credit_refund'`, no document source FK)
   with `Dr CustomerAR (credit_refund)` and `Cr Wallet (cash_leg)` (no
   wallet-balance floor) and attributes the refund against unapplied credit-source
   lines — same-wallet sources first, then oldest `(seq ASC, line_no ASC)` — so

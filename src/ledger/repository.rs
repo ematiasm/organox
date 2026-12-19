@@ -5,9 +5,9 @@ use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use super::model::{
-    AccountLock, IdempotentEntry, JournalEntryType, JournalLineKind, LedgerAccountKind,
-    NewAllocation, NewJournalEntry, PartyBalance, PostedEntry, PostingSide, TrialBalanceAccountRow,
-    TrialBalanceReport,
+    AccountLock, IdempotentEntry, JournalEntrySource, JournalEntryType, JournalLineKind,
+    LedgerAccountKind, NewAllocation, NewJournalEntry, PartyBalance, PostedEntry, PostingSide,
+    TrialBalanceAccountRow, TrialBalanceReport,
 };
 use crate::accounts::UnappliedEntry;
 
@@ -63,18 +63,29 @@ pub async fn post_entry(
     conn: &mut PgConnection,
     entry: NewJournalEntry<'_>,
 ) -> Result<PostedEntry, sqlx::Error> {
+    let (sale_id, purchase_id, credit_note_id, purchase_return_id) = match entry.source {
+        JournalEntrySource::None => (None, None, None, None),
+        JournalEntrySource::Sale(id) => (Some(id), None, None, None),
+        JournalEntrySource::Purchase(id) => (None, Some(id), None, None),
+        JournalEntrySource::CreditNote(id) => (None, None, Some(id), None),
+        JournalEntrySource::PurchaseReturn(id) => (None, None, None, Some(id)),
+    };
+
     let header = sqlx::query!(
         r#"
         INSERT INTO journal_entries
-            (id, entry_type, source_type, source_id, reverses_entry_id,
-             idempotency_scope, idempotency_key, idempotency_hash, note, created_by)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            (id, entry_type, sale_id, purchase_id, credit_note_id, purchase_return_id,
+             reverses_entry_id, idempotency_scope, idempotency_key, idempotency_hash, note,
+             created_by)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
         RETURNING seq, posted_at
         "#,
         entry.id,
         entry.entry_type as JournalEntryType,
-        entry.source_type,
-        entry.source_id,
+        sale_id,
+        purchase_id,
+        credit_note_id,
+        purchase_return_id,
         entry.reverses_entry_id,
         entry.idempotency_scope,
         entry.idempotency_key,
@@ -446,8 +457,7 @@ where
             JOIN journal_entries je ON je.id = jl.entry_id
             JOIN wallets w ON w.ledger_account_id = jl.account_id
             WHERE je.entry_type = 'sale_completion'
-              AND je.source_type = 'sale'
-              AND je.source_id = $1
+              AND je.sale_id = $1
               AND jl.line_kind = 'cash_leg'
               AND jl.payment_method_id IS NOT NULL
             GROUP BY w.id, w.ledger_account_id, jl.payment_method_id

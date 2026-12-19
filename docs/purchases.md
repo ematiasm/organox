@@ -151,7 +151,7 @@ BEGIN
     due_date = CASE WHEN ? THEN ? ELSE due_date END
   for each item with unit_cost > 0: UPSERT product_supplier_costs
   if total > 0:
-    POST balanced journal_entry (source_type = 'purchase'):
+    POST balanced journal_entry (entry_type = 'purchase_completion', purchase_id = purchases.id):
       Dr PurchasesCost (purchases_leg = total) / Cr SupplierAP (charge = total)
       for each upfront tender: Dr SupplierAP (payment) / Cr Wallet (cash_leg), allocated to charge
     if on_account > 0:

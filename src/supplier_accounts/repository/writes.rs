@@ -14,8 +14,8 @@ use crate::accounts::{
 };
 use crate::db::violated_constraint;
 use crate::ledger::{
-    self, AccountLock, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry,
-    NewJournalLine,
+    self, AccountLock, JournalEntrySource, JournalEntryType, JournalLineKind, NewAllocation,
+    NewJournalEntry, NewJournalLine,
 };
 
 /// Proof that the active transaction holds the advisory lock on a supplier's
@@ -329,8 +329,7 @@ pub async fn record_payment(
         NewJournalEntry {
             id: Uuid::now_v7(),
             entry_type: JournalEntryType::Payment,
-            source_type: None,
-            source_id: None,
+            source: JournalEntrySource::None,
             reverses_entry_id: None,
             idempotency_scope: payment.idempotency_key.map(|_| lock.account_id()),
             idempotency_key: payment.idempotency_key,
@@ -422,8 +421,7 @@ pub async fn record_credit_refund(
         NewJournalEntry {
             id: Uuid::now_v7(),
             entry_type: JournalEntryType::CreditRefund,
-            source_type: None,
-            source_id: None,
+            source: JournalEntrySource::None,
             reverses_entry_id: None,
             idempotency_scope: refund.idempotency_key.map(|_| lock.account_id()),
             idempotency_key: refund.idempotency_key,

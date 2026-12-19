@@ -5,6 +5,7 @@
 //! database invariants are verified independently of Rust application guards.
 
 use crate::common::seed_actor;
+use organox::ledger::JournalEntryType;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use sqlx::PgPool;
@@ -685,8 +686,8 @@ async fn unified_ledger_tables_are_append_only_and_entity_accounts_are_pinned(po
     let alloc_id = Uuid::now_v7();
 
     sqlx::query(
-        "INSERT INTO journal_entries (id, entry_type, source_type, source_id, created_by)
-         VALUES ($1, 'sale_completion', 'sale', $2, $3)",
+        "INSERT INTO journal_entries (id, entry_type, sale_id, created_by)
+         VALUES ($1, 'sale_completion', $2, $3)",
     )
     .bind(entry_id)
     .bind(sale)
@@ -796,7 +797,7 @@ async fn journal_entries_enforce_double_entry_balance_and_minimum_lines(pool: Pg
     let mut tx = pool.begin().await.expect("begin tx");
     sqlx::query(
         "INSERT INTO journal_entries (id, entry_type, created_by)
-         VALUES ($1, 'sale_completion', $2)",
+         VALUES ($1, 'expense', $2)",
     )
     .bind(Uuid::now_v7())
     .bind(actor)
@@ -817,7 +818,7 @@ async fn journal_entries_enforce_double_entry_balance_and_minimum_lines(pool: Pg
     let entry_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO journal_entries (id, entry_type, created_by)
-         VALUES ($1, 'sale_completion', $2)",
+         VALUES ($1, 'expense', $2)",
     )
     .bind(entry_id)
     .bind(actor)
@@ -848,7 +849,7 @@ async fn journal_entries_enforce_double_entry_balance_and_minimum_lines(pool: Pg
     let entry_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO journal_entries (id, entry_type, created_by)
-         VALUES ($1, 'sale_completion', $2)",
+         VALUES ($1, 'expense', $2)",
     )
     .bind(entry_id)
     .bind(actor)
@@ -890,7 +891,7 @@ async fn journal_reversals_must_mirror_original_and_be_unique(pool: PgPool) {
     let mut tx = pool.begin().await.expect("begin orig tx");
     sqlx::query(
         "INSERT INTO journal_entries (id, entry_type, created_by)
-         VALUES ($1, 'sale_completion', $2)",
+         VALUES ($1, 'expense', $2)",
     )
     .bind(orig_id)
     .bind(actor)
@@ -1000,10 +1001,11 @@ async fn journal_reversals_must_mirror_original_and_be_unique(pool: PgPool) {
 async fn journal_line_counterpart_and_allocations_enforce_bounds_and_kinds(pool: PgPool) {
     let actor = seed_actor(&pool, "actor").await;
     let (cust_a, ar_a) = seed_customer_with_account(&pool, "Customer A").await;
-    let (_, ar_b) = seed_customer_with_account(&pool, "Customer B").await;
+    let (cust_b, ar_b) = seed_customer_with_account(&pool, "Customer B").await;
     let (_, wallet_account, method_id) =
         seed_wallet_and_method_with_account(&pool, "Cash", "Cash").await;
     let sale = seed_completed_sale(&pool, actor, cust_a).await;
+    let sale_b = seed_completed_sale(&pool, actor, cust_b).await;
     let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
 
     // Seed charge 100.00 on cust_a and charge 100.00 on cust_b.
@@ -1012,8 +1014,8 @@ async fn journal_line_counterpart_and_allocations_enforce_bounds_and_kinds(pool:
     let charge_a = Uuid::now_v7();
     let charge_b = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO journal_entries (id, entry_type, source_type, source_id, created_by)
-         VALUES ($1, 'sale_completion', 'sale', $2, $3)",
+        "INSERT INTO journal_entries (id, entry_type, sale_id, created_by)
+         VALUES ($1, 'sale_completion', $2, $3)",
     )
     .bind(sale_entry)
     .bind(sale)
@@ -1039,10 +1041,11 @@ async fn journal_line_counterpart_and_allocations_enforce_bounds_and_kinds(pool:
 
     let sale_entry_b = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO journal_entries (id, entry_type, created_by)
-         VALUES ($1, 'sale_completion', $2)",
+        "INSERT INTO journal_entries (id, entry_type, sale_id, created_by)
+         VALUES ($1, 'sale_completion', $2, $3)",
     )
     .bind(sale_entry_b)
+    .bind(sale_b)
     .bind(actor)
     .execute(&mut *tx)
     .await
@@ -1361,7 +1364,7 @@ async fn refund_lines_must_be_fully_attributed_at_commit(pool: PgPool) {
     let cn_refund = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO journal_entries (id, entry_type, created_by)
-         VALUES ($1, 'credit_note', $2)",
+         VALUES ($1, 'expense', $2)",
     )
     .bind(cn_entry)
     .bind(actor)
@@ -2976,6 +2979,512 @@ async fn purchase_return_ceiling_is_checked_at_commit_not_insert(pool: PgPool) {
     );
 }
 
+#[derive(Clone, Copy, Default)]
+struct EntrySource {
+    sale_id: Option<Uuid>,
+    purchase_id: Option<Uuid>,
+    credit_note_id: Option<Uuid>,
+    purchase_return_id: Option<Uuid>,
+    reverses_entry_id: Option<Uuid>,
+}
+
+impl EntrySource {
+    fn sale(id: Uuid) -> Self {
+        Self {
+            sale_id: Some(id),
+            ..Self::default()
+        }
+    }
+
+    fn purchase(id: Uuid) -> Self {
+        Self {
+            purchase_id: Some(id),
+            ..Self::default()
+        }
+    }
+
+    fn credit_note(id: Uuid) -> Self {
+        Self {
+            credit_note_id: Some(id),
+            ..Self::default()
+        }
+    }
+
+    fn purchase_return(id: Uuid) -> Self {
+        Self {
+            purchase_return_id: Some(id),
+            ..Self::default()
+        }
+    }
+}
+
+async fn try_insert_entry_header(
+    pool: &PgPool,
+    entry_type: JournalEntryType,
+    source: EntrySource,
+    actor: Uuid,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO journal_entries
+            (id, entry_type, sale_id, purchase_id, credit_note_id, purchase_return_id,
+             reverses_entry_id, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(entry_type)
+    .bind(source.sale_id)
+    .bind(source.purchase_id)
+    .bind(source.credit_note_id)
+    .bind(source.purchase_return_id)
+    .bind(source.reverses_entry_id)
+    .bind(actor)
+    .execute(pool)
+    .await
+}
+
+async fn seed_balanced_entry(
+    pool: &PgPool,
+    entry_type: JournalEntryType,
+    source: EntrySource,
+    actor: Uuid,
+    ar_account: Uuid,
+    revenue_account: Uuid,
+) -> Uuid {
+    let entry_id = Uuid::now_v7();
+    let mut tx = pool.begin().await.expect("begin balanced entry");
+    sqlx::query(
+        "INSERT INTO journal_entries
+            (id, entry_type, sale_id, purchase_id, credit_note_id, purchase_return_id,
+             reverses_entry_id, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(entry_id)
+    .bind(entry_type)
+    .bind(source.sale_id)
+    .bind(source.purchase_id)
+    .bind(source.credit_note_id)
+    .bind(source.purchase_return_id)
+    .bind(source.reverses_entry_id)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert balanced entry header");
+    sqlx::query(
+        "INSERT INTO journal_lines
+            (id, entry_id, line_no, account_id, line_kind, debit, credit)
+         VALUES
+           ($1, $3, 1, $4, 'charge', 10.00, 0.00),
+           ($2, $3, 2, $5, 'revenue_leg', 0.00, 10.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(Uuid::now_v7())
+    .bind(entry_id)
+    .bind(ar_account)
+    .bind(revenue_account)
+    .execute(&mut *tx)
+    .await
+    .expect("insert balanced entry lines");
+    tx.commit().await.expect("commit balanced entry");
+    entry_id
+}
+
+#[sqlx::test]
+async fn journal_entries_enforce_typed_document_sources(pool: PgPool) {
+    let actor = seed_actor(&pool, "actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let customer = seed_customer(&pool, "Alice").await;
+    let supplier = seed_supplier(&pool, "Mill Co").await;
+    let (sale, _) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(10),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let note = seed_credit_note(&pool, sale, actor).await;
+    let (purchase, _) = seed_completed_purchase_with_item(
+        &pool,
+        actor,
+        supplier,
+        product,
+        dec!(10),
+        dec!(5.00),
+        dec!(50.00),
+    )
+    .await;
+    let purchase_return = seed_purchase_return_on(&pool, purchase, actor).await;
+    let ar_account = seed_ledger_account(&pool, "customer_ar", "debit").await;
+    let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
+
+    // More than one non-null source FK is rejected by the single-source CHECK.
+    for (entry_type, source) in [
+        (
+            JournalEntryType::SaleCompletion,
+            EntrySource {
+                sale_id: Some(sale),
+                purchase_id: Some(purchase),
+                ..EntrySource::default()
+            },
+        ),
+        (
+            JournalEntryType::CreditNote,
+            EntrySource {
+                credit_note_id: Some(note),
+                purchase_return_id: Some(purchase_return),
+                ..EntrySource::default()
+            },
+        ),
+    ] {
+        let err = try_insert_entry_header(&pool, entry_type, source, actor)
+            .await
+            .expect_err("multiple document source FKs must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("journal_entries_single_source"),
+            "{err}"
+        );
+    }
+
+    // Missing or mismatched document FKs are rejected for every document type.
+    for (entry_type, source) in [
+        (JournalEntryType::SaleCompletion, EntrySource::default()),
+        (JournalEntryType::PurchaseCompletion, EntrySource::default()),
+        (JournalEntryType::CreditNote, EntrySource::default()),
+        (JournalEntryType::PurchaseReturn, EntrySource::default()),
+        (
+            JournalEntryType::SaleCompletion,
+            EntrySource::purchase(purchase),
+        ),
+        (
+            JournalEntryType::PurchaseCompletion,
+            EntrySource::sale(sale),
+        ),
+        (JournalEntryType::CreditNote, EntrySource::sale(sale)),
+        (
+            JournalEntryType::PurchaseReturn,
+            EntrySource::purchase(purchase),
+        ),
+    ] {
+        let err = try_insert_entry_header(&pool, entry_type, source, actor)
+            .await
+            .expect_err("missing or mismatched document source must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("journal_entries_source_matches_type"),
+            "{err}"
+        );
+    }
+
+    // Non-document entry types require all four source FKs to be NULL.
+    let reversal_target = seed_balanced_entry(
+        &pool,
+        JournalEntryType::Expense,
+        EntrySource::default(),
+        actor,
+        ar_account,
+        revenue_account,
+    )
+    .await;
+    let fk_sources = [
+        EntrySource::sale(sale),
+        EntrySource::purchase(purchase),
+        EntrySource::credit_note(note),
+        EntrySource::purchase_return(purchase_return),
+    ];
+    for entry_type in [
+        JournalEntryType::Receipt,
+        JournalEntryType::Payment,
+        JournalEntryType::CreditRefund,
+        JournalEntryType::Expense,
+        JournalEntryType::WalletAdjustment,
+    ] {
+        for source in fk_sources {
+            let err = try_insert_entry_header(&pool, entry_type, source, actor)
+                .await
+                .expect_err("non-document entry type must not carry a source FK");
+            assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+            assert_eq!(
+                db_error_constraint(&err).as_deref(),
+                Some("journal_entries_source_matches_type"),
+                "{err}"
+            );
+        }
+    }
+    for source in fk_sources {
+        let reversal_source = EntrySource {
+            reverses_entry_id: Some(reversal_target),
+            ..source
+        };
+        let err =
+            try_insert_entry_header(&pool, JournalEntryType::Reversal, reversal_source, actor)
+                .await
+                .expect_err("reversal entry must not carry a source FK");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("journal_entries_source_matches_type"),
+            "{err}"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn journal_entries_one_per_document_unique_indexes(pool: PgPool) {
+    let actor = seed_actor(&pool, "actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let customer = seed_customer(&pool, "Alice").await;
+    let supplier = seed_supplier(&pool, "Mill Co").await;
+    let (sale, _) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(10),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let note = seed_credit_note(&pool, sale, actor).await;
+    let (purchase, _) = seed_completed_purchase_with_item(
+        &pool,
+        actor,
+        supplier,
+        product,
+        dec!(10),
+        dec!(5.00),
+        dec!(50.00),
+    )
+    .await;
+    let purchase_return = seed_purchase_return_on(&pool, purchase, actor).await;
+    let ar_account = seed_ledger_account(&pool, "customer_ar", "debit").await;
+    let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
+
+    for (entry_type, source, index) in [
+        (
+            JournalEntryType::SaleCompletion,
+            EntrySource::sale(sale),
+            "journal_entries_one_per_sale",
+        ),
+        (
+            JournalEntryType::PurchaseCompletion,
+            EntrySource::purchase(purchase),
+            "journal_entries_one_per_purchase",
+        ),
+        (
+            JournalEntryType::CreditNote,
+            EntrySource::credit_note(note),
+            "journal_entries_one_per_credit_note",
+        ),
+        (
+            JournalEntryType::PurchaseReturn,
+            EntrySource::purchase_return(purchase_return),
+            "journal_entries_one_per_purchase_return",
+        ),
+    ] {
+        seed_balanced_entry(
+            &pool,
+            entry_type,
+            source,
+            actor,
+            ar_account,
+            revenue_account,
+        )
+        .await;
+        let err = try_insert_entry_header(&pool, entry_type, source, actor)
+            .await
+            .expect_err("a second journal entry for the same document must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23505"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some(index),
+            "{index}: {err}"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn journal_entries_document_fks_reject_unknown_ids_and_block_deletes(pool: PgPool) {
+    let actor = seed_actor(&pool, "actor").await;
+    let unknown = Uuid::now_v7();
+    let ar_account = seed_ledger_account(&pool, "customer_ar", "debit").await;
+    let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
+
+    for (entry_type, source, constraint) in [
+        (
+            JournalEntryType::SaleCompletion,
+            EntrySource::sale(unknown),
+            "journal_entries_sale_id_fkey",
+        ),
+        (
+            JournalEntryType::PurchaseCompletion,
+            EntrySource::purchase(unknown),
+            "journal_entries_purchase_id_fkey",
+        ),
+        (
+            JournalEntryType::CreditNote,
+            EntrySource::credit_note(unknown),
+            "journal_entries_credit_note_id_fkey",
+        ),
+        (
+            JournalEntryType::PurchaseReturn,
+            EntrySource::purchase_return(unknown),
+            "journal_entries_purchase_return_id_fkey",
+        ),
+    ] {
+        let err = try_insert_entry_header(&pool, entry_type, source, actor)
+            .await
+            .expect_err("unknown document id must be rejected by its FK");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some(constraint),
+            "{constraint}: {err}"
+        );
+    }
+
+    // Draft documents are deletable by their own triggers, so a referenced
+    // draft isolates the ON DELETE RESTRICT foreign key.
+    let draft_sale = seed_draft_sale(&pool, actor).await;
+    seed_balanced_entry(
+        &pool,
+        JournalEntryType::SaleCompletion,
+        EntrySource::sale(draft_sale),
+        actor,
+        ar_account,
+        revenue_account,
+    )
+    .await;
+    let err = sqlx::query("DELETE FROM sales WHERE id = $1")
+        .bind(draft_sale)
+        .execute(&pool)
+        .await
+        .expect_err("deleting a referenced sale must be blocked");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23001"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("journal_entries_sale_id_fkey"),
+        "{err}"
+    );
+    let sale_exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sales WHERE id = $1)")
+        .bind(draft_sale)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(sale_exists, "draft sale must remain after rejected delete");
+
+    let draft_purchase = seed_draft_purchase(&pool, actor).await;
+    seed_balanced_entry(
+        &pool,
+        JournalEntryType::PurchaseCompletion,
+        EntrySource::purchase(draft_purchase),
+        actor,
+        ar_account,
+        revenue_account,
+    )
+    .await;
+    let err = sqlx::query("DELETE FROM purchases WHERE id = $1")
+        .bind(draft_purchase)
+        .execute(&pool)
+        .await
+        .expect_err("deleting a referenced purchase must be blocked");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23001"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("journal_entries_purchase_id_fkey"),
+        "{err}"
+    );
+    let purchase_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM purchases WHERE id = $1)")
+            .bind(draft_purchase)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        purchase_exists,
+        "draft purchase must remain after rejected delete"
+    );
+
+    // Credit notes and purchase returns are append-only; deleting a referenced
+    // one is blocked and must leave the row in place.
+    let document_actor = seed_actor(&pool, "document-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let customer = seed_customer(&pool, "Alice").await;
+    let supplier = seed_supplier(&pool, "Mill Co").await;
+    let (sale, _) = seed_completed_sale_with_item(
+        &pool,
+        document_actor,
+        customer,
+        product,
+        dec!(10),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let note = seed_credit_note(&pool, sale, actor).await;
+    let (purchase, _) = seed_completed_purchase_with_item(
+        &pool,
+        document_actor,
+        supplier,
+        product,
+        dec!(10),
+        dec!(5.00),
+        dec!(50.00),
+    )
+    .await;
+    let purchase_return = seed_purchase_return_on(&pool, purchase, actor).await;
+    seed_balanced_entry(
+        &pool,
+        JournalEntryType::CreditNote,
+        EntrySource::credit_note(note),
+        actor,
+        ar_account,
+        revenue_account,
+    )
+    .await;
+    seed_balanced_entry(
+        &pool,
+        JournalEntryType::PurchaseReturn,
+        EntrySource::purchase_return(purchase_return),
+        actor,
+        ar_account,
+        revenue_account,
+    )
+    .await;
+
+    for (table, delete_sql, exists_sql, id) in [
+        (
+            "credit_notes",
+            "DELETE FROM credit_notes WHERE id = $1",
+            "SELECT EXISTS (SELECT 1 FROM credit_notes WHERE id = $1)",
+            note,
+        ),
+        (
+            "purchase_returns",
+            "DELETE FROM purchase_returns WHERE id = $1",
+            "SELECT EXISTS (SELECT 1 FROM purchase_returns WHERE id = $1)",
+            purchase_return,
+        ),
+    ] {
+        let err = sqlx::query(delete_sql)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .expect_err("deleting a referenced document must be blocked");
+        assert!(db_error_code(&err).is_some(), "{table}: {err}");
+        let exists: bool = sqlx::query_scalar(exists_sql)
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(exists, "{table} must remain after rejected delete");
+    }
+}
+
 #[sqlx::test]
 async fn stock_movements_enforce_typed_document_sources(pool: PgPool) {
     let actor = seed_actor(&pool, "actor").await;
@@ -3315,7 +3824,7 @@ async fn actor_columns_reject_unknown_users(pool: PgPool) {
 
     let err = sqlx::query(
         "INSERT INTO journal_entries (id, entry_type, created_by)
-         VALUES ($1, 'sale_completion', $2)",
+         VALUES ($1, 'expense', $2)",
     )
     .bind(Uuid::now_v7())
     .bind(unknown)
@@ -3434,7 +3943,7 @@ async fn referenced_users_cannot_be_deleted(pool: PgPool) {
                 let mut tx = pool.begin().await.expect("begin journal entry tx");
                 sqlx::query(
                     "INSERT INTO journal_entries (id, entry_type, created_by)
-                     VALUES ($1, 'sale_completion', $2)",
+                     VALUES ($1, 'expense', $2)",
                 )
                 .bind(entry_id)
                 .bind(target)
