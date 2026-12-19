@@ -302,7 +302,6 @@ erDiagram
         journal_line_kind line_kind
         numeric debit
         numeric credit
-        uuid document_id
         uuid payment_method_id FK
         uuid counterpart_line_id FK
         timestamptz created_at
@@ -475,7 +474,7 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 | `payment_methods` | Named tender pointing at a default wallet | `id uuid PK`, `name`, `wallet_id`, `is_active` | `payments::service` | No |
 | `ledger_accounts` | Unified chart of accounts: wallets, `customer_ar`, `supplier_ap`, and 4 seeded control accounts; system accounts carry a unique non-blank `code`, entity accounts leave it `NULL`, and `normal_side` must match `kind` | `id uuid PK`, `code text UNIQUE`, `kind ledger_account_kind`, `normal_side posting_side` | `ledger::create_account` (called on wallet/customer/supplier creation) + migration seed | **Yes** — `ledger_accounts_append_only` |
 | `journal_entries` | Atomic double-entry accounting events with deterministic global `seq` | `id uuid PK`, `seq bigint GENERATED ALWAYS`, `entry_type`, nullable typed document FKs `sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id` (at most one, matching `entry_type`), `reverses_entry_id`, `idempotency_scope`, `idempotency_key`, `idempotency_hash`, `created_by uuid FK` | `ledger::post_entry` (called by `payments`, `sales`, `purchases`, `customer_accounts`, `supplier_accounts`, `credit_notes`, `purchase_returns`) | **Yes** — `journal_entries_append_only` |
-| `journal_lines` | Balanced debit/credit legs of a journal entry; reversal entries use only `reversal_leg` lines | `id uuid PK`, `entry_id`, `line_no`, `account_id`, `line_kind`, `debit numeric(14,2)`, `credit numeric(14,2)`, `document_id`, `payment_method_id`, `counterpart_line_id` | `ledger::post_entry` | **Yes** — `journal_lines_append_only` |
+| `journal_lines` | Balanced debit/credit legs of a journal entry; reversal entries use only `reversal_leg` lines | `id uuid PK`, `entry_id`, `line_no`, `account_id`, `line_kind`, `debit numeric(14,2)`, `credit numeric(14,2)`, `payment_method_id`, `counterpart_line_id` | `ledger::post_entry` | **Yes** — `journal_lines_append_only` |
 | `ledger_allocations` | Sub-ledger links from credit sources (`payment`, `return_credit`) to targets (`charge`, `return_refund`, `credit_refund`) | `id uuid PK`, `source_line_id`, `target_line_id` (unique pair), `amount numeric(14,2) > 0` | `ledger::insert_allocations` | **Yes** — `ledger_allocations_append_only` |
 | `ledger_party_balances` (view) | Derived balances per `customer_ar`/`supplier_ap` account: `balance`, charged/credited totals, `outstanding_total`, and `available_credit` | `account_id`, `account_kind`, `balance`, `charged_total`, `credited_total`, `outstanding_total`, `available_credit` | Derived on read | Read-only view |
 | `ledger_wallet_balances` (view) | Derived wallet balance (`COALESCE(SUM(debit - credit), 0)`) per wallet account | `wallet_id`, `account_id`, `balance` | Derived on read | Read-only view |

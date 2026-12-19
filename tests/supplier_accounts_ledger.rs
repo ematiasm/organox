@@ -130,10 +130,8 @@ async fn post_purchase_charge(
                     PURCHASES_COST_ACCOUNT_ID,
                     JournalLineKind::PurchasesLeg,
                     amount,
-                )
-                .with_document(purchase_id),
-                NewJournalLine::credit(lock.account_id(), JournalLineKind::Charge, amount)
-                    .with_document(purchase_id),
+                ),
+                NewJournalLine::credit(lock.account_id(), JournalLineKind::Charge, amount),
             ],
         },
     )

@@ -129,14 +129,12 @@ async fn charge_sale(pool: &PgPool, customer_id: Uuid, sale_id: Uuid, amount: De
                     lock.account_id(),
                     organox::ledger::JournalLineKind::Charge,
                     amount,
-                )
-                .with_document(sale_id),
+                ),
                 organox::ledger::NewJournalLine::credit(
                     organox::ledger::SALES_REVENUE_ACCOUNT_ID,
                     organox::ledger::JournalLineKind::RevenueLeg,
                     amount,
-                )
-                .with_document(sale_id),
+                ),
             ],
         },
     )
@@ -257,7 +255,7 @@ async fn collecting_money_credits_the_wallet_and_lowers_the_debt(pool: PgPool) {
     // One balanced receipt journal entry: cash_leg debits wallet, payment credits customer AR.
     let cash_leg = sqlx::query_as::<_, (String, Option<Uuid>, Option<Uuid>, Decimal)>(
         r#"
-        SELECT je.entry_type::text, jl.payment_method_id, jl.document_id, jl.debit
+        SELECT je.entry_type::text, jl.payment_method_id, je.sale_id, jl.debit
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id
         WHERE jl.id = $1 AND jl.line_kind = 'cash_leg'

@@ -1076,12 +1076,10 @@ async fn post_sale_ledger_entry(
     let mut payment_movement_ids = Vec::with_capacity(charges.len());
 
     if let Some(lock) = customer_lock {
-        let charge_line = NewJournalLine::debit(lock.account_id(), JournalLineKind::Charge, total)
-            .with_document(sale_id);
+        let charge_line = NewJournalLine::debit(lock.account_id(), JournalLineKind::Charge, total);
         let charge_line_id = charge_line.id;
         let revenue_line =
-            NewJournalLine::credit(SALES_REVENUE_ACCOUNT_ID, JournalLineKind::RevenueLeg, total)
-                .with_document(sale_id);
+            NewJournalLine::credit(SALES_REVENUE_ACCOUNT_ID, JournalLineKind::RevenueLeg, total);
 
         let mut lines = Vec::with_capacity(2 + charges.len() * 2);
         lines.push(charge_line);
@@ -1094,12 +1092,10 @@ async fn post_sale_ledger_entry(
                 JournalLineKind::CashLeg,
                 charge.amount,
             )
-            .with_payment_method(Some(charge.payment_method_id))
-            .with_document(sale_id);
+            .with_payment_method(Some(charge.payment_method_id));
             let payment_line =
                 NewJournalLine::credit(lock.account_id(), JournalLineKind::Payment, charge.amount)
-                    .with_counterpart(cash_line.id)
-                    .with_document(sale_id);
+                    .with_counterpart(cash_line.id);
 
             payment_movement_ids.push(cash_line.id);
             allocs.push(NewAllocation {
@@ -1153,15 +1149,15 @@ async fn post_sale_ledger_entry(
                 JournalLineKind::CashLeg,
                 charge.amount,
             )
-            .with_payment_method(Some(charge.payment_method_id))
-            .with_document(sale_id);
+            .with_payment_method(Some(charge.payment_method_id));
             payment_movement_ids.push(cash_line.id);
             lines.push(cash_line);
         }
-        lines.push(
-            NewJournalLine::credit(SALES_REVENUE_ACCOUNT_ID, JournalLineKind::RevenueLeg, total)
-                .with_document(sale_id),
-        );
+        lines.push(NewJournalLine::credit(
+            SALES_REVENUE_ACCOUNT_ID,
+            JournalLineKind::RevenueLeg,
+            total,
+        ));
 
         ledger::post_entry(
             &mut *conn,

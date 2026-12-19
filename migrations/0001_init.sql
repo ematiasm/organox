@@ -999,7 +999,6 @@ CREATE TABLE public.journal_lines (
     credit numeric(14,2) DEFAULT 0 NOT NULL,
     payment_method_id uuid,
     counterpart_line_id uuid,
-    document_id uuid,
     CONSTRAINT journal_lines_pkey PRIMARY KEY (id),
     CONSTRAINT journal_lines_entry_line_no_key UNIQUE (entry_id, line_no),
     CONSTRAINT journal_lines_entry_id_fkey FOREIGN KEY (entry_id) REFERENCES public.journal_entries(id) ON DELETE RESTRICT,
@@ -2095,10 +2094,6 @@ CREATE INDEX journal_lines_account_entry_idx
 
 CREATE INDEX journal_lines_entry_id_idx
     ON public.journal_lines (entry_id);
-
-CREATE INDEX journal_lines_document_id_idx
-    ON public.journal_lines (document_id)
-    WHERE document_id IS NOT NULL;
 
 CREATE INDEX journal_lines_payment_method_id_idx
     ON public.journal_lines (payment_method_id)

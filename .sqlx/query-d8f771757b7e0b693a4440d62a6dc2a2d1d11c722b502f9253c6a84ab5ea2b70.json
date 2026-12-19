@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT jl.document_id AS \"credit_note_id!: Uuid\",\n               w.id AS wallet_id,\n               w.name AS \"wallet_name!\",\n               jl.payment_method_id AS \"payment_method_id!: Uuid\",\n               pm.name AS \"payment_method_name!\",\n               jl.credit::numeric(14, 2) AS \"amount!: Decimal\"\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        JOIN wallets w ON w.ledger_account_id = jl.account_id\n        JOIN payment_methods pm ON pm.id = jl.payment_method_id\n        WHERE je.entry_type = 'credit_note'\n          AND jl.line_kind = 'cash_leg'\n          AND jl.document_id = ANY($1)\n        ORDER BY je.seq ASC, jl.line_no ASC\n        ",
+  "query": "\n        SELECT je.credit_note_id AS \"credit_note_id!: Uuid\",\n               w.id AS wallet_id,\n               w.name AS \"wallet_name!\",\n               jl.payment_method_id AS \"payment_method_id!: Uuid\",\n               pm.name AS \"payment_method_name!\",\n               jl.credit::numeric(14, 2) AS \"amount!: Decimal\"\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        JOIN wallets w ON w.ledger_account_id = jl.account_id\n        JOIN payment_methods pm ON pm.id = jl.payment_method_id\n        WHERE je.entry_type = 'credit_note'\n          AND jl.line_kind = 'cash_leg'\n          AND je.credit_note_id = ANY($1)\n        ORDER BY je.seq ASC, jl.line_no ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -9,8 +9,8 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "journal_lines",
-            "name": "document_id"
+            "table": "journal_entries",
+            "name": "credit_note_id"
           }
         }
       },
@@ -84,5 +84,5 @@
       false
     ]
   },
-  "hash": "545f02246f8a0f1479bf2e11a62297ec30c53dd58476ba73b1eb061dcefe18d4"
+  "hash": "d8f771757b7e0b693a4440d62a6dc2a2d1d11c722b502f9253c6a84ab5ea2b70"
 }

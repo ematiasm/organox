@@ -1909,10 +1909,11 @@ async fn sale_charge_count(pool: &PgPool, sale: Uuid) -> i64 {
     sqlx::query_scalar(
         "SELECT count(*)
          FROM journal_lines jl
+         JOIN journal_entries je ON je.id = jl.entry_id
          JOIN ledger_accounts la ON la.id = jl.account_id
          WHERE la.kind = 'customer_ar'
            AND jl.line_kind = 'charge'
-           AND jl.document_id = $1",
+           AND je.sale_id = $1",
     )
     .bind(sale)
     .fetch_one(pool)
@@ -2622,7 +2623,8 @@ async fn allocations_for_sale(pool: &PgPool, sale: Uuid) -> Vec<(Uuid, Decimal)>
          JOIN journal_lines sl ON sl.id = la.source_line_id
          JOIN journal_entries se ON se.id = sl.entry_id
          JOIN journal_lines tl ON tl.id = la.target_line_id
-         WHERE tl.document_id = $1
+         JOIN journal_entries tl_je ON tl_je.id = tl.entry_id
+         WHERE tl_je.sale_id = $1
            AND se.entry_type <> 'sale_completion'
          ORDER BY la.created_at ASC, la.id ASC",
     )

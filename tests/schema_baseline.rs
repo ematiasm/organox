@@ -711,6 +711,43 @@ async fn baseline_schema_enforces_journal_entry_document_sources(pool: sqlx::PgP
 }
 
 #[sqlx::test]
+async fn baseline_schema_drops_journal_line_document_id(pool: sqlx::PgPool) {
+    // The untyped polymorphic document link is gone; journal lines carry no
+    // document id of their own, and document links live on journal_entries.
+    let stale_column: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_attribute a \
+         JOIN pg_class tbl ON tbl.oid = a.attrelid \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'journal_lines' \
+           AND a.attname = 'document_id' \
+           AND NOT a.attisdropped",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("catalog introspection query must run");
+    assert_eq!(
+        stale_column, 0,
+        "baseline schema still carries journal_lines.document_id"
+    );
+
+    let stale_index: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_class idx \
+         WHERE idx.relnamespace = 'public'::regnamespace \
+           AND idx.relkind = 'i' \
+           AND idx.relname = 'journal_lines_document_id_idx'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("catalog introspection query must run");
+    assert_eq!(
+        stale_index, 0,
+        "baseline schema still carries the journal_lines_document_id_idx index"
+    );
+}
+
+#[sqlx::test]
 async fn baseline_schema_enforces_line_item_and_actor_integrity(pool: sqlx::PgPool) {
     // 1. `product_groups.share_price` is the consolidated 0002 column: a
     //    non-null boolean defaulting to false with its original comment.

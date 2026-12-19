@@ -697,12 +697,12 @@ async fn unified_ledger_tables_are_append_only_and_entity_accounts_are_pinned(po
     .expect("insert journal entry");
 
     sqlx::query(
-        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id, document_id)
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
          VALUES
-           ($1, $5, 1, $6, 'charge',      100.00, 0.00,   NULL, NULL, $9),
-           ($2, $5, 2, $7, 'revenue_leg', 0.00,   100.00, NULL, NULL, $9),
-           ($3, $5, 3, $8, 'cash_leg',    100.00, 0.00,   $10,  NULL, $9),
-           ($4, $5, 4, $6, 'payment',     0.00,   100.00, NULL, $3,   $9)",
+           ($1, $5, 1, $6, 'charge',      100.00, 0.00,   NULL, NULL),
+           ($2, $5, 2, $7, 'revenue_leg', 0.00,   100.00, NULL, NULL),
+           ($3, $5, 3, $8, 'cash_leg',    100.00, 0.00,   $9,   NULL),
+           ($4, $5, 4, $6, 'payment',     0.00,   100.00, NULL, $3)",
     )
     .bind(charge_line)
     .bind(rev_line)
@@ -712,7 +712,6 @@ async fn unified_ledger_tables_are_append_only_and_entity_accounts_are_pinned(po
     .bind(ar_account)
     .bind(revenue_account)
     .bind(wallet_account)
-    .bind(sale)
     .bind(method_id)
     .execute(&mut *tx)
     .await
@@ -1024,17 +1023,16 @@ async fn journal_line_counterpart_and_allocations_enforce_bounds_and_kinds(pool:
     .await
     .expect("insert sale entry");
     sqlx::query(
-        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, document_id)
+        "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit)
          VALUES
-           ($1, $3, 1, $4, 'charge',      100.00, 0.00,   $6),
-           ($2, $3, 2, $5, 'revenue_leg', 0.00,   100.00, $6)",
+           ($1, $3, 1, $4, 'charge',      100.00, 0.00),
+           ($2, $3, 2, $5, 'revenue_leg', 0.00,   100.00)",
     )
     .bind(charge_a)
     .bind(Uuid::now_v7())
     .bind(sale_entry)
     .bind(ar_a)
     .bind(revenue_account)
-    .bind(sale)
     .execute(&mut *tx)
     .await
     .expect("insert charge_a");

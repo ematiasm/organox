@@ -160,11 +160,12 @@ async fn remaining_tenders(
     if customer_id.is_some() {
         let charge_line_id: Option<Uuid> = sqlx::query_scalar!(
             r#"
-            SELECT id
-            FROM journal_lines
-            WHERE line_kind = 'charge'
-              AND document_id = $1
-              AND debit > 0
+            SELECT jl.id
+            FROM journal_lines jl
+            JOIN journal_entries je ON je.id = jl.entry_id
+            WHERE jl.line_kind = 'charge'
+              AND je.sale_id = $1
+              AND jl.debit > 0
             "#,
             sale_id
         )
@@ -174,7 +175,13 @@ async fn remaining_tenders(
         let Some(charge_line_id) = charge_line_id else {
             return Ok(Vec::new());
         };
-        Ok(ledger::allocated_tenders_for_charge(&mut *conn, charge_line_id, &note_ids).await?)
+        Ok(ledger::allocated_tenders_for_charge(
+            &mut *conn,
+            charge_line_id,
+            ledger::ReturnDocumentKind::CreditNote,
+            &note_ids,
+        )
+        .await?)
     } else {
         Ok(ledger::walkin_tenders_for_sale(&mut *conn, sale_id, &note_ids).await?)
     }
@@ -501,7 +508,7 @@ where
 
     let rows = sqlx::query!(
         r#"
-        SELECT jl.document_id AS "credit_note_id!: Uuid",
+        SELECT je.credit_note_id AS "credit_note_id!: Uuid",
                w.id AS wallet_id,
                w.name AS "wallet_name!",
                jl.payment_method_id AS "payment_method_id!: Uuid",
@@ -513,7 +520,7 @@ where
         JOIN payment_methods pm ON pm.id = jl.payment_method_id
         WHERE je.entry_type = 'credit_note'
           AND jl.line_kind = 'cash_leg'
-          AND jl.document_id = ANY($1)
+          AND je.credit_note_id = ANY($1)
         ORDER BY je.seq ASC, jl.line_no ASC
         "#,
         note_ids
@@ -558,7 +565,7 @@ where
                COALESCE(
                    SUM(
                        CASE
-                           WHEN tgt.line_kind = 'charge' AND tgt.document_id = cn.sale_id
+                           WHEN tgt.line_kind = 'charge' AND tgt_je.sale_id = cn.sale_id
                            THEN a.amount
                            ELSE 0
                        END
@@ -570,7 +577,7 @@ where
                        - COALESCE(
                            SUM(
                                CASE
-                                   WHEN (tgt.line_kind = 'charge' AND tgt.document_id = cn.sale_id)
+                                   WHEN (tgt.line_kind = 'charge' AND tgt_je.sale_id = cn.sale_id)
                                      OR tgt.line_kind = 'return_refund'
                                    THEN a.amount
                                    ELSE 0
@@ -581,11 +588,15 @@ where
                    0
                )::numeric(14, 2) AS "credit_granted!: Decimal"
         FROM credit_notes cn
+        JOIN journal_entries rc_je
+          ON rc_je.credit_note_id = cn.id
+         AND rc_je.entry_type = 'credit_note'
         JOIN journal_lines rc
-          ON rc.document_id = cn.id
+          ON rc.entry_id = rc_je.id
          AND rc.line_kind = 'return_credit'
         LEFT JOIN ledger_allocations a ON a.source_line_id = rc.id
         LEFT JOIN journal_lines tgt ON tgt.id = a.target_line_id
+        LEFT JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
         WHERE cn.id = ANY($1)
         GROUP BY cn.id, rc.credit
         "#,
@@ -1035,11 +1046,9 @@ async fn apply_settlement(
 
     if let Some(lock) = lock {
         let revenue_line =
-            NewJournalLine::debit(SALES_REVENUE_ACCOUNT_ID, JournalLineKind::RevenueLeg, total)
-                .with_document(note_id);
+            NewJournalLine::debit(SALES_REVENUE_ACCOUNT_ID, JournalLineKind::RevenueLeg, total);
         let return_credit_line =
-            NewJournalLine::credit(lock.account_id(), JournalLineKind::ReturnCredit, total)
-                .with_document(note_id);
+            NewJournalLine::credit(lock.account_id(), JournalLineKind::ReturnCredit, total);
         let return_credit_id = return_credit_line.id;
 
         let mut lines = Vec::with_capacity(2 + plan.planned_refunds.len() * 2);
@@ -1049,7 +1058,7 @@ async fn apply_settlement(
         let mut allocs = Vec::new();
         if plan.debt_cancelled > Decimal::ZERO {
             let (charge_line_id, _, _) =
-                ledger::charge_line_for_document(&mut *conn, lock.account_id(), new.sale_id)
+                ledger::charge_line_for_sale(&mut *conn, lock.account_id(), new.sale_id)
                     .await?
                     .ok_or_else(|| {
                         RepoError::Database(sqlx::Error::Protocol(
@@ -1066,12 +1075,10 @@ async fn apply_settlement(
         for (tender, share) in plan.planned_refunds {
             let cash_line =
                 NewJournalLine::credit(tender.wallet_account_id, JournalLineKind::CashLeg, share)
-                    .with_payment_method(Some(tender.payment_method_id))
-                    .with_document(note_id);
+                    .with_payment_method(Some(tender.payment_method_id));
             let refund_line =
                 NewJournalLine::debit(lock.account_id(), JournalLineKind::ReturnRefund, share)
-                    .with_counterpart(cash_line.id)
-                    .with_document(note_id);
+                    .with_counterpart(cash_line.id);
 
             allocs.push(NewAllocation {
                 source_line_id: return_credit_id,
@@ -1122,16 +1129,16 @@ async fn apply_settlement(
     } else {
         // Walk-in sale refund: Dr SalesRevenue(revenue_leg) / Cr Wallet(cash_leg).
         let mut lines = Vec::with_capacity(1 + plan.planned_refunds.len());
-        lines.push(
-            NewJournalLine::debit(SALES_REVENUE_ACCOUNT_ID, JournalLineKind::RevenueLeg, total)
-                .with_document(note_id),
-        );
+        lines.push(NewJournalLine::debit(
+            SALES_REVENUE_ACCOUNT_ID,
+            JournalLineKind::RevenueLeg,
+            total,
+        ));
 
         for (tender, share) in plan.planned_refunds {
             lines.push(
                 NewJournalLine::credit(tender.wallet_account_id, JournalLineKind::CashLeg, share)
-                    .with_payment_method(Some(tender.payment_method_id))
-                    .with_document(note_id),
+                    .with_payment_method(Some(tender.payment_method_id)),
             );
             refunds.push(CreditNoteRefund {
                 wallet_id: tender.wallet_id,

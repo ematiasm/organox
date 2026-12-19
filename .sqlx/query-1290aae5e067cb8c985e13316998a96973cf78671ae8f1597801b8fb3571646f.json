@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            INSERT INTO journal_lines\n                (id, entry_id, line_no, account_id, line_kind, debit, credit,\n                 payment_method_id, counterpart_line_id, document_id)\n            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)\n            ",
+  "query": "\n            INSERT INTO journal_lines\n                (id, entry_id, line_no, account_id, line_kind, debit, credit,\n                 payment_method_id, counterpart_line_id)\n            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)\n            ",
   "describe": {
     "columns": [],
     "parameters": {
@@ -32,11 +32,10 @@
         "Numeric",
         "Numeric",
         "Uuid",
-        "Uuid",
         "Uuid"
       ]
     },
     "nullable": []
   },
-  "hash": "52b636796d1d5d3b29c4686748816361220436e4029b8549f2261a0b7beefa27"
+  "hash": "1290aae5e067cb8c985e13316998a96973cf78671ae8f1597801b8fb3571646f"
 }

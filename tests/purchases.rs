@@ -1461,7 +1461,8 @@ async fn on_account_purchase_auto_applies_prepaid_supplier_credit_oldest_first(p
         "SELECT la.source_line_id, la.amount
          FROM ledger_allocations la
          JOIN journal_lines tl ON tl.id = la.target_line_id
-         WHERE tl.document_id = $1
+         JOIN journal_entries tl_je ON tl_je.id = tl.entry_id
+         WHERE tl_je.purchase_id = $1
          ORDER BY la.created_at ASC, la.id ASC",
     )
     .bind(p1)
@@ -1506,7 +1507,8 @@ async fn on_account_purchase_auto_applies_prepaid_supplier_credit_oldest_first(p
         "SELECT la.source_line_id, la.amount
          FROM ledger_allocations la
          JOIN journal_lines tl ON tl.id = la.target_line_id
-         WHERE tl.document_id = $1
+         JOIN journal_entries tl_je ON tl_je.id = tl.entry_id
+         WHERE tl_je.purchase_id = $1
          ORDER BY la.created_at ASC, la.id ASC",
     )
     .bind(p2)
