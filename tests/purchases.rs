@@ -418,6 +418,8 @@ async fn a_long_note_is_truncated_to_the_documented_bound(pool: PgPool) {
         &[PurchasePaymentInput {
             payment_method_id: cash_method,
             amount: dec!(10.00),
+            reference_number: None,
+            note: None,
         }],
         Decimal::ZERO,
         Some(&long_note),
@@ -458,10 +460,14 @@ async fn completes_a_purchase_atomically_adding_stock_and_deducting_wallets(pool
             PurchasePaymentInput {
                 payment_method_id: cash_method,
                 amount: dec!(500.00),
+                reference_number: None,
+                note: None,
             },
             PurchasePaymentInput {
                 payment_method_id: bank_method,
                 amount: dec!(755.00),
+                reference_number: None,
+                note: None,
             },
         ],
         Decimal::ZERO,
@@ -568,6 +574,8 @@ async fn completion_guards_supplier_items_and_payment_sum_without_partial_writes
         &[PurchasePaymentInput {
             payment_method_id: method_id,
             amount: dec!(200.00),
+            reference_number: None,
+            note: None,
         }],
         Decimal::ZERO,
         None,
@@ -587,6 +595,8 @@ async fn completion_guards_supplier_items_and_payment_sum_without_partial_writes
         &[PurchasePaymentInput {
             payment_method_id: method_id,
             amount: dec!(150.00),
+            reference_number: None,
+            note: None,
         }],
         Decimal::ZERO,
         None,
@@ -617,6 +627,8 @@ async fn completion_guards_supplier_items_and_payment_sum_without_partial_writes
         &[PurchasePaymentInput {
             payment_method_id: method_id,
             amount: dec!(200.00),
+            reference_number: None,
+            note: None,
         }],
         Decimal::ZERO,
         None,
@@ -2503,6 +2515,8 @@ async fn http_purchase_list_supplier_and_product_sku_search(pool: PgPool) {
         &[PurchasePaymentInput {
             payment_method_id: method_id,
             amount: dec!(200.00),
+            reference_number: None,
+            note: None,
         }],
         Decimal::ZERO,
         None,
@@ -2519,6 +2533,8 @@ async fn http_purchase_list_supplier_and_product_sku_search(pool: PgPool) {
         &[PurchasePaymentInput {
             payment_method_id: method_id,
             amount: dec!(150.00),
+            reference_number: None,
+            note: None,
         }],
         Decimal::ZERO,
         None,
@@ -2686,6 +2702,8 @@ async fn supplier_search_treats_like_metacharacters_literally(pool: PgPool) {
         &[PurchasePaymentInput {
             payment_method_id: method_id,
             amount: dec!(10.00),
+            reference_number: None,
+            note: None,
         }],
         Decimal::ZERO,
         None,
@@ -2701,6 +2719,8 @@ async fn supplier_search_treats_like_metacharacters_literally(pool: PgPool) {
         &[PurchasePaymentInput {
             payment_method_id: method_id,
             amount: dec!(10.00),
+            reference_number: None,
+            note: None,
         }],
         Decimal::ZERO,
         None,
@@ -4166,6 +4186,8 @@ async fn keyed_purchase_completion_replays_without_duplicate_writes(pool: PgPool
         "credit_applied",
         "movement_ids",
         "payment_movement_ids",
+        "payment_id",
+        "payment_doc_number",
         "completed_at",
         "cost_changes",
     ] {
@@ -4351,6 +4373,8 @@ async fn concurrent_keyed_purchase_completions_commit_once_and_return_the_same_r
         "credit_applied",
         "movement_ids",
         "payment_movement_ids",
+        "payment_id",
+        "payment_doc_number",
         "completed_at",
         "cost_changes",
     ] {
@@ -4498,4 +4522,498 @@ async fn purchase_doc_numbers_assign_on_completion_skip_drafts_and_preserve_on_r
         Some(first_draft.to_string().as_str())
     );
     assert_eq!(items[1]["doc_number"].as_i64(), Some(1));
+}
+
+// --- Unified operational payments (S5) ----------------------------------
+
+#[sqlx::test]
+async fn purchase_completion_writes_operational_payment_and_exposes_tenders(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "s5-buyer", Role::Manager).await;
+    let supplier = seed_supplier(&pool, "S5 Mill").await;
+    let product = seed_good(&pool, "Flour").await;
+    let (_cash_wallet, cash_method) = seed_wallet_and_method(&pool, "Cash Box", "Cash").await;
+    let (_bank_wallet, bank_method) =
+        seed_wallet_and_method(&pool, "Checking", "Bank Transfer").await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "s5-buyer", &password).await;
+
+    // 1. Draft reports null payment_id, null payment_doc_number, empty payments, on_account = 0.00.
+    let upfront_purchase =
+        prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(100.00)).await;
+    let (status, draft_json) = get_json(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{upfront_purchase}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(draft_json["payment_id"].is_null());
+    assert!(draft_json["payment_doc_number"].is_null());
+    assert_eq!(draft_json["payments"].as_array().unwrap().len(), 0);
+    assert_eq!(draft_json["on_account"], "0.00");
+
+    // 2. Complete multi-tender upfront purchase with trimmed reference/note and blank -> null.
+    let body = json!({
+        "payments": [
+            {
+                "payment_method_id": cash_method,
+                "amount": "40.00",
+                "reference_number": "   ",
+                "note": "  petty cash  "
+            },
+            {
+                "payment_method_id": bank_method,
+                "amount": "60.00",
+                "reference_number": "  TRF-900  ",
+                "note": "   "
+            }
+        ],
+        "idempotency_key": "s5-purch-1"
+    });
+    let (status, done) =
+        complete_purchase_json(&router, &cookie, upfront_purchase, body.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let payment_id: Uuid = done["payment_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(done["payment_doc_number"].as_i64(), Some(1));
+
+    // Verify DB rows in payments and payment_tenders.
+    let payment_row: (
+        String,
+        String,
+        Decimal,
+        Option<Uuid>,
+        Option<Uuid>,
+        Uuid,
+        i64,
+    ) = sqlx::query_as(
+        "SELECT kind, direction, total, supplier_id, purchase_id, journal_entry_id, doc_number
+             FROM payments WHERE id = $1",
+    )
+    .bind(payment_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(payment_row.0, "purchase_payment");
+    assert_eq!(payment_row.1, "outflow");
+    assert_eq!(payment_row.2, dec!(100.00));
+    assert_eq!(payment_row.3, Some(supplier));
+    assert_eq!(payment_row.4, Some(upfront_purchase));
+    assert_eq!(payment_row.6, 1);
+
+    type TenderRow = (i16, Uuid, Decimal, Uuid, Option<String>, Option<String>);
+    let tender_rows: Vec<TenderRow> = sqlx::query_as(
+        "SELECT line_no, payment_method_id, amount, journal_line_id, reference_number, note
+             FROM payment_tenders
+             WHERE payment_id = $1
+             ORDER BY line_no ASC",
+    )
+    .bind(payment_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(tender_rows.len(), 2);
+    assert_eq!(tender_rows[0].0, 1);
+    assert_eq!(tender_rows[0].1, cash_method);
+    assert_eq!(tender_rows[0].2, dec!(40.00));
+    assert_eq!(
+        tender_rows[0].3.to_string(),
+        done["payment_movement_ids"][0].as_str().unwrap()
+    );
+    assert_eq!(tender_rows[0].4, None);
+    assert_eq!(tender_rows[0].5.as_deref(), Some("petty cash"));
+
+    assert_eq!(tender_rows[1].0, 2);
+    assert_eq!(tender_rows[1].1, bank_method);
+    assert_eq!(tender_rows[1].2, dec!(60.00));
+    assert_eq!(
+        tender_rows[1].3.to_string(),
+        done["payment_movement_ids"][1].as_str().unwrap()
+    );
+    assert_eq!(tender_rows[1].4.as_deref(), Some("TRF-900"));
+    assert_eq!(tender_rows[1].5, None);
+
+    // 3. Idempotent replay returns identical payment_id and doc_number with no extra rows.
+    let (status, replay) = complete_purchase_json(&router, &cookie, upfront_purchase, body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replay["payment_id"], done["payment_id"]);
+    assert_eq!(replay["payment_doc_number"], done["payment_doc_number"]);
+    let payment_count: i64 = sqlx::query_scalar("SELECT count(*) FROM payments")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(payment_count, 1);
+
+    // 4. GET /purchases/{id} exposes payments[], on_account, payment_id, payment_doc_number.
+    let (status, detail) = get_json(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{upfront_purchase}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["payment_id"], done["payment_id"]);
+    assert_eq!(detail["payment_doc_number"], 1);
+    assert_eq!(detail["on_account"], "0.00");
+    assert_eq!(detail["payments"].as_array().unwrap().len(), 2);
+    assert_eq!(detail["payments"][0]["payment_method_name"], "Cash");
+    assert_eq!(detail["payments"][0]["wallet_name"], "Cash Box");
+    assert_eq!(detail["payments"][0]["amount"], "40.00");
+    assert!(detail["payments"][0]["reference_number"].is_null());
+    assert_eq!(detail["payments"][0]["note"], "petty cash");
+    assert_eq!(
+        detail["payments"][1]["payment_method_name"],
+        "Bank Transfer"
+    );
+    assert_eq!(detail["payments"][1]["wallet_name"], "Checking");
+    assert_eq!(detail["payments"][1]["amount"], "60.00");
+    assert_eq!(detail["payments"][1]["reference_number"], "TRF-900");
+    assert!(detail["payments"][1]["note"].is_null());
+
+    // 5. Split purchase (upfront + on_account) records only upfront total in payments table.
+    let split_purchase =
+        prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(100.00)).await;
+    let (status, split_done) = complete_purchase_json(
+        &router,
+        &cookie,
+        split_purchase,
+        json!({
+            "payments": [{
+                "payment_method_id": bank_method,
+                "amount": "30.00",
+                "reference_number": "SPLIT-TRF"
+            }],
+            "on_account": "70.00"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let split_payment_id: Uuid = split_done["payment_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(split_done["payment_doc_number"], 2);
+    let split_total: Decimal = sqlx::query_scalar("SELECT total FROM payments WHERE id = $1")
+        .bind(split_payment_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(split_total, dec!(30.00));
+
+    // 6. GET /purchases list includes payments[], on_account, payment_id, payment_doc_number.
+    let (status, list) = get_json(&router, &cookie, "/api/v1/purchases?status=completed").await;
+    assert_eq!(status, StatusCode::OK);
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["payment_id"], split_done["payment_id"]);
+    assert_eq!(items[0]["payment_doc_number"], 2);
+    assert_eq!(items[0]["on_account"], "70.00");
+    assert_eq!(items[0]["payments"][0]["amount"], "30.00");
+    assert_eq!(items[0]["payments"][0]["reference_number"], "SPLIT-TRF");
+    assert_eq!(items[1]["payment_id"], done["payment_id"]);
+    assert_eq!(items[1]["payment_doc_number"], 1);
+    assert_eq!(items[1]["on_account"], "0.00");
+    assert_eq!(items[1]["payments"][1]["reference_number"], "TRF-900");
+}
+
+#[sqlx::test]
+async fn purchase_without_tenders_skips_operational_payment_and_sequence(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "s5-no-tender", Role::Manager).await;
+    let supplier = seed_supplier(&pool, "Credit Mill").await;
+    let product = seed_good(&pool, "Flour").await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "s5-no-tender", &password).await;
+
+    // 1. First upfront purchase gets payment_doc_number = 1.
+    let upfront_1 = prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(50.00)).await;
+    let (status, done_1) = complete_purchase_json(
+        &router,
+        &cookie,
+        upfront_1,
+        json!({ "payments": [{ "payment_method_id": method, "amount": "50.00" }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(done_1["payment_doc_number"], 1);
+
+    // 2. 100% on-account purchase creates NO payments row and returns null payment fields.
+    let credit_purchase =
+        prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(80.00)).await;
+    let credit_body = json!({
+        "payments": [],
+        "on_account": "80.00",
+        "idempotency_key": "s5-purch-credit-only"
+    });
+    let (status, credit_done) =
+        complete_purchase_json(&router, &cookie, credit_purchase, credit_body.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(credit_done["payment_id"].is_null());
+    assert!(credit_done["payment_doc_number"].is_null());
+
+    // Replay preserves null payment fields.
+    let (status, credit_replay) =
+        complete_purchase_json(&router, &cookie, credit_purchase, credit_body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(credit_replay["payment_id"].is_null());
+    assert!(credit_replay["payment_doc_number"].is_null());
+
+    let (status, credit_detail) = get_json(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{credit_purchase}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(credit_detail["payment_id"].is_null());
+    assert!(credit_detail["payment_doc_number"].is_null());
+    assert_eq!(credit_detail["payments"].as_array().unwrap().len(), 0);
+    assert_eq!(credit_detail["on_account"], "80.00");
+
+    // 3. Zero-total purchase creates NO payments row and returns null payment fields.
+    let zero_purchase =
+        prepare_http_draft(&pool, actor, supplier, product, dec!(2), dec!(0.00)).await;
+    let (status, zero_done) =
+        complete_purchase_json(&router, &cookie, zero_purchase, json!({ "payments": [] })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(zero_done["payment_id"].is_null());
+    assert!(zero_done["payment_doc_number"].is_null());
+
+    let (status, zero_detail) = get_json(
+        &router,
+        &cookie,
+        &format!("/api/v1/purchases/{zero_purchase}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(zero_detail["payment_id"].is_null());
+    assert!(zero_detail["payment_doc_number"].is_null());
+    assert_eq!(zero_detail["payments"].as_array().unwrap().len(), 0);
+    assert_eq!(zero_detail["on_account"], "0.00");
+
+    // 4. Next upfront purchase gets contiguous payment_doc_number = 2.
+    let upfront_2 = prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(50.00)).await;
+    let (status, done_2) = complete_purchase_json(
+        &router,
+        &cookie,
+        upfront_2,
+        json!({ "payments": [{ "payment_method_id": method, "amount": "50.00" }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(done_2["payment_doc_number"], 2);
+
+    let total_payments: i64 = sqlx::query_scalar("SELECT count(*) FROM payments")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(total_payments, 2);
+}
+
+#[sqlx::test]
+async fn purchase_completion_validates_tender_text_lengths_with_400(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "s5-len", Role::Manager).await;
+    let supplier = seed_supplier(&pool, "Len Mill").await;
+    let product = seed_good(&pool, "Flour").await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    let purchase = prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(50.00)).await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "s5-len", &password).await;
+
+    // Oversized reference_number (>120 chars) -> 400 Bad Request.
+    let (status, _) = complete_purchase_json(
+        &router,
+        &cookie,
+        purchase,
+        json!({
+            "payments": [{
+                "payment_method_id": method,
+                "amount": "50.00",
+                "reference_number": "r".repeat(121)
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Oversized note (>500 chars) -> 400 Bad Request.
+    let (status, _) = complete_purchase_json(
+        &router,
+        &cookie,
+        purchase,
+        json!({
+            "payments": [{
+                "payment_method_id": method,
+                "amount": "50.00",
+                "note": "n".repeat(501)
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    assert_eq!(purchase_status_text(&pool, purchase).await, "draft");
+    assert_eq!(purchase_stock_movement_count(&pool, purchase).await, 0);
+    assert_eq!(purchase_journal_entry_count(&pool, purchase).await, 0);
+    let payment_count: i64 = sqlx::query_scalar("SELECT count(*) FROM payments")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(payment_count, 0);
+
+    // Exact max lengths (120 / 500) succeed.
+    let (status, _) = complete_purchase_json(
+        &router,
+        &cookie,
+        purchase,
+        json!({
+            "payments": [{
+                "payment_method_id": method,
+                "amount": "50.00",
+                "reference_number": "r".repeat(120),
+                "note": "n".repeat(500)
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn purchase_reads_preserve_tenders_and_on_account_for_baseline_purchases_without_payment_rows(
+    pool: PgPool,
+) {
+    use organox::ledger::{
+        self, JournalEntrySource, JournalEntryType, JournalLineKind, NewAllocation,
+        NewJournalEntry, NewJournalLine, PURCHASES_COST_ACCOUNT_ID,
+    };
+
+    let (actor, password) = seed_user(&pool, "legacy_purch", Role::Owner).await;
+    let supplier = seed_supplier(&pool, "Baseline Supplier").await;
+    let (_wallet_id, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    let wallet_account: Uuid = sqlx::query_scalar(
+        "SELECT w.ledger_account_id
+         FROM payment_methods pm
+         JOIN wallets w ON w.id = pm.wallet_id
+         WHERE pm.id = $1",
+    )
+    .bind(method)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let supplier_account: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM suppliers WHERE id = $1")
+            .bind(supplier)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // Simulate a baseline completed purchase with ledger cash_leg + AP settlement
+    // and NO operational `payments` / `payment_tenders` rows.
+    let purchase_id = Uuid::new_v4();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO purchases (id, supplier_id, supplier_name, status, doc_number, total, created_by, completed_by, completed_at)
+         VALUES ($1, $2, 'Baseline Supplier', 'completed', nextval('public.purchases_doc_number_seq'), 120.00, $3, $3, now())",
+    )
+    .bind(purchase_id)
+    .bind(supplier)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+
+    let charge_line =
+        NewJournalLine::credit(supplier_account, JournalLineKind::Charge, dec!(120.00));
+    let charge_id = charge_line.id;
+    let cash_line = NewJournalLine::credit(wallet_account, JournalLineKind::CashLeg, dec!(120.00))
+        .with_payment_method(Some(method));
+    let payment_line =
+        NewJournalLine::debit(supplier_account, JournalLineKind::Payment, dec!(120.00))
+            .with_counterpart(cash_line.id);
+    let payment_line_id = payment_line.id;
+
+    ledger::post_entry(
+        &mut tx,
+        NewJournalEntry {
+            id: Uuid::now_v7(),
+            entry_type: JournalEntryType::PurchaseCompletion,
+            source: JournalEntrySource::Purchase(purchase_id),
+            reverses_entry_id: None,
+            idempotency_scope: None,
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: None,
+            created_by: actor,
+            lines: vec![
+                NewJournalLine::debit(
+                    PURCHASES_COST_ACCOUNT_ID,
+                    JournalLineKind::PurchasesLeg,
+                    dec!(120.00),
+                ),
+                charge_line,
+                cash_line,
+                payment_line,
+            ],
+        },
+    )
+    .await
+    .unwrap();
+    ledger::insert_allocations(
+        &mut tx,
+        &[NewAllocation {
+            source_line_id: payment_line_id,
+            target_line_id: charge_id,
+            amount: dec!(120.00),
+        }],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let router = app(pool);
+    let cookie = login_cookie(&router, "legacy_purch", &password).await;
+
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/purchases/{purchase_id}"))
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let detail = json_body(res).await;
+    assert!(detail["payment_id"].is_null());
+    assert!(detail["payment_doc_number"].is_null());
+    assert_eq!(detail["on_account"], "0.00");
+    let tenders = detail["payments"].as_array().unwrap();
+    assert_eq!(tenders.len(), 1);
+    assert_eq!(tenders[0]["payment_method_id"], method.to_string());
+    assert_eq!(tenders[0]["amount"], "120.00");
+    assert!(tenders[0]["reference_number"].is_null());
+    assert!(tenders[0]["note"].is_null());
+
+    let list_res = router
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/purchases?status=completed")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_res.status(), StatusCode::OK);
+    let list = json_body(list_res).await;
+    let entry = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == purchase_id.to_string())
+        .expect("baseline purchase in list");
+    assert_eq!(entry["on_account"], "0.00");
+    assert_eq!(entry["payments"].as_array().unwrap().len(), 1);
+    assert_eq!(entry["payments"][0]["amount"], "120.00");
 }

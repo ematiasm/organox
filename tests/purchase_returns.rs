@@ -199,6 +199,8 @@ async fn complete_purchase(
         .map(|&(payment_method_id, amount)| PurchasePaymentInput {
             payment_method_id,
             amount,
+            reference_number: None,
+            note: None,
         })
         .collect();
     purchases::complete(pool, draft_id, actor, &payment_inputs, on_account, None)
@@ -1080,6 +1082,8 @@ async fn purchase_return_rejects_quantity_above_numeric_ceiling_with_422(pool: P
         &[PurchasePaymentInput {
             payment_method_id: method,
             amount: dec!(50.00),
+            reference_number: None,
+            note: None,
         }],
         Decimal::ZERO,
         None,
@@ -1238,6 +1242,8 @@ async fn refunded_supplier_purchase_return_credit_does_not_block_later_wallet_re
         &[PurchasePaymentInput {
             payment_method_id: cash_method,
             amount: dec!(100.00),
+            reference_number: None,
+            note: None,
         }],
         Decimal::ZERO,
         None,
@@ -1364,6 +1370,8 @@ async fn purchase_returns_match_per_line_half_away_from_zero_rounding_across_two
         &[PurchasePaymentInput {
             payment_method_id: cash_method,
             amount: dec!(1.02),
+            reference_number: None,
+            note: None,
         }],
         Decimal::ZERO,
         None,

@@ -115,6 +115,9 @@ pub enum PurchaseError {
     #[error("the supplier account is busy, retry")]
     SupplierAccountBusy,
 
+    #[error(transparent)]
+    InvalidPaymentText(#[from] crate::payments::operational::PaymentTextError),
+
     #[error("internal purchase error")]
     Internal(#[from] RepoError),
 }
@@ -472,6 +475,7 @@ fn map_repo_error(err: RepoError) -> PurchaseError {
         RepoError::OnAccountPrecision => PurchaseError::OnAccountPrecision,
         RepoError::OnAccountTooLarge => PurchaseError::OnAccountTooLarge,
         RepoError::SupplierAccountBusy => PurchaseError::SupplierAccountBusy,
+        RepoError::InvalidPaymentText(err) => PurchaseError::InvalidPaymentText(err),
         RepoError::Database(sql) if crate::error::is_quantity_rule_violation(&sql) => {
             crate::error::log_quantity_rule_violation(&sql);
             PurchaseError::QuantityRuleConflict

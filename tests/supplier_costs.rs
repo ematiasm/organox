@@ -151,6 +151,8 @@ async fn complete_single_line_purchase(
         vec![PurchasePaymentInput {
             payment_method_id: method_id,
             amount: unit_cost,
+            reference_number: None,
+            note: None,
         }]
     } else {
         vec![]

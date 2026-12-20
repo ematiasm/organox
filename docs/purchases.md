@@ -160,6 +160,8 @@ BEGIN
       for each upfront tender: Dr SupplierAP (payment) / Cr Wallet (cash_leg), allocated to charge
     if on_account > 0:
       apply_available_credit oldest-first -> ledger_allocations (returns credit_applied)
+    if payments non-empty:
+      INSERT payments (kind = 'purchase_payment', direction = 'outflow') + payment_tenders (1:1 with cash_leg lines)
 COMMIT
 ```
 
@@ -205,7 +207,9 @@ The transaction rolls back without writing, and the API answers `200` with the
 original `CompletedPurchaseResponse` reconstructed from persisted rows:
 `doc_number`, `total`, and `completed_at` from the locked row (without advancing
 `purchases_doc_number_seq`), `movement_ids` from `stock_movements.purchase_id`, `payment_movement_ids` from the
-`purchase_completion` journal entry's `cash_leg` lines, and `credit_applied`
+`purchase_completion` journal entry's `cash_leg` lines, `payment_id` and
+`payment_doc_number` from the `payments` header (when upfront tenders were paid,
+without advancing `payments_doc_number_seq`), and `credit_applied`
 from the allocations targeting that entry's `charge` line whose source entry
 predates the purchase entry. Later supplier payments or return credits
 allocated to the same charge line are never included, so `credit_applied`
@@ -213,7 +217,7 @@ stays what completion originally reported. `cost_changes` is recomputed from
 the completed lines against the current catalog cost and supplier cost history,
 so a retry before applying pricing still presents the pending cost review and
 a retry after applying it returns an empty list. No second stock movement,
-journal entry, or allocation is written.
+journal entry, operational payment, or allocation is written.
 - **Completed row with no key or a different key**: `409 Conflict` (the purchase
 is closed), as before. A discarded draft is physically deleted and returns `404`.
 - **Draft row**: completion proceeds normally and stores the key. If another
@@ -308,6 +312,20 @@ positive-total purchase posts through the supplier's AP sub-ledger:
   `CompletedPurchaseResponse.credit_applied` reports how much advance credit
   covered automatically (`"0.00"` when none applied).
 
+- **Operational payment record (`payments` + `payment_tenders`)**: whenever at
+  least one upfront tender is paid (`!payments.is_empty()`), completion
+  atomically inserts one `payments` header (`kind = 'purchase_payment'`,
+  `direction = 'outflow'`, `total = Σ payments`, `purchase_id = purchases.id`,
+  `supplier_id = purchases.supplier_id`, `journal_entry_id`) and one
+  `payment_tenders` row per tender (`line_no = 1..=N`, linked 1:1 to each wallet
+  `cash_leg` `journal_line_id`, carrying optional trimmed `reference_number`
+  <= 120 chars and `note` <= 500 chars; oversized values return `400`).
+  Purchases paid 100% on account or with zero total skip the operational payment
+  header (`payment_id = null`, `payment_doc_number = null`) and do not consume
+  `payments_doc_number_seq`. Reading a purchase back returns `payments[]`
+  (method, wallet, amount, `reference_number`, `note` in `line_no` order),
+  `on_account` (`total - Σ payments`), `payment_id`, and `payment_doc_number`.
+
 See `docs/supplier-accounts.md` for the full payables sub-ledger, supplier
 payments, credit refunds, and payables aging.
 
@@ -376,8 +394,8 @@ All routes require a session (`401` without a cookie). Errors use
 | Method | Route | What it does |
 |---|---|---|
 | POST | `/api/v1/purchases/draft` | Opens a draft or reuses the operator's open one (`201` created, `200` reused) |
-| GET | `/api/v1/purchases?status=&supplier_id=&supplier_search=&product_search=&limit=&offset=` | Paginated purchases (`{items, limit, offset, total}`), newest first; every item carries `doc_number` (`null` while draft, sequential positive integer once completed) and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the purchase, or of its creator while draft; preserved even if the user is later deactivated, `null` only if the user row is gone) |
-| GET | `/api/v1/purchases/{id}` | Full purchase with `doc_number`, items (including `product_name`, `product_sku`, `unit_code`, and live `catalog_cost`), `purchase_date`, `due_date`, `external_reference`, `operator` (`ActorRef`), supplier snapshot/live name and tax ID (`supplier_tax_id`), and calculated/frozen total |
+| GET | `/api/v1/purchases?status=&supplier_id=&supplier_search=&product_search=&limit=&offset=` | Paginated purchases (`{items, limit, offset, total}`), newest first; every item carries `doc_number` (`null` while draft, sequential positive integer once completed), `payments[]`, `on_account`, `payment_id`, `payment_doc_number`, and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the purchase, or of its creator while draft; preserved even if the user is later deactivated, `null` only if the user row is gone) |
+| GET | `/api/v1/purchases/{id}` | Full purchase with `doc_number`, items (including `product_name`, `product_sku`, `unit_code`, and live `catalog_cost`), `payments` (each tender as `{payment_method_id, payment_method_name, wallet_id, wallet_name, amount, reference_number, note}` ordered by `line_no`), `on_account`, `payment_id`, `payment_doc_number`, `purchase_date`, `due_date`, `external_reference`, `operator` (`ActorRef`), supplier snapshot/live name and tax ID (`supplier_tax_id`), and calculated/frozen total |
 | PUT | `/api/v1/purchases/{id}/supplier` | Attaches or clears the draft's supplier (`{"supplier_id": "<uuid>"}` or `null`) and applies/clears default `due_date` from `payment_term_days` |
 | PUT | `/api/v1/purchases/{id}/date` | Updates the draft's `purchase_date` (`{"purchase_date": "YYYY-MM-DD"}`) and shifts default `due_date` if untouched |
 | PUT | `/api/v1/purchases/{id}/due-date` | Sets or clears the draft's `due_date` (`{"due_date": "YYYY-MM-DD"}` or `null`) |
@@ -385,7 +403,7 @@ All routes require a session (`401` without a cookie). Errors use
 | POST | `/api/v1/purchases/{id}/items` | Adds a line (if already present, adds quantity and updates `unit_cost`) |
 | PUT | `/api/v1/purchases/{id}/items/{product_id}` | Sets `quantity` (`> 0`) and `unit_cost` |
 | DELETE | `/api/v1/purchases/{id}/items/{product_id}` | Removes the line |
-| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase and assigns `doc_number` from `purchases_doc_number_seq` (`payments`, optional `on_account`, optional `note`, optional `purchase_date`, optional `external_reference`, optional tri-state `due_date`, optional `idempotency_key`), writes `stock_movements`, `product_supplier_costs` (for `unit_cost > 0`), and a balanced `journal_entry` (Option A `charge` + upfront `payment`/`cash_leg` + automatic `credit_applied`), returning `doc_number` and `cost_changes[]` for lines differing from `products.cost` |
+| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase and assigns `doc_number` from `purchases_doc_number_seq` (`payments` with optional tender `reference_number` <= 120 chars and `note` <= 500 chars; oversized values return `400`, optional `on_account`, optional `note`, optional `purchase_date`, optional `external_reference`, optional tri-state `due_date`, optional `idempotency_key`), writes `stock_movements`, `product_supplier_costs` (for `unit_cost > 0`), a balanced `journal_entry` (Option A `charge` + upfront `payment`/`cash_leg` + automatic `credit_applied`), and an operational `payments` header (`purchase_payment`) + `payment_tenders` when upfront tenders are paid, returning `doc_number`, `payment_id`, `payment_doc_number`, and `cost_changes[]` for lines differing from `products.cost` |
 | POST | `/api/v1/purchases/{id}/cancel` | Discards a `draft` by physically deleting it and its items (`204`, without consuming a `doc_number`); `409` on completed, `404` if missing |
 
 ## What is missing

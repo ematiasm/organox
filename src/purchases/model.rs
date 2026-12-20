@@ -121,6 +121,23 @@ impl PurchaseItem {
 pub struct PurchasePaymentInput {
     pub payment_method_id: Uuid,
     pub amount: Decimal,
+    /// Optional external payment reference (transfer ID, check number, receipt).
+    pub reference_number: Option<String>,
+    /// Optional tender-level note.
+    pub note: Option<String>,
+}
+
+/// One tender recorded for a completed purchase: how much was paid, with which
+/// method and from which wallet, ordered by `payment_tenders.line_no`.
+#[derive(Debug, Clone)]
+pub struct PurchasePayment {
+    pub payment_method_id: Uuid,
+    pub payment_method_name: String,
+    pub wallet_id: Uuid,
+    pub wallet_name: String,
+    pub amount: Decimal,
+    pub reference_number: Option<String>,
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -152,6 +169,15 @@ pub struct Purchase {
     /// Public operator attribution for the purchase: the user who completed it,
     /// or its creator while it is still a draft. `None` when that user row is gone.
     pub operator: Option<crate::auth::ActorRef>,
+    /// Tenders paid from wallets at completion, ordered by `payment_tenders.line_no`.
+    /// Empty for drafts, zero-total purchases, or 100% on-account purchases.
+    pub payments: Vec<PurchasePayment>,
+    /// Operational payment header ID created at completion when upfront tenders
+    /// were paid; `None` for drafts, zero-total purchases, or 100% on-account purchases.
+    pub payment_id: Option<Uuid>,
+    /// Sequential operational payment document number assigned at completion;
+    /// `None` when no operational payment was recorded.
+    pub payment_doc_number: Option<i64>,
 }
 
 impl Purchase {
@@ -160,6 +186,16 @@ impl Purchase {
     pub fn total(&self) -> Decimal {
         self.frozen_total
             .unwrap_or_else(|| self.items.iter().map(PurchaseItem::subtotal).sum())
+    }
+
+    /// Portion of a completed purchase's total charged to the supplier's account
+    /// instead of paid upfront from wallets: `total == Σ payments + on_account`.
+    /// A draft has no payments and no account charge yet.
+    pub fn on_account(&self) -> Decimal {
+        if self.status != PurchaseStatus::Completed {
+            return Decimal::ZERO;
+        }
+        self.total() - self.payments.iter().map(|p| p.amount).sum::<Decimal>()
     }
 
     pub fn item_count(&self) -> usize {
@@ -204,8 +240,51 @@ mod tests {
             created_at: Utc::now(),
             completed_at: None,
             operator: None,
+            payments: vec![],
+            payment_id: None,
+            payment_doc_number: None,
         };
         assert_eq!(purchase.total(), dec!(450.25));
+        assert_eq!(purchase.on_account(), dec!(0));
+    }
+
+    #[test]
+    fn on_account_is_the_part_the_tenders_did_not_cover() {
+        let tender = |amount: Decimal| PurchasePayment {
+            payment_method_id: Uuid::now_v7(),
+            payment_method_name: "Bank transfer".into(),
+            wallet_id: Uuid::now_v7(),
+            wallet_name: "Bank".into(),
+            amount,
+            reference_number: Some("TRF-1".into()),
+            note: None,
+        };
+
+        let mut purchase = Purchase {
+            id: Uuid::now_v7(),
+            status: PurchaseStatus::Completed,
+            doc_number: Some(1),
+            items: vec![item(dec!(1), dec!(100.00))],
+            frozen_total: Some(dec!(100.00)),
+            supplier_id: Some(Uuid::now_v7()),
+            supplier_name: Some("Mill".into()),
+            supplier_tax_id: None,
+            purchase_date: NaiveDate::from_ymd_opt(2026, 5, 12).unwrap(),
+            due_date: None,
+            note: None,
+            external_reference: None,
+            created_by: Uuid::now_v7(),
+            created_at: Utc::now(),
+            completed_at: Some(Utc::now()),
+            operator: None,
+            payments: vec![tender(dec!(40.00))],
+            payment_id: Some(Uuid::now_v7()),
+            payment_doc_number: Some(1),
+        };
+        assert_eq!(purchase.on_account(), dec!(60.00));
+
+        purchase.payments.push(tender(dec!(60.00)));
+        assert_eq!(purchase.on_account(), dec!(0.00));
     }
 
     #[test]

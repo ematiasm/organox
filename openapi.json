@@ -3385,6 +3385,16 @@
               }
             }
           },
+          "400": {
+            "description": "Malformed payload or tender reference_number/note exceeds max length",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "401": {
             "description": "No session",
             "content": {
@@ -7284,6 +7294,22 @@
               "format": "uuid"
             }
           },
+          "payment_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential operational payment document number assigned at completion;\n`null` when no operational payment was recorded."
+          },
+          "payment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Operational payment header ID created when upfront tenders were paid;\n`null` for zero-total or 100% on-account purchases."
+          },
           "payment_movement_ids": {
             "type": "array",
             "items": {
@@ -9328,9 +9354,69 @@
             "type": "string",
             "example": "1255.00"
           },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional tender-level note. Trimmed; blank strings normalize to `null`;\nmax 500 characters."
+          },
           "payment_method_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional external payment reference (transfer ID, check number, receipt).\nTrimmed; blank strings normalize to `null`; max 120 characters."
+          }
+        }
+      },
+      "PurchasePaymentResponse": {
+        "type": "object",
+        "description": "One tender paid at purchase completion: the method used, the wallet the\nmoney left, how much, and optional reference/note. A purchase can have\nseveral; a draft has none.",
+        "required": [
+          "payment_method_id",
+          "payment_method_name",
+          "wallet_id",
+          "wallet_name",
+          "amount"
+        ],
+        "properties": {
+          "amount": {
+            "type": "string",
+            "description": "Money with two decimals.",
+            "example": "1255.00"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional tender-level note recorded for this tender."
+          },
+          "payment_method_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "payment_method_name": {
+            "type": "string"
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional external payment reference recorded for this tender."
+          },
+          "wallet_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "wallet_name": {
+            "type": "string"
           }
         }
       },
@@ -9343,7 +9429,9 @@
           "total",
           "item_count",
           "purchase_date",
-          "created_at"
+          "created_at",
+          "payments",
+          "on_account"
         ],
         "properties": {
           "completed_at": {
@@ -9400,6 +9488,11 @@
               "null"
             ]
           },
+          "on_account": {
+            "type": "string",
+            "description": "Portion of the total charged to the supplier's account instead of paid\nupfront from wallets; `\"0.00\"` unless the purchase used the account.\n`Σ payments + on_account == total` for a completed purchase.",
+            "example": "0.00"
+          },
           "operator": {
             "oneOf": [
               {
@@ -9410,6 +9503,29 @@
                 "type": "null"
               }
             ]
+          },
+          "payment_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential operational payment document number assigned at completion;\n`null` when no operational payment was recorded."
+          },
+          "payment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Operational payment header ID created at completion when upfront tenders\nwere paid; `null` for drafts, zero-total purchases, or 100% on-account purchases."
+          },
+          "payments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PurchasePaymentResponse"
+            },
+            "description": "Tenders paid from wallets at completion, ordered by `payment_tenders.line_no`."
           },
           "purchase_date": {
             "type": "string",
