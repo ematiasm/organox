@@ -2068,6 +2068,18 @@ export interface components {
             doc_number: number;
             movement_ids: string[];
             /**
+             * Format: int64
+             * @description Sequential operational payment document number assigned at completion;
+             *     `null` when no operational payment was recorded.
+             */
+            payment_doc_number?: number | null;
+            /**
+             * Format: uuid
+             * @description Operational payment header ID created when upfront tenders were collected;
+             *     `null` for zero-total or 100% on-account sales.
+             */
+            payment_id?: string | null;
+            /**
              * @description One movement per payment, so the client can follow the money into its
              *     wallets without a second request.
              */
@@ -3417,20 +3429,34 @@ export interface components {
              * @example 1500.00
              */
             amount: string;
+            /**
+             * @description Optional tender-level note. Trimmed; blank strings normalize to `null`;
+             *     max 500 characters.
+             */
+            note?: string | null;
             /** Format: uuid */
             payment_method_id: string;
+            /**
+             * @description Optional external payment reference (card batch, transfer ID, check number).
+             *     Trimmed; blank strings normalize to `null`; max 120 characters.
+             */
+            reference_number?: string | null;
         };
         /**
          * @description One tender that settled part of a sale at checkout: the method it was paid
-         *     with, the wallet the money entered and how much. A sale can have several;
-         *     a draft has none.
+         *     with, the wallet the money entered, how much, and optional reference/note.
+         *     A sale can have several; a draft has none.
          */
         SalePaymentResponse: {
             /** @description Money with two decimals. */
             amount: string;
+            /** @description Optional tender-level note recorded for this tender. */
+            note?: string | null;
             /** Format: uuid */
             payment_method_id: string;
             payment_method_name: string;
+            /** @description Optional external payment reference recorded for this tender. */
+            reference_number?: string | null;
             /** Format: uuid */
             wallet_id: string;
             wallet_name: string;
@@ -3478,8 +3504,20 @@ export interface components {
             on_account: string;
             operator?: components["schemas"]["ActorRef"] | null;
             /**
-             * @description Tenders collected at the till, in the order they were posted. A sale
-             *     can be paid with several.
+             * Format: int64
+             * @description Sequential operational payment document number assigned at completion;
+             *     `null` when no operational payment was recorded.
+             */
+            payment_doc_number?: number | null;
+            /**
+             * Format: uuid
+             * @description Operational payment header ID created at completion when upfront tenders
+             *     were collected; `null` for drafts, zero-total sales, or 100% on-account sales.
+             */
+            payment_id?: string | null;
+            /**
+             * @description Tenders collected at the till, ordered by `payment_tenders.line_no`.
+             *     A sale can be paid with several.
              */
             payments: components["schemas"]["SalePaymentResponse"][];
             status: components["schemas"]["SaleStatus"];
@@ -7508,6 +7546,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CompletedSaleResponse"];
+                };
+            };
+            /** @description Malformed payload or tender reference_number/note exceeds max length */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description No session */

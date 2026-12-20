@@ -91,6 +91,7 @@ BEGIN
   if total > 0:
     POST balanced journal_entry (entry_type='sale_completion', sale_id=sale.id)
     if on_account > 0 → apply_available_credit
+    if payments non-empty → INSERT payments (kind='sale_payment', direction='inflow') + payment_tenders (1:1 with cash_leg lines)
 COMMIT
 ```
 
@@ -209,11 +210,13 @@ original `CompletedSaleResponse` reconstructed from persisted rows: `doc_number`
 `total`, and `completed_at` from the locked row (without advancing
 `sales_doc_number_seq`), `movement_ids` from `stock_movements.sale_id`,
 `payment_movement_ids` from the `sale_completion` journal entry's `cash_leg`
-lines, and `credit_applied` from the allocations targeting that entry's
+lines, `payment_id` and `payment_doc_number` from the `payments` header (when
+upfront tenders were collected, without advancing `payments_doc_number_seq`),
+and `credit_applied` from the allocations targeting that entry's
 `charge` line whose source entry predates the sale entry. Later customer
 receipts or return credits allocated to the same charge line are never
 included, so `credit_applied` stays what checkout originally reported. No
-second stock movement, journal entry, or allocation is written.
+second stock movement, journal entry, operational payment, or allocation is written.
 - **Completed row with no key or a different key**: `409 Conflict` (the sale is
 closed), as before. A discarded draft is physically deleted and returns `404`.
 - **Draft row**: completion proceeds normally and stores the key. If another
@@ -246,15 +249,15 @@ the row.
 | Method | Route | What it does |
 |---|---|---|
 | POST | `/api/v1/sales/draft` | Opens a draft or returns the open one (`reused: true`) |
-| GET | `/api/v1/sales/{id}` | Sale with `doc_number` (`null` while draft, sequential positive integer once completed), items (each carrying `product_name`, `product_sku`, `unit_code`, and its product's `unit`), total, `payments` (each tender as `{payment_method_id, payment_method_name, wallet_id, wallet_name, amount}`), `on_account`, `customer_id`, `customer_name`, `customer_tax_id`, `due_date`, and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the sale, or its creator while draft; preserved if deactivated, `null` only if the user row is gone) |
+| GET | `/api/v1/sales/{id}` | Sale with `doc_number` (`null` while draft, sequential positive integer once completed), items (each carrying `product_name`, `product_sku`, `unit_code`, and its product's `unit`), total, `payments` (each tender as `{payment_method_id, payment_method_name, wallet_id, wallet_name, amount, reference_number, note}` ordered by `line_no`), `on_account`, `payment_id`, `payment_doc_number`, `customer_id`, `customer_name`, `customer_tax_id`, `due_date`, and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the sale, or its creator while draft; preserved if deactivated, `null` only if the user row is gone) |
 | POST | `/api/v1/sales/{id}/items` | Adds; if it was already there, adds the quantity |
 | PUT | `/api/v1/sales/{id}/items/{product_id}` | Sets the quantity; `0` removes it |
 | DELETE | `/api/v1/sales/{id}/items/{product_id}` | Removes the item |
-| POST | `/api/v1/sales/{id}/complete` | Charges and assigns `doc_number` from `sales_doc_number_seq`; takes the list of `payments`, the optional `on_account` part, an optional tri-state `due_date`, and an optional `idempotency_key`; repeating the same key on this sale replays `200` with the same `doc_number` without writing again, a different/missing key on a closed sale or a key owned by another sale is `409`, and a blank/overlong key is `422` |
+| POST | `/api/v1/sales/{id}/complete` | Charges and assigns `doc_number` from `sales_doc_number_seq`; takes the list of `payments` (each supporting optional `reference_number` <= 120 chars and `note` <= 500 chars; oversized values return `400`), the optional `on_account` part, an optional tri-state `due_date`, and an optional `idempotency_key`; when upfront tenders are collected, records one operational `payments` header (`sale_payment`) and `payment_tenders` rows and returns `payment_id` and `payment_doc_number` (`null` for 100% on-account or zero-total sales); repeating the same key on this sale replays `200` with the same `doc_number`, `payment_id`, and `payment_doc_number` without writing again, a different/missing key on a closed sale or a key owned by another sale is `409`, and a blank/overlong key is `422` |
 | POST | `/api/v1/sales/{id}/cancel` | Cancels the draft (without consuming a `doc_number`) |
 | PUT | `/api/v1/sales/{id}/customer` | Attaches or clears the draft's customer; body `{"customer_id": "<uuid>"}` or `{"customer_id": null}` |
 | PUT | `/api/v1/sales/{id}/due-date` | Sets or clears the draft's `due_date` (`{"due_date": "YYYY-MM-DD"}` or `null`) |
-| GET | `/api/v1/sales` | Charged sales, newest first, paginated with `limit` (1–200, default 50) and `offset`; returns `{items, limit, offset, total}`, where each sale carries its `doc_number`, `payments`, `on_account`, and `operator: { id, display_name } \| null` (`ActorRef`) |
+| GET | `/api/v1/sales` | Charged sales, newest first, paginated with `limit` (1–200, default 50) and `offset`; returns `{items, limit, offset, total}`, where each sale carries its `doc_number`, `payments`, `on_account`, `payment_id`, `payment_doc_number`, and `operator: { id, display_name } \| null` (`ActorRef`) |
 
 `GET /api/v1/sales` answers one page of charged sales plus the total number of
 charged sales, so a client can walk the history without asking for an unbounded
@@ -286,12 +289,28 @@ Charging requires that `Σ payments + on_account == sale.total`.
     `CompletedSaleResponse.credit_applied` reports how much credit applied
     automatically; `on_account - credit_applied` is the net debt added.
 
+- **Operational payment record (`payments` + `payment_tenders`)**: whenever at
+  least one upfront tender is collected (`!payments.is_empty()`), completion
+  atomically inserts one `payments` header (`kind = 'sale_payment'`,
+  `direction = 'inflow'`, `total = Σ payments`, `sale_id = sale.id`,
+  `customer_id = sale.customer_id`, `journal_entry_id`) and one `payment_tenders`
+  row per tender (`line_no = 1..=N`, linked 1:1 to each wallet `cash_leg`
+  `journal_line_id`, carrying optional trimmed `reference_number` and `note`).
+  Sales paid 100% on account or with zero total skip the operational payment
+  header (`payment_id = null`, `payment_doc_number = null`) and do not consume
+  `payments_doc_number_seq`.
+
 Reading a sale back reports the same split: `SaleResponse.payments` lists every
-checkout tender (method, wallet, amount) in posting order and
-`SaleResponse.on_account` is the part charged to the customer's account, so for
-a completed sale `Σ payments + on_account == total`. A draft sale reports no
-payments and `"0.00"` on account. Credit-note refunds are separate documents and
-never rewrite the sale's original payments.
+checkout tender (method, wallet, amount, reference_number, note) ordered by
+`payment_tenders.line_no` (falling back to ledger `cash_leg` `line_no` if a
+baseline completed sale predates operational payment headers),
+`SaleResponse.payment_id` and `SaleResponse.payment_doc_number` link to the
+operational payment header when present, and `SaleResponse.on_account` is the
+part charged to the customer's account, so for a completed sale
+`Σ payments + on_account == total`. A draft sale reports no payments, `"0.00"`
+on account, and `null` payment header fields.
+Credit-note refunds are separate documents and never rewrite the sale's original
+payments.
 
 Wallets, payment methods, and the unified double-entry core have their own
 document: `docs/payments.md`. The receivables sub-ledger, collections, credit
