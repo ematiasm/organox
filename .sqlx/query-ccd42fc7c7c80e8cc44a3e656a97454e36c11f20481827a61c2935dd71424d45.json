@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT je.sale_id AS \"sale_id!\",\n               jl.payment_method_id AS \"payment_method_id!\",\n               pm.name AS \"payment_method_name!\",\n               w.id AS \"wallet_id!\",\n               w.name AS \"wallet_name!\",\n               jl.debit::numeric(14,2) AS \"amount!: Decimal\"\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        JOIN payment_methods pm ON pm.id = jl.payment_method_id\n        JOIN wallets w ON w.ledger_account_id = jl.account_id\n        WHERE je.entry_type = 'sale_completion'\n          AND je.sale_id = ANY($1)\n          AND jl.line_kind = 'cash_leg'\n          AND jl.payment_method_id IS NOT NULL\n        ORDER BY je.sale_id, je.seq, jl.line_no\n        ",
+  "query": "\n        SELECT je.sale_id AS \"sale_id!\",\n               jl.payment_method_id AS \"payment_method_id!\",\n               pm.name AS \"payment_method_name!\",\n               w.id AS \"wallet_id!\",\n               w.name AS \"wallet_name!\",\n               jl.debit::numeric(14,2) AS \"amount!: Decimal\",\n               pt.reference_number,\n               pt.note\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.id\n        JOIN payment_methods pm ON pm.id = jl.payment_method_id\n        JOIN wallets w ON w.ledger_account_id = jl.account_id\n        WHERE je.entry_type = 'sale_completion'\n          AND je.sale_id = ANY($1)\n          AND jl.line_kind = 'cash_leg'\n          AND jl.payment_method_id IS NOT NULL\n        ORDER BY je.sale_id, je.seq, COALESCE(pt.line_no, jl.line_no), jl.line_no\n        ",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,28 @@
             "name": "debit"
           }
         }
+      },
+      {
+        "ordinal": 6,
+        "name": "reference_number",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "payment_tenders",
+            "name": "reference_number"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "payment_tenders",
+            "name": "note"
+          }
+        }
       }
     ],
     "parameters": {
@@ -81,8 +103,10 @@
       false,
       false,
       false,
-      false
+      false,
+      true,
+      true
     ]
   },
-  "hash": "8c9826c6f610c5e83f85e961ec9cdf850e1a605f9c18c17759fb070480bb4117"
+  "hash": "ccd42fc7c7c80e8cc44a3e656a97454e36c11f20481827a61c2935dd71424d45"
 }

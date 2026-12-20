@@ -157,6 +157,8 @@ async fn charged_sale(
         &[SalePaymentInput {
             payment_method_id: method,
             amount: total,
+            reference_number: None,
+            note: None,
         }],
     )
     .await
@@ -363,6 +365,8 @@ async fn notes_and_their_items_are_read_in_a_stable_order(pool: PgPool) {
         &[SalePaymentInput {
             payment_method_id: cash(&pool).await,
             amount: total,
+            reference_number: None,
+            note: None,
         }],
     )
     .await
@@ -685,10 +689,14 @@ async fn a_cash_and_card_sale_refunds_both_wallets_in_proportion(pool: PgPool) {
             SalePaymentInput {
                 payment_method_id: cash_method,
                 amount: dec!(100),
+                reference_number: None,
+                note: None,
             },
             SalePaymentInput {
                 payment_method_id: card_method,
                 amount: dec!(200),
+                reference_number: None,
+                note: None,
             },
         ],
     )
@@ -834,10 +842,14 @@ async fn every_refund_movement_names_the_note_that_caused_it(pool: PgPool) {
             SalePaymentInput {
                 payment_method_id: cash_method,
                 amount: dec!(50),
+                reference_number: None,
+                note: None,
             },
             SalePaymentInput {
                 payment_method_id: card_method,
                 amount: dec!(150),
+                reference_number: None,
+                note: None,
             },
         ],
     )
@@ -1131,6 +1143,8 @@ async fn a_fractional_quantity_returns_a_consistent_amount(pool: PgPool) {
         &[SalePaymentInput {
             payment_method_id: cash(&pool).await,
             amount: dec!(1.00),
+            reference_number: None,
+            note: None,
         }],
     )
     .await
@@ -1250,6 +1264,8 @@ async fn the_cumulative_refund_cannot_exceed_the_sale_total(pool: PgPool) {
         &[SalePaymentInput {
             payment_method_id: method,
             amount: dec!(0.67),
+            reference_number: None,
+            note: None,
         }],
     )
     .await
@@ -1624,6 +1640,8 @@ async fn a_fractional_sale_discloses_the_money_allowance(pool: PgPool) {
         &[SalePaymentInput {
             payment_method_id: method,
             amount: dec!(0.67),
+            reference_number: None,
+            note: None,
         }],
     )
     .await
@@ -1971,6 +1989,8 @@ async fn sale_part_on_account(
             vec![SalePaymentInput {
                 payment_method_id: method,
                 amount: at_till,
+                reference_number: None,
+                note: None,
             }]
         })
         .unwrap_or_default();
@@ -2257,10 +2277,14 @@ async fn a_note_on_a_cash_sale_keeps_refunding_its_payments(pool: PgPool) {
             SalePaymentInput {
                 payment_method_id: cash_method,
                 amount: dec!(100.00),
+                reference_number: None,
+                note: None,
             },
             SalePaymentInput {
                 payment_method_id: bank_method,
                 amount: dec!(200.00),
+                reference_number: None,
+                note: None,
             },
         ],
     )
@@ -2526,14 +2550,20 @@ async fn partial_refunds_across_three_tenders_do_not_fail_with_alabama_paradox(p
             SalePaymentInput {
                 payment_method_id: cash_method,
                 amount: dec!(3.00),
+                reference_number: None,
+                note: None,
             },
             SalePaymentInput {
                 payment_method_id: card_method,
                 amount: dec!(3.00),
+                reference_number: None,
+                note: None,
             },
             SalePaymentInput {
                 payment_method_id: digital_method,
                 amount: dec!(1.00),
+                reference_number: None,
+                note: None,
             },
         ],
     )
@@ -2819,6 +2849,8 @@ async fn credit_notes_match_per_line_half_away_from_zero_rounding_across_two_mid
         &[SalePaymentInput {
             payment_method_id: method,
             amount: dec!(1.02),
+            reference_number: None,
+            note: None,
         }],
     )
     .await
@@ -2901,6 +2933,8 @@ async fn customer_credit_surplus_allocates_fifo_blocks_wallet_refund_with_409_an
         &[SalePaymentInput {
             payment_method_id: method,
             amount: dec!(150.00),
+            reference_number: None,
+            note: None,
         }],
         Decimal::ZERO,
     )
@@ -3266,6 +3300,8 @@ async fn charged_customer_sale(
         &[SalePaymentInput {
             payment_method_id: method,
             amount: total,
+            reference_number: None,
+            note: None,
         }],
     )
     .await

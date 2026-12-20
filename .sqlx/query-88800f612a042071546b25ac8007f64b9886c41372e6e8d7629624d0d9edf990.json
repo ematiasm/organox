@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT s.id, s.status AS \"status: SaleStatus\", s.doc_number, s.total, s.created_by, s.created_at, s.completed_at,\n               -- Name precedence: a completed sale carries the frozen snapshot\n               -- (non-NULL), which wins; a draft has none yet, so the joined\n               -- live name shows and still tracks a rename.\n               COALESCE(s.customer_name, c.name) AS \"customer_name?\",\n               -- Tax ID precedence: drafts read the live customer, closed sales\n               -- read the frozen snapshot even when it is NULL, so a tax ID\n               -- added later never leaks onto a historical sale.\n               CASE WHEN s.status = 'draft' THEN c.tax_id ELSE s.customer_tax_id END AS \"customer_tax_id?\",\n                s.customer_id,\n                s.due_date,\n                u.id AS \"operator_id?\",\n                u.display_name AS \"operator_display_name?\"\n        FROM sales s\n        LEFT JOIN customers c ON c.id = s.customer_id\n        LEFT JOIN users u ON u.id = COALESCE(s.completed_by, s.created_by)\n        WHERE s.id = $1\n        ",
+  "query": "\n        SELECT s.id, s.status AS \"status: SaleStatus\", s.doc_number, s.total, s.created_by, s.created_at, s.completed_at,\n               -- Name precedence: a completed sale carries the frozen snapshot\n               -- (non-NULL), which wins; a draft has none yet, so the joined\n               -- live name shows and still tracks a rename.\n               COALESCE(s.customer_name, c.name) AS \"customer_name?\",\n               -- Tax ID precedence: drafts read the live customer, closed sales\n               -- read the frozen snapshot even when it is NULL, so a tax ID\n               -- added later never leaks onto a historical sale.\n               CASE WHEN s.status = 'draft' THEN c.tax_id ELSE s.customer_tax_id END AS \"customer_tax_id?\",\n                s.customer_id,\n                s.due_date,\n                u.id AS \"operator_id?\",\n                u.display_name AS \"operator_display_name?\",\n                pay.id AS \"payment_id?\",\n                pay.doc_number AS \"payment_doc_number?\"\n        FROM sales s\n        LEFT JOIN customers c ON c.id = s.customer_id\n        LEFT JOIN users u ON u.id = COALESCE(s.completed_by, s.created_by)\n        LEFT JOIN payments pay ON pay.sale_id = s.id AND pay.kind = 'sale_payment'\n        WHERE s.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -135,6 +135,28 @@
             "name": "display_name"
           }
         }
+      },
+      {
+        "ordinal": 13,
+        "name": "payment_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "payment_doc_number?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "doc_number"
+          }
+        }
       }
     ],
     "parameters": {
@@ -155,8 +177,10 @@
       true,
       true,
       true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "6d44f34a64964fe9874ea74bd54f05c2d55cb1edbc8d248b389890752f94cd38"
+  "hash": "88800f612a042071546b25ac8007f64b9886c41372e6e8d7629624d0d9edf990"
 }

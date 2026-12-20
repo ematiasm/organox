@@ -65,8 +65,8 @@ pub struct SaleItemResponse {
 }
 
 /// One tender that settled part of a sale at checkout: the method it was paid
-/// with, the wallet the money entered and how much. A sale can have several;
-/// a draft has none.
+/// with, the wallet the money entered, how much, and optional reference/note.
+/// A sale can have several; a draft has none.
 #[derive(Serialize, ToSchema)]
 pub struct SalePaymentResponse {
     pub payment_method_id: Uuid,
@@ -75,6 +75,10 @@ pub struct SalePaymentResponse {
     pub wallet_name: String,
     /// Money with two decimals.
     pub amount: String,
+    /// Optional external payment reference recorded for this tender.
+    pub reference_number: Option<String>,
+    /// Optional tender-level note recorded for this tender.
+    pub note: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -103,13 +107,19 @@ pub struct SaleResponse {
     /// Public operator attribution: the user who completed the sale, or its
     /// creator while still a draft. `null` only when that user row is gone.
     pub operator: Option<crate::auth::ActorRef>,
-    /// Tenders collected at the till, in the order they were posted. A sale
-    /// can be paid with several.
+    /// Tenders collected at the till, ordered by `payment_tenders.line_no`.
+    /// A sale can be paid with several.
     pub payments: Vec<SalePaymentResponse>,
     /// Portion of the total charged to the customer's account instead of
     /// collected at the till; `"0.00"` unless the sale used the account.
     /// `Σ payments + on_account == total` for a completed sale.
     pub on_account: String,
+    /// Operational payment header ID created at completion when upfront tenders
+    /// were collected; `null` for drafts, zero-total sales, or 100% on-account sales.
+    pub payment_id: Option<Uuid>,
+    /// Sequential operational payment document number assigned at completion;
+    /// `null` when no operational payment was recorded.
+    pub payment_doc_number: Option<i64>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -143,6 +153,12 @@ pub struct CompletedSaleResponse {
     /// One movement per payment, so the client can follow the money into its
     /// wallets without a second request.
     pub payment_movement_ids: Vec<Uuid>,
+    /// Operational payment header ID created when upfront tenders were collected;
+    /// `null` for zero-total or 100% on-account sales.
+    pub payment_id: Option<Uuid>,
+    /// Sequential operational payment document number assigned at completion;
+    /// `null` when no operational payment was recorded.
+    pub payment_doc_number: Option<i64>,
     pub completed_at: DateTime<Utc>,
 }
 
@@ -154,6 +170,14 @@ pub struct SalePaymentRequest {
     /// calculated, or the charge is rejected with 422.
     #[schema(value_type = String, example = "1500.00")]
     pub amount: Decimal,
+    /// Optional external payment reference (card batch, transfer ID, check number).
+    /// Trimmed; blank strings normalize to `null`; max 120 characters.
+    #[serde(default)]
+    pub reference_number: Option<String>,
+    /// Optional tender-level note. Trimmed; blank strings normalize to `null`;
+    /// max 500 characters.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// How the sale is paid. Required: a sale never closes without saying where the
@@ -385,6 +409,8 @@ async fn remove_item(
     request_body = CompleteSaleRequest,
     responses(
         (status = 200, description = "Sale completed", body = CompletedSaleResponse),
+        (status = 400, description = "Malformed payload or tender reference_number/note exceeds max length", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
         (status = 401, description = "No session", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 404, description = "Not found", body = crate::openapi::Problem,
@@ -407,6 +433,8 @@ async fn complete_sale(
         .map(|payment| SalePaymentInput {
             payment_method_id: payment.payment_method_id,
             amount: payment.amount,
+            reference_number: payment.reference_number,
+            note: payment.note,
         })
         .collect();
 
@@ -427,6 +455,8 @@ async fn complete_sale(
         credit_applied: format_money(done.credit_applied),
         movement_ids: done.movement_ids,
         payment_movement_ids: done.payment_movement_ids,
+        payment_id: done.payment_id,
+        payment_doc_number: done.payment_doc_number,
         completed_at: done.completed_at,
     }))
 }
@@ -600,6 +630,8 @@ fn to_response(sale: Sale) -> SaleResponse {
             wallet_id: payment.wallet_id,
             wallet_name: payment.wallet_name,
             amount: format_money(payment.amount),
+            reference_number: payment.reference_number,
+            note: payment.note,
         })
         .collect();
 
@@ -612,6 +644,8 @@ fn to_response(sale: Sale) -> SaleResponse {
         items,
         payments,
         on_account,
+        payment_id: sale.payment_id,
+        payment_doc_number: sale.payment_doc_number,
         customer_id: sale.customer_id,
         customer_name: sale.customer_name,
         customer_tax_id: sale.customer_tax_id,
@@ -693,6 +727,7 @@ impl From<SalesError> for AppError {
             }
             SalesError::CustomerInactive => AppError::Conflict(err.to_string()),
             SalesError::CustomerAccountBusy => AppError::Conflict(err.to_string()),
+            SalesError::InvalidPaymentText(_) => AppError::BadRequest(err.to_string()),
             SalesError::Internal(repo) => AppError::Internal(repo.to_string()),
         }
     }

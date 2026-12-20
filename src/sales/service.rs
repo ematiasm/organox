@@ -119,6 +119,9 @@ pub enum SalesError {
     #[error("the customer is deactivated and cannot be attached to a sale")]
     CustomerInactive,
 
+    #[error(transparent)]
+    InvalidPaymentText(#[from] crate::payments::operational::PaymentTextError),
+
     #[error("internal sales error")]
     Internal(#[from] RepoError),
 }
@@ -170,6 +173,7 @@ fn map_repo_error(err: RepoError) -> SalesError {
         }
         RepoError::CustomerAccountBusy => SalesError::CustomerAccountBusy,
         RepoError::CustomerInactive => SalesError::CustomerInactive,
+        RepoError::InvalidPaymentText(err) => SalesError::InvalidPaymentText(err),
         RepoError::Database(sql) if crate::error::is_quantity_rule_violation(&sql) => {
             crate::error::log_quantity_rule_violation(&sql);
             SalesError::QuantityRuleConflict

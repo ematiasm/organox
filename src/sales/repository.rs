@@ -17,6 +17,11 @@ use crate::ledger::{
     self, JournalEntrySource, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry,
     NewJournalLine, SALES_REVENUE_ACCOUNT_ID,
 };
+use crate::payments::operational::{
+    NewOperationalPayment, NewPaymentTender, OperationalPaymentError, OperationalPaymentKind,
+    PaymentTextError, insert_operational_payment, normalize_reference_number,
+    normalize_tender_note,
+};
 use crate::payments::repository as payments;
 
 const SALES_IDEMPOTENCY_KEY_UNIQUE: &str = "sales_idempotency_key_unique";
@@ -114,6 +119,9 @@ pub enum RepoError {
 
     #[error("the customer is deactivated and cannot be attached to a sale")]
     CustomerInactive,
+
+    #[error(transparent)]
+    InvalidPaymentText(#[from] PaymentTextError),
 
     #[error(transparent)]
     Database(#[from] sqlx::Error),
@@ -568,10 +576,13 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
                 s.customer_id,
                 s.due_date,
                 u.id AS "operator_id?",
-                u.display_name AS "operator_display_name?"
+                u.display_name AS "operator_display_name?",
+                pay.id AS "payment_id?",
+                pay.doc_number AS "payment_doc_number?"
         FROM sales s
         LEFT JOIN customers c ON c.id = s.customer_id
         LEFT JOIN users u ON u.id = COALESCE(s.completed_by, s.created_by)
+        LEFT JOIN payments pay ON pay.sale_id = s.id AND pay.kind = 'sale_payment'
         WHERE s.id = $1
         "#,
         sale_id
@@ -610,13 +621,14 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
     // commit between them. Skipping tenders only when the observed row is a
     // draft keeps a stale draft response from mixing a concurrent completion's
     // tenders while preserving persisted history for every other status.
-    let payments = if row.status != SaleStatus::Draft {
-        sale_payments(pool, &[sale_id])
+    let (payments, payment_id, payment_doc_number) = if row.status != SaleStatus::Draft {
+        let tenders = sale_payments(pool, &[sale_id])
             .await?
             .remove(&sale_id)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        (tenders, row.payment_id, row.payment_doc_number)
     } else {
-        Vec::new()
+        (Vec::new(), None, None)
     };
 
     Ok(Some(Sale {
@@ -651,6 +663,8 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
             })
             .collect(),
         payments,
+        payment_id,
+        payment_doc_number,
     }))
 }
 
@@ -678,15 +692,20 @@ pub async fn find_open_draft_for_user(
 }
 
 /// Tenders collected at checkout for each sale in `sale_ids`, keyed by sale and
-/// ordered by the posting order of the sale's ledger entry.
+/// ordered by `payment_tenders.line_no` (falling back to `journal_lines.line_no`).
 ///
-/// Every completed sale — walk-in or registered customer — posts one wallet
-/// `cash_leg` debit per tender on its `sale_completion` entry, so one batched
-/// read covers both checkout paths. The on-account part never becomes a tender.
+/// Queries the ledger `cash_leg` lines and `LEFT JOIN`s `payment_tenders` on
+/// `journal_line_id` so newly completed sales expose `reference_number` and
+/// `note` while any baseline completed sale lacking an operational `payments`
+/// header still reports its exact collected tenders and `on_account` balance.
 async fn sale_payments(
     pool: &PgPool,
     sale_ids: &[Uuid],
 ) -> Result<HashMap<Uuid, Vec<SalePayment>>, RepoError> {
+    if sale_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
     let rows = sqlx::query!(
         r#"
         SELECT je.sale_id AS "sale_id!",
@@ -694,16 +713,19 @@ async fn sale_payments(
                pm.name AS "payment_method_name!",
                w.id AS "wallet_id!",
                w.name AS "wallet_name!",
-               jl.debit::numeric(14,2) AS "amount!: Decimal"
+               jl.debit::numeric(14,2) AS "amount!: Decimal",
+               pt.reference_number,
+               pt.note
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id
+        LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.id
         JOIN payment_methods pm ON pm.id = jl.payment_method_id
         JOIN wallets w ON w.ledger_account_id = jl.account_id
         WHERE je.entry_type = 'sale_completion'
           AND je.sale_id = ANY($1)
           AND jl.line_kind = 'cash_leg'
           AND jl.payment_method_id IS NOT NULL
-        ORDER BY je.sale_id, je.seq, jl.line_no
+        ORDER BY je.sale_id, je.seq, COALESCE(pt.line_no, jl.line_no), jl.line_no
         "#,
         sale_ids
     )
@@ -718,6 +740,8 @@ async fn sale_payments(
             wallet_id: row.wallet_id,
             wallet_name: row.wallet_name,
             amount: row.amount,
+            reference_number: row.reference_number,
+            note: row.note,
         });
     }
 
@@ -735,15 +759,20 @@ pub struct CompletedSale {
     pub credit_applied: Decimal,
     pub movement_ids: Vec<Uuid>,
     pub payment_movement_ids: Vec<Uuid>,
+    pub payment_id: Option<Uuid>,
+    pub payment_doc_number: Option<i64>,
     pub completed_at: DateTime<Utc>,
 }
 
-/// One payment resolved against its method: which wallet it pays into, and the
-/// amount already rounded to the column's scale.
+/// One payment resolved against its method: which wallet it pays into, the
+/// validated amount, and normalized optional reference/note metadata.
 struct ResolvedCharge {
     payment_method_id: Uuid,
+    wallet_id: Uuid,
     wallet_account_id: Uuid,
     amount: Decimal,
+    reference_number: Option<String>,
+    note: Option<String>,
 }
 
 /// Check the payments against the total and resolve each one to its wallet.
@@ -765,6 +794,9 @@ async fn resolve_payments(
     let mut resolved = Vec::with_capacity(payments_input.len());
 
     for payment in payments_input {
+        let reference_number = normalize_reference_number(payment.reference_number.as_deref())?;
+        let note = normalize_tender_note(payment.note.as_deref())?;
+
         if payment.amount <= Decimal::ZERO {
             return Err(RepoError::PaymentAmountNotPositive);
         }
@@ -793,8 +825,11 @@ async fn resolve_payments(
 
         resolved.push(ResolvedCharge {
             payment_method_id: method.id,
+            wallet_id: method.wallet_id,
             wallet_account_id: method.wallet_account_id,
             amount,
+            reference_number,
+            note,
         });
     }
 
@@ -820,6 +855,19 @@ fn map_payment_error(err: payments::RepoError) -> RepoError {
     match err {
         payments::RepoError::Database(sql) => RepoError::Database(sql),
         _ => RepoError::PaymentMethodUnavailable,
+    }
+}
+
+fn map_operational_payment_error(err: OperationalPaymentError) -> RepoError {
+    match err {
+        OperationalPaymentError::InvalidText(text) => RepoError::InvalidPaymentText(text),
+        OperationalPaymentError::TenderAmountNotPositive => RepoError::PaymentAmountNotPositive,
+        OperationalPaymentError::TenderAmountPrecision => RepoError::PaymentAmountPrecision,
+        OperationalPaymentError::AmountTooLarge => RepoError::PaymentAmountTooLarge,
+        OperationalPaymentError::Database(sql) => RepoError::Database(sql),
+        other => RepoError::Database(sqlx::Error::Protocol(format!(
+            "operational payment write rejected validated sale tenders: {other}"
+        ))),
     }
 }
 
@@ -982,6 +1030,21 @@ async fn reconstruct_completed_sale(
     .fetch_one(&mut *conn)
     .await?;
 
+    let payment = sqlx::query!(
+        r#"
+        SELECT id, doc_number
+        FROM payments
+        WHERE sale_id = $1
+          AND kind = 'sale_payment'
+        "#,
+        sale_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (payment_id, payment_doc_number) = payment
+        .map(|p| (Some(p.id), Some(p.doc_number)))
+        .unwrap_or((None, None));
+
     Ok(CompletedSale {
         sale_id,
         doc_number,
@@ -989,6 +1052,8 @@ async fn reconstruct_completed_sale(
         credit_applied,
         movement_ids,
         payment_movement_ids,
+        payment_id,
+        payment_doc_number,
         completed_at,
     })
 }
@@ -1169,11 +1234,16 @@ async fn insert_stock_movements(
     Ok(movement_ids)
 }
 
+#[derive(Debug)]
+struct PostedSaleLedger {
+    journal_entry_id: Option<Uuid>,
+    payment_movement_ids: Vec<Uuid>,
+    credit_applied: Decimal,
+}
+
 /// Post the balanced double-entry journal entry for a completed sale under
 /// Option A (ADR 0015), allocate upfront payments to the AR charge, and
 /// auto-apply pre-existing customer credit to any remaining `on_account` debt.
-///
-/// Returns `(payment_movement_ids, credit_applied)`.
 #[allow(clippy::too_many_arguments)]
 async fn post_sale_ledger_entry(
     conn: &mut sqlx::PgConnection,
@@ -1184,14 +1254,19 @@ async fn post_sale_ledger_entry(
     on_account: Decimal,
     note: &str,
     actor: Uuid,
-) -> Result<(Vec<Uuid>, Decimal), RepoError> {
+) -> Result<PostedSaleLedger, RepoError> {
     if on_account > Decimal::ZERO && customer_lock.is_none() {
         return Err(RepoError::SettlementWithoutLock);
     }
     if total <= Decimal::ZERO {
-        return Ok((Vec::new(), Decimal::ZERO));
+        return Ok(PostedSaleLedger {
+            journal_entry_id: None,
+            payment_movement_ids: Vec::new(),
+            credit_applied: Decimal::ZERO,
+        });
     }
 
+    let entry_id = Uuid::now_v7();
     let mut payment_movement_ids = Vec::with_capacity(charges.len());
 
     if let Some(lock) = customer_lock {
@@ -1229,7 +1304,7 @@ async fn post_sale_ledger_entry(
         ledger::post_entry(
             &mut *conn,
             NewJournalEntry {
-                id: Uuid::now_v7(),
+                id: entry_id,
                 entry_type: JournalEntryType::SaleCompletion,
                 source: JournalEntrySource::Sale(sale_id),
                 reverses_entry_id: None,
@@ -1258,7 +1333,11 @@ async fn post_sale_ledger_entry(
             Decimal::ZERO
         };
 
-        Ok((payment_movement_ids, credit_applied))
+        Ok(PostedSaleLedger {
+            journal_entry_id: Some(entry_id),
+            payment_movement_ids,
+            credit_applied,
+        })
     } else {
         // Anonymous walk-in sale: Dr Wallet(cash_leg) / Cr SalesRevenue(revenue_leg).
         let mut lines = Vec::with_capacity(charges.len() + 1);
@@ -1281,7 +1360,7 @@ async fn post_sale_ledger_entry(
         ledger::post_entry(
             &mut *conn,
             NewJournalEntry {
-                id: Uuid::now_v7(),
+                id: entry_id,
                 entry_type: JournalEntryType::SaleCompletion,
                 source: JournalEntrySource::Sale(sale_id),
                 reverses_entry_id: None,
@@ -1295,7 +1374,11 @@ async fn post_sale_ledger_entry(
         )
         .await?;
 
-        Ok((payment_movement_ids, Decimal::ZERO))
+        Ok(PostedSaleLedger {
+            journal_entry_id: Some(entry_id),
+            payment_movement_ids,
+            credit_applied: Decimal::ZERO,
+        })
     }
 }
 
@@ -1501,7 +1584,7 @@ pub async fn complete_with_idempotency(
             }
             Err(err) => return Err(err),
         };
-    let (payment_movement_ids, credit_applied) = post_sale_ledger_entry(
+    let posted = post_sale_ledger_entry(
         &mut tx,
         customer_lock.as_ref(),
         sale_id,
@@ -1513,15 +1596,58 @@ pub async fn complete_with_idempotency(
     )
     .await?;
 
+    let (payment_id, payment_doc_number) = if !charges.is_empty() {
+        let journal_entry_id = posted.journal_entry_id.ok_or_else(|| {
+            RepoError::Database(sqlx::Error::Protocol(format!(
+                "completed sale {sale_id} posted tenders without a journal entry"
+            )))
+        })?;
+        let tenders = charges
+            .iter()
+            .zip(posted.payment_movement_ids.iter())
+            .map(|(charge, &journal_line_id)| NewPaymentTender {
+                payment_method_id: charge.payment_method_id,
+                wallet_id: charge.wallet_id,
+                amount: charge.amount,
+                journal_line_id,
+                reference_number: charge.reference_number.clone(),
+                note: charge.note.clone(),
+            })
+            .collect();
+        let recorded = insert_operational_payment(
+            &mut tx,
+            NewOperationalPayment {
+                kind: OperationalPaymentKind::SalePayment,
+                journal_entry_id,
+                customer_id,
+                supplier_id: None,
+                sale_id: Some(sale_id),
+                purchase_id: None,
+                credit_note_id: None,
+                purchase_return_id: None,
+                note: None,
+                created_by: actor,
+                tenders,
+            },
+        )
+        .await
+        .map_err(map_operational_payment_error)?;
+        (Some(recorded.id), Some(recorded.doc_number))
+    } else {
+        (None, None)
+    };
+
     tx.commit().await?;
 
     Ok(CompletedSale {
         sale_id,
         doc_number,
         total,
-        credit_applied,
+        credit_applied: posted.credit_applied,
         movement_ids,
-        payment_movement_ids,
+        payment_movement_ids: posted.payment_movement_ids,
+        payment_id,
+        payment_doc_number,
         completed_at,
     })
 }
@@ -1548,10 +1674,13 @@ pub async fn list_completed(
                 s.due_date,
                 u.id AS "operator_id?",
                 u.display_name AS "operator_display_name?",
+                pay.id AS "payment_id?",
+                pay.doc_number AS "payment_doc_number?",
                 COUNT(*) OVER () AS "row_total!"
         FROM sales s
         LEFT JOIN customers c ON c.id = s.customer_id
         LEFT JOIN users u ON u.id = COALESCE(s.completed_by, s.created_by)
+        LEFT JOIN payments pay ON pay.sale_id = s.id AND pay.kind = 'sale_payment'
         WHERE s.status = 'completed'
         ORDER BY s.completed_at DESC, s.id DESC
         LIMIT $1 OFFSET $2
@@ -1635,6 +1764,8 @@ pub async fn list_completed(
                 row.operator_display_name,
             ),
             payments: payments_by_sale.remove(&row.id).unwrap_or_default(),
+            payment_id: row.payment_id,
+            payment_doc_number: row.payment_doc_number,
         })
         .collect();
 

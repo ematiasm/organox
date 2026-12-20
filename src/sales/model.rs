@@ -95,11 +95,14 @@ pub struct SalePaymentInput {
     pub payment_method_id: Uuid,
     /// Positive. The sum of every input must equal the server-computed total.
     pub amount: Decimal,
+    /// Optional external payment reference (transfer ID, card batch, check number).
+    pub reference_number: Option<String>,
+    /// Optional tender-level note.
+    pub note: Option<String>,
 }
 
 /// One tender recorded for a completed sale: how much was paid, with which
-/// method and into which wallet. Ordered like the posting order of the sale's
-/// ledger entry.
+/// method and into which wallet, ordered by `payment_tenders.line_no`.
 #[derive(Debug, Clone)]
 pub struct SalePayment {
     pub payment_method_id: Uuid,
@@ -107,6 +110,8 @@ pub struct SalePayment {
     pub wallet_id: Uuid,
     pub wallet_name: String,
     pub amount: Decimal,
+    pub reference_number: Option<String>,
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -137,9 +142,15 @@ pub struct Sale {
     /// Public operator attribution: the user who completed the sale, or its
     /// creator while still a draft. `None` only when that user row is gone.
     pub operator: Option<crate::auth::ActorRef>,
-    /// Tenders collected at checkout, in posting order. Empty for a sale that
-    /// never completed.
+    /// Tenders collected at checkout, ordered by `payment_tenders.line_no`.
+    /// Empty for drafts, zero-total sales, or 100% on-account sales.
     pub payments: Vec<SalePayment>,
+    /// Operational payment header ID created at completion when tenders were
+    /// collected; `None` for drafts, zero-total sales, or 100% on-account sales.
+    pub payment_id: Option<Uuid>,
+    /// Sequential operational payment document number assigned at completion;
+    /// `None` when no operational payment was recorded.
+    pub payment_doc_number: Option<i64>,
 }
 
 impl Sale {
@@ -209,6 +220,8 @@ mod tests {
             due_date: None,
             operator: None,
             payments: vec![],
+            payment_id: None,
+            payment_doc_number: None,
         };
 
         // 5600.00 + ROUND(1800.495, 2) [= 1800.50] + 0.30 = 7400.80
@@ -232,6 +245,8 @@ mod tests {
             due_date: None,
             operator: None,
             payments: vec![],
+            payment_id: None,
+            payment_doc_number: None,
         };
         assert_eq!(sale.total(), dec!(1.01));
     }
@@ -253,6 +268,8 @@ mod tests {
             due_date: None,
             operator: None,
             payments: vec![],
+            payment_id: None,
+            payment_doc_number: None,
         };
         assert_eq!(sale.total(), Decimal::ZERO);
         assert_eq!(sale.item_count(), 0);
@@ -267,6 +284,8 @@ mod tests {
             wallet_id: Uuid::now_v7(),
             wallet_name: "Caja".into(),
             amount,
+            reference_number: None,
+            note: None,
         };
 
         let mut sale = Sale {
@@ -284,6 +303,8 @@ mod tests {
             due_date: None,
             operator: None,
             payments: vec![payment(dec!(40))],
+            payment_id: Some(Uuid::now_v7()),
+            payment_doc_number: Some(1),
         };
         assert_eq!(sale.on_account(), dec!(60));
 
@@ -296,6 +317,8 @@ mod tests {
             frozen_total: None,
             completed_at: None,
             payments: vec![],
+            payment_id: None,
+            payment_doc_number: None,
             ..sale
         };
         assert_eq!(draft.on_account(), dec!(0));

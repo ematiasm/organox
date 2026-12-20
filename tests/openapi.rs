@@ -567,3 +567,66 @@ fn document_number_fields_are_exposed_in_openapi_schemas() {
         );
     }
 }
+
+#[test]
+fn operational_payments_sales_schemas_are_documented() {
+    let spec = spec_json();
+    let schemas = &spec["components"]["schemas"];
+
+    for field in ["reference_number", "note"] {
+        assert!(
+            schemas["SalePaymentRequest"]["properties"]
+                .get(field)
+                .is_some(),
+            "SalePaymentRequest.{field} missing"
+        );
+    }
+
+    for field in [
+        "payment_method_id",
+        "payment_method_name",
+        "wallet_id",
+        "wallet_name",
+        "amount",
+        "reference_number",
+        "note",
+    ] {
+        assert!(
+            schemas["SalePaymentResponse"]["properties"]
+                .get(field)
+                .is_some(),
+            "SalePaymentResponse.{field} missing"
+        );
+    }
+    let amount_raw = serde_json::to_string(&schemas["SalePaymentResponse"]["properties"]["amount"])
+        .expect("amount schema");
+    assert!(
+        amount_raw.contains("\"string\"") && !amount_raw.contains("\"number\""),
+        "SalePaymentResponse.amount must be string: {amount_raw}"
+    );
+
+    for schema_name in ["SaleResponse", "CompletedSaleResponse"] {
+        assert!(
+            schemas[schema_name]["properties"]
+                .get("payment_id")
+                .is_some(),
+            "{schema_name}.payment_id missing"
+        );
+        let doc_prop = schemas[schema_name]["properties"]
+            .get("payment_doc_number")
+            .unwrap_or_else(|| panic!("{schema_name}.payment_doc_number missing"));
+        let raw = serde_json::to_string(doc_prop).unwrap();
+        assert!(
+            raw.contains("\"integer\"") && raw.contains("\"null\""),
+            "{schema_name}.payment_doc_number must be nullable integer: {raw}"
+        );
+    }
+
+    let paths = spec["paths"].as_object().expect("paths object");
+    assert!(
+        paths["/api/v1/sales/{id}/complete"]["post"]["responses"]
+            .get("400")
+            .is_some(),
+        "POST /api/v1/sales/{{id}}/complete must document 400 response"
+    );
+}
