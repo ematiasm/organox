@@ -101,6 +101,12 @@ pub struct PurchaseReturnResponse {
     pub credit_granted: String,
     pub items: Vec<PurchaseReturnItemResponse>,
     pub refunds: Vec<PurchaseReturnRefundResponse>,
+    /// Operational payment header ID created when wallet refunds were posted;
+    /// `null` for debt-only, `supplier_credit`, zero-total, or legacy returns.
+    pub payment_id: Option<Uuid>,
+    /// Sequential operational payment document number (`payments.doc_number`);
+    /// `null` when no operational payment header was recorded.
+    pub payment_doc_number: Option<i64>,
     pub created_at: DateTime<Utc>,
     /// Public operator attribution for the user who registered the return.
     pub operator: Option<crate::auth::ActorRef>,
@@ -309,6 +315,8 @@ fn to_response(detail: PurchaseReturnDetail) -> PurchaseReturnResponse {
                 amount: format_money(refund.amount),
             })
             .collect(),
+        payment_id: detail.ret.payment_id,
+        payment_doc_number: detail.ret.payment_doc_number,
         created_at: detail.ret.created_at,
         operator: detail.ret.operator,
     }

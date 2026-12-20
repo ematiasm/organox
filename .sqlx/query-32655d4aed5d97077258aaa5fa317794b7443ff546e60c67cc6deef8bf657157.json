@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT pr.id,\n                   pr.doc_number,\n                   pr.purchase_id,\n                   pr.total,\n                   pr.surplus_mode AS \"surplus_mode: SurplusMode\",\n                   pr.reason,\n                   pr.created_by,\n                   pr.created_at AS \"created_at!\",\n                   u.id AS \"operator_id?\",\n                   u.display_name AS \"operator_display_name?\"\n            FROM purchase_returns pr\n            LEFT JOIN users u ON u.id = pr.created_by\n            WHERE pr.purchase_id = $1\n            ORDER BY pr.created_at, pr.id\n            ",
+  "query": "\n            SELECT pr.id,\n                   pr.doc_number,\n                   pr.purchase_id,\n                   pr.total,\n                   pr.surplus_mode AS \"surplus_mode: SurplusMode\",\n                   pr.reason,\n                   p.id AS \"payment_id?\",\n                   p.doc_number AS \"payment_doc_number?\",\n                   pr.created_by,\n                   pr.created_at AS \"created_at!\",\n                   u.id AS \"operator_id?\",\n                   u.display_name AS \"operator_display_name?\"\n            FROM purchase_returns pr\n            LEFT JOIN payments p ON p.purchase_return_id = pr.id\n            LEFT JOIN users u ON u.id = pr.created_by\n            WHERE pr.purchase_id = $1 AND pr.idempotency_key = $2\n            ORDER BY pr.created_at, pr.id\n            ",
   "describe": {
     "columns": [
       {
@@ -81,6 +81,28 @@
       },
       {
         "ordinal": 6,
+        "name": "payment_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "payment_doc_number?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
         "name": "created_by",
         "type_info": "Uuid",
         "origin": {
@@ -91,7 +113,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 9,
         "name": "created_at!",
         "type_info": "Timestamptz",
         "origin": {
@@ -102,7 +124,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 10,
         "name": "operator_id?",
         "type_info": "Uuid",
         "origin": {
@@ -113,7 +135,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 11,
         "name": "operator_display_name?",
         "type_info": "Text",
         "origin": {
@@ -126,7 +148,8 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Uuid",
+        "Text"
       ]
     },
     "nullable": [
@@ -139,8 +162,10 @@
       false,
       false,
       false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "065902e9150856f0c4ed626bc4ac50f7124fc2f85d4a6e70eef8ca55de885253"
+  "hash": "32655d4aed5d97077258aaa5fa317794b7443ff546e60c67cc6deef8bf657157"
 }

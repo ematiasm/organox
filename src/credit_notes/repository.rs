@@ -21,6 +21,10 @@ use crate::ledger::{
     self, JournalEntrySource, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry,
     NewJournalLine, RefundableTender, SALES_REVENUE_ACCOUNT_ID,
 };
+use crate::payments::operational::{
+    NewOperationalPayment, NewPaymentTender, OperationalPaymentError, OperationalPaymentKind,
+    insert_operational_payment,
+};
 use crate::sales::model::SaleStatus;
 
 #[derive(Debug, thiserror::Error)]
@@ -134,6 +138,15 @@ fn map_account_error(err: customer_accounts::RepoError) -> RepoError {
         customer_accounts::RepoError::Database(sql) => RepoError::Database(sql),
         other => RepoError::Database(sqlx::Error::Protocol(format!(
             "the customer account refused a note this transaction had validated: {other}"
+        ))),
+    }
+}
+
+fn map_operational_payment_error(err: OperationalPaymentError) -> RepoError {
+    match err {
+        OperationalPaymentError::Database(sql) => RepoError::Database(sql),
+        other => RepoError::Database(sqlx::Error::Protocol(format!(
+            "operational payment insert failed for validated credit note refund: {other}"
         ))),
     }
 }
@@ -359,6 +372,8 @@ struct StoredNote {
     surplus_mode: CreditNoteSurplusMode,
     reason: Option<String>,
     total: Decimal,
+    payment_id: Option<Uuid>,
+    payment_doc_number: Option<i64>,
     created_by: Uuid,
     created_at: DateTime<Utc>,
     operator: Option<crate::auth::ActorRef>,
@@ -386,11 +401,14 @@ where
                    cn.surplus_mode AS "surplus_mode: CreditNoteSurplusMode",
                    cn.reason,
                    cn.total,
+                   p.id AS "payment_id?",
+                   p.doc_number AS "payment_doc_number?",
                    cn.created_by,
                    cn.created_at AS "created_at!",
                    u.id AS "operator_id?",
                    u.display_name AS "operator_display_name?"
             FROM credit_notes cn
+            LEFT JOIN payments p ON p.credit_note_id = cn.id
             LEFT JOIN users u ON u.id = cn.created_by
             WHERE cn.sale_id = $1 AND cn.idempotency_key = $2
             ORDER BY cn.created_at, cn.id
@@ -408,6 +426,8 @@ where
             surplus_mode: row.surplus_mode,
             reason: row.reason,
             total: row.total,
+            payment_id: row.payment_id,
+            payment_doc_number: row.payment_doc_number,
             created_by: row.created_by,
             created_at: row.created_at,
             operator: crate::auth::ActorRef::from_optional(
@@ -425,11 +445,14 @@ where
                    cn.surplus_mode AS "surplus_mode: CreditNoteSurplusMode",
                    cn.reason,
                    cn.total,
+                   p.id AS "payment_id?",
+                   p.doc_number AS "payment_doc_number?",
                    cn.created_by,
                    cn.created_at AS "created_at!",
                    u.id AS "operator_id?",
                    u.display_name AS "operator_display_name?"
             FROM credit_notes cn
+            LEFT JOIN payments p ON p.credit_note_id = cn.id
             LEFT JOIN users u ON u.id = cn.created_by
             WHERE cn.sale_id = $1
             ORDER BY cn.created_at, cn.id
@@ -446,6 +469,8 @@ where
             surplus_mode: row.surplus_mode,
             reason: row.reason,
             total: row.total,
+            payment_id: row.payment_id,
+            payment_doc_number: row.payment_doc_number,
             created_by: row.created_by,
             created_at: row.created_at,
             operator: crate::auth::ActorRef::from_optional(
@@ -647,6 +672,8 @@ fn attach_children(
             surplus_mode: note.surplus_mode,
             reason: note.reason,
             total: note.total,
+            payment_id: note.payment_id,
+            payment_doc_number: note.payment_doc_number,
             created_by: note.created_by,
             created_at: note.created_at,
             operator: note.operator,
@@ -1046,6 +1073,15 @@ async fn plan_wallet_refunds(
     Ok(planned)
 }
 
+#[derive(Debug)]
+struct AppliedSettlement {
+    debt_cancelled: Decimal,
+    credit_granted: Decimal,
+    refunds: Vec<CreditNoteRefund>,
+    journal_entry_id: Option<Uuid>,
+    tenders: Vec<NewPaymentTender>,
+}
+
 /// Execute the validated settlement plan as one balanced double-entry journal
 /// entry under Option A (ADR 0015), plus allocations and (for `CustomerCredit`)
 /// automatic oldest-first application to other open sales.
@@ -1057,7 +1093,7 @@ async fn apply_settlement(
     label: &str,
     new: &NewCreditNote<'_>,
     plan: SettlementPlan,
-) -> Result<(Decimal, Decimal, Vec<CreditNoteRefund>), RepoError> {
+) -> Result<AppliedSettlement, RepoError> {
     if (plan.debt_cancelled > Decimal::ZERO || plan.credit_granted > Decimal::ZERO)
         && lock.is_none()
     {
@@ -1065,10 +1101,18 @@ async fn apply_settlement(
     }
 
     if total <= Decimal::ZERO {
-        return Ok((Decimal::ZERO, Decimal::ZERO, Vec::new()));
+        return Ok(AppliedSettlement {
+            debt_cancelled: Decimal::ZERO,
+            credit_granted: Decimal::ZERO,
+            refunds: Vec::new(),
+            journal_entry_id: None,
+            tenders: Vec::new(),
+        });
     }
 
+    let entry_id = Uuid::now_v7();
     let mut refunds = Vec::with_capacity(plan.planned_refunds.len());
+    let mut tenders = Vec::with_capacity(plan.planned_refunds.len());
 
     if let Some(lock) = lock {
         let revenue_line =
@@ -1102,9 +1146,10 @@ async fn apply_settlement(
             let cash_line =
                 NewJournalLine::credit(tender.wallet_account_id, JournalLineKind::CashLeg, share)
                     .with_payment_method(Some(tender.payment_method_id));
+            let cash_line_id = cash_line.id;
             let refund_line =
                 NewJournalLine::debit(lock.account_id(), JournalLineKind::ReturnRefund, share)
-                    .with_counterpart(cash_line.id);
+                    .with_counterpart(cash_line_id);
 
             allocs.push(NewAllocation {
                 source_line_id: return_credit_id,
@@ -1114,6 +1159,14 @@ async fn apply_settlement(
             lines.push(cash_line);
             lines.push(refund_line);
 
+            tenders.push(NewPaymentTender {
+                payment_method_id: tender.payment_method_id,
+                wallet_id: tender.wallet_id,
+                amount: share,
+                journal_line_id: cash_line_id,
+                reference_number: None,
+                note: None,
+            });
             refunds.push(CreditNoteRefund {
                 wallet_id: tender.wallet_id,
                 wallet_name: tender.wallet_name,
@@ -1126,7 +1179,7 @@ async fn apply_settlement(
         ledger::post_entry(
             &mut *conn,
             NewJournalEntry {
-                id: Uuid::now_v7(),
+                id: entry_id,
                 entry_type: JournalEntryType::CreditNote,
                 source: JournalEntrySource::CreditNote(note_id),
                 reverses_entry_id: None,
@@ -1162,10 +1215,20 @@ async fn apply_settlement(
         ));
 
         for (tender, share) in plan.planned_refunds {
-            lines.push(
+            let cash_line =
                 NewJournalLine::credit(tender.wallet_account_id, JournalLineKind::CashLeg, share)
-                    .with_payment_method(Some(tender.payment_method_id)),
-            );
+                    .with_payment_method(Some(tender.payment_method_id));
+            let cash_line_id = cash_line.id;
+            lines.push(cash_line);
+
+            tenders.push(NewPaymentTender {
+                payment_method_id: tender.payment_method_id,
+                wallet_id: tender.wallet_id,
+                amount: share,
+                journal_line_id: cash_line_id,
+                reference_number: None,
+                note: None,
+            });
             refunds.push(CreditNoteRefund {
                 wallet_id: tender.wallet_id,
                 wallet_name: tender.wallet_name,
@@ -1178,7 +1241,7 @@ async fn apply_settlement(
         ledger::post_entry(
             &mut *conn,
             NewJournalEntry {
-                id: Uuid::now_v7(),
+                id: entry_id,
                 entry_type: JournalEntryType::CreditNote,
                 source: JournalEntrySource::CreditNote(note_id),
                 reverses_entry_id: None,
@@ -1193,7 +1256,13 @@ async fn apply_settlement(
         .await?;
     }
 
-    Ok((plan.debt_cancelled, plan.credit_granted, refunds))
+    Ok(AppliedSettlement {
+        debt_cancelled: plan.debt_cancelled,
+        credit_granted: plan.credit_granted,
+        refunds,
+        journal_entry_id: Some(entry_id),
+        tenders,
+    })
 }
 
 /// Issue a credit note: validate against the sale, plan settlement under locks,
@@ -1276,8 +1345,37 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
 
     let items = insert_note_items_and_stock(&mut tx, note_id, accepted, &label, &new).await?;
     let lock = plan.lock.take();
-    let (debt_cancelled, credit_granted, refunds) =
+    let settlement =
         apply_settlement(&mut tx, lock.as_ref(), note_id, total, &label, &new, plan).await?;
+
+    let (payment_id, payment_doc_number) = if !settlement.tenders.is_empty() {
+        let journal_entry_id = settlement.journal_entry_id.ok_or_else(|| {
+            RepoError::Database(sqlx::Error::Protocol(format!(
+                "credit note {note_id} posted wallet refunds without a journal entry"
+            )))
+        })?;
+        let recorded = insert_operational_payment(
+            &mut tx,
+            NewOperationalPayment {
+                kind: OperationalPaymentKind::CreditNoteRefund,
+                journal_entry_id,
+                customer_id: sale.customer_id,
+                supplier_id: None,
+                sale_id: None,
+                purchase_id: None,
+                credit_note_id: Some(note_id),
+                purchase_return_id: None,
+                note: None,
+                created_by: new.created_by,
+                tenders: settlement.tenders,
+            },
+        )
+        .await
+        .map_err(map_operational_payment_error)?;
+        (Some(recorded.id), Some(recorded.doc_number))
+    } else {
+        (None, None)
+    };
 
     let operator = crate::auth::repository::find_actor_ref(&mut *tx, new.created_by)
         .await
@@ -1297,14 +1395,16 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
                 surplus_mode: new.surplus_mode,
                 reason: new.reason.map(str::to_string),
                 total,
+                payment_id,
+                payment_doc_number,
                 created_by: new.created_by,
                 created_at,
                 operator,
             },
-            debt_cancelled,
-            credit_granted,
+            debt_cancelled: settlement.debt_cancelled,
+            credit_granted: settlement.credit_granted,
             items,
-            refunds,
+            refunds: settlement.refunds,
         },
         replayed: false,
     })

@@ -51,18 +51,26 @@ Why:
        `counterpart_line_id`) and allocates `return_credit -> return_refund`
        inside the same entry. That keeps the customer's balance net-zero on the
        refunded portion while leaving full statement traceability (`credit_note`
-       + `return_refund`). If remaining wallet capacity is smaller than `surplus`
-       (for instance, because the sale was settled via prior customer credit),
-       the note is refused whole with `409 Conflict` naming the available wallet
-       capacity so the operator can choose `customer_credit` instead.
+       + `return_refund`). When at least one cash refund tender is posted, the
+       same transaction inserts one `payments` header
+       (`kind = 'credit_note_refund'`, `direction = 'outflow'`,
+       `credit_note_id = note.id`) and `payment_tenders` 1:1 with each
+       `cash_leg` `journal_line_id`. If remaining wallet capacity is smaller
+       than `surplus` (for instance, because the sale was settled via prior
+       customer credit), the note is refused whole with `409 Conflict` naming
+       the available wallet capacity so the operator can choose
+       `customer_credit` instead.
      - **`customer_credit`**: allocates `surplus` from `return_credit`
        oldest-first against other open sales of that customer and leaves only
        the remainder as `available_credit`. Inactive customers are not blocked
        so credit-paid sales remain returnable and refundable via
-       `POST /api/v1/customers/{id}/credit-refunds`.
+       `POST /api/v1/customers/{id}/credit-refunds`. No `payments` row is
+       created for `customer_credit`, debt-only, or zero-total credit notes.
    - **Walk-in sale (no customer)**: `customer_credit` is refused with `422`.
      `wallet_refund` posts `Dr SalesRevenue (N)` / `Cr Wallet (cash_leg)` directly
-     across the original tenders within their remaining refundable capacities.
+     across the original tenders within their remaining refundable capacities,
+     and records one `payments` header (`credit_note_refund`/`outflow`,
+     `customer_id = NULL`) plus `payment_tenders` 1:1 with the `cash_leg` lines.
 4. **The total is the server's number.** The note copies the `unit_price`
    frozen on each `sale_items` line, computes the subtotals and the total, and
    stores it. The client sends only an optional reason, `{product_id, quantity}` lines,
@@ -164,9 +172,14 @@ the first response was lost or the two requests arrive at the same time.
   `credit_notes_doc_number_seq` on insert; preserved on idempotent replays
   without consuming sequence values), `sale_id`, `surplus_mode`, `reason`
   (`null` when the operator gave none), `total`, `debt_cancelled`,
-  `credit_granted`, `operator` (`{ id, display_name } | null` — `ActorRef` of
-  the issuing user, populated on both fresh `201` responses and `GET`/`200`
-  replays, preserved even if the user is later deactivated), `created_at`.
+  `credit_granted`, `payment_id` (`payments.id` when wallet refunds were posted;
+  `null` for debt-only, `customer_credit`, zero-total, or legacy notes),
+  `payment_doc_number` (`payments.doc_number` when an operational payment was
+  recorded, preserved on idempotent replays without consuming
+  `payments_doc_number_seq`; `null` otherwise), `operator`
+  (`{ id, display_name } | null` — `ActorRef` of the issuing user, populated on
+  both fresh `201` responses and `GET`/`200` replays, preserved even if the user
+  is later deactivated), `created_at`.
 - `items[]`: `product_id`, `product_name`, `product_sku` (`null` when the sale
   line had no SKU), `unit_code`, `quantity`, `unit_price`, `subtotal`.
 - `refunds[]`: `wallet_id`, `wallet_name`, `payment_method_id`,

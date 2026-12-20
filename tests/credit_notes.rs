@@ -3509,3 +3509,520 @@ async fn credit_notes_assign_sequential_doc_numbers_and_preserve_on_replay(pool:
     assert_eq!(notes[0]["doc_number"], 1);
     assert_eq!(notes[1]["doc_number"], 2);
 }
+
+/// Wallet-refund credit notes (both walk-in and multi-tender registered-customer
+/// sales) record one `payments` header (`credit_note_refund`/`outflow`) and
+/// `payment_tenders` 1:1 with each `cash_leg` journal line, exposing `payment_id`
+/// and `payment_doc_number` on create, GET summary, and idempotent replay without
+/// consuming a new sequence value.
+#[sqlx::test]
+async fn credit_note_wallet_refund_records_operational_payment_across_walkin_and_multi_tender_customer(
+    pool: PgPool,
+) {
+    use serde_json::{Value, json};
+
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let cookie = login_cookie(&pool, &password).await;
+    let product = seed_product(&pool, "Flour", dec!(50.00)).await;
+    stock(&pool, actor, product, dec!(20)).await;
+
+    let cash_method = cash(&pool).await;
+    let cash_wallet = wallet_of(&pool, cash_method).await;
+    let card_wallet = payments::create_wallet(
+        &pool,
+        CreateWalletInput {
+            name: "Card Bank".to_string(),
+        },
+    )
+    .await
+    .expect("card wallet");
+    let card_method = payments::create_method(
+        &pool,
+        CreateMethodInput {
+            name: "Card".to_string(),
+            wallet_id: card_wallet,
+        },
+    )
+    .await
+    .expect("card method");
+
+    // 1. Walk-in sale (customer_id IS NULL) paid 40% cash + 60% card (payment doc #1).
+    let (walkin_sale, _) = sales::open_draft(&pool, actor).await.expect("walkin draft");
+    sales::add_item(&pool, walkin_sale, product, dec!(2))
+        .await
+        .expect("item");
+    sales::complete(
+        &pool,
+        walkin_sale,
+        actor,
+        &[
+            SalePaymentInput {
+                payment_method_id: cash_method,
+                amount: dec!(40.00),
+                reference_number: None,
+                note: None,
+            },
+            SalePaymentInput {
+                payment_method_id: card_method,
+                amount: dec!(60.00),
+                reference_number: None,
+                note: None,
+            },
+        ],
+    )
+    .await
+    .expect("complete walkin");
+
+    let walkin_payload = json!({
+        "reason": "Walk-in split return",
+        "idempotency_key": "cn-op-walkin",
+        "items": [{ "product_id": product, "quantity": "1" }],
+    });
+    let (status, first) = post_json(
+        &pool,
+        &cookie,
+        format!("/api/v1/sales/{walkin_sale}/credit-notes"),
+        walkin_payload.clone(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED, "first: {first}");
+
+    let walkin_note_id: Uuid = first["id"].as_str().unwrap().parse().unwrap();
+    let walkin_pay_id: Uuid = first["payment_id"]
+        .as_str()
+        .expect("walkin payment_id")
+        .parse()
+        .unwrap();
+    assert_eq!(first["payment_doc_number"], 2);
+
+    // Verify payments header and 1:1 payment_tenders against cash_leg journal_lines.
+    type PaymentRow = (
+        i64,
+        String,
+        String,
+        Decimal,
+        Uuid,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<String>,
+    );
+    type TenderRow = (
+        i16,
+        Uuid,
+        Uuid,
+        Decimal,
+        Uuid,
+        Option<String>,
+        Option<String>,
+    );
+    let payment_row: PaymentRow = sqlx::query_as(
+        "SELECT doc_number, kind, direction, total, journal_entry_id,
+                customer_id, supplier_id, sale_id, purchase_id, credit_note_id, purchase_return_id, note
+         FROM payments WHERE id = $1",
+    )
+    .bind(walkin_pay_id)
+    .fetch_one(&pool)
+    .await
+    .expect("payment row");
+    let expected_entry_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM journal_entries WHERE credit_note_id = $1")
+            .bind(walkin_note_id)
+            .fetch_one(&pool)
+            .await
+            .expect("journal entry");
+    assert_eq!(payment_row.0, 2);
+    assert_eq!(payment_row.1, "credit_note_refund");
+    assert_eq!(payment_row.2, "outflow");
+    assert_eq!(payment_row.3, dec!(50.00));
+    assert_eq!(payment_row.4, expected_entry_id);
+    assert_eq!(payment_row.5, None);
+    assert_eq!(payment_row.6, None);
+    assert_eq!(payment_row.7, None);
+    assert_eq!(payment_row.8, None);
+    assert_eq!(payment_row.9, Some(walkin_note_id));
+    assert_eq!(payment_row.10, None);
+    assert_eq!(payment_row.11, None);
+
+    let tenders: Vec<TenderRow> = sqlx::query_as(
+        "SELECT line_no, payment_method_id, wallet_id, amount, journal_line_id, reference_number, note
+         FROM payment_tenders
+         WHERE payment_id = $1
+         ORDER BY line_no ASC",
+    )
+    .bind(walkin_pay_id)
+    .fetch_all(&pool)
+    .await
+    .expect("tenders");
+    let cash_legs: Vec<(Uuid, Uuid, Uuid, Decimal)> = sqlx::query_as(
+        "SELECT jl.id, jl.payment_method_id, w.id, jl.credit
+         FROM journal_lines jl
+         JOIN wallets w ON w.ledger_account_id = jl.account_id
+         WHERE jl.entry_id = $1 AND jl.line_kind = 'cash_leg'
+         ORDER BY jl.line_no ASC",
+    )
+    .bind(expected_entry_id)
+    .fetch_all(&pool)
+    .await
+    .expect("cash_legs");
+    assert_eq!(tenders.len(), 2);
+    assert_eq!(cash_legs.len(), 2);
+    for (idx, (t, leg)) in tenders.iter().zip(cash_legs.iter()).enumerate() {
+        assert_eq!(t.0, (idx + 1) as i16);
+        assert_eq!(t.1, leg.1);
+        assert_eq!(t.2, leg.2);
+        assert_eq!(t.3, leg.3);
+        assert_eq!(t.4, leg.0);
+        assert_eq!(t.5, None);
+        assert_eq!(t.6, None);
+    }
+    assert!(
+        tenders
+            .iter()
+            .any(|t| t.2 == cash_wallet && t.3 == dec!(20.00))
+    );
+    assert!(
+        tenders
+            .iter()
+            .any(|t| t.2 == card_wallet && t.3 == dec!(30.00))
+    );
+
+    // Idempotent replay returns 200 with the same payment_id/doc_number and no extra row.
+    let (status, replay) = post_json(
+        &pool,
+        &cookie,
+        format!("/api/v1/sales/{walkin_sale}/credit-notes"),
+        walkin_payload,
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "replay: {replay}");
+    assert_eq!(replay["payment_id"], first["payment_id"]);
+    assert_eq!(replay["payment_doc_number"], 2);
+
+    // GET summary exposes the same payment_id/doc_number.
+    let (status, summary) = get_json(
+        &pool,
+        &cookie,
+        &format!("/api/v1/sales/{walkin_sale}/credit-notes"),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "summary: {summary}");
+    assert_eq!(
+        summary["credit_notes"][0]["payment_id"],
+        first["payment_id"]
+    );
+    assert_eq!(summary["credit_notes"][0]["payment_doc_number"], 2);
+
+    // 2. Registered customer sale paid cash + card (payment doc #3 — proves replay burned no seq).
+    let customer = seed_customer(&pool, "Ada").await;
+    let (cust_sale, _) = sales::open_draft(&pool, actor).await.expect("cust draft");
+    sales::set_customer(&pool, cust_sale, Some(customer))
+        .await
+        .expect("set customer");
+    sales::add_item(&pool, cust_sale, product, dec!(2))
+        .await
+        .expect("item");
+    sales::complete(
+        &pool,
+        cust_sale,
+        actor,
+        &[
+            SalePaymentInput {
+                payment_method_id: cash_method,
+                amount: dec!(40.00),
+                reference_number: None,
+                note: None,
+            },
+            SalePaymentInput {
+                payment_method_id: card_method,
+                amount: dec!(60.00),
+                reference_number: None,
+                note: None,
+            },
+        ],
+    )
+    .await
+    .expect("complete cust sale");
+
+    let (status, cust_note) = post_json(
+        &pool,
+        &cookie,
+        format!("/api/v1/sales/{cust_sale}/credit-notes"),
+        json!({
+            "reason": "Customer split return",
+            "items": [{ "product_id": product, "quantity": "1" }],
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::CREATED,
+        "cust note: {cust_note}"
+    );
+    let cust_pay_id: Uuid = cust_note["payment_id"]
+        .as_str()
+        .expect("cust payment_id")
+        .parse()
+        .unwrap();
+    assert_eq!(cust_note["payment_doc_number"], 4);
+
+    let stored_customer: Option<Uuid> =
+        sqlx::query_scalar("SELECT customer_id FROM payments WHERE id = $1")
+            .bind(cust_pay_id)
+            .fetch_one(&pool)
+            .await
+            .expect("customer_id");
+    assert_eq!(stored_customer, Some(customer));
+
+    // Customer account statement exposes operational_payment_id on return_refund lines
+    // while keeping doc_number as the credit note's doc_number.
+    let (status, account) = get_json(
+        &pool,
+        &cookie,
+        &format!("/api/v1/customers/{customer}/account"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::OK,
+        "customer account status"
+    );
+    let refund_entries: Vec<&Value> = account["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "return_refund")
+        .collect();
+    assert_eq!(refund_entries.len(), 2);
+    for entry in refund_entries {
+        assert_eq!(entry["doc_number"], cust_note["doc_number"]);
+        assert_eq!(entry["operational_payment_id"], cust_note["payment_id"]);
+    }
+}
+
+/// Debt-only and `customer_credit` credit notes do not write a `payments` row
+/// and do not advance `payments_doc_number_seq`.
+#[sqlx::test]
+async fn credit_note_without_wallet_refund_skips_operational_payment_and_preserves_sequence(
+    pool: PgPool,
+) {
+    use serde_json::{Value, json};
+
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let cookie = login_cookie(&pool, &password).await;
+    let customer = seed_customer(&pool, "Grace").await;
+    let product = seed_product(&pool, "Sugar", dec!(25.00)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let cash_method = cash(&pool).await;
+
+    // Mixed sale: 4 x 25 = 100 (50 cash -> payment doc #1, 50 on_account).
+    let (sale, _) = sales::open_draft(&pool, actor).await.expect("draft");
+    sales::set_customer(&pool, sale, Some(customer))
+        .await
+        .expect("customer");
+    sales::add_item(&pool, sale, product, dec!(4))
+        .await
+        .expect("item");
+    sales::complete_with_on_account(
+        &pool,
+        sale,
+        actor,
+        &[SalePaymentInput {
+            payment_method_id: cash_method,
+            amount: dec!(50.00),
+            reference_number: None,
+            note: None,
+        }],
+        dec!(50.00),
+    )
+    .await
+    .expect("complete mixed");
+
+    // 1. Debt-only return (2 x 25 = 50 cancels all open debt, 0 cash refunded).
+    let (status, debt_note) = post_json(
+        &pool,
+        &cookie,
+        format!("/api/v1/sales/{sale}/credit-notes"),
+        json!({
+            "surplus_mode": "wallet_refund",
+            "items": [{ "product_id": product, "quantity": "2" }],
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED, "debt: {debt_note}");
+    assert_eq!(debt_note["debt_cancelled"], "50.00");
+    assert_eq!(debt_note["refunds"].as_array().unwrap().len(), 0);
+    assert_eq!(debt_note["payment_id"], Value::Null);
+    assert_eq!(debt_note["payment_doc_number"], Value::Null);
+
+    // 2. Customer-credit return (1 x 25 = 25 granted as customer credit, 0 cash refunded).
+    let (status, credit_note) = post_json(
+        &pool,
+        &cookie,
+        format!("/api/v1/sales/{sale}/credit-notes"),
+        json!({
+            "surplus_mode": "customer_credit",
+            "items": [{ "product_id": product, "quantity": "1" }],
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::CREATED,
+        "credit note status"
+    );
+    assert_eq!(credit_note["credit_granted"], "25.00");
+    assert_eq!(credit_note["refunds"].as_array().unwrap().len(), 0);
+    assert_eq!(credit_note["payment_id"], Value::Null);
+    assert_eq!(credit_note["payment_doc_number"], Value::Null);
+
+    let payments_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments")
+        .fetch_one(&pool)
+        .await
+        .expect("payments count");
+    assert_eq!(payments_count, 1);
+
+    // 3. Final wallet_refund return (1 x 25 = 25) gets payment_doc_number = 2 (no seq gap).
+    let (status, cash_note) = post_json(
+        &pool,
+        &cookie,
+        format!("/api/v1/sales/{sale}/credit-notes"),
+        json!({
+            "surplus_mode": "wallet_refund",
+            "items": [{ "product_id": product, "quantity": "1" }],
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED, "cash: {cash_note}");
+    assert!(cash_note["payment_id"].as_str().is_some());
+    assert_eq!(cash_note["payment_doc_number"], 2);
+}
+
+/// Baseline regression: a legacy wallet-refund credit note without a `payments`
+/// row still reads on `GET` and replays on `POST` cleanly with `payment_id: null`
+/// and `payment_doc_number: null`.
+#[sqlx::test]
+async fn credit_note_reads_and_replay_preserve_legacy_wallet_refund_without_payment_row(
+    pool: PgPool,
+) {
+    use organox::ledger::{
+        self as app_ledger, JournalEntrySource, JournalEntryType, JournalLineKind, NewJournalEntry,
+        NewJournalLine, SALES_REVENUE_ACCOUNT_ID,
+    };
+    use serde_json::{Value, json};
+
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let cookie = login_cookie(&pool, &password).await;
+    let product = seed_product(&pool, "Oats", dec!(40.00)).await;
+    stock(&pool, actor, product, dec!(5)).await;
+    let (sale, method, _) = charged_sale(&pool, actor, product, dec!(2)).await;
+
+    let sale_item_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM sale_items WHERE sale_id = $1 AND product_id = $2")
+            .bind(sale)
+            .bind(product)
+            .fetch_one(&pool)
+            .await
+            .expect("sale_item");
+    let wallet_account: Uuid = sqlx::query_scalar(
+        "SELECT w.ledger_account_id
+         FROM payment_methods pm
+         JOIN wallets w ON w.id = pm.wallet_id
+         WHERE pm.id = $1",
+    )
+    .bind(method)
+    .fetch_one(&pool)
+    .await
+    .expect("wallet account");
+
+    // Seed a legacy wallet_refund credit note directly without a `payments` header.
+    let legacy_note_id = Uuid::now_v7();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO credit_notes (id, sale_id, total, surplus_mode, reason, created_by, idempotency_key)
+         VALUES ($1, $2, 40.00, 'wallet_refund', 'Legacy return', $3, 'legacy-cn-key')",
+    )
+    .bind(legacy_note_id)
+    .bind(sale)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO credit_note_items
+             (id, credit_note_id, sale_id, sale_item_id, product_id,
+              product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Oats', NULL, 'unit', 1, 40.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(legacy_note_id)
+    .bind(sale)
+    .bind(sale_item_id)
+    .bind(product)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    app_ledger::post_entry(
+        &mut tx,
+        NewJournalEntry {
+            id: Uuid::now_v7(),
+            entry_type: JournalEntryType::CreditNote,
+            source: JournalEntrySource::CreditNote(legacy_note_id),
+            reverses_entry_id: None,
+            idempotency_scope: None,
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: Some("legacy credit note"),
+            created_by: actor,
+            lines: vec![
+                NewJournalLine::debit(
+                    SALES_REVENUE_ACCOUNT_ID,
+                    JournalLineKind::RevenueLeg,
+                    dec!(40.00),
+                ),
+                NewJournalLine::credit(wallet_account, JournalLineKind::CashLeg, dec!(40.00))
+                    .with_payment_method(Some(method)),
+            ],
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // GET returns the legacy note cleanly with null payment fields and intact refund.
+    let (status, summary) = get_json(
+        &pool,
+        &cookie,
+        &format!("/api/v1/sales/{sale}/credit-notes"),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "summary: {summary}");
+    let notes = summary["credit_notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0]["id"], legacy_note_id.to_string());
+    assert_eq!(notes[0]["payment_id"], Value::Null);
+    assert_eq!(notes[0]["payment_doc_number"], Value::Null);
+    assert_eq!(notes[0]["refunds"].as_array().unwrap().len(), 1);
+    assert_eq!(notes[0]["refunds"][0]["amount"], "40.00");
+
+    // Idempotent replay also returns 200 with null payment fields and intact refund.
+    let (status, replay) = post_json(
+        &pool,
+        &cookie,
+        format!("/api/v1/sales/{sale}/credit-notes"),
+        json!({
+            "reason": "Legacy return",
+            "idempotency_key": "legacy-cn-key",
+            "items": [{ "product_id": product, "quantity": "1" }],
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "replay: {replay}");
+    assert_eq!(replay["id"], legacy_note_id.to_string());
+    assert_eq!(replay["payment_id"], Value::Null);
+    assert_eq!(replay["payment_doc_number"], Value::Null);
+    assert_eq!(replay["refunds"][0]["amount"], "40.00");
+}
