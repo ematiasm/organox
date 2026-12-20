@@ -115,8 +115,8 @@ async fn seed_wallet_and_method_with_account(
 async fn seed_completed_sale(pool: &PgPool, actor: Uuid, customer: Uuid) -> Uuid {
     let id = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO sales (id, status, customer_id, customer_name, total, created_by, completed_by, completed_at)
-         VALUES ($1, 'completed', $2, 'Customer', 100.00, $3, $3, now())",
+        "INSERT INTO sales (id, status, doc_number, customer_id, customer_name, total, created_by, completed_by, completed_at)
+         VALUES ($1, 'completed', nextval('public.sales_doc_number_seq'), $2, 'Customer', 100.00, $3, $3, now())",
     )
     .bind(id)
     .bind(customer)
@@ -165,7 +165,8 @@ async fn seed_completed_sale_with_item(
 
     sqlx::query(
         "UPDATE sales
-         SET status = 'completed', total = $2, completed_by = $3, completed_at = now()
+         SET status = 'completed', doc_number = nextval('public.sales_doc_number_seq'),
+             total = $2, completed_by = $3, completed_at = now()
          WHERE id = $1",
     )
     .bind(sale_id)
@@ -217,7 +218,8 @@ async fn seed_completed_purchase_with_item(
         .expect("supplier name");
     sqlx::query(
         "UPDATE purchases
-         SET status = 'completed', supplier_name = $2, total = $3,
+         SET status = 'completed', doc_number = nextval('public.purchases_doc_number_seq'),
+             supplier_name = $2, total = $3,
              completed_by = $4, completed_at = now()
          WHERE id = $1",
     )
@@ -374,7 +376,8 @@ async fn closed_purchases_and_items_are_immutable_and_restrict_delete(pool: PgPo
     // Transitioning draft -> completed succeeds.
     sqlx::query(
         "UPDATE purchases
-         SET status = 'completed', supplier_name = 'Mill Co', total = 150.00,
+         SET status = 'completed', doc_number = nextval('public.purchases_doc_number_seq'),
+             supplier_name = 'Mill Co', total = 150.00,
              completed_by = $2, completed_at = now()
          WHERE id = $1",
     )
@@ -1360,8 +1363,8 @@ async fn credit_notes_and_purchase_returns_total_ceiling_enforced_at_db_level(po
 
     let purchase = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO purchases (id, status, supplier_id, supplier_name, total, created_by, completed_by, completed_at)
-         VALUES ($1, 'completed', $2, 'Ceiling Sup', 80.00, $3, $3, now())",
+        "INSERT INTO purchases (id, status, doc_number, supplier_id, supplier_name, total, created_by, completed_by, completed_at)
+         VALUES ($1, 'completed', nextval('public.purchases_doc_number_seq'), $2, 'Ceiling Sup', 80.00, $3, $3, now())",
     )
     .bind(purchase)
     .bind(supplier)
@@ -1577,7 +1580,8 @@ async fn purchase_external_reference_is_optional_duplicable_and_frozen(pool: PgP
     let closed = ids[0];
     sqlx::query(
         "UPDATE purchases
-         SET status = 'completed', total = 0.00, supplier_name = 'Invoice Co',
+         SET status = 'completed', doc_number = nextval('public.purchases_doc_number_seq'),
+             total = 0.00, supplier_name = 'Invoice Co',
              completed_by = $2, completed_at = now()
          WHERE id = $1",
     )
@@ -3984,8 +3988,8 @@ async fn sale_snapshot_checks_reject_dangling_and_blank_values(pool: PgPool) {
     }
     let valid_sale = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO sales (id, status, total, completed_at, created_by, customer_id, customer_tax_id)
-         VALUES ($1, 'completed', 0, now(), $2, $3, 'TAX-1')",
+        "INSERT INTO sales (id, status, doc_number, total, completed_at, created_by, customer_id, customer_tax_id)
+         VALUES ($1, 'completed', nextval('public.sales_doc_number_seq'), 0, now(), $2, $3, 'TAX-1')",
     )
     .bind(valid_sale)
     .bind(actor)
@@ -4117,8 +4121,8 @@ async fn purchase_snapshot_checks_reject_dangling_and_blank_values(pool: PgPool)
         );
     }
     sqlx::query(
-        "INSERT INTO purchases (id, status, total, completed_at, created_by, supplier_id, supplier_name, supplier_tax_id)
-         VALUES ($1, 'completed', 0, now(), $2, $3, 'Snapshot Supplier', 'TAX-1')",
+        "INSERT INTO purchases (id, status, doc_number, total, completed_at, created_by, supplier_id, supplier_name, supplier_tax_id)
+         VALUES ($1, 'completed', nextval('public.purchases_doc_number_seq'), 0, now(), $2, $3, 'Snapshot Supplier', 'TAX-1')",
     )
     .bind(Uuid::now_v7())
     .bind(actor)
@@ -4402,8 +4406,8 @@ async fn completion_idempotency_key_checks_reject_invalid_and_duplicate_keys(poo
     // 1. Blank keys are refused on completed documents.
     for blank in ["", "   "] {
         let err = sqlx::query(
-            "INSERT INTO sales (id, status, created_by, total, completed_at, idempotency_key)
-             VALUES ($1, 'completed', $2, 0, now(), $3)",
+            "INSERT INTO sales (id, status, doc_number, created_by, total, completed_at, idempotency_key)
+             VALUES ($1, 'completed', nextval('public.sales_doc_number_seq'), $2, 0, now(), $3)",
         )
         .bind(Uuid::now_v7())
         .bind(actor)
@@ -4420,8 +4424,8 @@ async fn completion_idempotency_key_checks_reject_invalid_and_duplicate_keys(poo
 
         let err = sqlx::query(
             "INSERT INTO purchases
-                (id, status, created_by, supplier_id, supplier_name, total, completed_at, idempotency_key)
-             VALUES ($1, 'completed', $2, $3, 'Idempotency Supplier', 0, now(), $4)",
+                (id, status, doc_number, created_by, supplier_id, supplier_name, total, completed_at, idempotency_key)
+             VALUES ($1, 'completed', nextval('public.purchases_doc_number_seq'), $2, $3, 'Idempotency Supplier', 0, now(), $4)",
         )
         .bind(Uuid::now_v7())
         .bind(actor)
@@ -4473,8 +4477,8 @@ async fn completion_idempotency_key_checks_reject_invalid_and_duplicate_keys(poo
 
     // 3. Completed rows accept one keyed row per key and reject duplicates.
     sqlx::query(
-        "INSERT INTO sales (id, status, created_by, total, completed_at, idempotency_key)
-         VALUES ($1, 'completed', $2, 0, now(), 'sale-key-1')",
+        "INSERT INTO sales (id, status, doc_number, created_by, total, completed_at, idempotency_key)
+         VALUES ($1, 'completed', nextval('public.sales_doc_number_seq'), $2, 0, now(), 'sale-key-1')",
     )
     .bind(Uuid::now_v7())
     .bind(actor)
@@ -4483,8 +4487,8 @@ async fn completion_idempotency_key_checks_reject_invalid_and_duplicate_keys(poo
     .expect("a completed sale with a non-blank key must be accepted");
 
     let err = sqlx::query(
-        "INSERT INTO sales (id, status, created_by, total, completed_at, idempotency_key)
-         VALUES ($1, 'completed', $2, 0, now(), 'sale-key-1')",
+        "INSERT INTO sales (id, status, doc_number, created_by, total, completed_at, idempotency_key)
+         VALUES ($1, 'completed', nextval('public.sales_doc_number_seq'), $2, 0, now(), 'sale-key-1')",
     )
     .bind(Uuid::now_v7())
     .bind(actor)
@@ -4500,8 +4504,8 @@ async fn completion_idempotency_key_checks_reject_invalid_and_duplicate_keys(poo
 
     sqlx::query(
         "INSERT INTO purchases
-            (id, status, created_by, supplier_id, supplier_name, total, completed_at, idempotency_key)
-         VALUES ($1, 'completed', $2, $3, 'Idempotency Supplier', 0, now(), 'purchase-key-1')",
+            (id, status, doc_number, created_by, supplier_id, supplier_name, total, completed_at, idempotency_key)
+         VALUES ($1, 'completed', nextval('public.purchases_doc_number_seq'), $2, $3, 'Idempotency Supplier', 0, now(), 'purchase-key-1')",
     )
     .bind(Uuid::now_v7())
     .bind(actor)
@@ -4512,8 +4516,8 @@ async fn completion_idempotency_key_checks_reject_invalid_and_duplicate_keys(poo
 
     let err = sqlx::query(
         "INSERT INTO purchases
-            (id, status, created_by, supplier_id, supplier_name, total, completed_at, idempotency_key)
-         VALUES ($1, 'completed', $2, $3, 'Idempotency Supplier', 0, now(), 'purchase-key-1')",
+            (id, status, doc_number, created_by, supplier_id, supplier_name, total, completed_at, idempotency_key)
+         VALUES ($1, 'completed', nextval('public.purchases_doc_number_seq'), $2, $3, 'Idempotency Supplier', 0, now(), 'purchase-key-1')",
     )
     .bind(Uuid::now_v7())
     .bind(actor)
@@ -4531,8 +4535,8 @@ async fn completion_idempotency_key_checks_reject_invalid_and_duplicate_keys(poo
     // 4. NULL keys stay allowed on any number of completed rows.
     for _ in 0..2 {
         sqlx::query(
-            "INSERT INTO sales (id, status, created_by, total, completed_at)
-             VALUES ($1, 'completed', $2, 0, now())",
+            "INSERT INTO sales (id, status, doc_number, created_by, total, completed_at)
+             VALUES ($1, 'completed', nextval('public.sales_doc_number_seq'), $2, 0, now())",
         )
         .bind(Uuid::now_v7())
         .bind(actor)
@@ -4542,8 +4546,8 @@ async fn completion_idempotency_key_checks_reject_invalid_and_duplicate_keys(poo
 
         sqlx::query(
             "INSERT INTO purchases
-                (id, status, created_by, supplier_id, supplier_name, total, completed_at)
-             VALUES ($1, 'completed', $2, $3, 'Idempotency Supplier', 0, now())",
+                (id, status, doc_number, created_by, supplier_id, supplier_name, total, completed_at)
+             VALUES ($1, 'completed', nextval('public.purchases_doc_number_seq'), $2, $3, 'Idempotency Supplier', 0, now())",
         )
         .bind(Uuid::now_v7())
         .bind(actor)
@@ -4672,7 +4676,8 @@ async fn status_check_and_draft_cascade_delete_enforced(pool: PgPool) {
     .await
     .expect("seed completed sale item");
     sqlx::query(
-        "UPDATE sales SET status = 'completed', total = 25.00, completed_by = $2, completed_at = now()
+        "UPDATE sales SET status = 'completed', doc_number = nextval('public.sales_doc_number_seq'),
+                          total = 25.00, completed_by = $2, completed_at = now()
          WHERE id = $1",
     )
     .bind(completed_sale)
@@ -4714,7 +4719,8 @@ async fn status_check_and_draft_cascade_delete_enforced(pool: PgPool) {
     .expect("seed completed purchase item");
     sqlx::query(
         "UPDATE purchases
-         SET status = 'completed', supplier_id = $2, supplier_name = 'Status Check Supplier',
+         SET status = 'completed', doc_number = nextval('public.purchases_doc_number_seq'),
+             supplier_id = $2, supplier_name = 'Status Check Supplier',
              total = 25.00, completed_by = $3, completed_at = now()
          WHERE id = $1",
     )
@@ -4741,4 +4747,200 @@ async fn status_check_and_draft_cascade_delete_enforced(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(surviving_purchase_items, 1);
+}
+
+/// `sales.doc_number` and `purchases.doc_number` are strictly coupled to
+/// document status (NULL for `draft`, positive integer for `completed`),
+/// unique per table when non-null, and frozen once completed.
+#[sqlx::test]
+async fn document_number_checks_and_uniqueness_enforced(pool: PgPool) {
+    let actor = seed_actor(&pool, "doc-number-actor").await;
+    let supplier = seed_supplier(&pool, "Doc Number Supplier").await;
+
+    // 1. Draft rows must not carry a doc_number.
+    let err = sqlx::query(
+        "INSERT INTO sales (id, status, doc_number, created_by)
+         VALUES ($1, 'draft', 1, $2)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("draft sale with non-null doc_number must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("sales_doc_number_matches_status"),
+        "{err}"
+    );
+
+    let err = sqlx::query(
+        "INSERT INTO purchases (id, status, doc_number, created_by)
+         VALUES ($1, 'draft', 1, $2)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("draft purchase with non-null doc_number must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("purchases_doc_number_matches_status"),
+        "{err}"
+    );
+
+    // 2. Completed rows must carry a non-null doc_number.
+    let err = sqlx::query(
+        "INSERT INTO sales (id, status, doc_number, total, created_by, completed_at)
+         VALUES ($1, 'completed', NULL, 0, $2, now())",
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("completed sale with NULL doc_number must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("sales_doc_number_matches_status"),
+        "{err}"
+    );
+
+    let err = sqlx::query(
+        "INSERT INTO purchases
+            (id, status, doc_number, supplier_id, supplier_name, total, created_by, completed_at)
+         VALUES ($1, 'completed', NULL, $2, 'Doc Number Supplier', 0, $3, now())",
+    )
+    .bind(Uuid::now_v7())
+    .bind(supplier)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("completed purchase with NULL doc_number must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("purchases_doc_number_matches_status"),
+        "{err}"
+    );
+
+    // 3. Non-positive doc_number values (0, -5) are rejected.
+    for non_positive in [0_i64, -5_i64] {
+        let err = sqlx::query(
+            "INSERT INTO sales (id, status, doc_number, total, created_by, completed_at)
+             VALUES ($1, 'completed', $2, 0, $3, now())",
+        )
+        .bind(Uuid::now_v7())
+        .bind(non_positive)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect_err("non-positive sales.doc_number must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("sales_doc_number_positive"),
+            "{err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO purchases
+                (id, status, doc_number, supplier_id, supplier_name, total, created_by, completed_at)
+             VALUES ($1, 'completed', $2, $3, 'Doc Number Supplier', 0, $4, now())",
+        )
+        .bind(Uuid::now_v7())
+        .bind(non_positive)
+        .bind(supplier)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect_err("non-positive purchases.doc_number must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("purchases_doc_number_positive"),
+            "{err}"
+        );
+    }
+
+    // 4. Duplicate doc_number values on completed documents are rejected, and
+    //    immutability triggers prevent modifying doc_number after completion.
+    let first_sale = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO sales (id, status, doc_number, total, created_by, completed_at)
+         VALUES ($1, 'completed', 42, 0, $2, now())",
+    )
+    .bind(first_sale)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("first completed sale with doc_number 42");
+
+    let err = sqlx::query(
+        "INSERT INTO sales (id, status, doc_number, total, created_by, completed_at)
+         VALUES ($1, 'completed', 42, 0, $2, now())",
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("duplicate sales.doc_number must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23505"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("sales_doc_number_unique"),
+        "{err}"
+    );
+
+    let err = sqlx::query("UPDATE sales SET doc_number = 99 WHERE id = $1")
+        .bind(first_sale)
+        .execute(&pool)
+        .await
+        .expect_err("updating doc_number on completed sale must be rejected");
+    assert!(
+        err.to_string().contains("closed sales are immutable"),
+        "unexpected error: {err}"
+    );
+
+    let first_purchase = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO purchases
+            (id, status, doc_number, supplier_id, supplier_name, total, created_by, completed_at)
+         VALUES ($1, 'completed', 42, $2, 'Doc Number Supplier', 0, $3, now())",
+    )
+    .bind(first_purchase)
+    .bind(supplier)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("first completed purchase with doc_number 42");
+
+    let err = sqlx::query(
+        "INSERT INTO purchases
+            (id, status, doc_number, supplier_id, supplier_name, total, created_by, completed_at)
+         VALUES ($1, 'completed', 42, $2, 'Doc Number Supplier', 0, $3, now())",
+    )
+    .bind(Uuid::now_v7())
+    .bind(supplier)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("duplicate purchases.doc_number must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23505"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("purchases_doc_number_unique"),
+        "{err}"
+    );
+
+    let err = sqlx::query("UPDATE purchases SET doc_number = 99 WHERE id = $1")
+        .bind(first_purchase)
+        .execute(&pool)
+        .await
+        .expect_err("updating doc_number on completed purchase must be rejected");
+    assert!(
+        err.to_string().contains("closed purchases are immutable"),
+        "unexpected error: {err}"
+    );
 }

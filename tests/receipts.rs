@@ -86,9 +86,9 @@ async fn seed_completed_sale_hours_ago(
 
     sqlx::query(
         r#"
-        INSERT INTO sales (id, status, total, created_by, completed_by, completed_at,
+        INSERT INTO sales (id, status, doc_number, total, created_by, completed_by, completed_at,
                            customer_id, customer_name)
-        VALUES ($1, 'completed', $2, $3, $3, now() - ($4::int * interval '1 hour'), $5, $6)
+        VALUES ($1, 'completed', nextval('public.sales_doc_number_seq'), $2, $3, $3, now() - ($4::int * interval '1 hour'), $5, $6)
         "#,
     )
     .bind(id)

@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE purchases\n        SET status        = 'completed',\n            doc_number    = nextval('public.purchases_doc_number_seq'),\n            total         = $2,\n            supplier_name = $3,\n            supplier_tax_id = (SELECT tax_id FROM suppliers WHERE id = purchases.supplier_id),\n            completed_by  = $4,\n            completed_at  = now(),\n            idempotency_key = $11,\n            note          = $5,\n            purchase_date = COALESCE($6, purchase_date),\n            external_reference = CASE WHEN $7::boolean THEN $8::text ELSE external_reference END,\n            due_date      = CASE WHEN $9::boolean THEN $10::date ELSE due_date END\n        WHERE id = $1 AND status = 'draft'\n        RETURNING doc_number AS \"doc_number!\", completed_at AS \"completed_at!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "doc_number!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "completed_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "completed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Numeric",
+        "Text",
+        "Uuid",
+        "Text",
+        "Date",
+        "Bool",
+        "Text",
+        "Bool",
+        "Date",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "19fc71eff14fa58398c761494b9881cbcd4859a6a194141259c65cb55cf2e84e"
+}

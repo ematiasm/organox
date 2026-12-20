@@ -2366,7 +2366,8 @@ async fn a_note_refuses_cash_no_tender_collected(pool: PgPool) {
     sqlx::query(
         r#"
         UPDATE sales
-        SET status = 'completed', total = $2, completed_by = $3, completed_at = now()
+        SET status = 'completed', doc_number = nextval('public.sales_doc_number_seq'),
+            total = $2, completed_by = $3, completed_at = now()
         WHERE id = $1
         "#,
     )

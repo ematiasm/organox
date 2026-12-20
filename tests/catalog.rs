@@ -724,7 +724,7 @@ async fn the_last_purchase_cost_is_exposed_next_to_the_manual_cost(pool: PgPool)
         .await
         .unwrap();
         sqlx::query(
-            "UPDATE purchases\n                SET status = 'completed', total = $2, completed_at = $4::timestamptz, completed_by = $3\n              WHERE id = $1",
+            "UPDATE purchases\n                SET status = 'completed', doc_number = nextval('public.purchases_doc_number_seq'), total = $2, completed_at = $4::timestamptz, completed_by = $3\n              WHERE id = $1",
         )
         .bind(purchase)
         .bind(unit_cost * dec!(10))
@@ -763,7 +763,7 @@ async fn the_last_purchase_cost_is_exposed_next_to_the_manual_cost(pool: PgPool)
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE purchases\n            SET status = 'completed', total = 1600, completed_at = '2025-02-01T00:00:00Z', completed_by = $2\n          WHERE id = $1",
+        "UPDATE purchases\n            SET status = 'completed', doc_number = nextval('public.purchases_doc_number_seq'), total = 1600, completed_at = '2025-02-01T00:00:00Z', completed_by = $2\n          WHERE id = $1",
     )
     .bind(tied)
     .bind(actor)
@@ -2111,7 +2111,7 @@ async fn list_exposes_the_last_completed_purchase_cost(pool: PgPool) {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("UPDATE purchases\n                SET status = 'completed', total = $2, completed_at = $4::timestamptz, completed_by = $3\n              WHERE id = $1")
+        sqlx::query("UPDATE purchases\n                SET status = 'completed', doc_number = nextval('public.purchases_doc_number_seq'), total = $2, completed_at = $4::timestamptz, completed_by = $3\n              WHERE id = $1")
             .bind(purchase)
             .bind(unit_cost * dec!(10))
             .bind(actor)
@@ -2175,7 +2175,7 @@ async fn list_exposes_the_last_completed_purchase_cost(pool: PgPool) {
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE purchases\n            SET status = 'completed', total = 1600, completed_at = '2025-02-01T00:00:00Z', completed_by = $2\n          WHERE id = $1",
+        "UPDATE purchases\n            SET status = 'completed', doc_number = nextval('public.purchases_doc_number_seq'), total = 1600, completed_at = '2025-02-01T00:00:00Z', completed_by = $2\n          WHERE id = $1",
     )
     .bind(tied)
     .bind(tie_author)
@@ -2467,7 +2467,7 @@ async fn record_purchase_unit_cost(pool: &PgPool, actor: Uuid, product: Uuid, un
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE purchases\n            SET status = 'completed', total = $2, completed_at = now(), completed_by = $3\n          WHERE id = $1",
+        "UPDATE purchases\n            SET status = 'completed', doc_number = nextval('public.purchases_doc_number_seq'), total = $2, completed_at = now(), completed_by = $3\n          WHERE id = $1",
     )
     .bind(purchase)
     .bind(unit_cost)

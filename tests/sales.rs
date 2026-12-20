@@ -3047,7 +3047,8 @@ async fn sales_immutability_trigger_edge_cases(pool: PgPool) {
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(
         "UPDATE sales
-         SET status = 'completed', total = 100.00, completed_at = now()
+         SET status = 'completed', doc_number = nextval('public.sales_doc_number_seq'),
+             total = 100.00, completed_at = now()
          WHERE id = $1 AND status = 'draft'",
     )
     .bind(closing)
@@ -3126,7 +3127,8 @@ async fn item_mutations_serialize_with_completion_lock(pool: PgPool) {
 
         sqlx::query(
             "UPDATE sales
-             SET status = 'completed', total = $2, completed_by = $3, completed_at = now()
+             SET status = 'completed', doc_number = nextval('public.sales_doc_number_seq'),
+                 total = $2, completed_by = $3, completed_at = now()
              WHERE id = $1",
         )
         .bind(draft)
@@ -3762,7 +3764,8 @@ async fn midpoint_rounding_line_subtotals_and_frozen_total_stay_consistent(pool:
     }
     sqlx::query(
         "UPDATE sales
-         SET status = 'completed', total = 1.01, completed_by = $2, completed_at = now()
+         SET status = 'completed', doc_number = nextval('public.sales_doc_number_seq'),
+             total = 1.01, completed_by = $2, completed_at = now()
          WHERE id = $1",
     )
     .bind(legacy_sale)
@@ -4835,6 +4838,7 @@ async fn concurrent_keyed_sale_completions_commit_once_and_return_the_same_resul
     let second = completed_body(second_response).await;
     for field in [
         "sale_id",
+        "doc_number",
         "total",
         "credit_applied",
         "movement_ids",
@@ -4947,4 +4951,132 @@ async fn http_cancel_physically_deletes_draft_and_rejects_completed_sale(pool: P
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::CONFLICT);
+}
+
+#[sqlx::test]
+async fn sale_doc_numbers_assign_on_completion_skip_drafts_and_preserve_on_replay(pool: PgPool) {
+    use axum::body::Body;
+    use axum::http::StatusCode;
+    use tower::ServiceExt;
+
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let product = seed_product(&pool, "Flour", dec!(100)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let method = cash(&pool).await;
+    let cookie = login_cookie(&pool, &password).await;
+    let router = common::app(pool.clone());
+
+    // 1. Open draft has doc_number = null.
+    let (first_draft, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, first_draft, product, dec!(1))
+        .await
+        .unwrap();
+    let res = router
+        .clone()
+        .oneshot(
+            with_session("GET", &format!("/api/v1/sales/{first_draft}"), &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let draft_json = completed_body(res).await;
+    assert!(
+        draft_json["doc_number"].is_null(),
+        "draft sale must report null doc_number: {draft_json}"
+    );
+
+    // 2. Completing the first sale assigns doc_number = 1 and exposes it on
+    //    completion, detail, and list responses.
+    let first_body = serde_json::json!({
+        "payments": [{ "payment_method_id": method, "amount": "100.00" }],
+        "idempotency_key": "sale-docnum-1"
+    });
+    let res = http_complete(&pool, &cookie, first_draft, first_body.clone()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let first_done = completed_body(res).await;
+    assert_eq!(first_done["doc_number"].as_i64(), Some(1));
+
+    // 3. Replaying with the same idempotency_key returns doc_number = 1 and
+    //    does not advance sales_doc_number_seq.
+    let res = http_complete(&pool, &cookie, first_draft, first_body).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let first_replay = completed_body(res).await;
+    assert_eq!(first_replay["doc_number"].as_i64(), Some(1));
+
+    let res = router
+        .clone()
+        .oneshot(
+            with_session("GET", &format!("/api/v1/sales/{first_draft}"), &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let first_detail = completed_body(res).await;
+    assert_eq!(first_detail["doc_number"].as_i64(), Some(1));
+
+    // 4. Opening and discarding a draft must not consume a sequence number.
+    let (discarded_draft, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, discarded_draft, product, dec!(1))
+        .await
+        .unwrap();
+    let res = router
+        .clone()
+        .oneshot(
+            with_session(
+                "POST",
+                &format!("/api/v1/sales/{discarded_draft}/cancel"),
+                &cookie,
+            )
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    // 5. Completing the next sale gets doc_number = 2 (contiguous after 1).
+    let (second_draft, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, second_draft, product, dec!(1))
+        .await
+        .unwrap();
+    let res = http_complete(
+        &pool,
+        &cookie,
+        second_draft,
+        serde_json::json!({
+            "payments": [{ "payment_method_id": method, "amount": "100.00" }]
+        }),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let second_done = completed_body(res).await;
+    assert_eq!(second_done["doc_number"].as_i64(), Some(2));
+
+    // 6. GET /api/v1/sales returns both completed sales with their doc_numbers.
+    let res = router
+        .oneshot(
+            with_session("GET", "/api/v1/sales", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let list_json = completed_body(res).await;
+    let items = list_json["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(
+        items[0]["id"].as_str(),
+        Some(second_draft.to_string().as_str())
+    );
+    assert_eq!(items[0]["doc_number"].as_i64(), Some(2));
+    assert_eq!(
+        items[1]["id"].as_str(),
+        Some(first_draft.to_string().as_str())
+    );
+    assert_eq!(items[1]["doc_number"].as_i64(), Some(1));
 }

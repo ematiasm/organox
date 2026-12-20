@@ -87,9 +87,9 @@ async fn seed_completed_purchase(pool: &PgPool, supplier_id: Uuid, total: Decima
         .await
         .expect("supplier name");
     sqlx::query(
-        "INSERT INTO purchases (id, status, supplier_id, supplier_name, total,
+        "INSERT INTO purchases (id, status, doc_number, supplier_id, supplier_name, total,
                                 created_by, completed_by, completed_at)
-         VALUES ($1, 'completed', $2, $3, $4, $5, $5, now())",
+         VALUES ($1, 'completed', nextval('public.purchases_doc_number_seq'), $2, $3, $4, $5, $5, now())",
     )
     .bind(purchase_id)
     .bind(supplier_id)
