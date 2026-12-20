@@ -8,9 +8,10 @@
 --   - journal_entries
 --   - journal_lines
 --   - ledger_allocations
--- plus derived balance views (ledger_wallet_balances, ledger_party_balances)
--- and engine-level append-only, balance, allocation, and return-ceiling
--- triggers.
+-- plus unified operational payment tables (payments, payment_tenders),
+-- derived balance views (ledger_wallet_balances, ledger_party_balances),
+-- and engine-level append-only, balance, allocation, return-ceiling, and
+-- payment-parity triggers.
 
 CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA public;
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
@@ -1112,6 +1113,90 @@ CREATE TABLE public.ledger_allocations (
     CONSTRAINT ledger_allocations_target_line_id_fkey FOREIGN KEY (target_line_id) REFERENCES public.journal_lines(id) ON DELETE RESTRICT,
     CONSTRAINT ledger_allocations_amount_positive CHECK (amount > 0),
     CONSTRAINT ledger_allocations_not_self CHECK (source_line_id <> target_line_id)
+);
+
+-- ============================================================================
+-- Unified operational payments: sequence & core tables
+-- ============================================================================
+
+CREATE SEQUENCE public.payments_doc_number_seq
+    AS bigint
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE TABLE public.payments (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    doc_number bigint DEFAULT nextval('public.payments_doc_number_seq'::regclass) NOT NULL,
+    kind text NOT NULL,
+    direction text NOT NULL,
+    total numeric(14,2) NOT NULL,
+    journal_entry_id uuid NOT NULL,
+    customer_id uuid,
+    supplier_id uuid,
+    sale_id uuid,
+    purchase_id uuid,
+    credit_note_id uuid,
+    purchase_return_id uuid,
+    note text,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT payments_pkey PRIMARY KEY (id),
+    CONSTRAINT payments_doc_number_unique UNIQUE (doc_number),
+    CONSTRAINT payments_journal_entry_id_unique UNIQUE (journal_entry_id),
+    CONSTRAINT payments_journal_entry_id_fkey FOREIGN KEY (journal_entry_id) REFERENCES public.journal_entries(id) ON DELETE RESTRICT,
+    CONSTRAINT payments_doc_number_positive CHECK ((doc_number > 0)),
+    CONSTRAINT payments_kind_valid CHECK ((kind = ANY (ARRAY[
+        'sale_payment'::text,
+        'purchase_payment'::text,
+        'customer_receipt'::text,
+        'supplier_payment'::text,
+        'credit_note_refund'::text,
+        'purchase_return_refund'::text,
+        'customer_credit_refund'::text,
+        'supplier_credit_refund'::text
+    ]))),
+    CONSTRAINT payments_direction_valid CHECK ((direction = ANY (ARRAY['inflow'::text, 'outflow'::text]))),
+    CONSTRAINT payments_total_positive CHECK ((total > (0)::numeric)),
+    CONSTRAINT payments_note_not_blank CHECK (((note IS NULL) OR (btrim(note) <> ''::text))),
+    CONSTRAINT payments_single_party CHECK (num_nonnulls(customer_id, supplier_id) <= 1),
+    CONSTRAINT payments_single_document CHECK (num_nonnulls(sale_id, purchase_id, credit_note_id, purchase_return_id) <= 1),
+    CONSTRAINT payments_shape_matches_kind CHECK (
+        (kind = 'sale_payment'::text AND direction = 'inflow'::text AND supplier_id IS NULL AND sale_id IS NOT NULL)
+        OR (kind = 'purchase_payment'::text AND direction = 'outflow'::text AND supplier_id IS NOT NULL AND purchase_id IS NOT NULL)
+        OR (kind = 'customer_receipt'::text AND direction = 'inflow'::text AND customer_id IS NOT NULL AND num_nonnulls(sale_id, purchase_id, credit_note_id, purchase_return_id) = 0)
+        OR (kind = 'supplier_payment'::text AND direction = 'outflow'::text AND supplier_id IS NOT NULL AND num_nonnulls(sale_id, purchase_id, credit_note_id, purchase_return_id) = 0)
+        OR (kind = 'credit_note_refund'::text AND direction = 'outflow'::text AND supplier_id IS NULL AND credit_note_id IS NOT NULL)
+        OR (kind = 'purchase_return_refund'::text AND direction = 'inflow'::text AND supplier_id IS NOT NULL AND purchase_return_id IS NOT NULL)
+        OR (kind = 'customer_credit_refund'::text AND direction = 'outflow'::text AND customer_id IS NOT NULL AND num_nonnulls(sale_id, purchase_id, credit_note_id, purchase_return_id) = 0)
+        OR (kind = 'supplier_credit_refund'::text AND direction = 'inflow'::text AND supplier_id IS NOT NULL AND num_nonnulls(sale_id, purchase_id, credit_note_id, purchase_return_id) = 0)
+    )
+);
+
+ALTER SEQUENCE public.payments_doc_number_seq OWNED BY public.payments.doc_number;
+
+CREATE TABLE public.payment_tenders (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    payment_id uuid NOT NULL,
+    line_no smallint NOT NULL,
+    payment_method_id uuid NOT NULL,
+    wallet_id uuid NOT NULL,
+    amount numeric(14,2) NOT NULL,
+    journal_line_id uuid NOT NULL,
+    reference_number text,
+    note text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT payment_tenders_pkey PRIMARY KEY (id),
+    CONSTRAINT payment_tenders_payment_line_no_unique UNIQUE (payment_id, line_no),
+    CONSTRAINT payment_tenders_journal_line_id_unique UNIQUE (journal_line_id),
+    CONSTRAINT payment_tenders_payment_id_fkey FOREIGN KEY (payment_id) REFERENCES public.payments(id) ON DELETE RESTRICT,
+    CONSTRAINT payment_tenders_journal_line_id_fkey FOREIGN KEY (journal_line_id) REFERENCES public.journal_lines(id) ON DELETE RESTRICT,
+    CONSTRAINT payment_tenders_line_no_positive CHECK ((line_no > 0)),
+    CONSTRAINT payment_tenders_amount_positive CHECK ((amount > (0)::numeric)),
+    CONSTRAINT payment_tenders_reference_number_not_blank CHECK (((reference_number IS NULL) OR (btrim(reference_number) <> ''::text))),
+    CONSTRAINT payment_tenders_note_not_blank CHECK (((note IS NULL) OR (btrim(note) <> ''::text)))
 );
 
 -- Name: app_settings app_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -2235,6 +2320,82 @@ CREATE INDEX ledger_allocations_source_idx
 CREATE INDEX ledger_allocations_target_idx
     ON public.ledger_allocations (target_line_id);
 
+-- ============================================================================
+-- Unified operational payments: FKs & indexes
+-- ============================================================================
+
+ALTER TABLE ONLY public.payments
+    ADD CONSTRAINT payments_customer_id_fkey
+    FOREIGN KEY (customer_id) REFERENCES public.customers(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY public.payments
+    ADD CONSTRAINT payments_supplier_id_fkey
+    FOREIGN KEY (supplier_id) REFERENCES public.suppliers(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY public.payments
+    ADD CONSTRAINT payments_sale_id_fkey
+    FOREIGN KEY (sale_id) REFERENCES public.sales(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY public.payments
+    ADD CONSTRAINT payments_purchase_id_fkey
+    FOREIGN KEY (purchase_id) REFERENCES public.purchases(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY public.payments
+    ADD CONSTRAINT payments_credit_note_id_fkey
+    FOREIGN KEY (credit_note_id) REFERENCES public.credit_notes(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY public.payments
+    ADD CONSTRAINT payments_purchase_return_id_fkey
+    FOREIGN KEY (purchase_return_id) REFERENCES public.purchase_returns(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY public.payments
+    ADD CONSTRAINT payments_created_by_fkey
+    FOREIGN KEY (created_by) REFERENCES public.users(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY public.payment_tenders
+    ADD CONSTRAINT payment_tenders_payment_method_id_fkey
+    FOREIGN KEY (payment_method_id) REFERENCES public.payment_methods(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY public.payment_tenders
+    ADD CONSTRAINT payment_tenders_wallet_id_fkey
+    FOREIGN KEY (wallet_id) REFERENCES public.wallets(id) ON DELETE RESTRICT;
+
+CREATE INDEX payments_created_at_id_idx
+    ON public.payments USING btree (created_at DESC, id DESC);
+
+CREATE INDEX payments_kind_created_at_idx
+    ON public.payments USING btree (kind, created_at DESC);
+
+CREATE INDEX payments_customer_id_idx
+    ON public.payments USING btree (customer_id, created_at DESC)
+    WHERE (customer_id IS NOT NULL);
+
+CREATE INDEX payments_supplier_id_idx
+    ON public.payments USING btree (supplier_id, created_at DESC)
+    WHERE (supplier_id IS NOT NULL);
+
+CREATE UNIQUE INDEX payments_one_per_sale
+    ON public.payments USING btree (sale_id)
+    WHERE (sale_id IS NOT NULL);
+
+CREATE UNIQUE INDEX payments_one_per_purchase
+    ON public.payments USING btree (purchase_id)
+    WHERE (purchase_id IS NOT NULL);
+
+CREATE UNIQUE INDEX payments_one_per_credit_note
+    ON public.payments USING btree (credit_note_id)
+    WHERE (credit_note_id IS NOT NULL);
+
+CREATE UNIQUE INDEX payments_one_per_purchase_return
+    ON public.payments USING btree (purchase_return_id)
+    WHERE (purchase_return_id IS NOT NULL);
+
+CREATE INDEX payment_tenders_wallet_id_idx
+    ON public.payment_tenders USING btree (wallet_id, created_at DESC);
+
+CREATE INDEX payment_tenders_payment_method_id_idx
+    ON public.payment_tenders USING btree (payment_method_id);
+
 -- Single-source derived wallet balances: debit = inflow, credit = outflow.
 CREATE VIEW public.ledger_wallet_balances AS
 SELECT
@@ -3051,6 +3212,325 @@ CREATE CONSTRAINT TRIGGER purchase_return_items_fit_purchase_line_check
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION public.purchase_return_items_fit_purchase_line();
 
+-- ============================================================================
+-- Unified operational payments: immutability & ledger-parity triggers
+-- ============================================================================
+
+CREATE FUNCTION public.payments_are_append_only() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    RAISE EXCEPTION '% is append-only: record a reversal instead of rewriting history', TG_TABLE_NAME;
+END;
+$$;
+
+CREATE FUNCTION public.payments_validate_before_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    v_entry record;
+    v_expected_entry_type public.journal_entry_type;
+    v_doc_party_id uuid;
+BEGIN
+    v_expected_entry_type := CASE NEW.kind
+        WHEN 'sale_payment' THEN 'sale_completion'::public.journal_entry_type
+        WHEN 'purchase_payment' THEN 'purchase_completion'::public.journal_entry_type
+        WHEN 'customer_receipt' THEN 'receipt'::public.journal_entry_type
+        WHEN 'supplier_payment' THEN 'payment'::public.journal_entry_type
+        WHEN 'credit_note_refund' THEN 'credit_note'::public.journal_entry_type
+        WHEN 'purchase_return_refund' THEN 'purchase_return'::public.journal_entry_type
+        WHEN 'customer_credit_refund' THEN 'credit_refund'::public.journal_entry_type
+        WHEN 'supplier_credit_refund' THEN 'credit_refund'::public.journal_entry_type
+        ELSE NULL
+    END;
+
+    -- Let single-row CHECK constraints report standard 23514 violations first.
+    IF v_expected_entry_type IS NULL
+       OR NEW.direction NOT IN ('inflow', 'outflow')
+       OR NEW.total <= 0
+       OR NEW.doc_number <= 0
+       OR num_nonnulls(NEW.customer_id, NEW.supplier_id) > 1
+       OR num_nonnulls(NEW.sale_id, NEW.purchase_id, NEW.credit_note_id, NEW.purchase_return_id) > 1
+       OR NOT (
+           (NEW.kind = 'sale_payment' AND NEW.direction = 'inflow' AND NEW.supplier_id IS NULL AND NEW.sale_id IS NOT NULL)
+           OR (NEW.kind = 'purchase_payment' AND NEW.direction = 'outflow' AND NEW.supplier_id IS NOT NULL AND NEW.purchase_id IS NOT NULL)
+           OR (NEW.kind = 'customer_receipt' AND NEW.direction = 'inflow' AND NEW.customer_id IS NOT NULL AND num_nonnulls(NEW.sale_id, NEW.purchase_id, NEW.credit_note_id, NEW.purchase_return_id) = 0)
+           OR (NEW.kind = 'supplier_payment' AND NEW.direction = 'outflow' AND NEW.supplier_id IS NOT NULL AND num_nonnulls(NEW.sale_id, NEW.purchase_id, NEW.credit_note_id, NEW.purchase_return_id) = 0)
+           OR (NEW.kind = 'credit_note_refund' AND NEW.direction = 'outflow' AND NEW.supplier_id IS NULL AND NEW.credit_note_id IS NOT NULL)
+           OR (NEW.kind = 'purchase_return_refund' AND NEW.direction = 'inflow' AND NEW.supplier_id IS NOT NULL AND NEW.purchase_return_id IS NOT NULL)
+           OR (NEW.kind = 'customer_credit_refund' AND NEW.direction = 'outflow' AND NEW.customer_id IS NOT NULL AND num_nonnulls(NEW.sale_id, NEW.purchase_id, NEW.credit_note_id, NEW.purchase_return_id) = 0)
+           OR (NEW.kind = 'supplier_credit_refund' AND NEW.direction = 'inflow' AND NEW.supplier_id IS NOT NULL AND num_nonnulls(NEW.sale_id, NEW.purchase_id, NEW.credit_note_id, NEW.purchase_return_id) = 0)
+       ) THEN
+        RETURN NEW;
+    END IF;
+
+    SELECT entry_type, sale_id, purchase_id, credit_note_id, purchase_return_id
+    INTO v_entry
+    FROM public.journal_entries
+    WHERE id = NEW.journal_entry_id;
+
+    IF NOT FOUND THEN
+        RETURN NEW;
+    END IF;
+
+    IF v_entry.entry_type IS DISTINCT FROM v_expected_entry_type THEN
+        RAISE EXCEPTION 'payment kind % requires journal entry type % (got %)',
+            NEW.kind, v_expected_entry_type, v_entry.entry_type;
+    END IF;
+
+    IF NEW.sale_id IS DISTINCT FROM v_entry.sale_id
+       OR NEW.purchase_id IS DISTINCT FROM v_entry.purchase_id
+       OR NEW.credit_note_id IS DISTINCT FROM v_entry.credit_note_id
+       OR NEW.purchase_return_id IS DISTINCT FROM v_entry.purchase_return_id THEN
+        RAISE EXCEPTION 'payment document links must match journal entry %', NEW.journal_entry_id;
+    END IF;
+
+    CASE NEW.kind
+        WHEN 'sale_payment' THEN
+            SELECT customer_id INTO v_doc_party_id
+            FROM public.sales
+            WHERE id = NEW.sale_id;
+
+            IF FOUND AND NEW.customer_id IS DISTINCT FROM v_doc_party_id THEN
+                RAISE EXCEPTION 'payment customer_id (%) does not match sale % customer_id (%)',
+                    NEW.customer_id, NEW.sale_id, v_doc_party_id;
+            END IF;
+
+        WHEN 'purchase_payment' THEN
+            SELECT supplier_id INTO v_doc_party_id
+            FROM public.purchases
+            WHERE id = NEW.purchase_id;
+
+            IF FOUND AND NEW.supplier_id IS DISTINCT FROM v_doc_party_id THEN
+                RAISE EXCEPTION 'payment supplier_id (%) does not match purchase % supplier_id (%)',
+                    NEW.supplier_id, NEW.purchase_id, v_doc_party_id;
+            END IF;
+
+        WHEN 'credit_note_refund' THEN
+            SELECT s.customer_id INTO v_doc_party_id
+            FROM public.credit_notes cn
+            JOIN public.sales s ON s.id = cn.sale_id
+            WHERE cn.id = NEW.credit_note_id;
+
+            IF FOUND AND NEW.customer_id IS DISTINCT FROM v_doc_party_id THEN
+                RAISE EXCEPTION 'payment customer_id (%) does not match credit note % customer_id (%)',
+                    NEW.customer_id, NEW.credit_note_id, v_doc_party_id;
+            END IF;
+
+        WHEN 'purchase_return_refund' THEN
+            SELECT p.supplier_id INTO v_doc_party_id
+            FROM public.purchase_returns pr
+            JOIN public.purchases p ON p.id = pr.purchase_id
+            WHERE pr.id = NEW.purchase_return_id;
+
+            IF FOUND AND NEW.supplier_id IS DISTINCT FROM v_doc_party_id THEN
+                RAISE EXCEPTION 'payment supplier_id (%) does not match purchase return % supplier_id (%)',
+                    NEW.supplier_id, NEW.purchase_return_id, v_doc_party_id;
+            END IF;
+
+        ELSE
+            NULL;
+    END CASE;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE FUNCTION public.payment_tenders_validate_before_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    v_payment record;
+    v_line record;
+    v_wallet_account_id uuid;
+BEGIN
+    IF NEW.amount <= 0 OR NEW.line_no <= 0 THEN
+        RETURN NEW;
+    END IF;
+
+    SELECT journal_entry_id, direction
+    INTO v_payment
+    FROM public.payments
+    WHERE id = NEW.payment_id;
+
+    IF NOT FOUND THEN
+        RETURN NEW;
+    END IF;
+
+    SELECT entry_id, account_id, line_kind, debit, credit, payment_method_id
+    INTO v_line
+    FROM public.journal_lines
+    WHERE id = NEW.journal_line_id;
+
+    IF NOT FOUND THEN
+        RETURN NEW;
+    END IF;
+
+    IF v_line.entry_id IS DISTINCT FROM v_payment.journal_entry_id THEN
+        RAISE EXCEPTION 'payment tender journal_line_id % does not belong to payment journal_entry_id %',
+            NEW.journal_line_id, v_payment.journal_entry_id;
+    END IF;
+
+    IF v_line.line_kind <> 'cash_leg'::public.journal_line_kind THEN
+        RAISE EXCEPTION 'payment tender journal_line_id % must reference a cash_leg line (got %)',
+            NEW.journal_line_id, v_line.line_kind;
+    END IF;
+
+    IF v_line.payment_method_id IS DISTINCT FROM NEW.payment_method_id THEN
+        RAISE EXCEPTION 'payment tender payment_method_id (%) does not match journal line % payment_method_id (%)',
+            NEW.payment_method_id, NEW.journal_line_id, v_line.payment_method_id;
+    END IF;
+
+    SELECT ledger_account_id
+    INTO v_wallet_account_id
+    FROM public.wallets
+    WHERE id = NEW.wallet_id;
+
+    IF NOT FOUND THEN
+        RETURN NEW;
+    END IF;
+
+    IF v_wallet_account_id IS DISTINCT FROM v_line.account_id THEN
+        RAISE EXCEPTION 'payment tender wallet_id % account (%) does not match journal line % account (%)',
+            NEW.wallet_id, v_wallet_account_id, NEW.journal_line_id, v_line.account_id;
+    END IF;
+
+    IF v_payment.direction = 'inflow' THEN
+        IF v_line.debit <> NEW.amount OR v_line.credit <> 0 THEN
+            RAISE EXCEPTION 'inflow payment tender amount (%) must match debit on journal line % (debit=%, credit=%)',
+                NEW.amount, NEW.journal_line_id, v_line.debit, v_line.credit;
+        END IF;
+    ELSE
+        IF v_line.credit <> NEW.amount OR v_line.debit <> 0 THEN
+            RAISE EXCEPTION 'outflow payment tender amount (%) must match credit on journal line % (debit=%, credit=%)',
+                NEW.amount, NEW.journal_line_id, v_line.debit, v_line.credit;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE FUNCTION public.assert_payment_consistent(p_payment_id uuid) RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    v_payment record;
+    v_tender_count bigint;
+    v_tender_sum numeric(14,2);
+    v_cash_leg_count bigint;
+    v_party_account_id uuid;
+BEGIN
+    SELECT id, kind, total, journal_entry_id, customer_id, supplier_id
+    INTO v_payment
+    FROM public.payments
+    WHERE id = p_payment_id;
+
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
+    SELECT COUNT(*), COALESCE(SUM(amount), 0)
+    INTO v_tender_count, v_tender_sum
+    FROM public.payment_tenders
+    WHERE payment_id = p_payment_id;
+
+    IF v_tender_count < 1 THEN
+        RAISE EXCEPTION 'payment % must have at least 1 tender', p_payment_id;
+    END IF;
+
+    IF v_tender_sum <> v_payment.total THEN
+        RAISE EXCEPTION 'payment % tenders sum (%) does not equal payment total (%)',
+            p_payment_id, v_tender_sum, v_payment.total;
+    END IF;
+
+    SELECT COUNT(*)
+    INTO v_cash_leg_count
+    FROM public.journal_lines
+    WHERE entry_id = v_payment.journal_entry_id
+      AND line_kind = 'cash_leg'::public.journal_line_kind;
+
+    IF v_tender_count <> v_cash_leg_count THEN
+        RAISE EXCEPTION 'payment % tender count (%) does not match cash_leg count (%) on journal entry %',
+            p_payment_id, v_tender_count, v_cash_leg_count, v_payment.journal_entry_id;
+    END IF;
+
+    IF v_payment.kind IN ('customer_receipt', 'customer_credit_refund') THEN
+        SELECT ledger_account_id INTO v_party_account_id
+        FROM public.customers
+        WHERE id = v_payment.customer_id;
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM public.journal_lines
+            WHERE entry_id = v_payment.journal_entry_id
+              AND account_id = v_party_account_id
+        ) THEN
+            RAISE EXCEPTION 'payment % customer % ledger account does not appear on journal entry %',
+                p_payment_id, v_payment.customer_id, v_payment.journal_entry_id;
+        END IF;
+    ELSIF v_payment.kind IN ('supplier_payment', 'supplier_credit_refund') THEN
+        SELECT ledger_account_id INTO v_party_account_id
+        FROM public.suppliers
+        WHERE id = v_payment.supplier_id;
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM public.journal_lines
+            WHERE entry_id = v_payment.journal_entry_id
+              AND account_id = v_party_account_id
+        ) THEN
+            RAISE EXCEPTION 'payment % supplier % ledger account does not appear on journal entry %',
+                p_payment_id, v_payment.supplier_id, v_payment.journal_entry_id;
+        END IF;
+    END IF;
+END;
+$$;
+
+CREATE FUNCTION public.payment_header_must_be_consistent() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    PERFORM public.assert_payment_consistent(NEW.id);
+    RETURN NULL;
+END;
+$$;
+
+CREATE FUNCTION public.payment_tender_parent_must_be_consistent() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    PERFORM public.assert_payment_consistent(NEW.payment_id);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER payments_append_only
+    BEFORE DELETE OR UPDATE ON public.payments
+    FOR EACH ROW EXECUTE FUNCTION public.payments_are_append_only();
+
+CREATE TRIGGER payment_tenders_append_only
+    BEFORE DELETE OR UPDATE ON public.payment_tenders
+    FOR EACH ROW EXECUTE FUNCTION public.payments_are_append_only();
+
+CREATE TRIGGER payments_validate_trigger
+    BEFORE INSERT ON public.payments
+    FOR EACH ROW EXECUTE FUNCTION public.payments_validate_before_insert();
+
+CREATE TRIGGER payment_tenders_validate_trigger
+    BEFORE INSERT ON public.payment_tenders
+    FOR EACH ROW EXECUTE FUNCTION public.payment_tenders_validate_before_insert();
+
+CREATE CONSTRAINT TRIGGER payments_consistency_check
+    AFTER INSERT ON public.payments
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION public.payment_header_must_be_consistent();
+
+CREATE CONSTRAINT TRIGGER payment_tenders_consistency_check
+    AFTER INSERT ON public.payment_tenders
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION public.payment_tender_parent_must_be_consistent();
+
 -- Name: TYPE movement_reason; Type: COMMENT; Schema: public; Owner: -
 --
 
@@ -3223,6 +3703,27 @@ COMMENT ON COLUMN public.customers.payment_term_days IS 'Optional default paymen
 --
 
 COMMENT ON COLUMN public.login_attempts.username IS 'Normalized login username tracked for per-account brute-force lockout (no FK to users to avoid enumeration).';
+
+--
+
+-- Name: TABLE payments; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.payments IS 'Append-only operational payment headers linking cash tenders across sales, purchases, returns, and counterparty accounts 1:1 to their posted journal entry.';
+
+--
+
+-- Name: COLUMN payments.doc_number; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.payments.doc_number IS 'Sequential human-readable document number assigned from payments_doc_number_seq when the operational payment is recorded.';
+
+--
+
+-- Name: TABLE payment_tenders; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.payment_tenders IS 'Append-only tender lines of an operational payment, mapped 1:1 to wallet cash_leg journal_lines with optional payment reference_number and note.';
 
 --
 

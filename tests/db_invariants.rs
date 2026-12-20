@@ -5129,3 +5129,1946 @@ async fn return_document_number_checks_and_uniqueness_enforced(pool: PgPool) {
         "unexpected error: {err}"
     );
 }
+
+#[sqlx::test]
+async fn operational_payments_check_constraints_and_shape_enforced(pool: PgPool) {
+    let actor = seed_actor(&pool, "op-pay-checks-actor").await;
+    let (customer_id, ar_account) = seed_customer_with_account(&pool, "Alice").await;
+    let (supplier_id, ap_account) = seed_supplier_with_account(&pool, "Mill Co").await;
+    let (wallet_id, wallet_account, method_id) =
+        seed_wallet_and_method_with_account(&pool, "Cash", "Cash Method").await;
+    let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
+    let purchases_account = Uuid::parse_str(PURCHASES_COST_ACCOUNT).unwrap();
+
+    // Seed a walk-in completed sale + sale_completion entry (inflow 100.00).
+    let walkin_sale = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO sales (id, status, doc_number, total, created_by, completed_by, completed_at)
+         VALUES ($1, 'completed', nextval('public.sales_doc_number_seq'), 100.00, $2, $2, now())",
+    )
+    .bind(walkin_sale)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed walk-in sale");
+
+    let walkin_sale_entry = Uuid::now_v7();
+    let walkin_sale_cash = Uuid::now_v7();
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO journal_entries (id, entry_type, sale_id, created_by)
+             VALUES ($1, 'sale_completion', $2, $3)",
+        )
+        .bind(walkin_sale_entry)
+        .bind(walkin_sale)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id)
+             VALUES
+               ($1, $3, 1, $4, 'cash_leg',    100.00, 0.00,   $5),
+               ($2, $3, 2, $6, 'revenue_leg', 0.00,   100.00, NULL)",
+        )
+        .bind(walkin_sale_cash)
+        .bind(Uuid::now_v7())
+        .bind(walkin_sale_entry)
+        .bind(wallet_account)
+        .bind(method_id)
+        .bind(revenue_account)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    // Seed a walk-in credit note + credit_note entry (outflow 40.00).
+    let walkin_cn = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO credit_notes (id, sale_id, total, created_by)
+         VALUES ($1, $2, 40.00, $3)",
+    )
+    .bind(walkin_cn)
+    .bind(walkin_sale)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed walk-in credit note");
+
+    let walkin_cn_entry = Uuid::now_v7();
+    let walkin_cn_cash = Uuid::now_v7();
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO journal_entries (id, entry_type, credit_note_id, created_by)
+             VALUES ($1, 'credit_note', $2, $3)",
+        )
+        .bind(walkin_cn_entry)
+        .bind(walkin_cn)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id)
+             VALUES
+               ($1, $3, 1, $4, 'revenue_leg', 40.00, 0.00,  NULL),
+               ($2, $3, 2, $5, 'cash_leg',    0.00,  40.00, $6)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(walkin_cn_cash)
+        .bind(walkin_cn_entry)
+        .bind(revenue_account)
+        .bind(wallet_account)
+        .bind(method_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    // Seed a completed purchase + purchase_completion entry (outflow 80.00) and a purchase return.
+    let purchase = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO purchases (id, status, doc_number, supplier_id, supplier_name, total, created_by, completed_by, completed_at)
+         VALUES ($1, 'completed', nextval('public.purchases_doc_number_seq'), $2, 'Mill Co', 80.00, $3, $3, now())",
+    )
+    .bind(purchase)
+    .bind(supplier_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed completed purchase");
+
+    let purchase_entry = Uuid::now_v7();
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO journal_entries (id, entry_type, purchase_id, created_by)
+             VALUES ($1, 'purchase_completion', $2, $3)",
+        )
+        .bind(purchase_entry)
+        .bind(purchase)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let cash_line = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+             VALUES
+               ($1, $5, 1, $6, 'purchases_leg', 80.00, 0.00,  NULL, NULL),
+               ($2, $5, 2, $7, 'charge',        0.00,  80.00, NULL, NULL),
+               ($3, $5, 3, $8, 'cash_leg',      0.00,  80.00, $9,   NULL),
+               ($4, $5, 4, $7, 'payment',       80.00, 0.00,  NULL, $3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(Uuid::now_v7())
+        .bind(cash_line)
+        .bind(Uuid::now_v7())
+        .bind(purchase_entry)
+        .bind(purchases_account)
+        .bind(ap_account)
+        .bind(wallet_account)
+        .bind(method_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let purchase_return = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO purchase_returns (id, purchase_id, total, created_by)
+         VALUES ($1, $2, 20.00, $3)",
+    )
+    .bind(purchase_return)
+    .bind(purchase)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed purchase return");
+
+    let receipt_entry = Uuid::now_v7();
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO journal_entries (id, entry_type, created_by)
+             VALUES ($1, 'receipt', $2)",
+        )
+        .bind(receipt_entry)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let cash_line = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+             VALUES
+               ($1, $3, 1, $4, 'cash_leg', 50.00, 0.00,  $5,   NULL),
+               ($2, $3, 2, $6, 'payment',  0.00,  50.00, NULL, $1)",
+        )
+        .bind(cash_line)
+        .bind(Uuid::now_v7())
+        .bind(receipt_entry)
+        .bind(wallet_account)
+        .bind(method_id)
+        .bind(ar_account)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    // 1. Happy path: walk-in sale_payment (customer_id IS NULL) commits cleanly.
+    {
+        let mut tx = pool.begin().await.unwrap();
+        let payment_id = Uuid::now_v7();
+        let doc_no: i64 = sqlx::query_scalar(
+            "INSERT INTO payments (id, kind, direction, total, journal_entry_id, sale_id, created_by)
+             VALUES ($1, 'sale_payment', 'inflow', 100.00, $2, $3, $4)
+             RETURNING doc_number",
+        )
+        .bind(payment_id)
+        .bind(walkin_sale_entry)
+        .bind(walkin_sale)
+        .bind(actor)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("walk-in sale_payment header must succeed");
+        assert_eq!(doc_no, 1);
+
+        sqlx::query(
+            "INSERT INTO payment_tenders (id, payment_id, line_no, payment_method_id, wallet_id, amount, journal_line_id, reference_number, note)
+             VALUES ($1, $2, 1, $3, $4, 100.00, $5, 'POS-001', 'Walk-in cash')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(payment_id)
+        .bind(method_id)
+        .bind(wallet_id)
+        .bind(walkin_sale_cash)
+        .execute(&mut *tx)
+        .await
+        .expect("walk-in sale_payment tender must succeed");
+        tx.commit().await.expect("walk-in sale_payment must commit");
+    }
+
+    // 2. Happy path: walk-in credit_note_refund (customer_id IS NULL) commits cleanly.
+    {
+        let mut tx = pool.begin().await.unwrap();
+        let payment_id = Uuid::now_v7();
+        let doc_no: i64 = sqlx::query_scalar(
+            "INSERT INTO payments (id, kind, direction, total, journal_entry_id, credit_note_id, created_by)
+             VALUES ($1, 'credit_note_refund', 'outflow', 40.00, $2, $3, $4)
+             RETURNING doc_number",
+        )
+        .bind(payment_id)
+        .bind(walkin_cn_entry)
+        .bind(walkin_cn)
+        .bind(actor)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("walk-in credit_note_refund header must succeed");
+        assert_eq!(doc_no, 2);
+
+        sqlx::query(
+            "INSERT INTO payment_tenders (id, payment_id, line_no, payment_method_id, wallet_id, amount, journal_line_id)
+             VALUES ($1, $2, 1, $3, $4, 40.00, $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(payment_id)
+        .bind(method_id)
+        .bind(wallet_id)
+        .bind(walkin_cn_cash)
+        .execute(&mut *tx)
+        .await
+        .expect("walk-in credit_note_refund tender must succeed");
+        tx.commit()
+            .await
+            .expect("walk-in credit_note_refund must commit");
+    }
+
+    // 3. Invalid kind, invalid direction, mismatched kind/direction, total <= 0,
+    //    doc_number <= 0, blank note.
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, created_by)
+         VALUES ($1, 'expense', 'outflow', 10.00, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(receipt_entry)
+    .bind(customer_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("invalid kind must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("payments_kind_valid"),
+        "{err}"
+    );
+
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, created_by)
+         VALUES ($1, 'customer_receipt', 'sideways', 10.00, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(receipt_entry)
+    .bind(customer_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("invalid direction must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("payments_direction_valid"),
+        "{err}"
+    );
+
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, created_by)
+         VALUES ($1, 'customer_receipt', 'outflow', 50.00, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(receipt_entry)
+    .bind(customer_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("mismatched kind/direction must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("payments_shape_matches_kind"),
+        "{err}"
+    );
+
+    for bad_total in [dec!(0.00), dec!(-10.00)] {
+        let err = sqlx::query(
+            "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, created_by)
+             VALUES ($1, 'customer_receipt', 'inflow', $2, $3, $4, $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(bad_total)
+        .bind(receipt_entry)
+        .bind(customer_id)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect_err("non-positive total must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("payments_total_positive"),
+            "{err}"
+        );
+    }
+
+    for bad_doc_num in [0_i64, -1_i64] {
+        let err = sqlx::query(
+            "INSERT INTO payments (id, doc_number, kind, direction, total, journal_entry_id, customer_id, created_by)
+             VALUES ($1, $2, 'customer_receipt', 'inflow', 50.00, $3, $4, $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(bad_doc_num)
+        .bind(receipt_entry)
+        .bind(customer_id)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect_err("non-positive doc_number must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("payments_doc_number_positive"),
+            "{err}"
+        );
+    }
+
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, note, created_by)
+         VALUES ($1, 'customer_receipt', 'inflow', 50.00, $2, $3, '   ', $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(receipt_entry)
+    .bind(customer_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("blank payment note must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("payments_note_not_blank"),
+        "{err}"
+    );
+
+    // 4. Multiple parties, multiple docs, missing/forbidden party or doc,
+    //    and supplier_id = NULL on purchase_payment / purchase_return_refund.
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, supplier_id, created_by)
+         VALUES ($1, 'customer_receipt', 'inflow', 50.00, $2, $3, $4, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(receipt_entry)
+    .bind(customer_id)
+    .bind(supplier_id)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("multiple parties must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("payments_single_party"),
+        "{err}"
+    );
+
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, supplier_id, purchase_id, sale_id, created_by)
+         VALUES ($1, 'purchase_payment', 'outflow', 80.00, $2, $3, $4, $5, $6)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(purchase_entry)
+    .bind(supplier_id)
+    .bind(purchase)
+    .bind(walkin_sale)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("multiple document FKs must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("payments_single_document"),
+        "{err}"
+    );
+
+    // Missing supplier_id on purchase_payment is rejected.
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, purchase_id, created_by)
+         VALUES ($1, 'purchase_payment', 'outflow', 80.00, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(purchase_entry)
+    .bind(purchase)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("purchase_payment without supplier_id must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("payments_shape_matches_kind"),
+        "{err}"
+    );
+
+    // Missing supplier_id on purchase_return_refund is rejected.
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, purchase_return_id, created_by)
+         VALUES ($1, 'purchase_return_refund', 'inflow', 20.00, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(purchase_entry)
+    .bind(purchase_return)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("purchase_return_refund without supplier_id must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("payments_shape_matches_kind"),
+        "{err}"
+    );
+
+    // Missing required customer_id on customer_receipt is rejected.
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, created_by)
+         VALUES ($1, 'customer_receipt', 'inflow', 50.00, $2, $3)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(receipt_entry)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("customer_receipt without customer_id must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("payments_shape_matches_kind"),
+        "{err}"
+    );
+
+    // Forbidden document FK on customer_receipt is rejected.
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, sale_id, created_by)
+         VALUES ($1, 'customer_receipt', 'inflow', 50.00, $2, $3, $4, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(receipt_entry)
+    .bind(customer_id)
+    .bind(walkin_sale)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("customer_receipt with sale_id must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("payments_shape_matches_kind"),
+        "{err}"
+    );
+
+    // Forbidden supplier_id on sale_payment is rejected.
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, supplier_id, sale_id, created_by)
+         VALUES ($1, 'sale_payment', 'inflow', 100.00, $2, $3, $4, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(walkin_sale_entry)
+    .bind(supplier_id)
+    .bind(walkin_sale)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("sale_payment with supplier_id must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("payments_shape_matches_kind"),
+        "{err}"
+    );
+
+    // 5. Tender CHECK constraints: blank reference_number, blank note, amount <= 0, line_no <= 0.
+    let mut tx = pool.begin().await.unwrap();
+    let payment_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, created_by)
+         VALUES ($1, 'customer_receipt', 'inflow', 50.00, $2, $3, $4)",
+    )
+    .bind(payment_id)
+    .bind(receipt_entry)
+    .bind(customer_id)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+
+    let receipt_cash: Uuid = sqlx::query_scalar(
+        "SELECT id FROM journal_lines WHERE entry_id = $1 AND line_kind = 'cash_leg'",
+    )
+    .bind(receipt_entry)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+
+    for (label, line_no, amount, reference_number, note, expected_constraint) in [
+        (
+            "blank reference_number",
+            1_i16,
+            dec!(50.00),
+            Some("   "),
+            None,
+            "payment_tenders_reference_number_not_blank",
+        ),
+        (
+            "blank note",
+            1_i16,
+            dec!(50.00),
+            None,
+            Some("   "),
+            "payment_tenders_note_not_blank",
+        ),
+        (
+            "zero amount",
+            1_i16,
+            dec!(0.00),
+            None,
+            None,
+            "payment_tenders_amount_positive",
+        ),
+        (
+            "non-positive line_no",
+            0_i16,
+            dec!(50.00),
+            None,
+            None,
+            "payment_tenders_line_no_positive",
+        ),
+    ] {
+        sqlx::query("SAVEPOINT tender_check")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let err = sqlx::query(
+            "INSERT INTO payment_tenders (id, payment_id, line_no, payment_method_id, wallet_id, amount, journal_line_id, reference_number, note)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(payment_id)
+        .bind(line_no)
+        .bind(method_id)
+        .bind(wallet_id)
+        .bind(amount)
+        .bind(receipt_cash)
+        .bind(reference_number)
+        .bind(note)
+        .execute(&mut *tx)
+        .await
+        .expect_err(&format!("{label} must be rejected"));
+        assert_eq!(
+            db_error_code(&err).as_deref(),
+            Some("23514"),
+            "{label}: {err}"
+        );
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some(expected_constraint),
+            "{label}: {err}"
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT tender_check")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    tx.rollback().await.unwrap();
+}
+
+#[sqlx::test]
+async fn operational_payments_before_insert_and_tender_parity_triggers_enforced(pool: PgPool) {
+    let actor = seed_actor(&pool, "op-pay-parity-actor").await;
+    let (customer_a, ar_a) = seed_customer_with_account(&pool, "Alice").await;
+    let (customer_b, _) = seed_customer_with_account(&pool, "Bob").await;
+    let (supplier_a, ap_a) = seed_supplier_with_account(&pool, "Mill A").await;
+    let (supplier_b, _) = seed_supplier_with_account(&pool, "Mill B").await;
+    let (wallet_a, wallet_acct_a, method_a) =
+        seed_wallet_and_method_with_account(&pool, "Cash A", "Cash Method A").await;
+    let (wallet_b, _wallet_acct_b, method_b) =
+        seed_wallet_and_method_with_account(&pool, "Bank B", "Transfer B").await;
+    let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
+    let purchases_account = Uuid::parse_str(PURCHASES_COST_ACCOUNT).unwrap();
+
+    // Seed two sales (one for customer_a, one for customer_b), one purchase (supplier_a),
+    // one credit note (on customer_a's sale), one purchase return (on supplier_a's purchase).
+    let sale_a = seed_completed_sale(&pool, actor, customer_a).await;
+    let sale_b = seed_completed_sale(&pool, actor, customer_b).await;
+
+    let purchase_a = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO purchases (id, status, doc_number, supplier_id, supplier_name, total, created_by, completed_by, completed_at)
+         VALUES ($1, 'completed', nextval('public.purchases_doc_number_seq'), $2, 'Mill A', 100.00, $3, $3, now())",
+    )
+    .bind(purchase_a)
+    .bind(supplier_a)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let cn_a = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO credit_notes (id, sale_id, total, created_by)
+         VALUES ($1, $2, 30.00, $3)",
+    )
+    .bind(cn_a)
+    .bind(sale_a)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let pr_a = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO purchase_returns (id, purchase_id, total, created_by)
+         VALUES ($1, $2, 25.00, $3)",
+    )
+    .bind(pr_a)
+    .bind(purchase_a)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Post journal entries for sale_a, purchase_a, cn_a, pr_a, and a separate receipt entry.
+    let sale_a_entry = Uuid::now_v7();
+    let sale_a_cash = Uuid::now_v7();
+    let sale_a_rev = Uuid::now_v7();
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO journal_entries (id, entry_type, sale_id, created_by)
+             VALUES ($1, 'sale_completion', $2, $3)",
+        )
+        .bind(sale_a_entry)
+        .bind(sale_a)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+             VALUES
+               ($1, $5, 1, $6, 'charge',      100.00, 0.00,   NULL, NULL),
+               ($2, $5, 2, $7, 'revenue_leg', 0.00,   100.00, NULL, NULL),
+               ($3, $5, 3, $8, 'cash_leg',    100.00, 0.00,   $9,   NULL),
+               ($4, $5, 4, $6, 'payment',     0.00,   100.00, NULL, $3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(sale_a_rev)
+        .bind(sale_a_cash)
+        .bind(Uuid::now_v7())
+        .bind(sale_a_entry)
+        .bind(ar_a)
+        .bind(revenue_account)
+        .bind(wallet_acct_a)
+        .bind(method_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let purchase_a_entry = Uuid::now_v7();
+    let purchase_a_cash = Uuid::now_v7();
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO journal_entries (id, entry_type, purchase_id, created_by)
+             VALUES ($1, 'purchase_completion', $2, $3)",
+        )
+        .bind(purchase_a_entry)
+        .bind(purchase_a)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+             VALUES
+               ($1, $5, 1, $6, 'purchases_leg', 100.00, 0.00,   NULL, NULL),
+               ($2, $5, 2, $7, 'charge',        0.00,   100.00, NULL, NULL),
+               ($3, $5, 3, $8, 'cash_leg',      0.00,   100.00, $9,   NULL),
+               ($4, $5, 4, $7, 'payment',       100.00, 0.00,   NULL, $3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(Uuid::now_v7())
+        .bind(purchase_a_cash)
+        .bind(Uuid::now_v7())
+        .bind(purchase_a_entry)
+        .bind(purchases_account)
+        .bind(ap_a)
+        .bind(wallet_acct_a)
+        .bind(method_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let cn_a_entry = Uuid::now_v7();
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO journal_entries (id, entry_type, credit_note_id, created_by)
+             VALUES ($1, 'credit_note', $2, $3)",
+        )
+        .bind(cn_a_entry)
+        .bind(cn_a)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let rc_line = Uuid::now_v7();
+        let cash_line = Uuid::now_v7();
+        let rr_line = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+             VALUES
+               ($1, $5, 1, $6, 'revenue_leg',   30.00, 0.00,  NULL, NULL),
+               ($2, $5, 2, $7, 'return_credit', 0.00,  30.00, NULL, NULL),
+               ($3, $5, 3, $8, 'cash_leg',      0.00,  30.00, $9,   NULL),
+               ($4, $5, 4, $7, 'return_refund', 30.00, 0.00,  NULL, $3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(rc_line)
+        .bind(cash_line)
+        .bind(rr_line)
+        .bind(cn_a_entry)
+        .bind(revenue_account)
+        .bind(ar_a)
+        .bind(wallet_acct_a)
+        .bind(method_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+             VALUES ($1, $2, $3, 30.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(rc_line)
+        .bind(rr_line)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let pr_a_entry = Uuid::now_v7();
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO journal_entries (id, entry_type, purchase_return_id, created_by)
+             VALUES ($1, 'purchase_return', $2, $3)",
+        )
+        .bind(pr_a_entry)
+        .bind(pr_a)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let rc_line = Uuid::now_v7();
+        let cash_line = Uuid::now_v7();
+        let rr_line = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+             VALUES
+               ($1, $5, 1, $6, 'purchases_leg', 0.00,  25.00, NULL, NULL),
+               ($2, $5, 2, $7, 'return_credit', 25.00, 0.00,  NULL, NULL),
+               ($3, $5, 3, $8, 'cash_leg',      25.00, 0.00,  $9,   NULL),
+               ($4, $5, 4, $7, 'return_refund', 0.00,  25.00, NULL, $3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(rc_line)
+        .bind(cash_line)
+        .bind(rr_line)
+        .bind(pr_a_entry)
+        .bind(purchases_account)
+        .bind(ap_a)
+        .bind(wallet_acct_a)
+        .bind(method_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+             VALUES ($1, $2, $3, 25.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(rc_line)
+        .bind(rr_line)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    // 1. Mismatched journal_entry_id entry_type is rejected.
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, created_by)
+         VALUES ($1, 'customer_receipt', 'inflow', 100.00, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(sale_a_entry)
+    .bind(customer_a)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("mismatched journal entry_type must be rejected");
+    assert!(
+        err.to_string().contains("requires journal entry type"),
+        "unexpected error: {err}"
+    );
+
+    // 2. Mismatched document FK (sale_b instead of sale_a) is rejected.
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, sale_id, created_by)
+         VALUES ($1, 'sale_payment', 'inflow', 100.00, $2, $3, $4, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(sale_a_entry)
+    .bind(customer_b)
+    .bind(sale_b)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("mismatched sale_id vs journal_entries.sale_id must be rejected");
+    assert!(
+        err.to_string().contains("document links must match"),
+        "unexpected error: {err}"
+    );
+
+    // 3. Mismatched document party on sale_payment, purchase_payment,
+    //    credit_note_refund, and purchase_return_refund.
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, sale_id, created_by)
+         VALUES ($1, 'sale_payment', 'inflow', 100.00, $2, $3, $4, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(sale_a_entry)
+    .bind(customer_b)
+    .bind(sale_a)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("mismatched sales.customer_id must be rejected");
+    assert!(
+        err.to_string().contains("does not match sale"),
+        "unexpected error: {err}"
+    );
+
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, supplier_id, purchase_id, created_by)
+         VALUES ($1, 'purchase_payment', 'outflow', 100.00, $2, $3, $4, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(purchase_a_entry)
+    .bind(supplier_b)
+    .bind(purchase_a)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("mismatched purchases.supplier_id must be rejected");
+    assert!(
+        err.to_string().contains("does not match purchase"),
+        "unexpected error: {err}"
+    );
+
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, credit_note_id, created_by)
+         VALUES ($1, 'credit_note_refund', 'outflow', 30.00, $2, $3, $4, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(cn_a_entry)
+    .bind(customer_b)
+    .bind(cn_a)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("mismatched credit_note sale customer_id must be rejected");
+    assert!(
+        err.to_string().contains("does not match credit note"),
+        "unexpected error: {err}"
+    );
+
+    let err = sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, supplier_id, purchase_return_id, created_by)
+         VALUES ($1, 'purchase_return_refund', 'inflow', 25.00, $2, $3, $4, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(pr_a_entry)
+    .bind(supplier_b)
+    .bind(pr_a)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("mismatched purchase_return supplier_id must be rejected");
+    assert!(
+        err.to_string().contains("does not match purchase return"),
+        "unexpected error: {err}"
+    );
+
+    // 4. Tender BEFORE INSERT validation failures (inflow payment):
+    //    different entry_id, non-cash_leg line, wrong payment_method_id, wrong wallet_id,
+    //    wrong amount.
+    let mut tx = pool.begin().await.unwrap();
+    let sale_payment_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, sale_id, created_by)
+         VALUES ($1, 'sale_payment', 'inflow', 100.00, $2, $3, $4, $5)",
+    )
+    .bind(sale_payment_id)
+    .bind(sale_a_entry)
+    .bind(customer_a)
+    .bind(sale_a)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+
+    for (label, tender_method, tender_wallet, tender_amount, tender_jl, expected_msg) in [
+        (
+            "different entry_id",
+            method_a,
+            wallet_a,
+            dec!(100.00),
+            purchase_a_cash,
+            "does not belong to payment journal_entry_id",
+        ),
+        (
+            "non-cash_leg line",
+            method_a,
+            wallet_a,
+            dec!(100.00),
+            sale_a_rev,
+            "must reference a cash_leg line",
+        ),
+        (
+            "wrong payment_method_id",
+            method_b,
+            wallet_a,
+            dec!(100.00),
+            sale_a_cash,
+            "does not match journal line",
+        ),
+        (
+            "wrong wallet_id",
+            method_a,
+            wallet_b,
+            dec!(100.00),
+            sale_a_cash,
+            "does not match journal line",
+        ),
+        (
+            "wrong inflow amount",
+            method_a,
+            wallet_a,
+            dec!(99.00),
+            sale_a_cash,
+            "inflow payment tender amount",
+        ),
+    ] {
+        sqlx::query("SAVEPOINT tender_parity")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let err = sqlx::query(
+            "INSERT INTO payment_tenders (id, payment_id, line_no, payment_method_id, wallet_id, amount, journal_line_id)
+             VALUES ($1, $2, 1, $3, $4, $5, $6)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(sale_payment_id)
+        .bind(tender_method)
+        .bind(tender_wallet)
+        .bind(tender_amount)
+        .bind(tender_jl)
+        .execute(&mut *tx)
+        .await
+        .expect_err(&format!("{label} must be rejected"));
+        assert!(
+            err.to_string().contains(expected_msg),
+            "{label}: unexpected error: {err}"
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT tender_parity")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    tx.rollback().await.unwrap();
+
+    // 5. Outflow side/amount check: a purchase_payment (outflow) rejects a wrong amount,
+    //    and a debit cash_leg on a credit_refund (wrong side for customer_credit_refund outflow)
+    //    is also rejected.
+    let mut tx = pool.begin().await.unwrap();
+    let purchase_payment_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, supplier_id, purchase_id, created_by)
+         VALUES ($1, 'purchase_payment', 'outflow', 100.00, $2, $3, $4, $5)",
+    )
+    .bind(purchase_payment_id)
+    .bind(purchase_a_entry)
+    .bind(supplier_a)
+    .bind(purchase_a)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+
+    let err = sqlx::query(
+        "INSERT INTO payment_tenders (id, payment_id, line_no, payment_method_id, wallet_id, amount, journal_line_id)
+         VALUES ($1, $2, 1, $3, $4, 90.00, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(purchase_payment_id)
+    .bind(method_a)
+    .bind(wallet_a)
+    .bind(purchase_a_cash)
+    .execute(&mut *tx)
+    .await
+    .expect_err("wrong outflow amount must be rejected");
+    assert!(
+        err.to_string().contains("outflow payment tender amount"),
+        "unexpected error: {err}"
+    );
+    tx.rollback().await.unwrap();
+
+    // Wrong side: supplier credit refund journal entry (debit cash_leg, inflow) paired with
+    // customer_credit_refund (outflow) must be rejected on side mismatch.
+    let sup_credit_entry = Uuid::now_v7();
+    let sup_credit_cash = Uuid::now_v7();
+    {
+        let mut tx = pool.begin().await.unwrap();
+        // Create unapplied debit (payment) on supplier_a so credit_refund can be attributed.
+        let seed_pay_entry = Uuid::now_v7();
+        let sup_pay_line = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO journal_entries (id, entry_type, created_by)
+             VALUES ($1, 'payment', $2)",
+        )
+        .bind(seed_pay_entry)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let seed_cash = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+             VALUES
+               ($1, $3, 1, $4, 'cash_leg', 0.00,  50.00, $5,   NULL),
+               ($2, $3, 2, $6, 'payment',  50.00, 0.00,  NULL, $1)",
+        )
+        .bind(seed_cash)
+        .bind(sup_pay_line)
+        .bind(seed_pay_entry)
+        .bind(wallet_acct_a)
+        .bind(method_a)
+        .bind(ap_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+        let cr_line = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO journal_entries (id, entry_type, created_by)
+             VALUES ($1, 'credit_refund', $2)",
+        )
+        .bind(sup_credit_entry)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+             VALUES
+               ($1, $3, 1, $4, 'cash_leg',      50.00, 0.00,  $5,   NULL),
+               ($2, $3, 2, $6, 'credit_refund', 0.00,  50.00, NULL, $1)",
+        )
+        .bind(sup_credit_cash)
+        .bind(cr_line)
+        .bind(sup_credit_entry)
+        .bind(wallet_acct_a)
+        .bind(method_a)
+        .bind(ap_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+             VALUES ($1, $2, $3, 50.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(sup_pay_line)
+        .bind(cr_line)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let mut tx = pool.begin().await.unwrap();
+    let wrong_side_pay = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, created_by)
+         VALUES ($1, 'customer_credit_refund', 'outflow', 50.00, $2, $3, $4)",
+    )
+    .bind(wrong_side_pay)
+    .bind(sup_credit_entry)
+    .bind(customer_a)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let err = sqlx::query(
+        "INSERT INTO payment_tenders (id, payment_id, line_no, payment_method_id, wallet_id, amount, journal_line_id)
+         VALUES ($1, $2, 1, $3, $4, 50.00, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(wrong_side_pay)
+    .bind(method_a)
+    .bind(wallet_a)
+    .bind(sup_credit_cash)
+    .execute(&mut *tx)
+    .await
+    .expect_err("outflow tender linked to debit cash_leg must be rejected");
+    assert!(
+        err.to_string().contains("outflow payment tender amount"),
+        "unexpected error: {err}"
+    );
+    tx.rollback().await.unwrap();
+}
+
+#[sqlx::test]
+async fn operational_payments_deferred_consistency_and_append_only_enforced(pool: PgPool) {
+    let actor = seed_actor(&pool, "op-pay-deferred-actor").await;
+    let (customer_a, ar_a) = seed_customer_with_account(&pool, "Alice").await;
+    let (customer_b, _) = seed_customer_with_account(&pool, "Bob").await;
+    let (_, ap_a) = seed_supplier_with_account(&pool, "Mill A").await;
+    let (supplier_b, _) = seed_supplier_with_account(&pool, "Mill B").await;
+    let (wallet_a, wallet_acct_a, method_a) =
+        seed_wallet_and_method_with_account(&pool, "Cash A", "Cash Method A").await;
+    let (wallet_b, wallet_acct_b, method_b) =
+        seed_wallet_and_method_with_account(&pool, "Card B", "Card Method B").await;
+    let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
+
+    // Seed a 2-tender sale_completion journal entry (60 + 40 = 100).
+    let sale = seed_completed_sale(&pool, actor, customer_a).await;
+    let sale_entry = Uuid::now_v7();
+    let sale_cash_1 = Uuid::now_v7();
+    let sale_cash_2 = Uuid::now_v7();
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO journal_entries (id, entry_type, sale_id, created_by)
+             VALUES ($1, 'sale_completion', $2, $3)",
+        )
+        .bind(sale_entry)
+        .bind(sale)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+             VALUES
+               ($1, $7, 1, $8,  'charge',      100.00, 0.00,   NULL, NULL),
+               ($2, $7, 2, $9,  'revenue_leg', 0.00,   100.00, NULL, NULL),
+               ($3, $7, 3, $10, 'cash_leg',    60.00,  0.00,   $11,  NULL),
+               ($4, $7, 4, $8,  'payment',     0.00,   60.00,  NULL, $3),
+               ($5, $7, 5, $12, 'cash_leg',    40.00,  0.00,   $13,  NULL),
+               ($6, $7, 6, $8,  'payment',     0.00,   40.00,  NULL, $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(Uuid::now_v7())
+        .bind(sale_cash_1)
+        .bind(Uuid::now_v7())
+        .bind(sale_cash_2)
+        .bind(Uuid::now_v7())
+        .bind(sale_entry)
+        .bind(ar_a)
+        .bind(revenue_account)
+        .bind(wallet_acct_a)
+        .bind(method_a)
+        .bind(wallet_acct_b)
+        .bind(method_b)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    // 1. Payment with 0 tenders fails at COMMIT.
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, sale_id, created_by)
+             VALUES ($1, 'sale_payment', 'inflow', 100.00, $2, $3, $4, $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(sale_entry)
+        .bind(customer_a)
+        .bind(sale)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let err = tx
+            .commit()
+            .await
+            .expect_err("payment with 0 tenders must fail at COMMIT");
+        assert!(
+            err.to_string().contains("at least 1 tender"),
+            "unexpected error: {err}"
+        );
+    }
+
+    // 2. Payment where SUM(tenders.amount) != payments.total fails at COMMIT.
+    {
+        let mut tx = pool.begin().await.unwrap();
+        let pid = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, sale_id, created_by)
+             VALUES ($1, 'sale_payment', 'inflow', 99.00, $2, $3, $4, $5)",
+        )
+        .bind(pid)
+        .bind(sale_entry)
+        .bind(customer_a)
+        .bind(sale)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO payment_tenders (id, payment_id, line_no, payment_method_id, wallet_id, amount, journal_line_id)
+             VALUES
+               ($1, $3, 1, $4, $5, 60.00, $6),
+               ($2, $3, 2, $7, $8, 40.00, $9)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(Uuid::now_v7())
+        .bind(pid)
+        .bind(method_a)
+        .bind(wallet_a)
+        .bind(sale_cash_1)
+        .bind(method_b)
+        .bind(wallet_b)
+        .bind(sale_cash_2)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let err = tx
+            .commit()
+            .await
+            .expect_err("SUM(tenders.amount) != payments.total must fail at COMMIT");
+        assert!(
+            err.to_string().contains("does not equal payment total"),
+            "unexpected error: {err}"
+        );
+    }
+
+    // 3. Payment where COUNT(tenders) != COUNT(cash_leg lines on entry) fails at COMMIT
+    //    (even when payments.total equals the single inserted tender's amount).
+    {
+        let mut tx = pool.begin().await.unwrap();
+        let pid = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, sale_id, created_by)
+             VALUES ($1, 'sale_payment', 'inflow', 60.00, $2, $3, $4, $5)",
+        )
+        .bind(pid)
+        .bind(sale_entry)
+        .bind(customer_a)
+        .bind(sale)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO payment_tenders (id, payment_id, line_no, payment_method_id, wallet_id, amount, journal_line_id)
+             VALUES ($1, $2, 1, $3, $4, 60.00, $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(pid)
+        .bind(method_a)
+        .bind(wallet_a)
+        .bind(sale_cash_1)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let err = tx
+            .commit()
+            .await
+            .expect_err("missing second cash_leg tender must fail at COMMIT");
+        assert!(
+            err.to_string().contains("does not match cash_leg count"),
+            "unexpected error: {err}"
+        );
+    }
+
+    // 4. Party-only kinds referencing another party's journal entry fail at COMMIT:
+    //    customer_receipt, supplier_payment, customer_credit_refund, supplier_credit_refund.
+    let cust_receipt_entry = Uuid::now_v7();
+    let cust_receipt_cash = Uuid::now_v7();
+    let cust_pay_line = Uuid::now_v7();
+    let sup_pay_entry = Uuid::now_v7();
+    let sup_pay_cash = Uuid::now_v7();
+    let sup_pay_line = Uuid::now_v7();
+    let cust_cr_entry = Uuid::now_v7();
+    let cust_cr_cash = Uuid::now_v7();
+    let sup_cr_entry = Uuid::now_v7();
+    let sup_cr_cash = Uuid::now_v7();
+    {
+        let mut tx = pool.begin().await.unwrap();
+        // Customer A receipt (inflow 50)
+        sqlx::query(
+            "INSERT INTO journal_entries (id, entry_type, created_by) VALUES ($1, 'receipt', $2)",
+        )
+        .bind(cust_receipt_entry)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+             VALUES
+               ($1, $3, 1, $4, 'cash_leg', 50.00, 0.00,  $5,   NULL),
+               ($2, $3, 2, $6, 'payment',  0.00,  50.00, NULL, $1)",
+        )
+        .bind(cust_receipt_cash)
+        .bind(cust_pay_line)
+        .bind(cust_receipt_entry)
+        .bind(wallet_acct_a)
+        .bind(method_a)
+        .bind(ar_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+        // Customer A credit_refund (outflow 20)
+        let cust_cr_line = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO journal_entries (id, entry_type, created_by) VALUES ($1, 'credit_refund', $2)",
+        )
+        .bind(cust_cr_entry)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+             VALUES
+               ($1, $3, 1, $4, 'cash_leg',      0.00,  20.00, $5,   NULL),
+               ($2, $3, 2, $6, 'credit_refund', 20.00, 0.00,  NULL, $1)",
+        )
+        .bind(cust_cr_cash)
+        .bind(cust_cr_line)
+        .bind(cust_cr_entry)
+        .bind(wallet_acct_a)
+        .bind(method_a)
+        .bind(ar_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+             VALUES ($1, $2, $3, 20.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(cust_pay_line)
+        .bind(cust_cr_line)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+        // Supplier A payment (outflow 60)
+        sqlx::query(
+            "INSERT INTO journal_entries (id, entry_type, created_by) VALUES ($1, 'payment', $2)",
+        )
+        .bind(sup_pay_entry)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+             VALUES
+               ($1, $3, 1, $4, 'cash_leg', 0.00,  60.00, $5,   NULL),
+               ($2, $3, 2, $6, 'payment',  60.00, 0.00,  NULL, $1)",
+        )
+        .bind(sup_pay_cash)
+        .bind(sup_pay_line)
+        .bind(sup_pay_entry)
+        .bind(wallet_acct_a)
+        .bind(method_a)
+        .bind(ap_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+        // Supplier A credit_refund (inflow 15)
+        let sup_cr_line = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO journal_entries (id, entry_type, created_by) VALUES ($1, 'credit_refund', $2)",
+        )
+        .bind(sup_cr_entry)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id, counterpart_line_id)
+             VALUES
+               ($1, $3, 1, $4, 'cash_leg',      15.00, 0.00,  $5,   NULL),
+               ($2, $3, 2, $6, 'credit_refund', 0.00,  15.00, NULL, $1)",
+        )
+        .bind(sup_cr_cash)
+        .bind(sup_cr_line)
+        .bind(sup_cr_entry)
+        .bind(wallet_acct_a)
+        .bind(method_a)
+        .bind(ap_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+             VALUES ($1, $2, $3, 15.00)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(sup_pay_line)
+        .bind(sup_cr_line)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    for (kind, direction, amount, entry_id, cash_line, cust, sup, expected_msg) in [
+        (
+            "customer_receipt",
+            "inflow",
+            dec!(50.00),
+            cust_receipt_entry,
+            cust_receipt_cash,
+            Some(customer_b),
+            None,
+            "ledger account does not appear on journal entry",
+        ),
+        (
+            "customer_credit_refund",
+            "outflow",
+            dec!(20.00),
+            cust_cr_entry,
+            cust_cr_cash,
+            Some(customer_b),
+            None,
+            "ledger account does not appear on journal entry",
+        ),
+        (
+            "supplier_payment",
+            "outflow",
+            dec!(60.00),
+            sup_pay_entry,
+            sup_pay_cash,
+            None,
+            Some(supplier_b),
+            "ledger account does not appear on journal entry",
+        ),
+        (
+            "supplier_credit_refund",
+            "inflow",
+            dec!(15.00),
+            sup_cr_entry,
+            sup_cr_cash,
+            None,
+            Some(supplier_b),
+            "ledger account does not appear on journal entry",
+        ),
+    ] {
+        let mut tx = pool.begin().await.unwrap();
+        let pid = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, supplier_id, created_by)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(pid)
+        .bind(kind)
+        .bind(direction)
+        .bind(amount)
+        .bind(entry_id)
+        .bind(cust)
+        .bind(sup)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO payment_tenders (id, payment_id, line_no, payment_method_id, wallet_id, amount, journal_line_id)
+             VALUES ($1, $2, 1, $3, $4, $5, $6)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(pid)
+        .bind(method_a)
+        .bind(wallet_a)
+        .bind(amount)
+        .bind(cash_line)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let err = tx
+            .commit()
+            .await
+            .expect_err(&format!("{kind} with wrong party must fail at COMMIT"));
+        assert!(
+            err.to_string().contains(expected_msg),
+            "{kind}: unexpected error: {err}"
+        );
+    }
+
+    // 5. Commit a valid multi-tender payment, then verify append-only triggers
+    //    reject UPDATE and DELETE on both `payments` and `payment_tenders`.
+    let payment_id = Uuid::now_v7();
+    let tender_id = Uuid::now_v7();
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO payments (id, kind, direction, total, journal_entry_id, customer_id, sale_id, created_by)
+             VALUES ($1, 'sale_payment', 'inflow', 100.00, $2, $3, $4, $5)",
+        )
+        .bind(payment_id)
+        .bind(sale_entry)
+        .bind(customer_a)
+        .bind(sale)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO payment_tenders (id, payment_id, line_no, payment_method_id, wallet_id, amount, journal_line_id)
+             VALUES
+               ($1, $3, 1, $4, $5, 60.00, $6),
+               ($2, $3, 2, $7, $8, 40.00, $9)",
+        )
+        .bind(tender_id)
+        .bind(Uuid::now_v7())
+        .bind(payment_id)
+        .bind(method_a)
+        .bind(wallet_a)
+        .bind(sale_cash_1)
+        .bind(method_b)
+        .bind(wallet_b)
+        .bind(sale_cash_2)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit()
+            .await
+            .expect("valid multi-tender payment must commit");
+    }
+
+    for (label, sql, id) in [
+        (
+            "payments UPDATE",
+            "UPDATE payments SET note = 'tampered' WHERE id = $1",
+            payment_id,
+        ),
+        (
+            "payments DELETE",
+            "DELETE FROM payments WHERE id = $1",
+            payment_id,
+        ),
+        (
+            "payment_tenders UPDATE",
+            "UPDATE payment_tenders SET note = 'tampered' WHERE id = $1",
+            tender_id,
+        ),
+        (
+            "payment_tenders DELETE",
+            "DELETE FROM payment_tenders WHERE id = $1",
+            tender_id,
+        ),
+    ] {
+        let err = sqlx::query(sql)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .expect_err(&format!("{label} must be rejected"));
+        assert!(
+            err.to_string().contains("append-only"),
+            "{label}: unexpected error: {err}"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn insert_operational_payment_persists_single_and_multi_tender_payments_monotonically(
+    pool: PgPool,
+) {
+    use organox::ledger::{JournalEntrySource, JournalLineKind, NewJournalEntry, NewJournalLine};
+    use organox::payments::{
+        NewOperationalPayment, NewPaymentTender, OperationalPaymentError, OperationalPaymentKind,
+        PaymentDirection, insert_operational_payment,
+    };
+
+    let actor = seed_actor(&pool, "op-pay-helper-actor").await;
+    let (customer_id, ar_account) = seed_customer_with_account(&pool, "Alice").await;
+    let (wallet_cash, wallet_cash_acct, method_cash) =
+        seed_wallet_and_method_with_account(&pool, "Cash Register", "Cash").await;
+    let (wallet_bank, wallet_bank_acct, method_transfer) =
+        seed_wallet_and_method_with_account(&pool, "Bank Account", "Bank Transfer").await;
+    let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
+    let sale = seed_completed_sale(&pool, actor, customer_id).await;
+
+    // 1. Single-tender customer_receipt via insert_operational_payment.
+    let first = {
+        let mut tx = pool.begin().await.unwrap();
+        let entry_id = Uuid::now_v7();
+        let cash_line =
+            NewJournalLine::debit(wallet_cash_acct, JournalLineKind::CashLeg, dec!(75.50))
+                .with_payment_method(Some(method_cash));
+        let pay_line = NewJournalLine::credit(ar_account, JournalLineKind::Payment, dec!(75.50))
+            .with_counterpart(cash_line.id);
+        let cash_line_id = cash_line.id;
+
+        organox::ledger::post_entry(
+            &mut tx,
+            NewJournalEntry {
+                id: entry_id,
+                entry_type: JournalEntryType::Receipt,
+                source: JournalEntrySource::None,
+                reverses_entry_id: None,
+                idempotency_scope: None,
+                idempotency_key: None,
+                idempotency_hash: None,
+                note: Some("Customer receipt"),
+                created_by: actor,
+                lines: vec![cash_line, pay_line],
+            },
+        )
+        .await
+        .expect("post receipt journal entry");
+
+        let recorded = insert_operational_payment(
+            &mut tx,
+            NewOperationalPayment {
+                kind: OperationalPaymentKind::CustomerReceipt,
+                journal_entry_id: entry_id,
+                customer_id: Some(customer_id),
+                supplier_id: None,
+                sale_id: None,
+                purchase_id: None,
+                credit_note_id: None,
+                purchase_return_id: None,
+                note: Some("  Customer receipt  ".to_string()),
+                created_by: actor,
+                tenders: vec![NewPaymentTender {
+                    payment_method_id: method_cash,
+                    wallet_id: wallet_cash,
+                    amount: dec!(75.50),
+                    journal_line_id: cash_line_id,
+                    reference_number: Some("  REC-001  ".to_string()),
+                    note: Some("   ".to_string()),
+                }],
+            },
+        )
+        .await
+        .expect("insert single-tender operational payment");
+
+        tx.commit().await.expect("commit single-tender payment");
+        recorded
+    };
+
+    assert_eq!(first.doc_number, 1);
+    assert_eq!(first.kind, OperationalPaymentKind::CustomerReceipt);
+    assert_eq!(first.direction, PaymentDirection::Inflow);
+    assert_eq!(first.total, dec!(75.50));
+    assert_eq!(first.tenders.len(), 1);
+    assert_eq!(first.tenders[0].line_no, 1);
+    assert_eq!(
+        first.tenders[0].reference_number.as_deref(),
+        Some("REC-001")
+    );
+    assert_eq!(first.tenders[0].note, None);
+
+    // 2. Multi-tender sale_payment via insert_operational_payment.
+    let second = {
+        let mut tx = pool.begin().await.unwrap();
+        let entry_id = Uuid::now_v7();
+        let charge_line = NewJournalLine::debit(ar_account, JournalLineKind::Charge, dec!(100.00));
+        let rev_line =
+            NewJournalLine::credit(revenue_account, JournalLineKind::RevenueLeg, dec!(100.00));
+        let cash_1 = NewJournalLine::debit(wallet_cash_acct, JournalLineKind::CashLeg, dec!(40.00))
+            .with_payment_method(Some(method_cash));
+        let pay_1 = NewJournalLine::credit(ar_account, JournalLineKind::Payment, dec!(40.00))
+            .with_counterpart(cash_1.id);
+        let cash_2 = NewJournalLine::debit(wallet_bank_acct, JournalLineKind::CashLeg, dec!(60.00))
+            .with_payment_method(Some(method_transfer));
+        let pay_2 = NewJournalLine::credit(ar_account, JournalLineKind::Payment, dec!(60.00))
+            .with_counterpart(cash_2.id);
+        let cash_1_id = cash_1.id;
+        let cash_2_id = cash_2.id;
+
+        organox::ledger::post_entry(
+            &mut tx,
+            NewJournalEntry {
+                id: entry_id,
+                entry_type: JournalEntryType::SaleCompletion,
+                source: JournalEntrySource::Sale(sale),
+                reverses_entry_id: None,
+                idempotency_scope: None,
+                idempotency_key: None,
+                idempotency_hash: None,
+                note: None,
+                created_by: actor,
+                lines: vec![charge_line, rev_line, cash_1, pay_1, cash_2, pay_2],
+            },
+        )
+        .await
+        .expect("post sale_completion journal entry");
+
+        let recorded = insert_operational_payment(
+            &mut tx,
+            NewOperationalPayment {
+                kind: OperationalPaymentKind::SalePayment,
+                journal_entry_id: entry_id,
+                customer_id: Some(customer_id),
+                supplier_id: None,
+                sale_id: Some(sale),
+                purchase_id: None,
+                credit_note_id: None,
+                purchase_return_id: None,
+                note: Some("   ".to_string()),
+                created_by: actor,
+                tenders: vec![
+                    NewPaymentTender {
+                        payment_method_id: method_cash,
+                        wallet_id: wallet_cash,
+                        amount: dec!(40.00),
+                        journal_line_id: cash_1_id,
+                        reference_number: None,
+                        note: Some("  Cash drawer  ".to_string()),
+                    },
+                    NewPaymentTender {
+                        payment_method_id: method_transfer,
+                        wallet_id: wallet_bank,
+                        amount: dec!(60.00),
+                        journal_line_id: cash_2_id,
+                        reference_number: Some("  TRF-9001  ".to_string()),
+                        note: Some("  Instant wire  ".to_string()),
+                    },
+                ],
+            },
+        )
+        .await
+        .expect("insert multi-tender operational payment");
+
+        tx.commit().await.expect("commit multi-tender payment");
+        recorded
+    };
+
+    assert_eq!(second.doc_number, 2);
+    assert_eq!(second.kind, OperationalPaymentKind::SalePayment);
+    assert_eq!(second.direction, PaymentDirection::Inflow);
+    assert_eq!(second.total, dec!(100.00));
+    assert_eq!(second.tenders.len(), 2);
+    assert_eq!(second.tenders[0].line_no, 1);
+    assert_eq!(second.tenders[0].amount, dec!(40.00));
+    assert_eq!(second.tenders[0].reference_number, None);
+    assert_eq!(second.tenders[0].note.as_deref(), Some("Cash drawer"));
+    assert_eq!(second.tenders[1].line_no, 2);
+    assert_eq!(second.tenders[1].amount, dec!(60.00));
+    assert_eq!(
+        second.tenders[1].reference_number.as_deref(),
+        Some("TRF-9001")
+    );
+    assert_eq!(second.tenders[1].note.as_deref(), Some("Instant wire"));
+
+    // Verify persisted rows in Postgres match returned metadata.
+    let (db_doc_num, db_kind, db_dir, db_total, db_note): (
+        i64,
+        String,
+        String,
+        Decimal,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT doc_number, kind, direction, total, note FROM payments WHERE id = $1",
+    )
+    .bind(second.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(db_doc_num, 2);
+    assert_eq!(db_kind, "sale_payment");
+    assert_eq!(db_dir, "inflow");
+    assert_eq!(db_total, dec!(100.00));
+    assert_eq!(db_note, None);
+
+    type TenderRow = (Uuid, i16, Decimal, Option<String>, Option<String>);
+    let db_tenders: Vec<TenderRow> = sqlx::query_as(
+        "SELECT id, line_no, amount, reference_number, note
+         FROM payment_tenders
+         WHERE payment_id = $1
+         ORDER BY line_no",
+    )
+    .bind(second.id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(db_tenders.len(), 2);
+    assert_eq!(db_tenders[0].0, second.tenders[0].id);
+    assert_eq!(db_tenders[0].1, 1);
+    assert_eq!(db_tenders[0].2, dec!(40.00));
+    assert_eq!(db_tenders[0].3, None);
+    assert_eq!(db_tenders[0].4.as_deref(), Some("Cash drawer"));
+    assert_eq!(db_tenders[1].0, second.tenders[1].id);
+    assert_eq!(db_tenders[1].1, 2);
+    assert_eq!(db_tenders[1].2, dec!(60.00));
+    assert_eq!(db_tenders[1].3.as_deref(), Some("TRF-9001"));
+    assert_eq!(db_tenders[1].4.as_deref(), Some("Instant wire"));
+
+    // 3. Helper validation rejects empty tenders and invalid amounts before touching Postgres.
+    let mut tx = pool.begin().await.unwrap();
+    let empty_err = insert_operational_payment(
+        &mut tx,
+        NewOperationalPayment {
+            kind: OperationalPaymentKind::CustomerReceipt,
+            journal_entry_id: Uuid::now_v7(),
+            customer_id: Some(customer_id),
+            supplier_id: None,
+            sale_id: None,
+            purchase_id: None,
+            credit_note_id: None,
+            purchase_return_id: None,
+            note: None,
+            created_by: actor,
+            tenders: vec![],
+        },
+    )
+    .await
+    .expect_err("empty tenders must fail");
+    assert!(matches!(empty_err, OperationalPaymentError::EmptyTenders));
+
+    let zero_err = insert_operational_payment(
+        &mut tx,
+        NewOperationalPayment {
+            kind: OperationalPaymentKind::CustomerReceipt,
+            journal_entry_id: Uuid::now_v7(),
+            customer_id: Some(customer_id),
+            supplier_id: None,
+            sale_id: None,
+            purchase_id: None,
+            credit_note_id: None,
+            purchase_return_id: None,
+            note: None,
+            created_by: actor,
+            tenders: vec![NewPaymentTender {
+                payment_method_id: method_cash,
+                wallet_id: wallet_cash,
+                amount: dec!(0.00),
+                journal_line_id: Uuid::now_v7(),
+                reference_number: None,
+                note: None,
+            }],
+        },
+    )
+    .await
+    .expect_err("zero tender amount must fail");
+    assert!(matches!(
+        zero_err,
+        OperationalPaymentError::TenderAmountNotPositive
+    ));
+
+    let precision_err = insert_operational_payment(
+        &mut tx,
+        NewOperationalPayment {
+            kind: OperationalPaymentKind::CustomerReceipt,
+            journal_entry_id: Uuid::now_v7(),
+            customer_id: Some(customer_id),
+            supplier_id: None,
+            sale_id: None,
+            purchase_id: None,
+            credit_note_id: None,
+            purchase_return_id: None,
+            note: None,
+            created_by: actor,
+            tenders: vec![NewPaymentTender {
+                payment_method_id: method_cash,
+                wallet_id: wallet_cash,
+                amount: dec!(10.005),
+                journal_line_id: Uuid::now_v7(),
+                reference_number: None,
+                note: None,
+            }],
+        },
+    )
+    .await
+    .expect_err("3-decimal tender amount must fail");
+    assert!(matches!(
+        precision_err,
+        OperationalPaymentError::TenderAmountPrecision
+    ));
+    tx.rollback().await.unwrap();
+}
