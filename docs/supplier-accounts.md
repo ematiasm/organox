@@ -185,20 +185,34 @@ enforced as a spending ceiling.
   balanced `journal_entry` (`entry_type = 'payment'`, no document source FK) with
   `Dr SupplierAP (payment)` and `Cr Wallet (cash_leg)` (no wallet-balance floor),
   paired 1:1 via `counterpart_line_id`, plus explicit and oldest-first
-  `ledger_allocations` to open purchase `charge` lines. Optional `idempotency_key`
-  (trimmed, 1..=100 chars, enforced by `journal_entries_idempotency_pair` and
-  `journal_entries_idempotency_uniq`): fresh writes answer `201`, matching-payload
-  replays (verified via canonical SHA-256 `idempotency_hash`) answer `200` with
-  the original payment and current account position, mismatched payload replays
-  answer `409`, and cross-kind key collisions answer `409`.
+  `ledger_allocations` to open purchase `charge` lines, and records a unified
+  operational payment header in `payments` (`kind = 'supplier_payment'`,
+  `direction = 'outflow'`, sequential `doc_number` from
+  `payments_doc_number_seq`) with one `payment_tenders` row paired 1:1 to the
+  wallet `cash_leg`. Accepts an optional `reference_number` (trimmed; blank
+  normalizes to `null`; >120 chars returns `400` with zero DB side effects).
+  Optional `idempotency_key` (trimmed, 1..=100 chars, enforced by
+  `journal_entries_idempotency_pair` and `journal_entries_idempotency_uniq`):
+  fresh writes answer `201`, matching-payload replays (verified via canonical
+  SHA-256 `idempotency_hash`, including normalized `reference_number` while
+  preserving legacy hashes when omitted/blank) answer `200` with the original
+  payment (`payment_id`, `wallet_movement_id`, `operational_payment_id`,
+  `doc_number`, `reference_number`) and current account position without
+  advancing `payments_doc_number_seq`, mismatched payload replays answer `409`,
+  and cross-kind key collisions answer `409`.
 - **Credit refunds (`POST /api/v1/suppliers/{id}/credit-refunds`)**: posts one
   balanced `journal_entry` (`entry_type = 'credit_refund'`, no document source FK)
-  with `Dr Wallet (cash_leg)` and `Cr SupplierAP (credit_refund)` and attributes
+  with `Dr Wallet (cash_leg)` and `Cr SupplierAP (credit_refund)`, attributes
   the refund against unapplied credit-source lines — same-wallet sources first,
   then oldest `(seq ASC, line_no ASC)` — so
-  `journal_lines_refund_attribution_check` is satisfied. Requires a non-blank
-  `note` and `amount <= max(min(available_credit, -balance), 0)` (`422`
-  otherwise). Supports the same `idempotency_key` contract (`201`/`200`/`409`).
+  `journal_lines_refund_attribution_check` is satisfied, and records a unified
+  operational payment header in `payments` (`kind = 'supplier_credit_refund'`,
+  `direction = 'inflow'`, sequential `doc_number`) with one `payment_tenders`
+  row paired 1:1 to the wallet `cash_leg`. Requires a non-blank `note` (capped
+  at 500 chars) and `amount <= max(min(available_credit, -balance), 0)` (`422`
+  otherwise). Accepts optional `reference_number` (trimmed; blank normalizes to
+  `null`; >120 chars returns `400`) and supports the same `idempotency_key`
+  contract (`201`/`200`/`409`).
 - **Deactivation guard (`POST /api/v1/suppliers/{id}/deactivate`,
   `PATCH /api/v1/suppliers/{id}` with `is_active: false`)**: acquires the
   supplier's `ledger_account_id` advisory lock, checks the account position, and
@@ -209,24 +223,30 @@ enforced as a spending ceiling.
 
 - **`GET /api/v1/suppliers/{id}/account`**: runs in a `REPEATABLE READ, READ ONLY`
   transaction so supplier existence, position (`balance`, `available_credit`,
-  `outstanding_total`), statement `entries` with `running_balance` and optional
+  `outstanding_total`), statement `entries` with `running_balance`, optional
   `doc_number` (`purchases.doc_number` for `purchase_charge`,
-  `purchase_returns.doc_number` for `purchase_return`, `null` for payments and
-  refunds), and `outstanding_purchases` (`doc_number`, `charged`, `cancelled`,
-  `allocated`, `outstanding`) come from one consistent snapshot with zero write
-  locks. Entries paginate with `?limit=` (default 100, `1..=500`) and `?offset=`
-  (default 0), ordered deterministically by `(seq ASC, line_no ASC)` for
-  `oldest_first` (default) or `(seq DESC, line_no DESC)` for `newest_first`.
-  `running_balance` is a window over the entire AP account in chronological
-  order, and `entries_total` counts every AP line.
+  `purchase_returns.doc_number` for `purchase_return` and `return_refund`,
+  `payments.doc_number` via `LEFT JOIN` for `payment` and `credit_refund`,
+  `null` for legacy baseline entries lacking a `payments` header),
+  `operational_payment_id` (for cash-paired lines), and `reference_number`
+  (via `LEFT JOIN payment_tenders`), and `outstanding_purchases` (`doc_number`,
+  `charged`, `cancelled`, `allocated`, `outstanding`) come from one consistent
+  snapshot with zero write locks. Entries paginate with `?limit=` (default 100,
+  `1..=500`) and `?offset=` (default 0), ordered deterministically by
+  `(seq ASC, line_no ASC)` for `oldest_first` (default) or
+  `(seq DESC, line_no DESC)` for `newest_first`. `running_balance` is a window
+  over the entire AP account in chronological order, and `entries_total` counts
+  every AP line.
 - **`GET /api/v1/suppliers/{id}/payments`**: drawer-payment log
   (`entry_type = 'payment'`), newest first (`?limit=`, default 50, `1..=200`,
-  cursor `?before_id=`), joining the paired wallet `cash_leg` line and
-  batch-loading `ledger_allocations` (each carrying `purchase_doc_number`) inside
-  a `REPEATABLE READ, READ ONLY` transaction.
+  cursor `?before_id=`), joining the paired wallet `cash_leg` line, `LEFT JOIN`
+  on `payments` and `payment_tenders` (`operational_payment_id`, `doc_number`,
+  `reference_number`), and batch-loading `ledger_allocations` (each carrying
+  `purchase_doc_number`) inside a `REPEATABLE READ, READ ONLY` transaction.
 - **`GET /api/v1/suppliers/{id}/payments/{payment_id}`**: single payment by
   `journal_lines.id` (`404` if unknown, another supplier, or another line kind);
   resolves any AP `payment` line, including an upfront purchase payment, with
+  `operational_payment_id`, `doc_number`, `reference_number`, and
   `purchase_doc_number` on each allocation.
 - **`GET /api/v1/accounts/payables`**: runs in a `REPEATABLE READ, READ ONLY`
   transaction and lists every supplier with `balance != 0` or
@@ -251,11 +271,11 @@ suppliers. Errors use `application/problem+json` (RFC 7807).
 
 | Method | Route | Result |
 |---|---|---|
-| GET | `/api/v1/suppliers/{id}/account` | `200` `SupplierAccountResponse` (position, entries with running balance, `operator: { id, display_name } \| null`, `entries_total`, open purchases; `?limit=` 1..=500, `?offset=`, `?order=` `oldest_first`/`newest_first`); `404` unknown supplier; `400` unknown order |
-| GET | `/api/v1/suppliers/{id}/payments?limit=&before_id=` | `200` `SupplierPaymentLogResponse[]` (newest first, `limit` 1..=200, default 50, with `operator` `ActorRef`); `404` unknown supplier |
-| GET | `/api/v1/suppliers/{id}/payments/{payment_id}` | `200` `SupplierPaymentLogResponse` (wallet, method, allocations, note, `operator` `ActorRef`); `404` unknown supplier, unknown payment, or payment of another supplier |
-| POST | `/api/v1/suppliers/{id}/payments` | `201` fresh / `200` replay `SupplierPaymentResponse`; `404` unknown supplier or purchase; `409` busy account, reused key with different payload, or cross-kind collision; `422` invalid method, amount, key, or allocation |
-| POST | `/api/v1/suppliers/{id}/credit-refunds` | `201` fresh / `200` replay `SupplierCreditRefundResponse`; `404` unknown supplier; `409` busy account, reused key with different payload, or cross-kind collision; `422` invalid method, blank note, bad amount, or insufficient credit |
+| GET | `/api/v1/suppliers/{id}/account` | `200` `SupplierAccountResponse` (position, entries with running balance, `doc_number`, `operational_payment_id`, `reference_number`, `operator: { id, display_name } \| null`, `entries_total`, open purchases; `?limit=` 1..=500, `?offset=`, `?order=` `oldest_first`/`newest_first`); `404` unknown supplier; `400` unknown order |
+| GET | `/api/v1/suppliers/{id}/payments?limit=&before_id=` | `200` `SupplierPaymentLogResponse[]` (newest first, `limit` 1..=200, default 50, with `operational_payment_id`, `doc_number`, `reference_number`, `operator` `ActorRef`); `404` unknown supplier |
+| GET | `/api/v1/suppliers/{id}/payments/{payment_id}` | `200` `SupplierPaymentLogResponse` (wallet, method, `operational_payment_id`, `doc_number`, `reference_number`, allocations, note, `operator` `ActorRef`); `404` unknown supplier, unknown payment, or payment of another supplier |
+| POST | `/api/v1/suppliers/{id}/payments` | `201` fresh / `200` replay `SupplierPaymentResponse` (`payment_id`, `wallet_movement_id`, `operational_payment_id`, `doc_number`, `reference_number`, balances, allocations); `400` malformed body or oversized `reference_number`/`note`; `404` unknown supplier or purchase; `409` busy account, reused key with different payload, or cross-kind collision; `422` invalid method, amount, key, or allocation |
+| POST | `/api/v1/suppliers/{id}/credit-refunds` | `201` fresh / `200` replay `SupplierCreditRefundResponse` (`refund_id`, `wallet_movement_id`, `operational_payment_id`, `doc_number`, `reference_number`, balances); `400` malformed body or oversized `reference_number`/`note`; `404` unknown supplier; `409` busy account, reused key with different payload, or cross-kind collision; `422` invalid method, blank note, bad amount, or insufficient credit |
 | GET | `/api/v1/accounts/payables?limit=&offset=&search=` | `200` `PayablesResponse` (portfolio totals, aging buckets, open-position suppliers, `items_total`; `?limit=` 1..=200, `?offset=`, `?search=`) |
 
 Purchase completion (`POST /api/v1/purchases/{id}/complete`), purchase returns

@@ -212,9 +212,16 @@ pub struct SupplierAccountStatementEntryResponse {
     pub running_balance: String,
     pub purchase_id: Option<Uuid>,
     pub purchase_return_id: Option<Uuid>,
-    /// Sequential document number of the originating purchase (`purchase_charge`)
-    /// or purchase return (`purchase_return`); `null` for payments and refunds.
+    /// Sequential document number of the originating purchase (`purchase_charge`),
+    /// purchase return (`purchase_return`, `return_refund`), or operational
+    /// payment (`payment`, `credit_refund`); `null` for legacy baseline entries
+    /// lacking a `payments` header.
     pub doc_number: Option<i64>,
+    /// Unified operational payment header id (`payments.id`) for cash-paired
+    /// lines (`payment`, `return_refund`, `credit_refund`), when recorded.
+    pub operational_payment_id: Option<Uuid>,
+    /// Optional external payment reference recorded on the paired tender.
+    pub reference_number: Option<String>,
     pub wallet_movement_id: Option<Uuid>,
     pub note: Option<String>,
     /// Public operator attribution for the user who recorded the entry.
@@ -285,6 +292,12 @@ pub struct SupplierPaymentLogAllocationResponse {
 pub struct SupplierPaymentLogResponse {
     pub payment_id: Uuid,
     pub wallet_movement_id: Uuid,
+    /// Unified operational payment header id (`payments.id`), or `null` for
+    /// legacy baseline entries lacking a `payments` header.
+    pub operational_payment_id: Option<Uuid>,
+    /// Sequential human-readable payment document number (`payments.doc_number`),
+    /// or `null` for legacy baseline entries.
+    pub doc_number: Option<i64>,
     pub wallet_id: Uuid,
     pub payment_method_id: Option<Uuid>,
     /// Positive amount paid.
@@ -294,6 +307,8 @@ pub struct SupplierPaymentLogResponse {
     #[schema(value_type = String, example = "100.00")]
     pub allocated_total: String,
     pub allocations: Vec<SupplierPaymentLogAllocationResponse>,
+    /// Optional external payment reference recorded on the tender.
+    pub reference_number: Option<String>,
     pub note: Option<String>,
     /// Public operator attribution for the user who recorded the entry.
     pub operator: Option<crate::auth::ActorRef>,
@@ -674,6 +689,8 @@ fn to_statement_entry(
         purchase_id: item.entry.purchase_id,
         purchase_return_id: item.entry.purchase_return_id,
         doc_number: item.entry.doc_number,
+        operational_payment_id: item.entry.operational_payment_id,
+        reference_number: item.entry.reference_number,
         wallet_movement_id: item.entry.wallet_movement_id,
         note: item.entry.note,
         operator: item.entry.operator,
@@ -718,6 +735,8 @@ fn to_payment_log(item: SupplierPaymentLogItem) -> SupplierPaymentLogResponse {
     SupplierPaymentLogResponse {
         payment_id: item.entry_id,
         wallet_movement_id: item.wallet_movement_id,
+        operational_payment_id: item.operational_payment_id,
+        doc_number: item.doc_number,
         wallet_id: item.wallet_id,
         payment_method_id: item.payment_method_id,
         amount: format_money(item.amount),
@@ -732,6 +751,7 @@ fn to_payment_log(item: SupplierPaymentLogItem) -> SupplierPaymentLogResponse {
                 created_at: alloc.created_at,
             })
             .collect(),
+        reference_number: item.reference_number,
         note: item.note,
         operator: item.operator,
         created_at: item.created_at,
