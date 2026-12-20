@@ -6602,6 +6602,14 @@
             ],
             "format": "uuid"
           },
+          "doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential document number of the originating sale (`sale_charge`) or\ncredit note (`credit_note`); `null` for receipts and refunds."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -8357,6 +8365,14 @@
             "type": "string",
             "format": "date-time"
           },
+          "doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable document number of the purchase."
+          },
           "due_date": {
             "type": [
               "string",
@@ -8402,6 +8418,14 @@
           "completed_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable document number of the sale."
           },
           "due_date": {
             "type": [
@@ -9706,6 +9730,14 @@
             "type": "string",
             "format": "date-time"
           },
+          "sale_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable document number of the allocated sale."
+          },
           "sale_id": {
             "type": "string",
             "format": "uuid"
@@ -10790,6 +10822,14 @@
             "type": "string",
             "format": "date-time"
           },
+          "doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential document number of the originating purchase (`purchase_charge`)\nor purchase return (`purchase_return`); `null` for payments and refunds."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -10978,6 +11018,14 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "purchase_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable document number of the allocated purchase."
           },
           "purchase_id": {
             "type": "string",

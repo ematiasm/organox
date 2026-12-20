@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT a.source_line_id AS entry_id,\n               tgt_je.sale_id AS \"sale_id!: Uuid\",\n               s.doc_number AS sale_doc_number,\n               a.amount,\n               a.created_at\n        FROM ledger_allocations a\n        JOIN journal_lines tgt ON tgt.id = a.target_line_id\n        JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id\n        LEFT JOIN sales s ON s.id = tgt_je.sale_id\n        WHERE a.source_line_id = ANY($1)\n          AND tgt.line_kind = 'charge'\n        ORDER BY a.created_at ASC, a.id ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entry_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "ledger_allocations",
+            "name": "source_line_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sale_id!: Uuid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "sale_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "sale_doc_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sales",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "amount",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "ledger_allocations",
+            "name": "amount"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ledger_allocations",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "3f7ecd8bfa24a215b13ace00b7dd6f25bdff6c24c300399afc3907b0f7eb7c36"
+}

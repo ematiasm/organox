@@ -2021,3 +2021,140 @@ async fn receivables_search_normalizes_long_and_control_character_terms(pool: Pg
     assert_eq!(nul["items_total"], 1);
     assert_eq!(nul["items"][0]["customer_name"], "NulCo");
 }
+
+/// Customer account statements, open sales, and receipt allocations expose the
+/// sequential document numbers of their originating sales and credit notes,
+/// while receipts and refund entries leave `doc_number: null`.
+#[sqlx::test(migrations = "./migrations")]
+async fn customer_account_statement_open_sales_and_receipts_expose_doc_numbers(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool).await;
+    let app = app(pool);
+    let cookie = login(&app, "owner", &pw).await;
+
+    let product_id = create_product_with_stock(&app, &cookie, "SKU-DOC", "25.00", "20.00").await;
+    let customer_id = create_customer(&app, &cookie, "Doc Number Customer", None, None).await;
+
+    // Complete a sale of 4 * 25.00 = 100.00 with 20.00 paid upfront and 80.00 on account.
+    let (sale_id, completed) = complete_on_account_sale(
+        &app,
+        &cookie,
+        customer_id,
+        product_id,
+        "4",
+        "80.00",
+        Some((method_id, "20.00")),
+    )
+    .await;
+    let sale_doc_number = completed["doc_number"].as_i64().expect("sale doc_number");
+    assert_eq!(sale_doc_number, 1);
+
+    // Issue a partial credit note returning 1 unit (25.00 cancelled from open debt).
+    let (status, note) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/sales/{sale_id}/credit-notes"),
+        Some(&cookie),
+        Some(json!({
+            "reason": "Partial return",
+            "items": [{ "product_id": product_id, "quantity": "1" }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "credit note: {note}");
+    let cn_doc_number = note["doc_number"].as_i64().expect("credit note doc_number");
+    assert_eq!(cn_doc_number, 1);
+
+    // Record a drawer receipt of 30.00 allocated to the sale (leaving 25.00 open).
+    let (status, receipt) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/customers/{customer_id}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method_id,
+            "amount": "30.00",
+            "allocations": [{ "sale_id": sale_id, "amount": "30.00" }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "receipt: {receipt}");
+    let receipt_id = receipt["receipt_id"].as_str().expect("receipt_id");
+
+    // Verify statement in both `oldest_first` and `newest_first` orders.
+    for order in ["oldest_first", "newest_first"] {
+        let (status, stmt) = send(
+            &app,
+            "GET",
+            &format!("/api/v1/customers/{customer_id}/account?order={order}"),
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "statement ({order}): {stmt}");
+
+        let entries = stmt["entries"].as_array().expect("entries");
+        assert_eq!(entries.len(), 4, "entries ({order}): {stmt}");
+
+        let sale_charge = entries
+            .iter()
+            .find(|e| e["kind"] == "sale_charge")
+            .expect("sale_charge entry");
+        assert_eq!(sale_charge["doc_number"], sale_doc_number);
+
+        let credit_note_entry = entries
+            .iter()
+            .find(|e| e["kind"] == "credit_note")
+            .expect("credit_note entry");
+        assert_eq!(credit_note_entry["doc_number"], cn_doc_number);
+
+        // Both the upfront receipt (inside sale_completion) and the drawer receipt
+        // must have doc_number = null.
+        let receipt_entries: Vec<&Value> =
+            entries.iter().filter(|e| e["kind"] == "receipt").collect();
+        assert_eq!(receipt_entries.len(), 2);
+        for r in receipt_entries {
+            assert_eq!(
+                r["doc_number"],
+                Value::Null,
+                "receipt entry must have null doc_number ({order}): {r}"
+            );
+        }
+
+        let open_sales = stmt["outstanding_sales"]
+            .as_array()
+            .expect("outstanding_sales");
+        assert_eq!(open_sales.len(), 1);
+        assert_eq!(open_sales[0]["sale_id"], sale_id.to_string());
+        assert_eq!(open_sales[0]["doc_number"], sale_doc_number);
+    }
+
+    // Verify receipt log list and single-receipt lookup expose sale_doc_number.
+    let (status, receipts_list) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/receipts"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "receipts list: {receipts_list}");
+    assert_eq!(
+        receipts_list[0]["allocations"][0]["sale_doc_number"],
+        sale_doc_number
+    );
+
+    let (status, single_receipt) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/receipts/{receipt_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "single receipt: {single_receipt}");
+    assert_eq!(
+        single_receipt["allocations"][0]["sale_doc_number"],
+        sale_doc_number
+    );
+}

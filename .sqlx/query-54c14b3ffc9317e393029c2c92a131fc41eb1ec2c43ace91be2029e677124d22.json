@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT jl.id,\n                   je.id AS journal_entry_id,\n                   je.seq,\n                   jl.line_no,\n                   jl.line_kind AS \"line_kind: JournalLineKind\",\n                   (jl.credit - jl.debit)::numeric(14, 2) AS \"amount!: Decimal\",\n                   CASE\n                       WHEN je.purchase_id IS NOT NULL THEN je.purchase_id\n                       WHEN je.purchase_return_id IS NOT NULL THEN pr.purchase_id\n                       ELSE NULL\n                   END AS purchase_id,\n                   je.purchase_return_id,\n                   jl.counterpart_line_id AS wallet_movement_id,\n                   je.note,\n                   je.created_by,\n                   u.id AS \"operator_id?\",\n                   u.display_name AS \"operator_display_name?\",\n                   je.posted_at,\n                   (SUM(jl.credit - jl.debit) OVER (\n                       ORDER BY je.seq ASC, jl.line_no ASC\n                       ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\n                   ))::numeric(14, 2) AS \"running_balance!: Decimal\",\n                   COUNT(*) OVER () AS \"entries_total!\"\n            FROM journal_lines jl\n            JOIN journal_entries je ON je.id = jl.entry_id\n            LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id\n            LEFT JOIN users u ON u.id = je.created_by\n            WHERE jl.account_id = $1\n            ORDER BY je.seq ASC, jl.line_no ASC\n            LIMIT $2 OFFSET $3\n            ",
+  "query": "\n            SELECT jl.id,\n                   je.id AS journal_entry_id,\n                   je.seq,\n                   jl.line_no,\n                   jl.line_kind AS \"line_kind: JournalLineKind\",\n                   (jl.debit - jl.credit)::numeric(14, 2) AS \"amount!: Decimal\",\n                   CASE\n                       WHEN je.sale_id IS NOT NULL THEN je.sale_id\n                       WHEN je.credit_note_id IS NOT NULL THEN cn.sale_id\n                       ELSE NULL\n                   END AS sale_id,\n                   je.credit_note_id,\n                   CASE\n                       WHEN jl.line_kind = 'charge' THEN s.doc_number\n                       WHEN jl.line_kind = 'return_credit' THEN cn.doc_number\n                       ELSE NULL\n                   END AS doc_number,\n                   jl.counterpart_line_id AS wallet_movement_id,\n                   je.note,\n                   je.created_by,\n                   u.id AS \"operator_id?\",\n                   u.display_name AS \"operator_display_name?\",\n                   je.posted_at,\n                   (SUM(jl.debit - jl.credit) OVER (\n                       ORDER BY je.seq ASC, jl.line_no ASC\n                       ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\n                   ))::numeric(14, 2) AS \"running_balance!: Decimal\",\n                   COUNT(*) OVER () AS \"entries_total!\"\n            FROM journal_lines jl\n            JOIN journal_entries je ON je.id = jl.entry_id\n            LEFT JOIN sales s ON s.id = je.sale_id\n            LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id\n            LEFT JOIN users u ON u.id = je.created_by\n            WHERE jl.account_id = $1\n            ORDER BY je.seq ASC, jl.line_no ASC\n            LIMIT $2 OFFSET $3\n            ",
   "describe": {
     "columns": [
       {
@@ -85,23 +85,29 @@
       },
       {
         "ordinal": 6,
-        "name": "purchase_id",
+        "name": "sale_id",
         "type_info": "Uuid",
         "origin": "Expression"
       },
       {
         "ordinal": 7,
-        "name": "purchase_return_id",
+        "name": "credit_note_id",
         "type_info": "Uuid",
         "origin": {
           "Table": {
             "table": "journal_entries",
-            "name": "purchase_return_id"
+            "name": "credit_note_id"
           }
         }
       },
       {
         "ordinal": 8,
+        "name": "doc_number",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
         "name": "wallet_movement_id",
         "type_info": "Uuid",
         "origin": {
@@ -112,7 +118,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "note",
         "type_info": "Text",
         "origin": {
@@ -123,7 +129,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "created_by",
         "type_info": "Uuid",
         "origin": {
@@ -134,7 +140,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "operator_id?",
         "type_info": "Uuid",
         "origin": {
@@ -145,7 +151,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "operator_display_name?",
         "type_info": "Text",
         "origin": {
@@ -156,7 +162,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "posted_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -167,13 +173,13 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "running_balance!: Decimal",
         "type_info": "Numeric",
         "origin": "Expression"
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "entries_total!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -195,6 +201,7 @@
       null,
       null,
       true,
+      null,
       true,
       true,
       false,
@@ -205,5 +212,5 @@
       null
     ]
   },
-  "hash": "b3c0a3a6ced5bb0ce6619c8b00bd1e975d15929897bdbad4210f89f84eab05c4"
+  "hash": "54c14b3ffc9317e393029c2c92a131fc41eb1ec2c43ace91be2029e677124d22"
 }

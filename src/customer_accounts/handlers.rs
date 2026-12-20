@@ -187,6 +187,9 @@ pub struct AccountStatementEntryResponse {
     pub running_balance: String,
     pub sale_id: Option<Uuid>,
     pub credit_note_id: Option<Uuid>,
+    /// Sequential document number of the originating sale (`sale_charge`) or
+    /// credit note (`credit_note`); `null` for receipts and refunds.
+    pub doc_number: Option<i64>,
     pub wallet_movement_id: Option<Uuid>,
     pub note: Option<String>,
     /// Public operator attribution for the user who recorded the entry.
@@ -198,6 +201,8 @@ pub struct AccountStatementEntryResponse {
 #[derive(Serialize, ToSchema)]
 pub struct OutstandingSaleResponse {
     pub sale_id: Uuid,
+    /// Sequential human-readable document number of the sale.
+    pub doc_number: Option<i64>,
     pub completed_at: DateTime<Utc>,
     /// Optional payment due date (`YYYY-MM-DD`).
     pub due_date: Option<NaiveDate>,
@@ -240,6 +245,8 @@ pub struct CustomerAccountResponse {
 #[derive(Serialize, ToSchema)]
 pub struct ReceiptLogAllocationResponse {
     pub sale_id: Uuid,
+    /// Sequential human-readable document number of the allocated sale.
+    pub sale_doc_number: Option<i64>,
     #[schema(value_type = String, example = "50.00")]
     pub amount: String,
     pub created_at: DateTime<Utc>,
@@ -629,6 +636,7 @@ fn to_statement_entry(item: AccountStatementEntry) -> AccountStatementEntryRespo
         running_balance: format_money(item.running_balance),
         sale_id: item.entry.sale_id,
         credit_note_id: item.entry.credit_note_id,
+        doc_number: item.entry.doc_number,
         wallet_movement_id: item.entry.wallet_movement_id,
         note: item.entry.note,
         operator: item.entry.operator,
@@ -639,6 +647,7 @@ fn to_statement_entry(item: AccountStatementEntry) -> AccountStatementEntryRespo
 fn to_outstanding_sale(sale: SaleOutstanding) -> OutstandingSaleResponse {
     OutstandingSaleResponse {
         sale_id: sale.sale_id,
+        doc_number: sale.doc_number,
         completed_at: sale.completed_at,
         due_date: sale.due_date,
         charged: format_money(sale.charged),
@@ -681,6 +690,7 @@ fn to_receipt_log(item: ReceiptLogItem) -> ReceiptLogResponse {
             .into_iter()
             .map(|alloc| ReceiptLogAllocationResponse {
                 sale_id: alloc.sale_id,
+                sale_doc_number: alloc.sale_doc_number,
                 amount: format_money(alloc.amount),
                 created_at: alloc.created_at,
             })

@@ -209,22 +209,25 @@ enforced as a spending ceiling.
 
 - **`GET /api/v1/suppliers/{id}/account`**: runs in a `REPEATABLE READ, READ ONLY`
   transaction so supplier existence, position (`balance`, `available_credit`,
-  `outstanding_total`), statement `entries` with `running_balance`, and
-  `outstanding_purchases` (`charged`, `cancelled`, `allocated`, `outstanding`)
-  come from one consistent snapshot with zero write locks. Entries paginate with
-  `?limit=` (default 100, `1..=500`) and `?offset=` (default 0), ordered
-  deterministically by `(seq ASC, line_no ASC)` for `oldest_first` (default) or
-  `(seq DESC, line_no DESC)` for `newest_first`. `running_balance` is a window
-  over the entire AP account in chronological order, and `entries_total` counts
-  every AP line.
+  `outstanding_total`), statement `entries` with `running_balance` and optional
+  `doc_number` (`purchases.doc_number` for `purchase_charge`,
+  `purchase_returns.doc_number` for `purchase_return`, `null` for payments and
+  refunds), and `outstanding_purchases` (`doc_number`, `charged`, `cancelled`,
+  `allocated`, `outstanding`) come from one consistent snapshot with zero write
+  locks. Entries paginate with `?limit=` (default 100, `1..=500`) and `?offset=`
+  (default 0), ordered deterministically by `(seq ASC, line_no ASC)` for
+  `oldest_first` (default) or `(seq DESC, line_no DESC)` for `newest_first`.
+  `running_balance` is a window over the entire AP account in chronological
+  order, and `entries_total` counts every AP line.
 - **`GET /api/v1/suppliers/{id}/payments`**: drawer-payment log
   (`entry_type = 'payment'`), newest first (`?limit=`, default 50, `1..=200`,
   cursor `?before_id=`), joining the paired wallet `cash_leg` line and
-  batch-loading `ledger_allocations` inside a `REPEATABLE READ, READ ONLY`
-  transaction.
+  batch-loading `ledger_allocations` (each carrying `purchase_doc_number`) inside
+  a `REPEATABLE READ, READ ONLY` transaction.
 - **`GET /api/v1/suppliers/{id}/payments/{payment_id}`**: single payment by
   `journal_lines.id` (`404` if unknown, another supplier, or another line kind);
-  resolves any AP `payment` line, including an upfront purchase payment.
+  resolves any AP `payment` line, including an upfront purchase payment, with
+  `purchase_doc_number` on each allocation.
 - **`GET /api/v1/accounts/payables`**: runs in a `REPEATABLE READ, READ ONLY`
   transaction and lists every supplier with `balance != 0` or
   `available_credit != 0` from `ledger_party_balances` (ordered by

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT tgt_je.purchase_id AS \"purchase_id!: Uuid\",\n               a.amount,\n               a.created_at\n        FROM ledger_allocations a\n        JOIN journal_lines tgt ON tgt.id = a.target_line_id\n        JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id\n        WHERE a.source_line_id = $1\n          AND tgt.line_kind = 'charge'\n        ORDER BY a.created_at ASC, a.id ASC\n        ",
+  "query": "\n        SELECT tgt_je.purchase_id AS \"purchase_id!: Uuid\",\n               p.doc_number AS purchase_doc_number,\n               a.amount,\n               a.created_at\n        FROM ledger_allocations a\n        JOIN journal_lines tgt ON tgt.id = a.target_line_id\n        JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id\n        LEFT JOIN purchases p ON p.id = tgt_je.purchase_id\n        WHERE a.source_line_id = $1\n          AND tgt.line_kind = 'charge'\n        ORDER BY a.created_at ASC, a.id ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,17 @@
       },
       {
         "ordinal": 1,
+        "name": "purchase_doc_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "amount",
         "type_info": "Numeric",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -44,9 +55,10 @@
     },
     "nullable": [
       true,
+      true,
       false,
       false
     ]
   },
-  "hash": "d7f382c26d3afffe98e88ad313f0a2a48c6fa45b9b9e35096b66be5bb7bab1af"
+  "hash": "8bfbde948a411198a32c4e9b309d7faf4d89774a6f78e8387474a8f2e88a54a0"
 }

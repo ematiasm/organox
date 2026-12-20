@@ -99,6 +99,7 @@ pub async fn outstanding_by_purchase_in(
     let rows = sqlx::query!(
         r#"
         SELECT je.purchase_id AS "purchase_id!: Uuid",
+               p.doc_number,
                p.completed_at AS "completed_at!: DateTime<Utc>",
                p.due_date,
                jl.credit::numeric(14, 2) AS "charged!: Decimal",
@@ -131,6 +132,7 @@ pub async fn outstanding_by_purchase_in(
         .into_iter()
         .map(|row| PurchaseOutstanding {
             purchase_id: row.purchase_id,
+            doc_number: row.doc_number,
             completed_at: row.completed_at,
             due_date: row.due_date,
             charged: row.charged,
@@ -190,6 +192,11 @@ pub async fn list_entries_in(
                        ELSE NULL
                    END AS purchase_id,
                    je.purchase_return_id,
+                   CASE
+                       WHEN jl.line_kind = 'charge' THEN p.doc_number
+                       WHEN jl.line_kind = 'return_credit' THEN pr.doc_number
+                       ELSE NULL
+                   END AS doc_number,
                    jl.counterpart_line_id AS wallet_movement_id,
                    je.note,
                    je.created_by,
@@ -203,6 +210,7 @@ pub async fn list_entries_in(
                    COUNT(*) OVER () AS "entries_total!"
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
+            LEFT JOIN purchases p ON p.id = je.purchase_id
             LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id
             LEFT JOIN users u ON u.id = je.created_by
             WHERE jl.account_id = $1
@@ -227,6 +235,7 @@ pub async fn list_entries_in(
                 amount: row.amount,
                 purchase_id: row.purchase_id,
                 purchase_return_id: row.purchase_return_id,
+                doc_number: row.doc_number,
                 wallet_movement_id: row.wallet_movement_id,
                 note: row.note,
                 created_by: row.created_by,
@@ -255,6 +264,11 @@ pub async fn list_entries_in(
                        ELSE NULL
                    END AS purchase_id,
                    je.purchase_return_id,
+                   CASE
+                       WHEN jl.line_kind = 'charge' THEN p.doc_number
+                       WHEN jl.line_kind = 'return_credit' THEN pr.doc_number
+                       ELSE NULL
+                   END AS doc_number,
                    jl.counterpart_line_id AS wallet_movement_id,
                    je.note,
                    je.created_by,
@@ -268,6 +282,7 @@ pub async fn list_entries_in(
                    COUNT(*) OVER () AS "entries_total!"
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
+            LEFT JOIN purchases p ON p.id = je.purchase_id
             LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id
             LEFT JOIN users u ON u.id = je.created_by
             WHERE jl.account_id = $1
@@ -292,6 +307,7 @@ pub async fn list_entries_in(
                 amount: row.amount,
                 purchase_id: row.purchase_id,
                 purchase_return_id: row.purchase_return_id,
+                doc_number: row.doc_number,
                 wallet_movement_id: row.wallet_movement_id,
                 note: row.note,
                 created_by: row.created_by,
@@ -480,11 +496,13 @@ pub async fn list_payments_in(
         r#"
         SELECT a.source_line_id AS entry_id,
                tgt_je.purchase_id AS "purchase_id!: Uuid",
+               p.doc_number AS purchase_doc_number,
                a.amount,
                a.created_at
         FROM ledger_allocations a
         JOIN journal_lines tgt ON tgt.id = a.target_line_id
         JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
+        LEFT JOIN purchases p ON p.id = tgt_je.purchase_id
         WHERE a.source_line_id = ANY($1)
           AND tgt.line_kind = 'charge'
         ORDER BY a.created_at ASC, a.id ASC
@@ -501,6 +519,7 @@ pub async fn list_payments_in(
             .or_default()
             .push(SupplierPaymentLogAllocation {
                 purchase_id: alloc.purchase_id,
+                purchase_doc_number: alloc.purchase_doc_number,
                 amount: alloc.amount,
                 created_at: alloc.created_at,
             });
@@ -571,11 +590,13 @@ pub async fn find_payment_in(
     let allocations: Vec<SupplierPaymentLogAllocation> = sqlx::query!(
         r#"
         SELECT tgt_je.purchase_id AS "purchase_id!: Uuid",
+               p.doc_number AS purchase_doc_number,
                a.amount,
                a.created_at
         FROM ledger_allocations a
         JOIN journal_lines tgt ON tgt.id = a.target_line_id
         JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
+        LEFT JOIN purchases p ON p.id = tgt_je.purchase_id
         WHERE a.source_line_id = $1
           AND tgt.line_kind = 'charge'
         ORDER BY a.created_at ASC, a.id ASC
@@ -587,6 +608,7 @@ pub async fn find_payment_in(
     .into_iter()
     .map(|alloc| SupplierPaymentLogAllocation {
         purchase_id: alloc.purchase_id,
+        purchase_doc_number: alloc.purchase_doc_number,
         amount: alloc.amount,
         created_at: alloc.created_at,
     })

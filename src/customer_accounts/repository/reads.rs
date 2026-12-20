@@ -98,6 +98,7 @@ pub async fn outstanding_by_sale_in(
     let rows = sqlx::query!(
         r#"
         SELECT je.sale_id AS "sale_id!: Uuid",
+               s.doc_number,
                s.completed_at AS "completed_at!: DateTime<Utc>",
                s.due_date,
                jl.debit::numeric(14, 2) AS "charged!: Decimal",
@@ -130,6 +131,7 @@ pub async fn outstanding_by_sale_in(
         .into_iter()
         .map(|row| SaleOutstanding {
             sale_id: row.sale_id,
+            doc_number: row.doc_number,
             completed_at: row.completed_at,
             due_date: row.due_date,
             charged: row.charged,
@@ -189,6 +191,11 @@ pub async fn list_entries_in(
                        ELSE NULL
                    END AS sale_id,
                    je.credit_note_id,
+                   CASE
+                       WHEN jl.line_kind = 'charge' THEN s.doc_number
+                       WHEN jl.line_kind = 'return_credit' THEN cn.doc_number
+                       ELSE NULL
+                   END AS doc_number,
                    jl.counterpart_line_id AS wallet_movement_id,
                    je.note,
                    je.created_by,
@@ -202,6 +209,7 @@ pub async fn list_entries_in(
                    COUNT(*) OVER () AS "entries_total!"
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
+            LEFT JOIN sales s ON s.id = je.sale_id
             LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id
             LEFT JOIN users u ON u.id = je.created_by
             WHERE jl.account_id = $1
@@ -226,6 +234,7 @@ pub async fn list_entries_in(
                 amount: row.amount,
                 sale_id: row.sale_id,
                 credit_note_id: row.credit_note_id,
+                doc_number: row.doc_number,
                 wallet_movement_id: row.wallet_movement_id,
                 note: row.note,
                 created_by: row.created_by,
@@ -254,6 +263,11 @@ pub async fn list_entries_in(
                        ELSE NULL
                    END AS sale_id,
                    je.credit_note_id,
+                   CASE
+                       WHEN jl.line_kind = 'charge' THEN s.doc_number
+                       WHEN jl.line_kind = 'return_credit' THEN cn.doc_number
+                       ELSE NULL
+                   END AS doc_number,
                    jl.counterpart_line_id AS wallet_movement_id,
                    je.note,
                    je.created_by,
@@ -267,6 +281,7 @@ pub async fn list_entries_in(
                    COUNT(*) OVER () AS "entries_total!"
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
+            LEFT JOIN sales s ON s.id = je.sale_id
             LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id
             LEFT JOIN users u ON u.id = je.created_by
             WHERE jl.account_id = $1
@@ -291,6 +306,7 @@ pub async fn list_entries_in(
                 amount: row.amount,
                 sale_id: row.sale_id,
                 credit_note_id: row.credit_note_id,
+                doc_number: row.doc_number,
                 wallet_movement_id: row.wallet_movement_id,
                 note: row.note,
                 created_by: row.created_by,
@@ -479,11 +495,13 @@ pub async fn list_receipts_in(
         r#"
         SELECT a.source_line_id AS entry_id,
                tgt_je.sale_id AS "sale_id!: Uuid",
+               s.doc_number AS sale_doc_number,
                a.amount,
                a.created_at
         FROM ledger_allocations a
         JOIN journal_lines tgt ON tgt.id = a.target_line_id
         JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
+        LEFT JOIN sales s ON s.id = tgt_je.sale_id
         WHERE a.source_line_id = ANY($1)
           AND tgt.line_kind = 'charge'
         ORDER BY a.created_at ASC, a.id ASC
@@ -500,6 +518,7 @@ pub async fn list_receipts_in(
             .or_default()
             .push(ReceiptLogAllocation {
                 sale_id: alloc.sale_id,
+                sale_doc_number: alloc.sale_doc_number,
                 amount: alloc.amount,
                 created_at: alloc.created_at,
             });
@@ -570,11 +589,13 @@ pub async fn find_receipt_in(
     let allocations: Vec<ReceiptLogAllocation> = sqlx::query!(
         r#"
         SELECT tgt_je.sale_id AS "sale_id!: Uuid",
+               s.doc_number AS sale_doc_number,
                a.amount,
                a.created_at
         FROM ledger_allocations a
         JOIN journal_lines tgt ON tgt.id = a.target_line_id
         JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
+        LEFT JOIN sales s ON s.id = tgt_je.sale_id
         WHERE a.source_line_id = $1
           AND tgt.line_kind = 'charge'
         ORDER BY a.created_at ASC, a.id ASC
@@ -586,6 +607,7 @@ pub async fn find_receipt_in(
     .into_iter()
     .map(|alloc| ReceiptLogAllocation {
         sale_id: alloc.sale_id,
+        sale_doc_number: alloc.sale_doc_number,
         amount: alloc.amount,
         created_at: alloc.created_at,
     })
