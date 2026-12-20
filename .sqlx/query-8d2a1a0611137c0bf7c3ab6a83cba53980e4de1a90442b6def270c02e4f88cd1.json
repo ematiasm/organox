@@ -1,10 +1,21 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO credit_notes (id, sale_id, total, surplus_mode, reason, created_by, idempotency_key)\n        VALUES ($1, $2, $3, $4, $5, $6, $7)\n        RETURNING created_at AS \"created_at!\"\n        ",
+  "query": "\n        INSERT INTO credit_notes (id, sale_id, total, surplus_mode, reason, created_by, idempotency_key)\n        VALUES ($1, $2, $3, $4, $5, $6, $7)\n        RETURNING doc_number, created_at AS \"created_at!\"\n        ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
+        "name": "doc_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "credit_notes",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
         "name": "created_at!",
         "type_info": "Timestamptz",
         "origin": {
@@ -37,8 +48,9 @@
       ]
     },
     "nullable": [
+      false,
       false
     ]
   },
-  "hash": "23dc97f211646e5154990de1e73d4248cc31c0b66baa49e673dbbb25105f9ed5"
+  "hash": "8d2a1a0611137c0bf7c3ab6a83cba53980e4de1a90442b6def270c02e4f88cd1"
 }

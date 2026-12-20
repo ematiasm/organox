@@ -35,6 +35,7 @@ pub enum SurplusMode {
 #[derive(Debug, Clone)]
 pub struct PurchaseReturn {
     pub id: Uuid,
+    pub doc_number: i64,
     pub purchase_id: Uuid,
     pub total: Decimal,
     pub surplus_mode: SurplusMode,

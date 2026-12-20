@@ -4944,3 +4944,188 @@ async fn document_number_checks_and_uniqueness_enforced(pool: PgPool) {
         "unexpected error: {err}"
     );
 }
+
+/// `credit_notes.doc_number` and `purchase_returns.doc_number` default from
+/// their dedicated sequences starting at 1, reject non-positive or duplicate
+/// values, and stay immutable under the append-only triggers.
+#[sqlx::test]
+async fn return_document_number_checks_and_uniqueness_enforced(pool: PgPool) {
+    let actor = seed_actor(&pool, "return-doc-num-actor").await;
+    let supplier = seed_supplier(&pool, "Return Doc Num Supplier").await;
+
+    let sale = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO sales (id, status, doc_number, total, created_by, completed_at)
+         VALUES ($1, 'completed', nextval('public.sales_doc_number_seq'), 100.00, $2, now())",
+    )
+    .bind(sale)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("completed sale");
+
+    let purchase = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO purchases
+            (id, status, doc_number, supplier_id, supplier_name, total, created_by, completed_at)
+         VALUES ($1, 'completed', nextval('public.purchases_doc_number_seq'), $2, 'Return Doc Num Supplier', 100.00, $3, now())",
+    )
+    .bind(purchase)
+    .bind(supplier)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("completed purchase");
+
+    // 1. Sequence defaults assign 1, 2, ... automatically.
+    let cn1 = Uuid::now_v7();
+    let cn1_num: i64 = sqlx::query_scalar(
+        "INSERT INTO credit_notes (id, sale_id, total, created_by)
+         VALUES ($1, $2, 10.00, $3)
+         RETURNING doc_number",
+    )
+    .bind(cn1)
+    .bind(sale)
+    .bind(actor)
+    .fetch_one(&pool)
+    .await
+    .expect("first credit note");
+    assert_eq!(cn1_num, 1);
+
+    let cn2_num: i64 = sqlx::query_scalar(
+        "INSERT INTO credit_notes (id, sale_id, total, created_by)
+         VALUES ($1, $2, 10.00, $3)
+         RETURNING doc_number",
+    )
+    .bind(Uuid::now_v7())
+    .bind(sale)
+    .bind(actor)
+    .fetch_one(&pool)
+    .await
+    .expect("second credit note");
+    assert_eq!(cn2_num, 2);
+
+    let pr1 = Uuid::now_v7();
+    let pr1_num: i64 = sqlx::query_scalar(
+        "INSERT INTO purchase_returns (id, purchase_id, total, created_by)
+         VALUES ($1, $2, 10.00, $3)
+         RETURNING doc_number",
+    )
+    .bind(pr1)
+    .bind(purchase)
+    .bind(actor)
+    .fetch_one(&pool)
+    .await
+    .expect("first purchase return");
+    assert_eq!(pr1_num, 1);
+
+    let pr2_num: i64 = sqlx::query_scalar(
+        "INSERT INTO purchase_returns (id, purchase_id, total, created_by)
+         VALUES ($1, $2, 10.00, $3)
+         RETURNING doc_number",
+    )
+    .bind(Uuid::now_v7())
+    .bind(purchase)
+    .bind(actor)
+    .fetch_one(&pool)
+    .await
+    .expect("second purchase return");
+    assert_eq!(pr2_num, 2);
+
+    // 2. Non-positive doc_number values (0, -5) are rejected.
+    for non_positive in [0_i64, -5_i64] {
+        let err = sqlx::query(
+            "INSERT INTO credit_notes (id, doc_number, sale_id, total, created_by)
+             VALUES ($1, $2, $3, 10.00, $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(non_positive)
+        .bind(sale)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect_err("non-positive credit_notes.doc_number must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("credit_notes_doc_number_positive"),
+            "{err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO purchase_returns (id, doc_number, purchase_id, total, created_by)
+             VALUES ($1, $2, $3, 10.00, $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(non_positive)
+        .bind(purchase)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect_err("non-positive purchase_returns.doc_number must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("purchase_returns_doc_number_positive"),
+            "{err}"
+        );
+    }
+
+    // 3. Duplicate doc_number values are rejected.
+    let err = sqlx::query(
+        "INSERT INTO credit_notes (id, doc_number, sale_id, total, created_by)
+         VALUES ($1, $2, $3, 10.00, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(cn1_num)
+    .bind(sale)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("duplicate credit_notes.doc_number must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23505"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("credit_notes_doc_number_unique"),
+        "{err}"
+    );
+
+    let err = sqlx::query(
+        "INSERT INTO purchase_returns (id, doc_number, purchase_id, total, created_by)
+         VALUES ($1, $2, $3, 10.00, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(pr1_num)
+    .bind(purchase)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("duplicate purchase_returns.doc_number must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23505"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("purchase_returns_doc_number_unique"),
+        "{err}"
+    );
+
+    // 4. Append-only triggers block mutating doc_number after insert.
+    let err = sqlx::query("UPDATE credit_notes SET doc_number = 99 WHERE id = $1")
+        .bind(cn1)
+        .execute(&pool)
+        .await
+        .expect_err("updating credit_notes.doc_number must be rejected");
+    assert!(
+        err.to_string().contains("append-only"),
+        "unexpected error: {err}"
+    );
+
+    let err = sqlx::query("UPDATE purchase_returns SET doc_number = 99 WHERE id = $1")
+        .bind(pr1)
+        .execute(&pool)
+        .await
+        .expect_err("updating purchase_returns.doc_number must be rejected");
+    assert!(
+        err.to_string().contains("append-only"),
+        "unexpected error: {err}"
+    );
+}

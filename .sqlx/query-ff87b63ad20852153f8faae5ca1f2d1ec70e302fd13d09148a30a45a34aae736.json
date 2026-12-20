@@ -1,10 +1,21 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT s.status AS \"status: SaleStatus\",\n               s.total,\n               s.customer_id,\n               COALESCE(s.customer_name, c.name) AS \"customer_name?\",\n               s.customer_tax_id AS \"customer_tax_id?\"\n        FROM sales s\n        LEFT JOIN customers c ON c.id = s.customer_id\n        WHERE s.id = $1\n        ",
+  "query": "\n        SELECT s.doc_number,\n               s.status AS \"status: SaleStatus\",\n               s.total,\n               s.customer_id,\n               COALESCE(s.customer_name, c.name) AS \"customer_name?\",\n               s.customer_tax_id AS \"customer_tax_id?\"\n        FROM sales s\n        LEFT JOIN customers c ON c.id = s.customer_id\n        WHERE s.id = $1\n        ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
+        "name": "doc_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sales",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
         "name": "status: SaleStatus",
         "type_info": "Text",
         "origin": {
@@ -15,7 +26,7 @@
         }
       },
       {
-        "ordinal": 1,
+        "ordinal": 2,
         "name": "total",
         "type_info": "Numeric",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "customer_id",
         "type_info": "Uuid",
         "origin": {
@@ -37,13 +48,13 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "customer_name?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "customer_tax_id?",
         "type_info": "Text",
         "origin": {
@@ -60,6 +71,7 @@
       ]
     },
     "nullable": [
+      true,
       false,
       true,
       true,
@@ -67,5 +79,5 @@
       true
     ]
   },
-  "hash": "e3168352cb6ca7901db8c371583793660d67d28532724847e9a668710c284728"
+  "hash": "ff87b63ad20852153f8faae5ca1f2d1ec70e302fd13d09148a30a45a34aae736"
 }

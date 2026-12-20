@@ -49,6 +49,7 @@ pub enum CreditNoteSurplusMode {
 #[derive(Debug, Clone)]
 pub struct CreditNote {
     pub id: Uuid,
+    pub doc_number: i64,
     pub sale_id: Uuid,
     pub surplus_mode: CreditNoteSurplusMode,
     /// The operator's reason for the return, or `None` when none was given.

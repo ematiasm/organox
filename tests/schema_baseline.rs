@@ -1533,7 +1533,8 @@ async fn baseline_schema_enforces_document_numbers(pool: sqlx::PgPool) {
         );
     }
 
-    // 4. Partial unique indexes enforce uniqueness for non-null doc_number values.
+    // 4. Partial unique indexes enforce uniqueness for non-null doc_number values
+    //    on sales and purchases.
     for (table, index) in [
         ("sales", "sales_doc_number_unique"),
         ("purchases", "purchases_doc_number_unique"),
@@ -1563,6 +1564,123 @@ async fn baseline_schema_enforces_document_numbers(pool: sqlx::PgPool) {
         assert!(
             count > 0,
             "baseline schema is missing the partial unique index {index} on {table}.doc_number"
+        );
+    }
+
+    // 5. Return documents (`credit_notes`, `purchase_returns`) carry a NOT NULL
+    //    bigint doc_number defaulted from their dedicated sequence, with positive
+    //    CHECK and UNIQUE constraints.
+    for (table, seq_name, check_name, unique_name) in [
+        (
+            "credit_notes",
+            "credit_notes_doc_number_seq",
+            "credit_notes_doc_number_positive",
+            "credit_notes_doc_number_unique",
+        ),
+        (
+            "purchase_returns",
+            "purchase_returns_doc_number_seq",
+            "purchase_returns_doc_number_positive",
+            "purchase_returns_doc_number_unique",
+        ),
+    ] {
+        let col_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM information_schema.columns \
+             WHERE table_schema = 'public' \
+               AND table_name = $1 \
+               AND column_name = 'doc_number' \
+               AND data_type = 'bigint' \
+               AND is_nullable = 'NO' \
+               AND column_default LIKE ('%nextval%' || $2 || '%')",
+        )
+        .bind(table)
+        .bind(seq_name)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            col_count > 0,
+            "baseline schema is missing NOT NULL bigint column {table}.doc_number defaulted from {seq_name}"
+        );
+
+        let seq_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_sequences \
+             WHERE schemaname = 'public' \
+               AND sequencename = $1 \
+               AND data_type = 'bigint'::regtype \
+               AND start_value = 1 \
+               AND increment_by = 1",
+        )
+        .bind(seq_name)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            seq_count > 0,
+            "baseline schema is missing sequence public.{seq_name} (bigint, start 1, increment 1)"
+        );
+
+        let owned_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_depend d \
+             JOIN pg_class seq ON seq.oid = d.objid \
+             JOIN pg_class tbl ON tbl.oid = d.refobjid \
+             JOIN pg_attribute a ON a.attrelid = tbl.oid AND a.attnum = d.refobjsubid \
+             WHERE seq.relnamespace = 'public'::regnamespace \
+               AND seq.relname = $1 \
+               AND tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $2 \
+               AND a.attname = 'doc_number' \
+               AND d.deptype = 'a'",
+        )
+        .bind(seq_name)
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            owned_count > 0,
+            "sequence public.{seq_name} must be owned by public.{table}.doc_number"
+        );
+
+        let check_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class tbl ON tbl.oid = c.conrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND c.contype = 'c' \
+               AND c.conname = $2",
+        )
+        .bind(table)
+        .bind(check_name)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            check_count > 0,
+            "baseline schema is missing CHECK constraint {check_name} on {table}"
+        );
+
+        let unique_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class tbl ON tbl.oid = c.conrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND c.contype = 'u' \
+               AND c.conname = $2",
+        )
+        .bind(table)
+        .bind(unique_name)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            unique_count > 0,
+            "baseline schema is missing UNIQUE constraint {unique_name} on {table}"
         );
     }
 }

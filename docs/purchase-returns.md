@@ -167,8 +167,8 @@ directions.
 
 | Method | Route | What it does |
 |---|---|---|
-| GET | `/api/v1/purchases/{id}/returns` | `200` `PurchaseReturnsSummaryResponse`: frozen `supplier_tax_id`, purchase totals, `purchase_outstanding`, `wallet_refundable_capacity`, returnable lines (each with `product_name`, `product_sku`, `unit_code` snapshots from the completed purchase), and issued returns (each carrying `operator: { id, display_name } \| null` `ActorRef`, preserved even if the issuing user is later deactivated) in a `REPEATABLE READ, READ ONLY` snapshot (`404` unknown purchase) |
-| POST | `/api/v1/purchases/{id}/returns` | Creates a return from `{reason?, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}` (`reason` may be omitted, `null` or blank, at most 500 characters, and is `null` in the response when none was given); `201` fresh / `200` replay `PurchaseReturnResponse` (including `operator: { id, display_name } \| null` and frozen `product_name`, `product_sku`, `unit_code` on each item) |
+| GET | `/api/v1/purchases/{id}/returns` | `200` `PurchaseReturnsSummaryResponse`: `purchase_doc_number` (`null` while draft), frozen `supplier_tax_id`, purchase totals, `purchase_outstanding`, `wallet_refundable_capacity`, returnable lines (each with `product_name`, `product_sku`, `unit_code` snapshots from the completed purchase), and issued returns (each carrying sequential `doc_number` and `operator: { id, display_name } \| null` `ActorRef`, preserved even if the issuing user is later deactivated) in a `REPEATABLE READ, READ ONLY` snapshot (`404` unknown purchase) |
+| POST | `/api/v1/purchases/{id}/returns` | Creates a return from `{reason?, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}` (`reason` may be omitted, `null` or blank, at most 500 characters, and is `null` in the response when none was given); `201` fresh / `200` replay `PurchaseReturnResponse` (including sequential `doc_number` assigned from `purchase_returns_doc_number_seq` and preserved on replays without advancing the sequence, `operator: { id, display_name } \| null`, and frozen `product_name`, `product_sku`, `unit_code` on each item) |
 
 ## UI
 
@@ -190,7 +190,7 @@ directions.
 
 ## What is missing
 
-- **Fiscal debit/credit note numbering**: returns carry an internal UUID rather
-  than a numbered fiscal document.
+- **Fiscal debit/credit note numbering**: returns carry an internal sequential
+  `doc_number`, not a tax-authority-issued fiscal document number.
 - **VAT breakdown**: return totals match the frozen purchase line costs without
   tax line itemization.

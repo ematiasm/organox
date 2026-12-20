@@ -138,6 +138,7 @@ pub struct NewPurchaseReturn<'a> {
 #[derive(Debug)]
 pub struct PurchaseReturnsSummary {
     pub purchase_id: Uuid,
+    pub purchase_doc_number: Option<i64>,
     pub purchase_status: PurchaseStatus,
     pub supplier_id: Option<Uuid>,
     pub supplier_name: Option<String>,
@@ -154,6 +155,7 @@ pub struct PurchaseReturnsSummary {
 
 struct StoredReturn {
     id: Uuid,
+    doc_number: i64,
     purchase_id: Uuid,
     total: Decimal,
     surplus_mode: SurplusMode,
@@ -277,6 +279,7 @@ where
         sqlx::query!(
             r#"
             SELECT pr.id,
+                   pr.doc_number,
                    pr.purchase_id,
                    pr.total,
                    pr.surplus_mode AS "surplus_mode: SurplusMode",
@@ -298,6 +301,7 @@ where
         .into_iter()
         .map(|row| StoredReturn {
             id: row.id,
+            doc_number: row.doc_number,
             purchase_id: row.purchase_id,
             total: row.total,
             surplus_mode: row.surplus_mode,
@@ -314,6 +318,7 @@ where
         sqlx::query!(
             r#"
             SELECT pr.id,
+                   pr.doc_number,
                    pr.purchase_id,
                    pr.total,
                    pr.surplus_mode AS "surplus_mode: SurplusMode",
@@ -334,6 +339,7 @@ where
         .into_iter()
         .map(|row| StoredReturn {
             id: row.id,
+            doc_number: row.doc_number,
             purchase_id: row.purchase_id,
             total: row.total,
             surplus_mode: row.surplus_mode,
@@ -533,6 +539,7 @@ fn attach_children(
     PurchaseReturnDetail {
         ret: PurchaseReturn {
             id: ret.id,
+            doc_number: ret.doc_number,
             purchase_id: ret.purchase_id,
             total: ret.total,
             surplus_mode: ret.surplus_mode,
@@ -595,7 +602,8 @@ pub async fn for_purchase(
 
     let purchase = sqlx::query!(
         r#"
-        SELECT p.status AS "status!: PurchaseStatus",
+        SELECT p.doc_number,
+               p.status AS "status!: PurchaseStatus",
                p.total,
                p.supplier_id,
                COALESCE(p.supplier_name, s.name) AS supplier_name,
@@ -642,6 +650,7 @@ pub async fn for_purchase(
 
     Ok(Some(PurchaseReturnsSummary {
         purchase_id,
+        purchase_doc_number: purchase.doc_number,
         purchase_status: purchase.status,
         supplier_id: purchase.supplier_id,
         supplier_name: purchase.supplier_name,
@@ -960,13 +969,13 @@ async fn insert_return_header(
     return_id: Uuid,
     new: &NewPurchaseReturn<'_>,
     total: Decimal,
-) -> Result<DateTime<Utc>, sqlx::Error> {
-    sqlx::query_scalar!(
+) -> Result<(i64, DateTime<Utc>), sqlx::Error> {
+    let row = sqlx::query!(
         r#"
         INSERT INTO purchase_returns
             (id, purchase_id, total, surplus_mode, reason, idempotency_key, created_by)
         VALUES ($1, $2, $3, $4, $5, $6, $7)
-        RETURNING created_at AS "created_at!"
+        RETURNING doc_number, created_at AS "created_at!"
         "#,
         return_id,
         new.purchase_id,
@@ -977,7 +986,9 @@ async fn insert_return_header(
         new.created_by,
     )
     .fetch_one(&mut *conn)
-    .await
+    .await?;
+
+    Ok((row.doc_number, row.created_at))
 }
 
 /// Pass 3: insert return lines and stock outflows (with frozen unit_cost).
@@ -1212,8 +1223,8 @@ pub async fn create(
     let return_id = Uuid::now_v7();
     let insert = insert_return_header(&mut tx, return_id, &new, total).await;
 
-    let created_at: DateTime<Utc> = match insert {
-        Ok(created_at) => created_at,
+    let (doc_number, created_at): (i64, DateTime<Utc>) = match insert {
+        Ok(row) => row,
         Err(err) if violated_constraint(&err) == Some(IDEMPOTENCY_KEY_UNIQUE) => {
             tx.rollback().await?;
             let detail = load_returns(pool, new.purchase_id, new.idempotency_key)
@@ -1255,6 +1266,7 @@ pub async fn create(
         detail: PurchaseReturnDetail {
             ret: PurchaseReturn {
                 id: return_id,
+                doc_number,
                 purchase_id: new.purchase_id,
                 total,
                 surplus_mode: new.surplus_mode,

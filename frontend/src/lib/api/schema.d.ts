@@ -2281,6 +2281,11 @@ export interface components {
             credit_granted: string;
             /** @description Open customer-account debt cancelled by this note. */
             debt_cancelled: string;
+            /**
+             * Format: int64
+             * @description Sequential human-readable document number assigned when the credit note is issued.
+             */
+            doc_number: number;
             /** Format: uuid */
             id: string;
             items: components["schemas"]["CreditNoteItemResponse"][];
@@ -3055,6 +3060,11 @@ export interface components {
             credit_granted: string;
             /** @description Portion of `total` that cancelled open payable debt on the purchase. */
             debt_cancelled: string;
+            /**
+             * Format: int64
+             * @description Sequential human-readable document number assigned when the purchase return is issued.
+             */
+            doc_number: number;
             /** Format: uuid */
             id: string;
             items: components["schemas"]["PurchaseReturnItemResponse"][];
@@ -3071,6 +3081,11 @@ export interface components {
         /** @description Returnable state and issued returns for one purchase. */
         PurchaseReturnsSummaryResponse: {
             items: components["schemas"]["ReturnablePurchaseLineResponse"][];
+            /**
+             * Format: int64
+             * @description Sequential human-readable document number of the parent purchase (`null` while draft).
+             */
+            purchase_doc_number?: number | null;
             /** Format: uuid */
             purchase_id: string;
             /** @description Current open payable on this purchase (cancelled first by any new return). */
@@ -3315,6 +3330,11 @@ export interface components {
              */
             refundable_total: string;
             refunded_total: string;
+            /**
+             * Format: int64
+             * @description Sequential human-readable document number of the parent sale (`null` while draft).
+             */
+            sale_doc_number?: number | null;
             /** Format: uuid */
             sale_id: string;
             /** @description Remaining unpaid customer-account debt on this sale. */

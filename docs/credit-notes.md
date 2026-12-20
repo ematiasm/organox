@@ -160,7 +160,10 @@ the first response was lost or the two requests arrive at the same time.
 
 `CreditNoteResponse` fields:
 
-- `id`, `sale_id`, `surplus_mode`, `reason` (`null` when the operator gave none), `total`, `debt_cancelled`,
+- `id`, `doc_number` (sequential positive integer assigned from
+  `credit_notes_doc_number_seq` on insert; preserved on idempotent replays
+  without consuming sequence values), `sale_id`, `surplus_mode`, `reason`
+  (`null` when the operator gave none), `total`, `debt_cancelled`,
   `credit_granted`, `operator` (`{ id, display_name } | null` — `ActorRef` of
   the issuing user, populated on both fresh `201` responses and `GET`/`200`
   replays, preserved even if the user is later deactivated), `created_at`.
@@ -171,7 +174,8 @@ the first response was lost or the two requests arrive at the same time.
 
 `SaleCreditNotesResponse` fields:
 
-- `sale_id`, `sale_status`, `customer_id`, `customer_name`, `customer_tax_id`
+- `sale_id`, `sale_doc_number` (`sales.doc_number`, `null` while draft),
+  `sale_status`, `customer_id`, `customer_name`, `customer_tax_id`
   (frozen on the parent completed sale; `null` for anonymous sales or
   customers without a tax ID at completion), `sale_total`, `refunded_total`
   (the notes' totals, never more than `sale_total`), `refundable_total`
@@ -196,6 +200,6 @@ explicitly future work.
 
 ## What is missing
 
-- **Fiscal numbering**: a note has an internal id, not a numbered fiscal
-  document.
+- **Fiscal numbering**: a note carries an internal sequential `doc_number`, not
+  a tax-authority-issued fiscal document number.
 - **VAT breakdown**: totals are stored without a tax breakdown.

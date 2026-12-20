@@ -1845,3 +1845,116 @@ async fn purchase_returns_keep_null_parent_purchase_snapshots(pool: PgPool) {
     assert_eq!(created["items"][0]["product_sku"], Value::Null);
     assert_eq!(created["items"][0]["unit_code"], "unit");
 }
+
+/// Purchase returns receive sequential document numbers (`1`, `2`, ...) on
+/// create, idempotent replays return the original `doc_number` without burning
+/// the sequence, and the summary exposes `purchase_doc_number` (`null` on
+/// draft, positive integer once completed).
+#[sqlx::test]
+async fn purchase_returns_assign_sequential_doc_numbers_and_preserve_on_replay(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "doc-num-returns", Role::Owner).await;
+    let app = app(pool.clone());
+    let cookie = login_cookie(&app, "doc-num-returns", &password).await;
+    let supplier = seed_supplier_with_tax_id(&pool, "Molino Sur", None).await;
+    let product = seed_product_with_sku(&pool, "Flour", None).await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+
+    // A draft purchase has `purchase_doc_number: null` on its returns summary.
+    let (status, draft) =
+        call_json(&app, Some(&cookie), "POST", "/api/v1/purchases/draft", None).await;
+    assert_eq!(status, StatusCode::CREATED, "draft: {draft}");
+    let draft_id = draft["id"].as_str().expect("draft id");
+    let (status, draft_summary) = call_json(
+        &app,
+        Some(&cookie),
+        "GET",
+        &format!("/api/v1/purchases/{draft_id}/returns"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "draft summary: {draft_summary}");
+    assert_eq!(draft_summary["purchase_doc_number"], Value::Null);
+
+    // A completed purchase exposes its positive `purchase_doc_number`.
+    let purchase = complete_purchase(
+        &pool,
+        actor,
+        supplier,
+        &[(product, dec!(3), dec!(50.00))],
+        &[(method, dec!(150.00))],
+        dec!(0.00),
+    )
+    .await;
+    let (status, summary) = call_json(
+        &app,
+        Some(&cookie),
+        "GET",
+        &format!("/api/v1/purchases/{purchase}/returns"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "summary: {summary}");
+    assert_eq!(summary["purchase_doc_number"], 1);
+
+    // First return receives doc_number = 1.
+    let payload = json!({
+        "reason": "Damaged unit",
+        "idempotency_key": "pr-doc-1",
+        "items": [{ "product_id": product, "quantity": "1" }]
+    });
+    let (status, first) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/purchases/{purchase}/returns"),
+        Some(payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "first: {first}");
+    assert_eq!(first["doc_number"], 1);
+
+    // Idempotent replay returns 200 with the same doc_number and does not burn the sequence.
+    let (status, replay) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/purchases/{purchase}/returns"),
+        Some(payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "replay: {replay}");
+    assert_eq!(replay["id"], first["id"]);
+    assert_eq!(replay["doc_number"], 1);
+
+    // Second distinct return receives doc_number = 2 (no gap from the replay).
+    let (status, second) = call_json(
+        &app,
+        Some(&cookie),
+        "POST",
+        &format!("/api/v1/purchases/{purchase}/returns"),
+        Some(json!({
+            "reason": "Second return",
+            "idempotency_key": "pr-doc-2",
+            "items": [{ "product_id": product, "quantity": "1" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "second: {second}");
+    assert_eq!(second["doc_number"], 2);
+
+    // Summary lists both returns with their sequential doc_numbers.
+    let (status, after) = call_json(
+        &app,
+        Some(&cookie),
+        "GET",
+        &format!("/api/v1/purchases/{purchase}/returns"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "after: {after}");
+    assert_eq!(after["purchase_doc_number"], 1);
+    let returns = after["returns"].as_array().expect("returns");
+    assert_eq!(returns.len(), 2);
+    assert_eq!(returns[0]["doc_number"], 1);
+    assert_eq!(returns[1]["doc_number"], 2);
+}
