@@ -95,9 +95,16 @@ pub struct CustomerAccountEntry {
     pub amount: Decimal,
     pub sale_id: Option<Uuid>,
     pub credit_note_id: Option<Uuid>,
-    /// Sequential document number of the originating sale (`sale_charge`) or
-    /// credit note (`credit_note`); `None` for receipts and refunds.
+    /// Sequential document number of the originating sale (`sale_charge`),
+    /// credit note (`credit_note`, `return_refund`), or operational payment
+    /// (`receipt`, `credit_refund`); `None` for legacy baseline entries lacking
+    /// a `payments` header.
     pub doc_number: Option<i64>,
+    /// Unified operational payment header id (`payments.id`) for cash-paired
+    /// lines (`receipt`, `return_refund`, `credit_refund`), when recorded.
+    pub operational_payment_id: Option<Uuid>,
+    /// Optional external tender reference (check, transfer, or card voucher).
+    pub reference_number: Option<String>,
     pub wallet_movement_id: Option<Uuid>,
     pub note: Option<String>,
     pub created_by: Uuid,
@@ -150,11 +157,14 @@ pub struct ReceiptLogAllocation {
 pub struct ReceiptLogItem {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
+    pub operational_payment_id: Option<Uuid>,
+    pub doc_number: Option<i64>,
     pub wallet_id: Uuid,
     pub payment_method_id: Option<Uuid>,
     pub amount: Decimal,
     pub allocated_total: Decimal,
     pub allocations: Vec<ReceiptLogAllocation>,
+    pub reference_number: Option<String>,
     pub note: Option<String>,
     pub created_by: Uuid,
     pub operator: Option<crate::auth::ActorRef>,

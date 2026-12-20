@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT jl.id,\n                   je.id AS journal_entry_id,\n                   je.seq,\n                   jl.line_no,\n                   jl.line_kind AS \"line_kind: JournalLineKind\",\n                   (jl.debit - jl.credit)::numeric(14, 2) AS \"amount!: Decimal\",\n                   CASE\n                       WHEN je.sale_id IS NOT NULL THEN je.sale_id\n                       WHEN je.credit_note_id IS NOT NULL THEN cn.sale_id\n                       ELSE NULL\n                   END AS sale_id,\n                   je.credit_note_id,\n                   CASE\n                       WHEN jl.line_kind = 'charge' THEN s.doc_number\n                       WHEN jl.line_kind = 'return_credit' THEN cn.doc_number\n                       ELSE NULL\n                   END AS doc_number,\n                   jl.counterpart_line_id AS wallet_movement_id,\n                   je.note,\n                   je.created_by,\n                   u.id AS \"operator_id?\",\n                   u.display_name AS \"operator_display_name?\",\n                   je.posted_at,\n                   (SUM(jl.debit - jl.credit) OVER (\n                       ORDER BY je.seq ASC, jl.line_no ASC\n                       ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\n                   ))::numeric(14, 2) AS \"running_balance!: Decimal\",\n                   COUNT(*) OVER () AS \"entries_total!\"\n            FROM journal_lines jl\n            JOIN journal_entries je ON je.id = jl.entry_id\n            LEFT JOIN sales s ON s.id = je.sale_id\n            LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id\n            LEFT JOIN users u ON u.id = je.created_by\n            WHERE jl.account_id = $1\n            ORDER BY je.seq DESC, jl.line_no DESC\n            LIMIT $2 OFFSET $3\n            ",
+  "query": "\n            SELECT jl.id,\n                   je.id AS journal_entry_id,\n                   je.seq,\n                   jl.line_no,\n                   jl.line_kind AS \"line_kind: JournalLineKind\",\n                   (jl.debit - jl.credit)::numeric(14, 2) AS \"amount!: Decimal\",\n                   CASE\n                       WHEN je.sale_id IS NOT NULL THEN je.sale_id\n                       WHEN je.credit_note_id IS NOT NULL THEN cn.sale_id\n                       ELSE NULL\n                   END AS sale_id,\n                   je.credit_note_id,\n                   CASE\n                       WHEN jl.line_kind = 'charge' THEN s.doc_number\n                       WHEN jl.line_kind IN ('return_credit', 'return_refund') THEN cn.doc_number\n                       WHEN jl.line_kind IN ('payment', 'credit_refund') THEN p.doc_number\n                       ELSE NULL\n                   END AS doc_number,\n                   CASE\n                       WHEN jl.line_kind IN ('payment', 'return_refund', 'credit_refund') THEN p.id\n                       ELSE NULL\n                   END AS operational_payment_id,\n                   pt.reference_number AS \"reference_number?\",\n                   jl.counterpart_line_id AS wallet_movement_id,\n                   je.note,\n                   je.created_by,\n                   u.id AS \"operator_id?\",\n                   u.display_name AS \"operator_display_name?\",\n                   je.posted_at,\n                   (SUM(jl.debit - jl.credit) OVER (\n                       ORDER BY je.seq ASC, jl.line_no ASC\n                       ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\n                   ))::numeric(14, 2) AS \"running_balance!: Decimal\",\n                   COUNT(*) OVER () AS \"entries_total!\"\n            FROM journal_lines jl\n            JOIN journal_entries je ON je.id = jl.entry_id\n            LEFT JOIN sales s ON s.id = je.sale_id\n            LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id\n            LEFT JOIN payments p ON p.journal_entry_id = je.id\n            LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.counterpart_line_id\n            LEFT JOIN users u ON u.id = je.created_by\n            WHERE jl.account_id = $1\n            ORDER BY je.seq DESC, jl.line_no DESC\n            LIMIT $2 OFFSET $3\n            ",
   "describe": {
     "columns": [
       {
@@ -108,6 +108,23 @@
       },
       {
         "ordinal": 9,
+        "name": "operational_payment_id",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "reference_number?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "payment_tenders",
+            "name": "reference_number"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
         "name": "wallet_movement_id",
         "type_info": "Uuid",
         "origin": {
@@ -118,7 +135,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 12,
         "name": "note",
         "type_info": "Text",
         "origin": {
@@ -129,7 +146,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 13,
         "name": "created_by",
         "type_info": "Uuid",
         "origin": {
@@ -140,7 +157,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 14,
         "name": "operator_id?",
         "type_info": "Uuid",
         "origin": {
@@ -151,7 +168,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 15,
         "name": "operator_display_name?",
         "type_info": "Text",
         "origin": {
@@ -162,7 +179,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 16,
         "name": "posted_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -173,13 +190,13 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 17,
         "name": "running_balance!: Decimal",
         "type_info": "Numeric",
         "origin": "Expression"
       },
       {
-        "ordinal": 16,
+        "ordinal": 18,
         "name": "entries_total!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -202,6 +219,8 @@
       null,
       true,
       null,
+      null,
+      true,
       true,
       true,
       false,
@@ -212,5 +231,5 @@
       null
     ]
   },
-  "hash": "75e25ad7ca072013d57a8de9a36dab20adfe501e45b4c3409c26c3ad8de6889c"
+  "hash": "4e1c3cf8b1f044bda4a618e6899e8617f70fa56ff8da41fdc14e0a15517f746f"
 }
