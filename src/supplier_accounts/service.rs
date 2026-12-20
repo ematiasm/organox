@@ -12,6 +12,9 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::accounts::{AmountError, IdempotencyKeyError, LIST_MAX_LIMIT, STATEMENT_MAX_LIMIT};
+use crate::payments::operational::{
+    PaymentTextError, normalize_reference_number, normalize_tender_note,
+};
 use crate::payments::repository as wallets;
 use crate::supplier_accounts::model::{
     PayablesSummary, StatementOrder, SupplierAccountStatement, SupplierAccountStatementEntry,
@@ -55,6 +58,9 @@ pub enum SupplierAccountError {
     #[error("the idempotency key exceeds {MAX_IDEMPOTENCY_KEY_LEN} characters")]
     IdempotencyKeyTooLong,
 
+    #[error(transparent)]
+    InvalidPaymentText(#[from] PaymentTextError),
+
     /// Typed rejections from the payables ledger with actionable messages.
     #[error("{0}")]
     Validation(RepoError),
@@ -71,6 +77,7 @@ impl From<RepoError> for SupplierAccountError {
             RepoError::SupplierBusy => SupplierAccountError::SupplierBusy,
             RepoError::AlreadyRecorded => SupplierAccountError::AlreadyRecorded,
             RepoError::AmountTooLarge { max } => SupplierAccountError::AmountTooLarge { max },
+            RepoError::InvalidPaymentText(err) => SupplierAccountError::InvalidPaymentText(err),
             RepoError::NonPositiveAmount
             | RepoError::TooManyDecimals { .. }
             | RepoError::PurchaseOfAnotherSupplier
@@ -128,6 +135,7 @@ pub struct RecordPaymentInput<'a> {
     pub amount: Decimal,
     pub allocations: &'a [(Uuid, Decimal)],
     pub idempotency_key: Option<&'a str>,
+    pub reference_number: Option<&'a str>,
     pub note: Option<&'a str>,
     pub actor: Uuid,
 }
@@ -137,6 +145,9 @@ pub struct RecordPaymentInput<'a> {
 pub struct RecordedPayment {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
+    pub operational_payment_id: Option<Uuid>,
+    pub doc_number: Option<i64>,
+    pub reference_number: Option<String>,
     pub balance: Decimal,
     pub available_credit: Decimal,
     /// Each allocated purchase and its outstanding payable after this payment.
@@ -184,14 +195,16 @@ pub async fn record_payment(
     input: RecordPaymentInput<'_>,
 ) -> Result<RecordedPayment, SupplierAccountError> {
     let idempotency_key = normalize_idempotency_key(input.idempotency_key)?;
+    let reference_number = normalize_reference_number(input.reference_number)?;
+    let note = normalize_tender_note(input.note)?;
     validate_amount(input.amount)?;
     let idempotency_hash = idempotency_key.map(|_| {
         crate::money::payment_idempotency_hash(
             input.payment_method_id,
             input.amount,
             input.allocations,
-            input.note,
-            None,
+            note.as_deref(),
+            reference_number.as_deref(),
         )
     });
 
@@ -212,6 +225,9 @@ pub async fn record_payment(
         return Ok(RecordedPayment {
             entry_id: existing.entry_id,
             wallet_movement_id: existing.wallet_movement_id,
+            operational_payment_id: existing.operational_payment_id,
+            doc_number: existing.doc_number,
+            reference_number: existing.reference_number,
             balance,
             available_credit,
             allocations,
@@ -230,13 +246,15 @@ pub async fn record_payment(
         &mut tx,
         &lock,
         repository::NewSupplierPayment {
+            wallet_id: method.wallet_id,
             wallet_account_id: method.wallet_account_id,
             payment_method_id: method.id,
             amount: input.amount,
             allocations: input.allocations,
             idempotency_key,
             idempotency_hash: idempotency_hash.as_deref(),
-            note: input.note,
+            reference_number: reference_number.as_deref(),
+            note: note.as_deref(),
             created_by: input.actor,
         },
     )
@@ -254,6 +272,9 @@ pub async fn record_payment(
     Ok(RecordedPayment {
         entry_id: recorded.entry_id,
         wallet_movement_id: recorded.wallet_movement_id,
+        operational_payment_id: Some(recorded.operational_payment_id),
+        doc_number: Some(recorded.doc_number),
+        reference_number: recorded.reference_number,
         balance,
         available_credit,
         allocations,
@@ -268,12 +289,16 @@ pub struct RefundCreditInput<'a> {
     pub amount: Decimal,
     pub note: &'a str,
     pub idempotency_key: Option<&'a str>,
+    pub reference_number: Option<&'a str>,
     pub actor: Uuid,
 }
 
 pub struct RefundedCredit {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
+    pub operational_payment_id: Option<Uuid>,
+    pub doc_number: Option<i64>,
+    pub reference_number: Option<String>,
     pub balance: Decimal,
     pub available_credit: Decimal,
     pub replayed: bool,
@@ -288,17 +313,16 @@ pub async fn refund_credit(
     input: RefundCreditInput<'_>,
 ) -> Result<RefundedCredit, SupplierAccountError> {
     let idempotency_key = normalize_idempotency_key(input.idempotency_key)?;
+    let reference_number = normalize_reference_number(input.reference_number)?;
     validate_amount(input.amount)?;
-    let note = input.note.trim();
-    if note.is_empty() {
-        return Err(SupplierAccountError::RefundNoteRequired);
-    }
+    let note =
+        normalize_tender_note(Some(input.note))?.ok_or(SupplierAccountError::RefundNoteRequired)?;
     let idempotency_hash = idempotency_key.map(|_| {
         crate::money::credit_refund_idempotency_hash(
             input.payment_method_id,
             input.amount,
-            note,
-            None,
+            &note,
+            reference_number.as_deref(),
         )
     });
 
@@ -317,6 +341,9 @@ pub async fn refund_credit(
         return Ok(RefundedCredit {
             entry_id: existing.entry_id,
             wallet_movement_id: existing.wallet_movement_id,
+            operational_payment_id: existing.operational_payment_id,
+            doc_number: existing.doc_number,
+            reference_number: existing.reference_number,
             balance: balances.balance,
             available_credit: balances.available_credit,
             replayed: true,
@@ -330,16 +357,18 @@ pub async fn refund_credit(
         return Err(SupplierAccountError::MethodUnavailable);
     }
 
-    let (entry_id, wallet_movement_id, balances) = repository::record_credit_refund(
+    let recorded = repository::record_credit_refund(
         &mut tx,
         &lock,
         repository::NewSupplierCreditRefund {
+            wallet_id: method.wallet_id,
             wallet_account_id: method.wallet_account_id,
             payment_method_id: method.id,
             amount: input.amount,
             idempotency_key,
             idempotency_hash: idempotency_hash.as_deref(),
-            note: Some(note),
+            reference_number: reference_number.as_deref(),
+            note: Some(&note),
             created_by: input.actor,
         },
     )
@@ -348,10 +377,13 @@ pub async fn refund_credit(
     tx.commit().await?;
 
     Ok(RefundedCredit {
-        entry_id,
-        wallet_movement_id,
-        balance: balances.balance,
-        available_credit: balances.available_credit,
+        entry_id: recorded.entry_id,
+        wallet_movement_id: recorded.wallet_movement_id,
+        operational_payment_id: Some(recorded.operational_payment_id),
+        doc_number: Some(recorded.doc_number),
+        reference_number: recorded.reference_number,
+        balance: recorded.balances.balance,
+        available_credit: recorded.balances.available_credit,
         replayed: false,
     })
 }

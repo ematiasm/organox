@@ -785,9 +785,11 @@ async fn supplier_statement_defaults_to_100_entries_per_page(pool: PgPool) {
             &mut tx,
             &lock,
             organox::supplier_accounts::repository::NewSupplierPayment {
+                wallet_id,
                 wallet_account_id,
                 payment_method_id: method_id,
                 amount: dec!(1.00),
+                reference_number: None,
                 note: Some(&note),
                 created_by: owner_id,
                 idempotency_key: None,
@@ -2048,9 +2050,11 @@ async fn payables_defaults_to_50_items_per_page(pool: PgPool) {
             &mut tx,
             &lock,
             organox::supplier_accounts::repository::NewSupplierPayment {
+                wallet_id,
                 wallet_account_id,
                 payment_method_id: method_id,
                 amount: dec!(10.00),
+                reference_number: None,
                 note: Some("advance"),
                 created_by: owner_id,
                 idempotency_key: None,
@@ -2283,8 +2287,8 @@ async fn supplier_payment_allocation_rejects_decimal_max_without_panicking(pool:
     .await;
     assert_eq!(st, StatusCode::CREATED);
 
-    let wallet_account_id: Uuid = sqlx::query_scalar(
-        "SELECT w.ledger_account_id
+    let (wallet_id, wallet_account_id): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT w.id, w.ledger_account_id
          FROM payment_methods pm
          JOIN wallets w ON w.id = pm.wallet_id
          WHERE pm.id = $1",
@@ -2302,12 +2306,14 @@ async fn supplier_payment_allocation_rejects_decimal_max_without_panicking(pool:
         &mut tx,
         &lock,
         organox::supplier_accounts::repository::NewSupplierPayment {
+            wallet_id,
             wallet_account_id,
             payment_method_id: method_id,
             amount: dec!(10.00),
             allocations: &[(purchase_id, Decimal::MAX)],
             idempotency_key: None,
             idempotency_hash: None,
+            reference_number: None,
             note: None,
             created_by: owner_id,
         },
@@ -2342,8 +2348,8 @@ async fn allocating_the_same_purchase_twice_is_a_typed_conflict(pool: PgPool) {
     )
     .await;
 
-    let wallet_account_id: Uuid = sqlx::query_scalar(
-        "SELECT w.ledger_account_id
+    let (wallet_id, wallet_account_id): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT w.id, w.ledger_account_id
          FROM payment_methods pm
          JOIN wallets w ON w.id = pm.wallet_id
          WHERE pm.id = $1",
@@ -2361,12 +2367,14 @@ async fn allocating_the_same_purchase_twice_is_a_typed_conflict(pool: PgPool) {
         &mut tx,
         &lock,
         organox::supplier_accounts::repository::NewSupplierPayment {
+            wallet_id,
             wallet_account_id,
             payment_method_id: method_id,
             amount: dec!(50.00),
             allocations: &[(purchase_id, dec!(10.00)), (purchase_id, dec!(10.00))],
             idempotency_key: None,
             idempotency_hash: None,
+            reference_number: None,
             note: None,
             created_by: owner_id,
         },
@@ -2855,4 +2863,696 @@ async fn supplier_account_statement_open_purchases_and_payments_expose_doc_numbe
         single_payment["allocations"][0]["purchase_doc_number"],
         purchase_doc_number
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn supplier_payment_creates_operational_payment_validates_text_and_replays_idempotently(
+    pool: PgPool,
+) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (wallet_id, method_id) = seed_method(&pool, "Bank").await;
+    let product_id = seed_good(&pool, "Grain").await;
+    let app = app(pool.clone());
+    let cookie = login(&app, "owner", &pw).await;
+
+    let supplier_id = create_supplier(&app, &cookie, "Operational Mill", None, None).await;
+    let (purchase_id, _) = complete_on_account_purchase(
+        &app,
+        &cookie,
+        supplier_id,
+        product_id,
+        "1",
+        "100.00",
+        "100.00",
+    )
+    .await;
+
+    // 1. Oversized reference_number (>120 chars) and oversized note (>500 chars) -> 400 with zero side effects.
+    for (key, body) in [
+        (
+            "sp-ref-too-long",
+            json!({
+                "idempotency_key": "sp-ref-too-long",
+                "payment_method_id": method_id,
+                "amount": "40.00",
+                "reference_number": "R".repeat(121),
+            }),
+        ),
+        (
+            "sp-note-too-long",
+            json!({
+                "idempotency_key": "sp-note-too-long",
+                "payment_method_id": method_id,
+                "amount": "40.00",
+                "note": "N".repeat(501),
+            }),
+        ),
+    ] {
+        let (status, _, problem) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/suppliers/{supplier_id}/payments"),
+            Some(&cookie),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}: {problem}");
+    }
+    let payments_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let tenders_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payment_tenders")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(payments_count, 0);
+    assert_eq!(tenders_count, 0);
+    assert_eq!(supplier_wallet_movement_count(&pool, supplier_id).await, 0);
+
+    // 2. Fresh supplier payment with padded reference_number and note creates payments + payment_tenders.
+    let (status, _, first) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "sp-op-1",
+            "payment_method_id": method_id,
+            "amount": "40.00",
+            "allocations": [{ "purchase_id": purchase_id, "amount": "40.00" }],
+            "reference_number": "  WIRE-8801  ",
+            "note": "  monthly settlement  ",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "first payment: {first}");
+    let payment_id: Uuid = first["payment_id"]
+        .as_str()
+        .expect("payment_id")
+        .parse()
+        .unwrap();
+    let wallet_movement_id: Uuid = first["wallet_movement_id"]
+        .as_str()
+        .expect("wallet_movement_id")
+        .parse()
+        .unwrap();
+    let op_id: Uuid = first["operational_payment_id"]
+        .as_str()
+        .expect("operational_payment_id")
+        .parse()
+        .unwrap();
+    let doc_number = first["doc_number"].as_i64().expect("doc_number");
+    assert_eq!(doc_number, 1);
+    assert_eq!(first["reference_number"], "WIRE-8801");
+    assert_ne!(payment_id, op_id);
+
+    // Verify payments header and payment_tenders row.
+    let (kind, direction, total, p_customer, p_supplier, p_note): (
+        String,
+        String,
+        Decimal,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT kind, direction, total, customer_id, supplier_id, note
+         FROM payments
+         WHERE id = $1",
+    )
+    .bind(op_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kind, "supplier_payment");
+    assert_eq!(direction, "outflow");
+    assert_eq!(total, dec!(40.00));
+    assert_eq!(p_customer, None);
+    assert_eq!(p_supplier, Some(supplier_id));
+    assert_eq!(p_note.as_deref(), Some("monthly settlement"));
+
+    let (t_method, t_wallet, t_amount, t_line, t_ref, t_note): (
+        Uuid,
+        Uuid,
+        Decimal,
+        Uuid,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT payment_method_id, wallet_id, amount, journal_line_id, reference_number, note
+         FROM payment_tenders
+         WHERE payment_id = $1",
+    )
+    .bind(op_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(t_method, method_id);
+    assert_eq!(t_wallet, wallet_id);
+    assert_eq!(t_amount, dec!(40.00));
+    assert_eq!(t_line, wallet_movement_id);
+    assert_eq!(t_ref.as_deref(), Some("WIRE-8801"));
+    assert_eq!(t_note, None);
+
+    // 3. Idempotent replay with trimmed/equivalent reference_number returns 200 without advancing sequence.
+    let seq_before: i64 = sqlx::query_scalar("SELECT last_value FROM payments_doc_number_seq")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let (status, _, replay) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "sp-op-1",
+            "payment_method_id": method_id,
+            "amount": "40.00",
+            "allocations": [{ "purchase_id": purchase_id, "amount": "40.00" }],
+            "reference_number": "WIRE-8801",
+            "note": "monthly settlement",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "replay: {replay}");
+    assert_eq!(replay["payment_id"], first["payment_id"]);
+    assert_eq!(replay["wallet_movement_id"], first["wallet_movement_id"]);
+    assert_eq!(
+        replay["operational_payment_id"],
+        first["operational_payment_id"]
+    );
+    assert_eq!(replay["doc_number"], first["doc_number"]);
+    assert_eq!(replay["reference_number"], "WIRE-8801");
+    let seq_after: i64 = sqlx::query_scalar("SELECT last_value FROM payments_doc_number_seq")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(seq_after, seq_before);
+    let payments_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(payments_count, 1);
+
+    // 4. Replay with a different or missing reference_number -> 409 Conflict.
+    for changed_ref in [json!("WIRE-9999"), Value::Null] {
+        let (status, _, conflict) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/suppliers/{supplier_id}/payments"),
+            Some(&cookie),
+            Some(json!({
+                "idempotency_key": "sp-op-1",
+                "payment_method_id": method_id,
+                "amount": "40.00",
+                "allocations": [{ "purchase_id": purchase_id, "amount": "40.00" }],
+                "reference_number": changed_ref,
+                "note": "monthly settlement",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "conflict: {conflict}");
+    }
+
+    // 5. Blank reference_number normalizes to null.
+    let (status, _, blank) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "sp-blank-ref",
+            "payment_method_id": method_id,
+            "amount": "20.00",
+            "reference_number": "   ",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "blank ref: {blank}");
+    assert_eq!(blank["doc_number"], 2);
+    assert_eq!(blank["reference_number"], Value::Null);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn baseline_supplier_payment_without_payments_header_replays_cleanly(pool: PgPool) {
+    let (owner_id, pw) = seed_owner(&pool).await;
+    let (wallet_id, method_id) = seed_method(&pool, "Cash").await;
+    let app = app(pool.clone());
+    let cookie = login(&app, "owner", &pw).await;
+    let supplier_id = create_supplier(&app, &cookie, "Baseline Supplier", None, None).await;
+
+    let supplier_acct: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM suppliers WHERE id = $1")
+            .bind(supplier_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let wallet_acct: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM wallets WHERE id = $1")
+            .bind(wallet_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // Post a legacy supplier payment directly in journal_entries with NO payments header.
+    let legacy_hash = organox::money::payment_idempotency_hash(
+        method_id,
+        dec!(55.00),
+        &[],
+        Some("legacy payment"),
+        None,
+    );
+    let cash_line = organox::ledger::NewJournalLine::credit(
+        wallet_acct,
+        organox::ledger::JournalLineKind::CashLeg,
+        dec!(55.00),
+    )
+    .with_payment_method(Some(method_id));
+    let payment_line = organox::ledger::NewJournalLine::debit(
+        supplier_acct,
+        organox::ledger::JournalLineKind::Payment,
+        dec!(55.00),
+    )
+    .with_counterpart(cash_line.id);
+    let cash_line_id = cash_line.id;
+    let payment_line_id = payment_line.id;
+
+    let mut tx = pool.begin().await.unwrap();
+    organox::ledger::post_entry(
+        &mut tx,
+        organox::ledger::NewJournalEntry {
+            id: Uuid::now_v7(),
+            entry_type: organox::ledger::JournalEntryType::Payment,
+            source: organox::ledger::JournalEntrySource::None,
+            reverses_entry_id: None,
+            idempotency_scope: Some(supplier_acct),
+            idempotency_key: Some("legacy-sp-1"),
+            idempotency_hash: Some(&legacy_hash),
+            note: Some("legacy payment"),
+            created_by: owner_id,
+            lines: vec![cash_line, payment_line],
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // Replay with matching payload (blank reference_number normalizes to None) -> 200 with null payment metadata.
+    let (status, _, replay) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "legacy-sp-1",
+            "payment_method_id": method_id,
+            "amount": "55.00",
+            "note": "legacy payment",
+            "reference_number": "   ",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "legacy replay: {replay}");
+    assert_eq!(replay["payment_id"], payment_line_id.to_string());
+    assert_eq!(replay["wallet_movement_id"], cash_line_id.to_string());
+    assert_eq!(replay["operational_payment_id"], Value::Null);
+    assert_eq!(replay["doc_number"], Value::Null);
+    assert_eq!(replay["reference_number"], Value::Null);
+
+    // Replaying the legacy key with a non-blank reference_number -> 409 Conflict.
+    let (status, _, conflict) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "legacy-sp-1",
+            "payment_method_id": method_id,
+            "amount": "55.00",
+            "note": "legacy payment",
+            "reference_number": "NEW-REF",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "legacy conflict: {conflict}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn supplier_credit_refund_creates_operational_payment_validates_text_and_replays_idempotently(
+    pool: PgPool,
+) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (wallet_id, method_id) = seed_method(&pool, "Bank").await;
+    let app = app(pool.clone());
+    let cookie = login(&app, "owner", &pw).await;
+    let supplier_id = create_supplier(&app, &cookie, "Refund Operational Mill", None, None).await;
+
+    // Seed advance credit of 100.00 via a supplier payment (doc_number = 1).
+    let (status, _, seed_pay) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method_id,
+            "amount": "100.00",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "seed payment: {seed_pay}");
+    let seq_after_payment: i64 =
+        sqlx::query_scalar("SELECT last_value FROM payments_doc_number_seq")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(seq_after_payment, 1);
+
+    // 1. Oversized reference_number (>120 chars) and oversized note (>500 chars) -> 400 with zero side effects.
+    for (key, body) in [
+        (
+            "scr-ref-too-long",
+            json!({
+                "idempotency_key": "scr-ref-too-long",
+                "payment_method_id": method_id,
+                "amount": "25.00",
+                "note": "return supplier advance",
+                "reference_number": "X".repeat(121),
+            }),
+        ),
+        (
+            "scr-note-too-long",
+            json!({
+                "idempotency_key": "scr-note-too-long",
+                "payment_method_id": method_id,
+                "amount": "25.00",
+                "note": "N".repeat(501),
+            }),
+        ),
+    ] {
+        let (status, _, problem) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/suppliers/{supplier_id}/credit-refunds"),
+            Some(&cookie),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}: {problem}");
+    }
+    let seq_after_reject: i64 =
+        sqlx::query_scalar("SELECT last_value FROM payments_doc_number_seq")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(seq_after_reject, seq_after_payment);
+    let refund_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM payments WHERE kind = 'supplier_credit_refund'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(refund_count, 0);
+
+    // 2. Fresh credit refund with padded reference_number and note creates payments + payment_tenders.
+    let (status, _, first) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/credit-refunds"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "scr-op-1",
+            "payment_method_id": method_id,
+            "amount": "35.00",
+            "note": "  return supplier advance  ",
+            "reference_number": "  SCR-REF-42  ",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "first refund: {first}");
+    let refund_id: Uuid = first["refund_id"]
+        .as_str()
+        .expect("refund_id")
+        .parse()
+        .unwrap();
+    let wallet_movement_id: Uuid = first["wallet_movement_id"]
+        .as_str()
+        .expect("wallet_movement_id")
+        .parse()
+        .unwrap();
+    let op_id: Uuid = first["operational_payment_id"]
+        .as_str()
+        .expect("operational_payment_id")
+        .parse()
+        .unwrap();
+    let doc_number = first["doc_number"].as_i64().expect("doc_number");
+    assert_eq!(doc_number, 2);
+    assert_eq!(first["reference_number"], "SCR-REF-42");
+    assert_ne!(refund_id, op_id);
+
+    let (kind, direction, total, p_customer, p_supplier, p_note): (
+        String,
+        String,
+        Decimal,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT kind, direction, total, customer_id, supplier_id, note
+         FROM payments
+         WHERE id = $1",
+    )
+    .bind(op_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kind, "supplier_credit_refund");
+    assert_eq!(direction, "inflow");
+    assert_eq!(total, dec!(35.00));
+    assert_eq!(p_customer, None);
+    assert_eq!(p_supplier, Some(supplier_id));
+    assert_eq!(p_note.as_deref(), Some("return supplier advance"));
+
+    let (t_method, t_wallet, t_amount, t_line, t_ref, t_note): (
+        Uuid,
+        Uuid,
+        Decimal,
+        Uuid,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT payment_method_id, wallet_id, amount, journal_line_id, reference_number, note
+         FROM payment_tenders
+         WHERE payment_id = $1",
+    )
+    .bind(op_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(t_method, method_id);
+    assert_eq!(t_wallet, wallet_id);
+    assert_eq!(t_amount, dec!(35.00));
+    assert_eq!(t_line, wallet_movement_id);
+    assert_eq!(t_ref.as_deref(), Some("SCR-REF-42"));
+    assert_eq!(t_note, None);
+
+    // 3. Idempotent replay returns identical metadata without advancing sequence.
+    let seq_before_replay: i64 =
+        sqlx::query_scalar("SELECT last_value FROM payments_doc_number_seq")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let (status, _, replay) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/credit-refunds"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "scr-op-1",
+            "payment_method_id": method_id,
+            "amount": "35.00",
+            "note": "return supplier advance",
+            "reference_number": "SCR-REF-42",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "replay: {replay}");
+    assert_eq!(replay["refund_id"], first["refund_id"]);
+    assert_eq!(replay["wallet_movement_id"], first["wallet_movement_id"]);
+    assert_eq!(
+        replay["operational_payment_id"],
+        first["operational_payment_id"]
+    );
+    assert_eq!(replay["doc_number"], first["doc_number"]);
+    assert_eq!(replay["reference_number"], "SCR-REF-42");
+    let seq_after_replay: i64 =
+        sqlx::query_scalar("SELECT last_value FROM payments_doc_number_seq")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(seq_after_replay, seq_before_replay);
+
+    // 4. Replay with a different or missing reference_number -> 409 Conflict.
+    for changed_ref in [json!("SCR-REF-99"), Value::Null] {
+        let (status, _, conflict) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/suppliers/{supplier_id}/credit-refunds"),
+            Some(&cookie),
+            Some(json!({
+                "idempotency_key": "scr-op-1",
+                "payment_method_id": method_id,
+                "amount": "35.00",
+                "note": "return supplier advance",
+                "reference_number": changed_ref,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "conflict: {conflict}");
+    }
+
+    // 5. Blank reference_number normalizes to null.
+    let (status, _, blank) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/credit-refunds"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "scr-blank-ref",
+            "payment_method_id": method_id,
+            "amount": "15.00",
+            "note": "second supplier refund",
+            "reference_number": "   ",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "blank ref: {blank}");
+    assert_eq!(blank["doc_number"], 3);
+    assert_eq!(blank["reference_number"], Value::Null);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn baseline_supplier_credit_refund_without_payments_header_replays_cleanly(pool: PgPool) {
+    let (owner_id, pw) = seed_owner(&pool).await;
+    let (wallet_id, method_id) = seed_method(&pool, "Cash").await;
+    let app = app(pool.clone());
+    let cookie = login(&app, "owner", &pw).await;
+    let supplier_id = create_supplier(&app, &cookie, "Baseline Refund Mill", None, None).await;
+
+    // Seed unapplied advance credit via a normal supplier payment first.
+    let (status, _, pay) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method_id,
+            "amount": "60.00",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "seed payment: {pay}");
+    let payment_line_id: Uuid = pay["payment_id"].as_str().unwrap().parse().unwrap();
+
+    let supplier_acct: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM suppliers WHERE id = $1")
+            .bind(supplier_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let wallet_acct: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM wallets WHERE id = $1")
+            .bind(wallet_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // Post a legacy credit refund directly in journal_entries + ledger_allocations with NO payments row.
+    let legacy_hash = organox::money::credit_refund_idempotency_hash(
+        method_id,
+        dec!(20.00),
+        "legacy supplier refund",
+        None,
+    );
+    let cash_line = organox::ledger::NewJournalLine::debit(
+        wallet_acct,
+        organox::ledger::JournalLineKind::CashLeg,
+        dec!(20.00),
+    )
+    .with_payment_method(Some(method_id));
+    let refund_line = organox::ledger::NewJournalLine::credit(
+        supplier_acct,
+        organox::ledger::JournalLineKind::CreditRefund,
+        dec!(20.00),
+    )
+    .with_counterpart(cash_line.id);
+    let cash_line_id = cash_line.id;
+    let refund_line_id = refund_line.id;
+
+    let mut tx = pool.begin().await.unwrap();
+    organox::ledger::post_entry(
+        &mut tx,
+        organox::ledger::NewJournalEntry {
+            id: Uuid::now_v7(),
+            entry_type: organox::ledger::JournalEntryType::CreditRefund,
+            source: organox::ledger::JournalEntrySource::None,
+            reverses_entry_id: None,
+            idempotency_scope: Some(supplier_acct),
+            idempotency_key: Some("legacy-scr-1"),
+            idempotency_hash: Some(&legacy_hash),
+            note: Some("legacy supplier refund"),
+            created_by: owner_id,
+            lines: vec![cash_line, refund_line],
+        },
+    )
+    .await
+    .unwrap();
+    organox::ledger::insert_allocations(
+        &mut tx,
+        &[organox::ledger::NewAllocation {
+            source_line_id: payment_line_id,
+            target_line_id: refund_line_id,
+            amount: dec!(20.00),
+        }],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // Replay with matching payload -> 200 with null operational payment metadata.
+    let (status, _, replay) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/credit-refunds"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "legacy-scr-1",
+            "payment_method_id": method_id,
+            "amount": "20.00",
+            "note": "legacy supplier refund",
+            "reference_number": "   ",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "legacy replay: {replay}");
+    assert_eq!(replay["refund_id"], refund_line_id.to_string());
+    assert_eq!(replay["wallet_movement_id"], cash_line_id.to_string());
+    assert_eq!(replay["operational_payment_id"], Value::Null);
+    assert_eq!(replay["doc_number"], Value::Null);
+    assert_eq!(replay["reference_number"], Value::Null);
+
+    // Replaying the legacy key with a non-blank reference_number -> 409 Conflict.
+    let (status, _, conflict) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/credit-refunds"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "legacy-scr-1",
+            "payment_method_id": method_id,
+            "amount": "20.00",
+            "note": "legacy supplier refund",
+            "reference_number": "NEW-REF",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "legacy conflict: {conflict}");
 }
