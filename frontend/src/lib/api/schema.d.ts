@@ -3853,8 +3853,10 @@ export interface components {
             created_at: string;
             /**
              * Format: int64
-             * @description Sequential document number of the originating purchase (`purchase_charge`)
-             *     or purchase return (`purchase_return`); `null` for payments and refunds.
+             * @description Sequential document number of the originating purchase (`purchase_charge`),
+             *     purchase return (`purchase_return`, `return_refund`), or operational
+             *     payment (`payment`, `credit_refund`); `null` for legacy baseline entries
+             *     lacking a `payments` header.
              */
             doc_number?: number | null;
             /** Format: uuid */
@@ -3863,11 +3865,19 @@ export interface components {
             journal_entry_id: string;
             kind: components["schemas"]["SupplierAccountEntryKind"];
             note?: string | null;
+            /**
+             * Format: uuid
+             * @description Unified operational payment header id (`payments.id`) for cash-paired
+             *     lines (`payment`, `return_refund`, `credit_refund`), when recorded.
+             */
+            operational_payment_id?: string | null;
             operator?: components["schemas"]["ActorRef"] | null;
             /** Format: uuid */
             purchase_id?: string | null;
             /** Format: uuid */
             purchase_return_id?: string | null;
+            /** @description Optional external payment reference recorded on the paired tender. */
+            reference_number?: string | null;
             /**
              * @description Supplier's running balance immediately after this entry.
              * @example 150.00
@@ -3983,12 +3993,26 @@ export interface components {
             amount: string;
             /** Format: date-time */
             created_at: string;
+            /**
+             * Format: int64
+             * @description Sequential human-readable payment document number (`payments.doc_number`),
+             *     or `null` for legacy baseline entries.
+             */
+            doc_number?: number | null;
             note?: string | null;
+            /**
+             * Format: uuid
+             * @description Unified operational payment header id (`payments.id`), or `null` for
+             *     legacy baseline entries lacking a `payments` header.
+             */
+            operational_payment_id?: string | null;
             operator?: components["schemas"]["ActorRef"] | null;
             /** Format: uuid */
             payment_id: string;
             /** Format: uuid */
             payment_method_id?: string | null;
+            /** @description Optional external payment reference recorded on the tender. */
+            reference_number?: string | null;
             /** Format: uuid */
             wallet_id: string;
             /** Format: uuid */

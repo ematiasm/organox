@@ -2693,9 +2693,10 @@ async fn replayed_fifo_supplier_payment_returns_same_allocations(pool: PgPool) {
     assert_eq!(replay["allocations"], first["allocations"]);
 }
 
-/// Supplier account statements, open purchases, and payment allocations expose
-/// the sequential document numbers of their originating purchases and purchase
-/// returns, while payments and refund entries leave `doc_number: null`.
+/// Supplier account statements, open purchases, payment logs, and payment
+/// detail expose document numbers (`purchases.doc_number`,
+/// `purchase_returns.doc_number`, and `payments.doc_number`) alongside
+/// `operational_payment_id` and `reference_number`.
 #[sqlx::test(migrations = "./migrations")]
 async fn supplier_account_statement_open_purchases_and_payments_expose_doc_numbers(pool: PgPool) {
     let (_owner_id, pw) = seed_owner(&pool).await;
@@ -2752,6 +2753,14 @@ async fn supplier_account_statement_open_purchases_and_payments_expose_doc_numbe
         .as_i64()
         .expect("purchase doc_number");
     assert_eq!(purchase_doc_number, 1);
+    let upfront_payment_id = completed["payment_id"]
+        .as_str()
+        .expect("upfront payment_id")
+        .to_string();
+    let upfront_payment_doc_number = completed["payment_doc_number"]
+        .as_i64()
+        .expect("upfront payment_doc_number");
+    assert_eq!(upfront_payment_doc_number, 1);
 
     // Issue a partial purchase return of 1 unit (25.00 cancelled from open payable).
     let (status, _, ret) = send(
@@ -2771,7 +2780,25 @@ async fn supplier_account_statement_open_purchases_and_payments_expose_doc_numbe
         .expect("purchase return doc_number");
     assert_eq!(pr_doc_number, 1);
 
-    // Record a drawer supplier payment of 30.00 allocated to the purchase (leaving 25.00 open).
+    // Verify open_purchases exposes purchase doc_number while the payable is still open (55.00).
+    let (status, _, open_stmt) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/account"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "open statement: {open_stmt}");
+    let open_purchases = open_stmt["outstanding_purchases"]
+        .as_array()
+        .expect("outstanding_purchases");
+    assert_eq!(open_purchases.len(), 1);
+    assert_eq!(open_purchases[0]["purchase_id"], purchase_id.to_string());
+    assert_eq!(open_purchases[0]["doc_number"], purchase_doc_number);
+
+    // Record a drawer supplier payment of 75.00: settles the remaining 55.00 open on
+    // the purchase and leaves 20.00 as available credit.
     let (status, _, payment) = send(
         &app,
         "POST",
@@ -2779,13 +2806,43 @@ async fn supplier_account_statement_open_purchases_and_payments_expose_doc_numbe
         Some(&cookie),
         Some(json!({
             "payment_method_id": method_id,
-            "amount": "30.00",
-            "allocations": [{ "purchase_id": purchase_id, "amount": "30.00" }],
+            "amount": "75.00",
+            "allocations": [{ "purchase_id": purchase_id, "amount": "55.00" }],
+            "reference_number": "DRAWER-REF-1",
+            "note": "settle purchase + advance",
         })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "payment: {payment}");
     let payment_id = payment["payment_id"].as_str().expect("payment_id");
+    let payment_op_id = payment["operational_payment_id"]
+        .as_str()
+        .expect("payment operational_payment_id");
+    let payment_doc_number = payment["doc_number"].as_i64().expect("payment doc_number");
+    assert_eq!(payment_doc_number, 2);
+    assert_eq!(payment["reference_number"], "DRAWER-REF-1");
+
+    // Issue a credit refund of 10.00 from the 20.00 available credit.
+    let (status, _, refund) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/credit-refunds"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method_id,
+            "amount": "10.00",
+            "note": "partial refund",
+            "reference_number": "REFUND-REF-1",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "credit refund: {refund}");
+    let refund_op_id = refund["operational_payment_id"]
+        .as_str()
+        .expect("refund operational_payment_id");
+    let refund_doc_number = refund["doc_number"].as_i64().expect("refund doc_number");
+    assert_eq!(refund_doc_number, 3);
+    assert_eq!(refund["reference_number"], "REFUND-REF-1");
 
     // Verify statement in both `oldest_first` and `newest_first` orders.
     for order in ["oldest_first", "newest_first"] {
@@ -2800,42 +2857,54 @@ async fn supplier_account_statement_open_purchases_and_payments_expose_doc_numbe
         assert_eq!(status, StatusCode::OK, "statement ({order}): {stmt}");
 
         let entries = stmt["entries"].as_array().expect("entries");
-        assert_eq!(entries.len(), 4, "entries ({order}): {stmt}");
+        assert_eq!(entries.len(), 5, "entries ({order}): {stmt}");
 
         let purchase_charge = entries
             .iter()
             .find(|e| e["kind"] == "purchase_charge")
             .expect("purchase_charge entry");
         assert_eq!(purchase_charge["doc_number"], purchase_doc_number);
+        assert_eq!(purchase_charge["operational_payment_id"], Value::Null);
+        assert_eq!(purchase_charge["reference_number"], Value::Null);
 
         let return_entry = entries
             .iter()
             .find(|e| e["kind"] == "purchase_return")
             .expect("purchase_return entry");
         assert_eq!(return_entry["doc_number"], pr_doc_number);
+        assert_eq!(return_entry["operational_payment_id"], Value::Null);
+        assert_eq!(return_entry["reference_number"], Value::Null);
 
-        // Both the upfront payment (inside purchase_completion) and the drawer payment
-        // must have doc_number = null.
         let payment_entries: Vec<&Value> =
             entries.iter().filter(|e| e["kind"] == "payment").collect();
         assert_eq!(payment_entries.len(), 2);
-        for p in payment_entries {
-            assert_eq!(
-                p["doc_number"],
-                Value::Null,
-                "payment entry must have null doc_number ({order}): {p}"
-            );
-        }
 
-        let open_purchases = stmt["outstanding_purchases"]
-            .as_array()
-            .expect("outstanding_purchases");
-        assert_eq!(open_purchases.len(), 1);
-        assert_eq!(open_purchases[0]["purchase_id"], purchase_id.to_string());
-        assert_eq!(open_purchases[0]["doc_number"], purchase_doc_number);
+        let upfront_entry = payment_entries
+            .iter()
+            .find(|e| e["purchase_id"] == purchase_id.to_string())
+            .expect("upfront payment entry");
+        assert_eq!(upfront_entry["doc_number"], upfront_payment_doc_number);
+        assert_eq!(upfront_entry["operational_payment_id"], upfront_payment_id);
+        assert_eq!(upfront_entry["reference_number"], Value::Null);
+
+        let drawer_entry = payment_entries
+            .iter()
+            .find(|e| e["id"] == payment_id)
+            .expect("drawer payment entry");
+        assert_eq!(drawer_entry["doc_number"], payment_doc_number);
+        assert_eq!(drawer_entry["operational_payment_id"], payment_op_id);
+        assert_eq!(drawer_entry["reference_number"], "DRAWER-REF-1");
+
+        let refund_entry = entries
+            .iter()
+            .find(|e| e["kind"] == "credit_refund")
+            .expect("credit_refund entry");
+        assert_eq!(refund_entry["doc_number"], refund_doc_number);
+        assert_eq!(refund_entry["operational_payment_id"], refund_op_id);
+        assert_eq!(refund_entry["reference_number"], "REFUND-REF-1");
     }
 
-    // Verify payment log list and single-payment lookup expose purchase_doc_number.
+    // Verify payment log list and single-payment lookup expose operational payment metadata.
     let (status, _, payments_list) = send(
         &app,
         "GET",
@@ -2845,6 +2914,10 @@ async fn supplier_account_statement_open_purchases_and_payments_expose_doc_numbe
     )
     .await;
     assert_eq!(status, StatusCode::OK, "payments list: {payments_list}");
+    assert_eq!(payments_list[0]["payment_id"], payment_id);
+    assert_eq!(payments_list[0]["operational_payment_id"], payment_op_id);
+    assert_eq!(payments_list[0]["doc_number"], payment_doc_number);
+    assert_eq!(payments_list[0]["reference_number"], "DRAWER-REF-1");
     assert_eq!(
         payments_list[0]["allocations"][0]["purchase_doc_number"],
         purchase_doc_number
@@ -2859,6 +2932,10 @@ async fn supplier_account_statement_open_purchases_and_payments_expose_doc_numbe
     )
     .await;
     assert_eq!(status, StatusCode::OK, "single payment: {single_payment}");
+    assert_eq!(single_payment["payment_id"], payment_id);
+    assert_eq!(single_payment["operational_payment_id"], payment_op_id);
+    assert_eq!(single_payment["doc_number"], payment_doc_number);
+    assert_eq!(single_payment["reference_number"], "DRAWER-REF-1");
     assert_eq!(
         single_payment["allocations"][0]["purchase_doc_number"],
         purchase_doc_number
@@ -3555,4 +3632,164 @@ async fn baseline_supplier_credit_refund_without_payments_header_replays_cleanly
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "legacy conflict: {conflict}");
+}
+
+/// Legacy baseline supplier payments and credit refunds stored in
+/// `journal_entries` without a `payments` header remain fully readable on
+/// account statements, payment logs, and payment detail with `null` payment
+/// metadata.
+#[sqlx::test(migrations = "./migrations")]
+async fn baseline_supplier_payment_and_credit_refund_without_payments_header_read_cleanly(
+    pool: PgPool,
+) {
+    let (owner_id, pw) = seed_owner(&pool).await;
+    let (wallet_id, method_id) = seed_method(&pool, "Cash").await;
+    let app = app(pool.clone());
+    let cookie = login(&app, "owner", &pw).await;
+
+    let supplier_id = create_supplier(&app, &cookie, "Baseline Read Supplier", None, None).await;
+    let supplier_acct: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM suppliers WHERE id = $1")
+            .bind(supplier_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let wallet_acct: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM wallets WHERE id = $1")
+            .bind(wallet_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // 1. Insert a baseline supplier payment directly into the ledger without a `payments` row.
+    let pay_cash = organox::ledger::NewJournalLine::credit(
+        wallet_acct,
+        organox::ledger::JournalLineKind::CashLeg,
+        dec!(50.00),
+    )
+    .with_payment_method(Some(method_id));
+    let pay_ap = organox::ledger::NewJournalLine::debit(
+        supplier_acct,
+        organox::ledger::JournalLineKind::Payment,
+        dec!(50.00),
+    )
+    .with_counterpart(pay_cash.id);
+    let pay_line_id = pay_ap.id;
+
+    let mut tx = pool.begin().await.unwrap();
+    organox::ledger::post_entry(
+        &mut tx,
+        organox::ledger::NewJournalEntry {
+            id: Uuid::now_v7(),
+            entry_type: organox::ledger::JournalEntryType::Payment,
+            source: organox::ledger::JournalEntrySource::None,
+            reverses_entry_id: None,
+            idempotency_scope: None,
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: Some("baseline payment"),
+            created_by: owner_id,
+            lines: vec![pay_cash, pay_ap],
+        },
+    )
+    .await
+    .unwrap();
+
+    // 2. Insert a baseline credit refund directly into the ledger without a `payments` row.
+    let ref_cash = organox::ledger::NewJournalLine::debit(
+        wallet_acct,
+        organox::ledger::JournalLineKind::CashLeg,
+        dec!(20.00),
+    )
+    .with_payment_method(Some(method_id));
+    let ref_ap = organox::ledger::NewJournalLine::credit(
+        supplier_acct,
+        organox::ledger::JournalLineKind::CreditRefund,
+        dec!(20.00),
+    )
+    .with_counterpart(ref_cash.id);
+    let ref_line_id = ref_ap.id;
+
+    organox::ledger::post_entry(
+        &mut tx,
+        organox::ledger::NewJournalEntry {
+            id: Uuid::now_v7(),
+            entry_type: organox::ledger::JournalEntryType::CreditRefund,
+            source: organox::ledger::JournalEntrySource::None,
+            reverses_entry_id: None,
+            idempotency_scope: None,
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: Some("baseline refund"),
+            created_by: owner_id,
+            lines: vec![ref_cash, ref_ap],
+        },
+    )
+    .await
+    .unwrap();
+    organox::ledger::insert_allocations(
+        &mut tx,
+        &[organox::ledger::NewAllocation {
+            source_line_id: pay_line_id,
+            target_line_id: ref_line_id,
+            amount: dec!(20.00),
+        }],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // Statement reads both baseline lines cleanly in both orders.
+    for order in ["oldest_first", "newest_first"] {
+        let (status, _, stmt) = send(
+            &app,
+            "GET",
+            &format!("/api/v1/suppliers/{supplier_id}/account?order={order}"),
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "baseline statement ({order}): {stmt}"
+        );
+        let entries = stmt["entries"].as_array().expect("entries");
+        assert_eq!(entries.len(), 2);
+        for entry in entries {
+            assert_eq!(entry["doc_number"], Value::Null);
+            assert_eq!(entry["operational_payment_id"], Value::Null);
+            assert_eq!(entry["reference_number"], Value::Null);
+        }
+    }
+
+    // Payment list and detail read the baseline payment cleanly with null payment fields.
+    let (status, _, list) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "baseline list: {list}");
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["payment_id"], pay_line_id.to_string());
+    assert_eq!(list[0]["operational_payment_id"], Value::Null);
+    assert_eq!(list[0]["doc_number"], Value::Null);
+    assert_eq!(list[0]["reference_number"], Value::Null);
+
+    let (status, _, detail) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/payments/{pay_line_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "baseline detail: {detail}");
+    assert_eq!(detail["payment_id"], pay_line_id.to_string());
+    assert_eq!(detail["operational_payment_id"], Value::Null);
+    assert_eq!(detail["doc_number"], Value::Null);
+    assert_eq!(detail["reference_number"], Value::Null);
 }

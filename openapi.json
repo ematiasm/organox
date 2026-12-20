@@ -11172,7 +11172,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Sequential document number of the originating purchase (`purchase_charge`)\nor purchase return (`purchase_return`); `null` for payments and refunds."
+            "description": "Sequential document number of the originating purchase (`purchase_charge`),\npurchase return (`purchase_return`, `return_refund`), or operational\npayment (`payment`, `credit_refund`); `null` for legacy baseline entries\nlacking a `payments` header."
           },
           "id": {
             "type": "string",
@@ -11190,6 +11190,14 @@
               "string",
               "null"
             ]
+          },
+          "operational_payment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Unified operational payment header id (`payments.id`) for cash-paired\nlines (`payment`, `return_refund`, `credit_refund`), when recorded."
           },
           "operator": {
             "oneOf": [
@@ -11215,6 +11223,13 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional external payment reference recorded on the paired tender."
           },
           "running_balance": {
             "type": "string",
@@ -11433,11 +11448,27 @@
             "type": "string",
             "format": "date-time"
           },
+          "doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable payment document number (`payments.doc_number`),\nor `null` for legacy baseline entries."
+          },
           "note": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "operational_payment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Unified operational payment header id (`payments.id`), or `null` for\nlegacy baseline entries lacking a `payments` header."
           },
           "operator": {
             "oneOf": [
@@ -11460,6 +11491,13 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional external payment reference recorded on the tender."
           },
           "wallet_id": {
             "type": "string",

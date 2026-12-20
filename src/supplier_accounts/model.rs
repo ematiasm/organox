@@ -105,9 +105,16 @@ pub struct SupplierAccountEntry {
     pub amount: Decimal,
     pub purchase_id: Option<Uuid>,
     pub purchase_return_id: Option<Uuid>,
-    /// Sequential document number of the originating purchase (`purchase_charge`)
-    /// or purchase return (`purchase_return`); `None` for payments and refunds.
+    /// Sequential document number of the originating purchase (`purchase_charge`),
+    /// purchase return (`purchase_return`, `return_refund`), or operational
+    /// payment (`payment`, `credit_refund`); `None` for legacy baseline entries
+    /// lacking a `payments` header.
     pub doc_number: Option<i64>,
+    /// Unified operational payment header id (`payments.id`) for cash-paired
+    /// lines (`payment`, `return_refund`, `credit_refund`), when recorded.
+    pub operational_payment_id: Option<Uuid>,
+    /// Optional external tender reference (check, transfer, or card voucher).
+    pub reference_number: Option<String>,
     pub wallet_movement_id: Option<Uuid>,
     pub note: Option<String>,
     pub created_by: Uuid,
@@ -165,6 +172,8 @@ pub struct SupplierPaymentLogAllocation {
 pub struct SupplierPaymentLogItem {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
+    pub operational_payment_id: Option<Uuid>,
+    pub doc_number: Option<i64>,
     pub wallet_id: Uuid,
     pub payment_method_id: Option<Uuid>,
     /// Positive amount paid.
@@ -172,6 +181,7 @@ pub struct SupplierPaymentLogItem {
     /// Sum of allocations pointing at this payment.
     pub allocated_total: Decimal,
     pub allocations: Vec<SupplierPaymentLogAllocation>,
+    pub reference_number: Option<String>,
     pub note: Option<String>,
     pub created_by: Uuid,
     pub operator: Option<crate::auth::ActorRef>,

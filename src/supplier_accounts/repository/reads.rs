@@ -194,9 +194,15 @@ pub async fn list_entries_in(
                    je.purchase_return_id,
                    CASE
                        WHEN jl.line_kind = 'charge' THEN p.doc_number
-                       WHEN jl.line_kind = 'return_credit' THEN pr.doc_number
+                       WHEN jl.line_kind IN ('return_credit', 'return_refund') THEN pr.doc_number
+                       WHEN jl.line_kind IN ('payment', 'credit_refund') THEN pay.doc_number
                        ELSE NULL
                    END AS doc_number,
+                   CASE
+                       WHEN jl.line_kind IN ('payment', 'return_refund', 'credit_refund') THEN pay.id
+                       ELSE NULL
+                   END AS operational_payment_id,
+                   pt.reference_number AS "reference_number?",
                    jl.counterpart_line_id AS wallet_movement_id,
                    je.note,
                    je.created_by,
@@ -212,6 +218,8 @@ pub async fn list_entries_in(
             JOIN journal_entries je ON je.id = jl.entry_id
             LEFT JOIN purchases p ON p.id = je.purchase_id
             LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id
+            LEFT JOIN payments pay ON pay.journal_entry_id = je.id
+            LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.counterpart_line_id
             LEFT JOIN users u ON u.id = je.created_by
             WHERE jl.account_id = $1
             ORDER BY je.seq ASC, jl.line_no ASC
@@ -236,6 +244,8 @@ pub async fn list_entries_in(
                 purchase_id: row.purchase_id,
                 purchase_return_id: row.purchase_return_id,
                 doc_number: row.doc_number,
+                operational_payment_id: row.operational_payment_id,
+                reference_number: row.reference_number,
                 wallet_movement_id: row.wallet_movement_id,
                 note: row.note,
                 created_by: row.created_by,
@@ -266,9 +276,15 @@ pub async fn list_entries_in(
                    je.purchase_return_id,
                    CASE
                        WHEN jl.line_kind = 'charge' THEN p.doc_number
-                       WHEN jl.line_kind = 'return_credit' THEN pr.doc_number
+                       WHEN jl.line_kind IN ('return_credit', 'return_refund') THEN pr.doc_number
+                       WHEN jl.line_kind IN ('payment', 'credit_refund') THEN pay.doc_number
                        ELSE NULL
                    END AS doc_number,
+                   CASE
+                       WHEN jl.line_kind IN ('payment', 'return_refund', 'credit_refund') THEN pay.id
+                       ELSE NULL
+                   END AS operational_payment_id,
+                   pt.reference_number AS "reference_number?",
                    jl.counterpart_line_id AS wallet_movement_id,
                    je.note,
                    je.created_by,
@@ -284,6 +300,8 @@ pub async fn list_entries_in(
             JOIN journal_entries je ON je.id = jl.entry_id
             LEFT JOIN purchases p ON p.id = je.purchase_id
             LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id
+            LEFT JOIN payments pay ON pay.journal_entry_id = je.id
+            LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.counterpart_line_id
             LEFT JOIN users u ON u.id = je.created_by
             WHERE jl.account_id = $1
             ORDER BY je.seq DESC, jl.line_no DESC
@@ -308,6 +326,8 @@ pub async fn list_entries_in(
                 purchase_id: row.purchase_id,
                 purchase_return_id: row.purchase_return_id,
                 doc_number: row.doc_number,
+                operational_payment_id: row.operational_payment_id,
+                reference_number: row.reference_number,
                 wallet_movement_id: row.wallet_movement_id,
                 note: row.note,
                 created_by: row.created_by,
@@ -362,9 +382,12 @@ pub async fn list_payments_in(
     struct PaymentPageRow {
         entry_id: Uuid,
         wallet_movement_id: Uuid,
+        operational_payment_id: Option<Uuid>,
+        doc_number: Option<i64>,
         wallet_id: Uuid,
         payment_method_id: Option<Uuid>,
         amount: Decimal,
+        reference_number: Option<String>,
         note: Option<String>,
         created_by: Uuid,
         operator: Option<crate::auth::ActorRef>,
@@ -376,9 +399,12 @@ pub async fn list_payments_in(
             r#"
             SELECT jl.id AS entry_id,
                    cp.id AS wallet_movement_id,
+                   p.id AS "operational_payment_id?",
+                   p.doc_number AS "doc_number?",
                    w.id AS wallet_id,
                    cp.payment_method_id,
                    jl.debit::numeric(14, 2) AS "amount!: Decimal",
+                   pt.reference_number AS "reference_number?",
                    je.note,
                    je.created_by,
                    u.id AS "operator_id?",
@@ -388,6 +414,8 @@ pub async fn list_payments_in(
             JOIN journal_entries je ON je.id = jl.entry_id
             JOIN journal_lines cp ON cp.id = jl.counterpart_line_id
             JOIN wallets w ON w.ledger_account_id = cp.account_id
+            LEFT JOIN payments p ON p.journal_entry_id = je.id
+            LEFT JOIN payment_tenders pt ON pt.journal_line_id = cp.id
             LEFT JOIN users u ON u.id = je.created_by
             WHERE jl.account_id = $1
               AND je.entry_type = 'payment'
@@ -404,9 +432,12 @@ pub async fn list_payments_in(
         .map(|row| PaymentPageRow {
             entry_id: row.entry_id,
             wallet_movement_id: row.wallet_movement_id,
+            operational_payment_id: row.operational_payment_id,
+            doc_number: row.doc_number,
             wallet_id: row.wallet_id,
             payment_method_id: row.payment_method_id,
             amount: row.amount,
+            reference_number: row.reference_number,
             note: row.note,
             created_by: row.created_by,
             operator: crate::auth::ActorRef::from_optional(
@@ -441,9 +472,12 @@ pub async fn list_payments_in(
                 r#"
                 SELECT jl.id AS entry_id,
                        cp.id AS wallet_movement_id,
+                       p.id AS "operational_payment_id?",
+                       p.doc_number AS "doc_number?",
                        w.id AS wallet_id,
                        cp.payment_method_id,
                        jl.debit::numeric(14, 2) AS "amount!: Decimal",
+                       pt.reference_number AS "reference_number?",
                        je.note,
                        je.created_by,
                        u.id AS "operator_id?",
@@ -453,6 +487,8 @@ pub async fn list_payments_in(
                 JOIN journal_entries je ON je.id = jl.entry_id
                 JOIN journal_lines cp ON cp.id = jl.counterpart_line_id
                 JOIN wallets w ON w.ledger_account_id = cp.account_id
+                LEFT JOIN payments p ON p.journal_entry_id = je.id
+                LEFT JOIN payment_tenders pt ON pt.journal_line_id = cp.id
                 LEFT JOIN users u ON u.id = je.created_by
                 WHERE jl.account_id = $1
                   AND je.entry_type = 'payment'
@@ -472,9 +508,12 @@ pub async fn list_payments_in(
             .map(|row| PaymentPageRow {
                 entry_id: row.entry_id,
                 wallet_movement_id: row.wallet_movement_id,
+                operational_payment_id: row.operational_payment_id,
+                doc_number: row.doc_number,
                 wallet_id: row.wallet_id,
                 payment_method_id: row.payment_method_id,
                 amount: row.amount,
+                reference_number: row.reference_number,
                 note: row.note,
                 created_by: row.created_by,
                 operator: crate::auth::ActorRef::from_optional(
@@ -533,11 +572,14 @@ pub async fn list_payments_in(
             SupplierPaymentLogItem {
                 entry_id: row.entry_id,
                 wallet_movement_id: row.wallet_movement_id,
+                operational_payment_id: row.operational_payment_id,
+                doc_number: row.doc_number,
                 wallet_id: row.wallet_id,
                 payment_method_id: row.payment_method_id,
                 amount: row.amount,
                 allocated_total,
                 allocations,
+                reference_number: row.reference_number,
                 note: row.note,
                 created_by: row.created_by,
                 operator: row.operator,
@@ -561,9 +603,12 @@ pub async fn find_payment_in(
         r#"
         SELECT jl.id AS entry_id,
                cp.id AS wallet_movement_id,
+               p.id AS "operational_payment_id?",
+               p.doc_number AS "doc_number?",
                w.id AS wallet_id,
                cp.payment_method_id,
                jl.debit::numeric(14, 2) AS "amount!: Decimal",
+               pt.reference_number AS "reference_number?",
                je.note,
                je.created_by,
                u.id AS "operator_id?",
@@ -573,6 +618,8 @@ pub async fn find_payment_in(
         JOIN journal_entries je ON je.id = jl.entry_id
         JOIN journal_lines cp ON cp.id = jl.counterpart_line_id
         JOIN wallets w ON w.ledger_account_id = cp.account_id
+        LEFT JOIN payments p ON p.journal_entry_id = je.id
+        LEFT JOIN payment_tenders pt ON pt.journal_line_id = cp.id
         LEFT JOIN users u ON u.id = je.created_by
         WHERE jl.id = $1
           AND jl.account_id = $2
@@ -618,11 +665,14 @@ pub async fn find_payment_in(
     Ok(Some(SupplierPaymentLogItem {
         entry_id: row.entry_id,
         wallet_movement_id: row.wallet_movement_id,
+        operational_payment_id: row.operational_payment_id,
+        doc_number: row.doc_number,
         wallet_id: row.wallet_id,
         payment_method_id: row.payment_method_id,
         amount: row.amount,
         allocated_total,
         allocations,
+        reference_number: row.reference_number,
         note: row.note,
         created_by: row.created_by,
         operator: crate::auth::ActorRef::from_optional(row.operator_id, row.operator_display_name),
