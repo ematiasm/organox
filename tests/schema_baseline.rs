@@ -1684,3 +1684,310 @@ async fn baseline_schema_enforces_document_numbers(pool: sqlx::PgPool) {
         );
     }
 }
+
+#[sqlx::test]
+async fn baseline_schema_enforces_operational_payments(pool: sqlx::PgPool) {
+    // 1. Dedicated bigint sequence owned by public.payments.doc_number.
+    expect_present(
+        &pool,
+        "SELECT count(*) \
+         FROM pg_sequences \
+         WHERE schemaname = 'public' \
+           AND sequencename = 'payments_doc_number_seq' \
+           AND data_type = 'bigint'::regtype \
+           AND start_value = 1 \
+           AND increment_by = 1",
+        "sequence public.payments_doc_number_seq (bigint, start 1, increment 1)",
+        "operational payments lose monotonic human-readable document numbers",
+    )
+    .await;
+    expect_present(
+        &pool,
+        "SELECT count(*) \
+         FROM pg_depend d \
+         JOIN pg_class seq ON seq.oid = d.objid \
+         JOIN pg_class tbl ON tbl.oid = d.refobjid \
+         JOIN pg_attribute a ON a.attrelid = tbl.oid AND a.attnum = d.refobjsubid \
+         WHERE seq.relnamespace = 'public'::regnamespace \
+           AND seq.relname = 'payments_doc_number_seq' \
+           AND tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'payments' \
+           AND a.attname = 'doc_number' \
+           AND d.deptype = 'a'",
+        "payments_doc_number_seq ownership by public.payments.doc_number",
+        "sequence lifecycle drifts from public.payments",
+    )
+    .await;
+
+    // 2. Columns on `payments` and `payment_tenders` with expected types and nullability.
+    for (table, column, data_type, is_nullable) in [
+        ("payments", "id", "uuid", "NO"),
+        ("payments", "doc_number", "bigint", "NO"),
+        ("payments", "kind", "text", "NO"),
+        ("payments", "direction", "text", "NO"),
+        ("payments", "total", "numeric", "NO"),
+        ("payments", "journal_entry_id", "uuid", "NO"),
+        ("payments", "customer_id", "uuid", "YES"),
+        ("payments", "supplier_id", "uuid", "YES"),
+        ("payments", "sale_id", "uuid", "YES"),
+        ("payments", "purchase_id", "uuid", "YES"),
+        ("payments", "credit_note_id", "uuid", "YES"),
+        ("payments", "purchase_return_id", "uuid", "YES"),
+        ("payments", "note", "text", "YES"),
+        ("payments", "created_by", "uuid", "NO"),
+        ("payments", "created_at", "timestamp with time zone", "NO"),
+        ("payment_tenders", "id", "uuid", "NO"),
+        ("payment_tenders", "payment_id", "uuid", "NO"),
+        ("payment_tenders", "line_no", "smallint", "NO"),
+        ("payment_tenders", "payment_method_id", "uuid", "NO"),
+        ("payment_tenders", "wallet_id", "uuid", "NO"),
+        ("payment_tenders", "amount", "numeric", "NO"),
+        ("payment_tenders", "journal_line_id", "uuid", "NO"),
+        ("payment_tenders", "reference_number", "text", "YES"),
+        ("payment_tenders", "note", "text", "YES"),
+        (
+            "payment_tenders",
+            "created_at",
+            "timestamp with time zone",
+            "NO",
+        ),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM information_schema.columns \
+             WHERE table_schema = 'public' \
+               AND table_name = $1 \
+               AND column_name = $2 \
+               AND data_type = $3 \
+               AND is_nullable = $4",
+        )
+        .bind(table)
+        .bind(column)
+        .bind(data_type)
+        .bind(is_nullable)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing {table}.{column} ({data_type}, nullable={is_nullable})"
+        );
+    }
+
+    // 3. Primary keys, UNIQUE constraints, and CHECK constraints.
+    for (table, name, contype) in [
+        ("payments", "payments_pkey", "p"),
+        ("payments", "payments_doc_number_unique", "u"),
+        ("payments", "payments_journal_entry_id_unique", "u"),
+        ("payments", "payments_doc_number_positive", "c"),
+        ("payments", "payments_kind_valid", "c"),
+        ("payments", "payments_direction_valid", "c"),
+        ("payments", "payments_total_positive", "c"),
+        ("payments", "payments_note_not_blank", "c"),
+        ("payments", "payments_single_party", "c"),
+        ("payments", "payments_single_document", "c"),
+        ("payments", "payments_shape_matches_kind", "c"),
+        ("payment_tenders", "payment_tenders_pkey", "p"),
+        (
+            "payment_tenders",
+            "payment_tenders_payment_line_no_unique",
+            "u",
+        ),
+        (
+            "payment_tenders",
+            "payment_tenders_journal_line_id_unique",
+            "u",
+        ),
+        ("payment_tenders", "payment_tenders_line_no_positive", "c"),
+        ("payment_tenders", "payment_tenders_amount_positive", "c"),
+        (
+            "payment_tenders",
+            "payment_tenders_reference_number_not_blank",
+            "c",
+        ),
+        ("payment_tenders", "payment_tenders_note_not_blank", "c"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class tbl ON tbl.oid = c.conrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND c.conname = $2 \
+               AND c.contype::text = $3",
+        )
+        .bind(table)
+        .bind(name)
+        .bind(contype)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing constraint {name} (type={contype}) on {table}"
+        );
+    }
+
+    // 4. All foreign keys enforce ON DELETE RESTRICT.
+    for (table, column, target) in [
+        ("payments", "journal_entry_id", "journal_entries"),
+        ("payments", "customer_id", "customers"),
+        ("payments", "supplier_id", "suppliers"),
+        ("payments", "sale_id", "sales"),
+        ("payments", "purchase_id", "purchases"),
+        ("payments", "credit_note_id", "credit_notes"),
+        ("payments", "purchase_return_id", "purchase_returns"),
+        ("payments", "created_by", "users"),
+        ("payment_tenders", "payment_id", "payments"),
+        ("payment_tenders", "payment_method_id", "payment_methods"),
+        ("payment_tenders", "wallet_id", "wallets"),
+        ("payment_tenders", "journal_line_id", "journal_lines"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class src ON src.oid = c.conrelid \
+             JOIN pg_class tgt ON tgt.oid = c.confrelid \
+             JOIN pg_attribute sc \
+               ON sc.attrelid = c.conrelid AND sc.attnum = (c.conkey)[1] \
+             JOIN pg_attribute tc \
+               ON tc.attrelid = c.confrelid AND tc.attnum = (c.confkey)[1] \
+             WHERE src.relnamespace = 'public'::regnamespace \
+               AND tgt.relnamespace = 'public'::regnamespace \
+               AND c.contype = 'f' \
+               AND c.confdeltype = 'r' \
+               AND array_length(c.conkey, 1) = 1 \
+               AND array_length(c.confkey, 1) = 1 \
+               AND src.relname = $1 \
+               AND sc.attname = $2 \
+               AND tgt.relname = $3 \
+               AND tc.attname = 'id'",
+        )
+        .bind(table)
+        .bind(column)
+        .bind(target)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing ON DELETE RESTRICT FK {table}.{column} -> {target}.id"
+        );
+    }
+
+    // 5. Operational lookup and partial unique indexes exist and are valid.
+    for (table, index, is_unique, is_partial) in [
+        ("payments", "payments_created_at_id_idx", false, false),
+        ("payments", "payments_kind_created_at_idx", false, false),
+        ("payments", "payments_customer_id_idx", false, true),
+        ("payments", "payments_supplier_id_idx", false, true),
+        ("payments", "payments_one_per_sale", true, true),
+        ("payments", "payments_one_per_purchase", true, true),
+        ("payments", "payments_one_per_credit_note", true, true),
+        ("payments", "payments_one_per_purchase_return", true, true),
+        (
+            "payment_tenders",
+            "payment_tenders_wallet_id_idx",
+            false,
+            false,
+        ),
+        (
+            "payment_tenders",
+            "payment_tenders_payment_method_id_idx",
+            false,
+            false,
+        ),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_index i \
+             JOIN pg_class tbl ON tbl.oid = i.indrelid \
+             JOIN pg_class idx ON idx.oid = i.indexrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND idx.relname = $2 \
+               AND i.indisvalid \
+               AND i.indisunique = $3 \
+               AND (i.indpred IS NOT NULL) = $4",
+        )
+        .bind(table)
+        .bind(index)
+        .bind(is_unique)
+        .bind(is_partial)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing index {index} on {table} (unique={is_unique}, partial={is_partial})"
+        );
+    }
+
+    // 6. Append-only (UPDATE + DELETE), BEFORE INSERT validation, and DEFERRABLE
+    //    INITIALLY DEFERRED consistency triggers exist and are enabled on both tables.
+    for table in ["payments", "payment_tenders"] {
+        for (bit, event) in [(16_i16, "UPDATE"), (8_i16, "DELETE")] {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) \
+                 FROM pg_trigger t \
+                 JOIN pg_class tbl ON tbl.oid = t.tgrelid \
+                 WHERE tbl.relnamespace = 'public'::regnamespace \
+                   AND tbl.relname = $1 \
+                   AND NOT t.tgisinternal \
+                   AND t.tgenabled <> 'D' \
+                   AND (t.tgtype & $2) <> 0",
+            )
+            .bind(table)
+            .bind(bit)
+            .fetch_one(&pool)
+            .await
+            .expect("catalog introspection query must run");
+            assert!(
+                count > 0,
+                "baseline schema is missing an enabled {table} trigger covering {event}"
+            );
+        }
+
+        // BEFORE INSERT validation trigger: tgtype bits 2 (BEFORE) | 4 (INSERT).
+        let before_insert: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_trigger t \
+             JOIN pg_class tbl ON tbl.oid = t.tgrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND NOT t.tgisinternal \
+               AND t.tgenabled <> 'D' \
+               AND (t.tgtype & 2) <> 0 \
+               AND (t.tgtype & 4) <> 0",
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            before_insert > 0,
+            "baseline schema is missing an enabled BEFORE INSERT validation trigger on {table}"
+        );
+
+        let deferred_constraint: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_trigger t \
+             JOIN pg_class tbl ON tbl.oid = t.tgrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND NOT t.tgisinternal \
+               AND t.tgenabled <> 'D' \
+               AND t.tgconstraint <> 0 \
+               AND t.tgdeferrable \
+               AND t.tginitdeferred",
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            deferred_constraint > 0,
+            "baseline schema is missing an enabled DEFERRABLE INITIALLY DEFERRED constraint trigger on {table}"
+        );
+    }
+}
