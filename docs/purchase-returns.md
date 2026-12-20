@@ -30,7 +30,7 @@ refunds), `docs/payments.md` (wallets and the double-entry core),
 ## Core invariants
 
 1. **Bound to the linked purchase by design.** Only `completed` purchases can be
-   returned (`409` on `draft`/`cancelled`, `404` on unknown purchase). Returned
+   returned (`409` on `draft`, `404` on unknown or discarded draft purchase). Returned
    lines must reference `product_id`s that exist on `purchase_items` (`422`
    otherwise) and obey the product's unit rule (see `docs/purchases.md`).
    Cumulative returned quantity per product across all returns of

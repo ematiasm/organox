@@ -345,7 +345,7 @@ async fn closed_purchases_and_items_are_immutable_and_restrict_delete(pool: PgPo
 
     // Seed a completed purchase first (completing it closes the draft so a
     // second open draft for the same operator can coexist afterwards), then
-    // seed an open draft and a cancelled purchase.
+    // seed an open draft.
     let completed_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO purchases (id, status, supplier_id, supplier_name, total, created_by, completed_by, completed_at)
@@ -408,18 +408,6 @@ async fn closed_purchases_and_items_are_immutable_and_restrict_delete(pool: PgPo
     .execute(&pool)
     .await
     .expect("seed draft purchase item");
-
-    let cancelled_id = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO purchases (id, status, supplier_id, created_by)
-         VALUES ($1, 'cancelled', $2, $3)",
-    )
-    .bind(cancelled_id)
-    .bind(supplier)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .expect("seed cancelled purchase");
 
     // 1. Completed purchase cannot be updated or deleted.
     let err = sqlx::query("UPDATE purchases SET total = 999.00 WHERE id = $1")
@@ -539,66 +527,20 @@ async fn closed_purchases_and_items_are_immutable_and_restrict_delete(pool: PgPo
         "unexpected error: {err}"
     );
 
-    // 3. Cancelled purchase and its items are also immutable.
-    let err = sqlx::query("UPDATE purchases SET note = 'reopen' WHERE id = $1")
-        .bind(cancelled_id)
-        .execute(&pool)
-        .await
-        .expect_err("DB must reject updating a cancelled purchase");
-    assert!(
-        err.to_string().contains("immutable"),
-        "unexpected error: {err}"
-    );
-
-    let err = sqlx::query("DELETE FROM purchases WHERE id = $1")
-        .bind(cancelled_id)
-        .execute(&pool)
-        .await
-        .expect_err("DB must reject deleting a cancelled purchase");
-    assert!(
-        err.to_string().contains("immutable"),
-        "unexpected error: {err}"
-    );
-
-    let err = sqlx::query(
-        "INSERT INTO purchase_items
-            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
-         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 1, 20.00)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(cancelled_id)
-    .bind(sugar)
-    .execute(&pool)
-    .await
-    .expect_err("DB must reject inserting an item into a cancelled purchase");
-    assert!(
-        err.to_string().contains("immutable"),
-        "unexpected error: {err}"
-    );
-
-    // 4. Deleting a draft purchase with items is blocked by ON DELETE RESTRICT (23001);
-    //    once its items are removed, deleting the draft succeeds.
-    let err = sqlx::query("DELETE FROM purchases WHERE id = $1")
-        .bind(draft_id)
-        .execute(&pool)
-        .await
-        .expect_err("ON DELETE RESTRICT must block deleting a purchase that still has items");
-    assert_eq!(
-        db_error_code(&err).as_deref(),
-        Some("23001"),
-        "expected RESTRICT violation 23001, got: {err}"
-    );
-
-    sqlx::query("DELETE FROM purchase_items WHERE id = $1")
-        .bind(draft_item_id)
-        .execute(&pool)
-        .await
-        .expect("deleting draft purchase item must succeed");
+    // 3. Deleting a draft purchase with items succeeds and cascades its items.
     sqlx::query("DELETE FROM purchases WHERE id = $1")
         .bind(draft_id)
         .execute(&pool)
         .await
-        .expect("deleting empty draft purchase must succeed");
+        .expect("deleting draft purchase with items must cascade and succeed");
+
+    let remaining_items: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM purchase_items WHERE purchase_id = $1")
+            .bind(draft_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining_items, 0);
 
     // 5. Non-existent purchase_id surfaces FK violation 23503.
     let err = sqlx::query(
@@ -1492,7 +1434,7 @@ async fn account_and_sales_index_cleanup_holds(pool: PgPool) {
         (
             "sales_completed_at_id_idx",
             "sales USING btree (completed_at DESC, id DESC) \
-             WHERE (status = 'completed'::sale_status)",
+             WHERE (status = 'completed'::text)",
         ),
         (
             "journal_entries_idempotency_uniq",
@@ -4042,8 +3984,8 @@ async fn sale_snapshot_checks_reject_dangling_and_blank_values(pool: PgPool) {
     }
     let valid_sale = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO sales (id, status, created_by, customer_id, customer_tax_id)
-         VALUES ($1, 'cancelled', $2, $3, 'TAX-1')",
+        "INSERT INTO sales (id, status, total, completed_at, created_by, customer_id, customer_tax_id)
+         VALUES ($1, 'completed', 0, now(), $2, $3, 'TAX-1')",
     )
     .bind(valid_sale)
     .bind(actor)
@@ -4175,8 +4117,8 @@ async fn purchase_snapshot_checks_reject_dangling_and_blank_values(pool: PgPool)
         );
     }
     sqlx::query(
-        "INSERT INTO purchases (id, status, created_by, supplier_id, supplier_tax_id)
-         VALUES ($1, 'cancelled', $2, $3, 'TAX-1')",
+        "INSERT INTO purchases (id, status, total, completed_at, created_by, supplier_id, supplier_name, supplier_tax_id)
+         VALUES ($1, 'completed', 0, now(), $2, $3, 'Snapshot Supplier', 'TAX-1')",
     )
     .bind(Uuid::now_v7())
     .bind(actor)
@@ -4496,42 +4438,38 @@ async fn completion_idempotency_key_checks_reject_invalid_and_duplicate_keys(poo
         );
     }
 
-    // 2. A non-null key on a draft or cancelled document is refused.
-    for status in ["draft", "cancelled"] {
-        let err = sqlx::query(
-            "INSERT INTO sales (id, status, created_by, idempotency_key)
-             VALUES ($1, $2::public.sale_status, $3, 'sale-key')",
-        )
-        .bind(Uuid::now_v7())
-        .bind(status)
-        .bind(actor)
-        .execute(&pool)
-        .await
-        .expect_err("a non-completed sale must not store an idempotency key");
-        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
-        assert_eq!(
-            db_error_constraint(&err).as_deref(),
-            Some("sales_idempotency_key_only_when_completed"),
-            "{err}"
-        );
+    // 2. A non-null key on a draft document is refused.
+    let err = sqlx::query(
+        "INSERT INTO sales (id, status, created_by, idempotency_key)
+         VALUES ($1, 'draft', $2, 'sale-key')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("a draft sale must not store an idempotency key");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("sales_idempotency_key_only_when_completed"),
+        "{err}"
+    );
 
-        let err = sqlx::query(
-            "INSERT INTO purchases (id, status, created_by, idempotency_key)
-             VALUES ($1, $2::public.purchase_status, $3, 'purchase-key')",
-        )
-        .bind(Uuid::now_v7())
-        .bind(status)
-        .bind(actor)
-        .execute(&pool)
-        .await
-        .expect_err("a non-completed purchase must not store an idempotency key");
-        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
-        assert_eq!(
-            db_error_constraint(&err).as_deref(),
-            Some("purchases_idempotency_key_only_when_completed"),
-            "{err}"
-        );
-    }
+    let err = sqlx::query(
+        "INSERT INTO purchases (id, status, created_by, idempotency_key)
+         VALUES ($1, 'draft', $2, 'purchase-key')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("a draft purchase must not store an idempotency key");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("purchases_idempotency_key_only_when_completed"),
+        "{err}"
+    );
 
     // 3. Completed rows accept one keyed row per key and reject duplicates.
     sqlx::query(
@@ -4614,4 +4552,193 @@ async fn completion_idempotency_key_checks_reject_invalid_and_duplicate_keys(poo
         .await
         .expect("NULL purchase idempotency keys must stay reusable");
     }
+}
+
+/// `sales.status` and `purchases.status` are TEXT guarded by CHECK constraints
+/// (`draft`, `completed`), deleting a draft physically cascades its line items,
+/// and `BEFORE DELETE` immutability triggers still block deleting any completed
+/// sale or purchase with line items before FK cascade can run.
+#[sqlx::test]
+async fn status_check_and_draft_cascade_delete_enforced(pool: PgPool) {
+    let actor = seed_actor(&pool, "status-check-actor").await;
+    let supplier = seed_supplier(&pool, "Status Check Supplier").await;
+    let product = seed_product(&pool, "Status Check Product").await;
+
+    // 1. Invalid status values (including legacy `'cancelled'`) are rejected by CHECK.
+    for invalid in ["cancelled", "open", "", "DRAFT", "COMPLETED"] {
+        let err = sqlx::query(
+            "INSERT INTO sales (id, status, created_by)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(invalid)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect_err("invalid sales.status must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("sales_status_valid"),
+            "{err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO purchases (id, status, created_by)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(invalid)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect_err("invalid purchases.status must be rejected");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("purchases_status_valid"),
+            "{err}"
+        );
+    }
+
+    // 2. Deleting a draft sale with items succeeds and cascades `sale_items`.
+    let draft_sale = seed_draft_sale(&pool, actor).await;
+    sqlx::query(
+        "INSERT INTO sale_items
+            (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 2, 10.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(draft_sale)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect("seed draft sale item");
+
+    sqlx::query("DELETE FROM sales WHERE id = $1")
+        .bind(draft_sale)
+        .execute(&pool)
+        .await
+        .expect("deleting draft sale with items must cascade and succeed");
+
+    let sale_items_left: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sale_items WHERE sale_id = $1")
+            .bind(draft_sale)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(sale_items_left, 0);
+
+    // 3. Deleting a draft purchase with items succeeds and cascades `purchase_items`.
+    let draft_purchase = seed_draft_purchase(&pool, actor).await;
+    sqlx::query(
+        "INSERT INTO purchase_items
+            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 2, 10.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(draft_purchase)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect("seed draft purchase item");
+
+    sqlx::query("DELETE FROM purchases WHERE id = $1")
+        .bind(draft_purchase)
+        .execute(&pool)
+        .await
+        .expect("deleting draft purchase with items must cascade and succeed");
+
+    let purchase_items_left: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM purchase_items WHERE purchase_id = $1")
+            .bind(draft_purchase)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(purchase_items_left, 0);
+
+    // 4. Deleting a completed sale with items is rejected by BEFORE DELETE trigger
+    //    and leaves both the sale and its items untouched.
+    let completed_sale = seed_draft_sale(&pool, actor).await;
+    sqlx::query(
+        "INSERT INTO sale_items
+            (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 1, 25.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(completed_sale)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect("seed completed sale item");
+    sqlx::query(
+        "UPDATE sales SET status = 'completed', total = 25.00, completed_by = $2, completed_at = now()
+         WHERE id = $1",
+    )
+    .bind(completed_sale)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("complete sale");
+
+    let err = sqlx::query("DELETE FROM sales WHERE id = $1")
+        .bind(completed_sale)
+        .execute(&pool)
+        .await
+        .expect_err("deleting a completed sale with items must be rejected");
+    assert!(
+        err.to_string().contains("immutable"),
+        "unexpected error: {err}"
+    );
+    let surviving_sale_items: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sale_items WHERE sale_id = $1")
+            .bind(completed_sale)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(surviving_sale_items, 1);
+
+    // 5. Deleting a completed purchase with items is rejected by BEFORE DELETE trigger
+    //    and leaves both the purchase and its items untouched.
+    let completed_purchase = seed_draft_purchase(&pool, actor).await;
+    sqlx::query(
+        "INSERT INTO purchase_items
+            (id, purchase_id, product_id, product_name, sku, unit_code, quantity, unit_cost)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 1, 25.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(completed_purchase)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect("seed completed purchase item");
+    sqlx::query(
+        "UPDATE purchases
+         SET status = 'completed', supplier_id = $2, supplier_name = 'Status Check Supplier',
+             total = 25.00, completed_by = $3, completed_at = now()
+         WHERE id = $1",
+    )
+    .bind(completed_purchase)
+    .bind(supplier)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("complete purchase");
+
+    let err = sqlx::query("DELETE FROM purchases WHERE id = $1")
+        .bind(completed_purchase)
+        .execute(&pool)
+        .await
+        .expect_err("deleting a completed purchase with items must be rejected");
+    assert!(
+        err.to_string().contains("immutable"),
+        "unexpected error: {err}"
+    );
+    let surviving_purchase_items: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM purchase_items WHERE purchase_id = $1")
+            .bind(completed_purchase)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(surviving_purchase_items, 1);
 }

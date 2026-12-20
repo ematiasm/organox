@@ -357,7 +357,7 @@ async fn multiple_suppliers_are_independent_and_zero_or_uncompleted_purchases_ar
         complete_single_line_purchase(&pool, actor, sup_zero, product_id, dec!(0.00), method_id)
             .await;
 
-    // Draft and cancelled purchases must never touch product_supplier_costs.
+    // Draft and discarded purchases must never touch product_supplier_costs.
     let (draft_id, _) = purchases::open_draft(&pool, actor).await.expect("draft");
     purchases::set_supplier(&pool, draft_id, Some(sup_a))
         .await

@@ -20,7 +20,7 @@ Two conventions, and the reason for the second:
 The 13 feature documents predate this tree, run from 133 to 690 lines each, and are linked from the repository `README.md`; the code is organised by domain module under `src/` (`src/lib.rs:3-30`) with the routes merged under `/api/v1` (`src/routes.rs:196-225`). Moving them into per-feature folders would have split the same facts across a second home for no gain, so each feature keeps one document, and the material that would have been `data.md` / `states.md` / `flows.md` lives in exactly one place:
 
 - **tables, columns, writers and money rules** → [data-model.md](data-model.md);
-- **lifecycles** → a `## Lifecycle` section inside the feature document that owns the state: the Postgres status enum for sales and purchases (`sale_status`, `purchase_status`), and for auth the activity flag plus the session row, because neither is an enum — `users.is_active` is a `boolean` and a session is live while `expires_at > now()` (`docs/auth.md:331-338`);
+- **lifecycles** → a `## Lifecycle` section inside the feature document that owns the state: the `status` column (`text` with `CHECK (status IN ('draft', 'completed'))`) for sales and purchases, and for auth the activity flag plus the session row — `users.is_active` is a `boolean` and a session is live while `expires_at > now()` (`docs/auth.md:331-338`);
 - **flows** → the sequence the feature document already narrates, quoted against the service functions that perform it.
 
 ## Features

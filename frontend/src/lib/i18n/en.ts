@@ -761,7 +761,6 @@ export const en = {
 		drawerHelper: 'The list stays where it was behind this panel.',
 		done: 'Done',
 		statusCompleted: 'Charged',
-		statusCancelled: 'Cancelled',
 		statusDraft: 'Draft'
 	},
 	creditNote: {
@@ -879,7 +878,6 @@ export const en = {
 		creditAppliedLine: 'Credit applied: {amount}.',
 		history: 'History',
 		completed: 'Completed',
-		cancelled: 'Cancelled',
 		all: 'All',
 		emptyHistory: 'No purchases match this filter yet.',
 		purchase: 'Purchase',
@@ -943,7 +941,6 @@ export const en = {
 		done: 'Done',
 		closeDrawer: 'Close purchase drawer',
 		statusCompleted: 'Completed',
-		statusCancelled: 'Cancelled',
 		statusDraft: 'Draft',
 		prevShort: 'Prev',
 		selectSupplierToUseAccount: 'Select a supplier and add items to allocate on account.',

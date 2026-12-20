@@ -426,7 +426,8 @@ async fn complete_sale(
     }))
 }
 
-/// Cancel a draft. Does not touch the stock ledger, because it never did.
+/// Discard a draft by physically deleting it (along with its draft items).
+/// Does not touch the stock or accounting ledgers, because a draft never did.
 #[utoipa::path(
     post,
     operation_id = "sales_cancel_sale",
@@ -434,7 +435,7 @@ async fn complete_sale(
     tag = "sales",
     params(("id" = Uuid, Path, description = "Sale ID")),
     responses(
-        (status = 204, description = "Draft cancelled"),
+        (status = 204, description = "Draft deleted"),
         (status = 401, description = "No session", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 404, description = "Not found", body = crate::openapi::Problem,

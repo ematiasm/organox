@@ -569,6 +569,16 @@ async fn abandoned_draft_never_touches_stock_ledger(pool: PgPool) {
     sales::cancel(&pool, draft).await.unwrap();
 
     assert_eq!(current_stock(&pool, product).await, dec!(10));
+    assert!(matches!(
+        sales::get(&pool, draft).await,
+        Err(SalesError::NotFound)
+    ));
+    let draft_items: i64 = sqlx::query_scalar("SELECT count(*) FROM sale_items WHERE sale_id = $1")
+        .bind(draft)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(draft_items, 0);
 
     let sale_movements: i64 =
         sqlx::query_scalar("SELECT count(*) FROM stock_movements WHERE reason = 'sale'")
@@ -953,7 +963,8 @@ async fn a_draft_accepts_and_then_clears_a_customer(pool: PgPool) {
     assert_eq!(sale.customer_name, None);
 }
 
-/// A completed or a cancelled sale is a fact: neither accepts a customer.
+/// A completed sale is a fact and refuses customer changes (`NotEditable`);
+/// a discarded draft is physically deleted and returns `NotFound`.
 #[sqlx::test]
 async fn a_closed_sale_refuses_a_customer_change(pool: PgPool) {
     let actor = seed_user(&pool).await;
@@ -973,12 +984,12 @@ async fn a_closed_sale_refuses_a_customer_change(pool: PgPool) {
     assert!(matches!(err, SalesError::NotEditable));
     assert_eq!(stored_customer_id(&pool, draft).await, None);
 
-    let (cancelled, _) = sales::open_draft(&pool, actor).await.unwrap();
-    sales::cancel(&pool, cancelled).await.unwrap();
-    let err = sales::set_customer(&pool, cancelled, Some(customer))
+    let (discarded, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::cancel(&pool, discarded).await.unwrap();
+    let err = sales::set_customer(&pool, discarded, Some(customer))
         .await
-        .expect_err("a cancelled draft cannot take a customer");
-    assert!(matches!(err, SalesError::NotEditable));
+        .expect_err("a discarded draft no longer exists");
+    assert!(matches!(err, SalesError::NotFound));
 }
 
 /// Unknown id: the draft is left untouched.
@@ -2799,9 +2810,9 @@ async fn a_sale_without_available_credit_applies_nothing(pool: PgPool) {
 
 // --- Closed-sale immutability & concurrent item-mutation races (#94) -----
 
-/// Closed sales (`completed` and `cancelled`) and their `sale_items` must be
-/// immutable at the database level so no stray query or bug can alter a closed
-/// sale's lines or total after the fact.
+/// Completed sales and their `sale_items` must be immutable at the database
+/// level so no stray query or bug can alter a completed sale's lines or total
+/// after the fact.
 #[sqlx::test]
 async fn closed_sales_and_their_items_are_immutable_in_db(pool: PgPool) {
     let actor = seed_user(&pool).await;
@@ -2931,73 +2942,26 @@ async fn closed_sales_and_their_items_are_immutable_in_db(pool: PgPool) {
     assert_eq!(completed_sale.items.len(), 1);
     assert_eq!(completed_sale.items[0].quantity, dec!(1));
 
-    // 2. Cancelled sale and its items are also immutable.
+    // 2. Discarding the open draft physically deletes it and cascades its items.
     sales::cancel(&pool, open_draft).await.unwrap();
-
-    let err = sqlx::query("UPDATE sales SET total = 0 WHERE id = $1")
-        .bind(open_draft)
-        .execute(&pool)
-        .await
-        .expect_err("DB must reject updating a cancelled sale");
-    assert!(
-        err.to_string().contains("immutable"),
-        "unexpected error: {err}"
-    );
-
-    let err = sqlx::query("DELETE FROM sales WHERE id = $1")
-        .bind(open_draft)
-        .execute(&pool)
-        .await
-        .expect_err("DB must reject deleting a cancelled sale");
-    assert!(
-        err.to_string().contains("immutable"),
-        "unexpected error: {err}"
-    );
-
-    let err = sqlx::query(
-        "INSERT INTO sale_items
-            (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
-         VALUES ($1, $2, $3, 'Product', NULL, 'unit', $4, $5)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(open_draft)
-    .bind(flour)
-    .bind(dec!(1))
-    .bind(dec!(100.00))
-    .execute(&pool)
-    .await
-    .expect_err("DB must reject inserting an item into a cancelled sale");
-    assert!(
-        err.to_string().contains("immutable"),
-        "unexpected error: {err}"
-    );
-
-    let err = sqlx::query("UPDATE sale_items SET quantity = 9 WHERE id = $1")
-        .bind(draft_item_id)
-        .execute(&pool)
-        .await
-        .expect_err("DB must reject updating an item on a cancelled sale");
-    assert!(
-        err.to_string().contains("immutable"),
-        "unexpected error: {err}"
-    );
-
-    let err = sqlx::query("DELETE FROM sale_items WHERE id = $1")
-        .bind(draft_item_id)
-        .execute(&pool)
-        .await
-        .expect_err("DB must reject deleting an item from a cancelled sale");
-    assert!(
-        err.to_string().contains("immutable"),
-        "unexpected error: {err}"
-    );
+    assert!(matches!(
+        sales::get(&pool, open_draft).await,
+        Err(SalesError::NotFound)
+    ));
+    let discarded_items: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sale_items WHERE sale_id = $1")
+            .bind(open_draft)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(discarded_items, 0);
 }
 
-/// Edge cases for the DB immutability triggers: draft deletion with items is
-/// rejected by `ON DELETE RESTRICT` (`23001`), non-existent `sale_id` still
-/// surfaces FK violation `23503`, `ON CONFLICT DO UPDATE` and status reopen
-/// are rejected, and a raw `sale_items` write racing with cancellation
-/// serializes via `FOR SHARE`.
+/// Edge cases for the DB immutability triggers: draft deletion with items
+/// cascades via `ON DELETE CASCADE`, non-existent `sale_id` still surfaces FK
+/// violation `23503`, `ON CONFLICT DO UPDATE` and status reopen are rejected,
+/// and a raw `sale_items` write racing with completion serializes via
+/// `FOR SHARE`.
 #[sqlx::test]
 async fn sales_immutability_trigger_edge_cases(pool: PgPool) {
     let actor = seed_user(&pool).await;
@@ -3005,29 +2969,14 @@ async fn sales_immutability_trigger_edge_cases(pool: PgPool) {
     let sugar = seed_product(&pool, "Sugar", dec!(50.00)).await;
     stock(&pool, actor, flour, dec!(10)).await;
 
-    // 1. Deleting a draft sale with items is blocked by ON DELETE RESTRICT (23001);
-    //    deleting the draft once its items are removed still succeeds.
+    // 1. Deleting a draft sale with items succeeds and cascades its items.
     let (draft, _) = sales::open_draft(&pool, actor).await.unwrap();
     sales::add_item(&pool, draft, flour, dec!(1)).await.unwrap();
-    let err = sqlx::query("DELETE FROM sales WHERE id = $1")
-        .bind(draft)
-        .execute(&pool)
-        .await
-        .expect_err("ON DELETE RESTRICT must block deleting a sale that still has items");
-    let db_err = err
-        .as_database_error()
-        .expect("expected Postgres RESTRICT violation error");
-    assert_eq!(db_err.code().as_deref(), Some("23001"));
-    sqlx::query("DELETE FROM sale_items WHERE sale_id = $1")
-        .bind(draft)
-        .execute(&pool)
-        .await
-        .expect("deleting items of an open draft must succeed");
     sqlx::query("DELETE FROM sales WHERE id = $1")
         .bind(draft)
         .execute(&pool)
         .await
-        .expect("deleting an empty draft sale must succeed");
+        .expect("deleting a draft sale with items must cascade and succeed");
     let remaining_items: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM sale_items WHERE sale_id = $1")
             .bind(draft)
@@ -3088,19 +3037,23 @@ async fn sales_immutability_trigger_edge_cases(pool: PgPool) {
         .expect_err("reopening a completed sale must be rejected");
     assert!(reopen_err.to_string().contains("immutable"));
 
-    // 4. Raw sale_items INSERT racing with cancellation (FOR NO KEY UPDATE)
-    // serializes via the trigger's FOR SHARE lock and fails after commit.
-    let (cancelling, _) = sales::open_draft(&pool, actor).await.unwrap();
-    sales::add_item(&pool, cancelling, flour, dec!(1))
+    // 4. Raw sale_items INSERT racing with completion serializes via the
+    //    trigger's FOR SHARE lock and fails after commit.
+    let (closing, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, closing, flour, dec!(1))
         .await
         .unwrap();
 
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("UPDATE sales SET status = 'cancelled' WHERE id = $1 AND status = 'draft'")
-        .bind(cancelling)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE sales
+         SET status = 'completed', total = 100.00, completed_at = now()
+         WHERE id = $1 AND status = 'draft'",
+    )
+    .bind(closing)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
 
     let pool_clone = pool.clone();
     let raw_insert = tokio::spawn(async move {
@@ -3110,7 +3063,7 @@ async fn sales_immutability_trigger_edge_cases(pool: PgPool) {
              VALUES ($1, $2, $3, 'Product', NULL, 'unit', $4, $5)",
         )
         .bind(Uuid::now_v7())
-        .bind(cancelling)
+        .bind(closing)
         .bind(sugar)
         .bind(dec!(1))
         .bind(dec!(50.00))
@@ -3124,7 +3077,7 @@ async fn sales_immutability_trigger_edge_cases(pool: PgPool) {
     let race_err = raw_insert
         .await
         .unwrap()
-        .expect_err("raw sale_items INSERT racing with cancel must fail after commit");
+        .expect_err("raw sale_items INSERT racing with completion must fail after commit");
     assert!(race_err.to_string().contains("immutable"));
 }
 
@@ -4893,4 +4846,105 @@ async fn concurrent_keyed_sale_completions_commit_once_and_return_the_same_resul
     assert_eq!(sale_movement_count(&pool, draft).await, 1);
     assert_eq!(sale_journal_entry_count(&pool, draft).await, 1);
     assert_eq!(current_stock(&pool, product).await, dec!(9));
+}
+
+#[sqlx::test]
+async fn http_cancel_physically_deletes_draft_and_rejects_completed_sale(pool: PgPool) {
+    use axum::body::Body;
+    use axum::http::StatusCode;
+    use tower::ServiceExt;
+
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let product = seed_product(&pool, "Flour", dec!(100)).await;
+    let customer = seed_customer(&pool, "Customer Del").await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let method = cash(&pool).await;
+    let cookie = login_cookie(&pool, &password).await;
+    let router = common::app(pool.clone());
+
+    // 1. Open a draft with an item and cancel it -> 204 No Content.
+    let (draft, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, draft, product, dec!(2))
+        .await
+        .unwrap();
+
+    let res = router
+        .clone()
+        .oneshot(
+            with_session("POST", &format!("/api/v1/sales/{draft}/cancel"), &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    // 2. Subsequent GET, PUT, complete, and cancel on the deleted draft all return 404.
+    let res = router
+        .clone()
+        .oneshot(
+            with_session("GET", &format!("/api/v1/sales/{draft}"), &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    let res = router
+        .clone()
+        .oneshot(
+            with_session("PUT", &format!("/api/v1/sales/{draft}/customer"), &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "customer_id": customer }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    let res = http_complete(
+        &pool,
+        &cookie,
+        draft,
+        serde_json::json!({
+            "payments": [{ "payment_method_id": method, "amount": "200.00" }]
+        }),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    let res = router
+        .clone()
+        .oneshot(
+            with_session("POST", &format!("/api/v1/sales/{draft}/cancel"), &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // 3. Cancelling a completed sale returns 409 Conflict.
+    let (completed, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, completed, product, dec!(1))
+        .await
+        .unwrap();
+    complete(&pool, completed, actor, dec!(100)).await.unwrap();
+
+    let res = router
+        .oneshot(
+            with_session(
+                "POST",
+                &format!("/api/v1/sales/{completed}/cancel"),
+                &cookie,
+            )
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
 }

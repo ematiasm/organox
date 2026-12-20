@@ -906,7 +906,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel a draft purchase. Completed purchases cannot be cancelled. */
+        /**
+         * Discard a draft purchase by physically deleting it (along with its draft items).
+         *     Completed purchases cannot be discarded.
+         */
         post: operations["purchases_cancel_purchase"];
         delete?: never;
         options?: never;
@@ -1126,7 +1129,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel a draft. Does not touch the stock ledger, because it never did. */
+        /**
+         * Discard a draft by physically deleting it (along with its draft items).
+         *     Does not touch the stock or accounting ledgers, because a draft never did.
+         */
         post: operations["sales_cancel_sale"];
         delete?: never;
         options?: never;
@@ -3071,7 +3077,7 @@ export interface components {
             wallet_refundable_capacity: string;
         };
         /** @enum {string} */
-        PurchaseStatus: "draft" | "completed" | "cancelled";
+        PurchaseStatus: "draft" | "completed";
         /** @description Which sale one slice of the collected money pays. */
         ReceiptAllocationRequest: {
             /** @example 150.00 */
@@ -3420,7 +3426,7 @@ export interface components {
             total: string;
         };
         /** @enum {string} */
-        SaleStatus: "draft" | "completed" | "cancelled";
+        SaleStatus: "draft" | "completed";
         /** @description Updates the business/invoice date on a draft purchase. */
         SetPurchaseDateRequest: {
             /**
@@ -6619,7 +6625,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Purchase cancelled */
+            /** @description Draft deleted */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -7371,7 +7377,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Draft cancelled */
+            /** @description Draft deleted */
             204: {
                 headers: {
                     [name: string]: unknown;

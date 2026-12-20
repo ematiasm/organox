@@ -656,7 +656,8 @@ async fn complete_purchase(
     }))
 }
 
-/// Cancel a draft purchase. Completed purchases cannot be cancelled.
+/// Discard a draft purchase by physically deleting it (along with its draft items).
+/// Completed purchases cannot be discarded.
 #[utoipa::path(
     post,
     operation_id = "purchases_cancel_purchase",
@@ -664,7 +665,7 @@ async fn complete_purchase(
     tag = "purchases",
     params(("id" = Uuid, Path, description = "Purchase ID")),
     responses(
-        (status = 204, description = "Purchase cancelled"),
+        (status = 204, description = "Draft deleted"),
         (status = 401, description = "No session", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 404, description = "Not found", body = crate::openapi::Problem,

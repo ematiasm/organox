@@ -49,9 +49,8 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Term | Meaning | Not to be confused with | In code |
 |---|---|---|---|
 | Sale | A point-of-sale document with items, totals and a status | A completed sale (a draft is not money yet) | `sales`, `sale_items` |
-| Draft | A sale that has been opened and can still be edited or cancelled; no money recorded | Completed | `sale_status = 'draft'` |
+| Draft | A sale that has been opened and can still be edited or discarded (physically deleted via `cancel`); no money recorded | Completed | `sales.status = 'draft'` |
 | Completed | A sale that recorded its payments and wrote stock and ledger effects | Draft | `complete_with_options`, `src/sales/service.rs` |
-| Cancelled | A draft abandoned before completion | A credit note (which reverses a completed sale) | `cancel`, `src/sales/service.rs` |
 | On account | The unpaid portion of a completed sale remaining open on the customer's AR sub-ledger | A receipt (which pays account debt) | `complete_with_on_account`, `src/sales/service.rs` |
 | Walk-in sale | A completed sale with no `customer_id`; posts `Dr Wallet(cash_leg) / Cr SalesRevenue(revenue_leg)` directly and never touches customer AR, and a `customer_credit` return is refused (`422`) | A registered customer sale (Option A, which posts a full AR `charge`) | `customer_id IS NULL`, ADR 0015, `src/sales/repository.rs`, `src/credit_notes/service.rs` |
 | Due date | A date recorded on a sale **and** on a purchase; informational — it does not drive aging | Payment term days (the default it comes from) | `sales.due_date`, `purchases.due_date` |
@@ -77,7 +76,7 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 
 | Term | Meaning | Not to be confused with | In code |
 |---|---|---|---|
-| Purchase | A supplier-facing document with items, a supplier, an optional external reference and a status (draft/completed/cancelled) | Sale | `purchases`, `purchase_items` |
+| Purchase | A supplier-facing document with items, a supplier, an optional external reference and a status (`draft`/`completed`; discarded drafts are physically deleted) | Sale | `purchases`, `purchase_items` |
 | External reference | The supplier's own invoice or document number for a purchase | Internal purchase id | `purchases.external_reference` |
 | Purchase item snapshot | Historical `purchase_items.(product_name, sku, unit_code)` refreshed from the locked live `products` + `product_units` rows when the purchase completes (before the status flip so the closed-item triggers allow it); drafts read live catalog values while closed purchases read the frozen columns via `CASE WHEN status = 'draft' ... ELSE ... END`, preserving a `NULL` `sku` against later catalog edits | Live catalog display, or `purchase_items.unit_cost` (frozen when added) | `purchase_items.product_name`, `purchase_items.sku`, `purchase_items.unit_code`, `purchase_items_product_name_not_blank`, `purchase_items_sku_not_blank`, `purchase_items_unit_code_not_blank`, `src/purchases/repository.rs` |
 | Purchase supplier snapshot | Historical `purchases.(supplier_name, supplier_tax_id)` frozen from `suppliers` in the closing `UPDATE`; drafts read the live supplier while closed purchases read the frozen columns via `CASE WHEN status = 'draft' ... ELSE ... END`, preserving a `NULL` tax ID against later supplier edits | Live supplier registry row | `purchases.supplier_name`, `purchases.supplier_tax_id`, `purchases_supplier_tax_id_needs_its_supplier`, `purchases_supplier_tax_id_not_blank`, `src/purchases/repository.rs` |

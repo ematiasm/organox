@@ -17,18 +17,7 @@
       {
         "ordinal": 1,
         "name": "status: SaleStatus",
-        "type_info": {
-          "Custom": {
-            "name": "sale_status",
-            "kind": {
-              "Enum": [
-                "draft",
-                "completed",
-                "cancelled"
-              ]
-            }
-          }
-        },
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "sales",

@@ -7,7 +7,7 @@
 //!  * transactional completion writes `stock_movements` (`purchase` + `unit_cost`)
 //!    and `wallet_movements` (`purchase_payment`, subtracting from wallet balance);
 //!  * split payments must equal server total; zero-total purchases accept empty payments;
-//!  * completed and cancelled purchases are immutable (`409`);
+//!  * completed purchases are immutable (`409`); discarded drafts are physically deleted (`404`);
 //!  * paginated list with status/supplier filters and RFC 7807 HTTP contract.
 
 use crate::common;
@@ -658,12 +658,24 @@ async fn zero_total_purchase_completes_with_empty_payments_and_cancel_closes_dra
         Some(dec!(3))
     );
 
-    // Next draft can be cancelled and leaves no stock trace.
+    // Next draft can be discarded (physically deleted along with its items) and leaves no stock trace.
     let (draft2, reused) = purchases::open_draft(&pool, actor).await.unwrap();
     assert!(!reused);
+    purchases::add_item(&pool, draft2, flour, dec!(2), dec!(10.00))
+        .await
+        .unwrap();
     purchases::cancel(&pool, draft2).await.unwrap();
-    let cancelled = purchases::get_purchase(&pool, draft2).await.unwrap();
-    assert_eq!(cancelled.status, PurchaseStatus::Cancelled);
+    assert!(matches!(
+        purchases::get_purchase(&pool, draft2).await,
+        Err(PurchaseError::NotFound)
+    ));
+    let draft2_items: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM purchase_items WHERE purchase_id = $1")
+            .bind(draft2)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(draft2_items, 0);
 }
 
 // --- HTTP contract & paginated list -------------------------------------
@@ -2313,7 +2325,8 @@ async fn http_purchase_date_update_and_completion_contract(pool: PgPool) {
         .unwrap();
     assert_eq!(json_body(res).await["purchase_date"], "2026-04-20");
 
-    // 4. Cancelled purchase date cannot be updated -> 409.
+    // 4. Discarded draft is physically deleted: subsequent GET, PUT, complete,
+    //    and cancel return 404, while cancelling a completed purchase returns 409.
     let res = router
         .clone()
         .oneshot(
@@ -2327,7 +2340,7 @@ async fn http_purchase_date_update_and_completion_contract(pool: PgPool) {
         .await
         .unwrap();
     let draft3_id = json_body(res).await["id"].as_str().unwrap().to_string();
-    let _ = router
+    let res = router
         .clone()
         .oneshot(
             Request::builder()
@@ -2339,7 +2352,24 @@ async fn http_purchase_date_update_and_completion_contract(pool: PgPool) {
         )
         .await
         .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
     let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/purchases/{draft3_id}"))
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    let res = router
+        .clone()
         .oneshot(
             Request::builder()
                 .method("PUT")
@@ -2349,6 +2379,48 @@ async fn http_purchase_date_update_and_completion_contract(pool: PgPool) {
                 .body(Body::from(
                     json!({ "purchase_date": "2026-05-01" }).to_string(),
                 ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/purchases/{draft3_id}/complete"))
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "payments": [] }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/purchases/{draft3_id}/cancel"))
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    let res = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/purchases/{draft_id}/cancel"))
+                .header("cookie", &cookie)
+                .body(Body::empty())
                 .unwrap(),
         )
         .await
@@ -2853,12 +2925,12 @@ async fn http_external_reference_draft_update_is_bounded_and_frozen_on_completio
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // 8. Draft-only: a cancelled purchase stays frozen too.
-    let cancelled_id = open_http_draft(&router, &cookie).await;
+    // 8. Draft-only: a discarded draft is physically deleted -> 404.
+    let discarded_id = open_http_draft(&router, &cookie).await;
     let status = post_json_status(
         &router,
         &cookie,
-        &format!("/api/v1/purchases/{cancelled_id}/cancel"),
+        &format!("/api/v1/purchases/{discarded_id}/cancel"),
         json!({}),
     )
     .await;
@@ -2866,11 +2938,11 @@ async fn http_external_reference_draft_update_is_bounded_and_frozen_on_completio
     let status = put_json_status(
         &router,
         &cookie,
-        &format!("/api/v1/purchases/{cancelled_id}/external-reference"),
+        &format!("/api/v1/purchases/{discarded_id}/external-reference"),
         json!({ "external_reference": "Late edit" }),
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 /// Completion may override or clear the reference, duplicates per supplier are

@@ -56,8 +56,6 @@
 		switch (status) {
 			case 'completed':
 				return t('sales.statusCompleted');
-			case 'cancelled':
-				return t('sales.statusCancelled');
 			case 'draft':
 				return t('sales.statusDraft');
 		}

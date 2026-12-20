@@ -765,7 +765,6 @@ export const es = {
 		drawerHelper: 'La lista queda donde estaba, detrás de este panel.',
 		done: 'Listo',
 		statusCompleted: 'Cobrada',
-		statusCancelled: 'Cancelada',
 		statusDraft: 'Borrador'
 	},
 	creditNote: {
@@ -885,7 +884,6 @@ export const es = {
 		creditAppliedLine: 'Crédito aplicado: {amount}.',
 		history: 'Historial',
 		completed: 'Completadas',
-		cancelled: 'Canceladas',
 		all: 'Todas',
 		emptyHistory: 'Ninguna compra coincide con este filtro.',
 		purchase: 'Compra',
@@ -950,7 +948,6 @@ export const es = {
 		done: 'Listo',
 		closeDrawer: 'Cerrar detalle de compra',
 		statusCompleted: 'Completada',
-		statusCancelled: 'Cancelada',
 		statusDraft: 'Borrador',
 		prevShort: 'Ant.',
 		selectSupplierToUseAccount: 'Elige un proveedor y agrega artículos para asignar a cuenta.',
