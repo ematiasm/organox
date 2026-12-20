@@ -191,6 +191,7 @@ pub async fn record_payment(
             input.amount,
             input.allocations,
             input.note,
+            None,
         )
     });
 
@@ -293,7 +294,12 @@ pub async fn refund_credit(
         return Err(SupplierAccountError::RefundNoteRequired);
     }
     let idempotency_hash = idempotency_key.map(|_| {
-        crate::money::credit_refund_idempotency_hash(input.payment_method_id, input.amount, note)
+        crate::money::credit_refund_idempotency_hash(
+            input.payment_method_id,
+            input.amount,
+            note,
+            None,
+        )
     });
 
     let mut tx = pool.begin().await?;

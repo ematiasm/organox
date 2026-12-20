@@ -1960,6 +1960,8 @@ export interface components {
             note?: string | null;
             /** Format: uuid */
             payment_method_id: string;
+            /** @description Optional external payment reference (check, transfer, or card voucher). */
+            reference_number?: string | null;
         };
         CompletePurchaseRequest: {
             /**
@@ -2350,6 +2352,20 @@ export interface components {
              * @example -20.00
              */
             balance: string;
+            /**
+             * Format: int64
+             * @description Sequential human-readable payment document number (`payments.doc_number`),
+             *     or `null` for legacy baseline replays.
+             */
+            doc_number?: number | null;
+            /**
+             * Format: uuid
+             * @description Unified operational payment header id (`payments.id`), or `null` for
+             *     legacy baseline replays recorded without a `payments` header.
+             */
+            operational_payment_id?: string | null;
+            /** @description Optional external payment reference recorded on the tender. */
+            reference_number?: string | null;
             /**
              * Format: uuid
              * @description The ledger entry that recorded the refund.
@@ -3273,10 +3289,24 @@ export interface components {
              */
             balance: string;
             /**
+             * Format: int64
+             * @description Sequential human-readable payment document number (`payments.doc_number`),
+             *     or `null` for legacy baseline replays.
+             */
+            doc_number?: number | null;
+            /**
+             * Format: uuid
+             * @description Unified operational payment header id (`payments.id`), or `null` for
+             *     legacy baseline replays recorded without a `payments` header.
+             */
+            operational_payment_id?: string | null;
+            /**
              * Format: uuid
              * @description The ledger entry that recorded the collection.
              */
             receipt_id: string;
+            /** @description Optional external payment reference recorded on the tender. */
+            reference_number?: string | null;
             /**
              * Format: uuid
              * @description The `account_payment` movement that carried the money into the wallet.
@@ -3365,6 +3395,8 @@ export interface components {
             note: string;
             /** Format: uuid */
             payment_method_id: string;
+            /** @description Optional external payment reference (check, transfer, or card voucher). */
+            reference_number?: string | null;
         };
         /**
          * @description A credit refund: unapplied advance credit returned by a supplier into a
@@ -5295,6 +5327,15 @@ export interface operations {
                     "application/json": components["schemas"]["CreditRefundResponse"];
                 };
             };
+            /** @description Malformed request body or oversized reference_number or note */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description No session */
             401: {
                 headers: {
@@ -5459,6 +5500,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReceiptResponse"];
+                };
+            };
+            /** @description Malformed request body or oversized reference_number or note */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description No session */

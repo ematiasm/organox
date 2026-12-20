@@ -894,3 +894,318 @@ async fn cannot_deactivate_customer_holding_credit_until_refunded(pool: PgPool) 
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(!customer_is_active(&pool, customer).await);
 }
+
+#[sqlx::test]
+async fn credit_refund_creates_operational_payment_validates_reference_and_replays_idempotently(
+    pool: PgPool,
+) {
+    let customer = seed_customer(&pool, "Refund Operational").await;
+    let (method, wallet_id) = seed_method(&pool, "Bank").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner", &owner_password).await;
+
+    collect_unallocated(&router, &cookie, customer, method, "100.00", None).await;
+    let seq_after_receipt: i64 =
+        sqlx::query_scalar("SELECT last_value FROM payments_doc_number_seq")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(seq_after_receipt, 1);
+
+    // 1. Oversized reference_number (>120 chars) -> 400 Bad Request with zero DB side effects.
+    let (status, problem) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/credit-refunds"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "cr-too-long",
+            "payment_method_id": method,
+            "amount": "25.00",
+            "note": "return overpayment",
+            "reference_number": "X".repeat(121),
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "oversized ref: {problem}");
+    assert_eq!(
+        wallet_movement_count(&pool, customer, "account_payment_refund").await,
+        0
+    );
+    let seq_after_reject: i64 =
+        sqlx::query_scalar("SELECT last_value FROM payments_doc_number_seq")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(seq_after_reject, seq_after_receipt);
+
+    // 2. Fresh credit refund with padded reference_number creates payments + payment_tenders.
+    let (status, first) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/credit-refunds"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "cr-op-1",
+            "payment_method_id": method,
+            "amount": "35.00",
+            "note": "  return overpayment  ",
+            "reference_number": "  CR-REF-77  ",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "first refund: {first}");
+    let op_id: Uuid = first["operational_payment_id"]
+        .as_str()
+        .expect("operational_payment_id")
+        .parse()
+        .unwrap();
+    let doc_number = first["doc_number"].as_i64().expect("doc_number");
+    assert_eq!(doc_number, 2);
+    assert_eq!(first["reference_number"], "CR-REF-77");
+    let wallet_movement_id: Uuid = first["wallet_movement_id"]
+        .as_str()
+        .expect("wallet_movement_id")
+        .parse()
+        .unwrap();
+
+    let (kind, direction, total, p_customer, p_note): (
+        String,
+        String,
+        Decimal,
+        Option<Uuid>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT kind, direction, total, customer_id, note FROM payments WHERE id = $1",
+    )
+    .bind(op_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kind, "customer_credit_refund");
+    assert_eq!(direction, "outflow");
+    assert_eq!(total, dec!(35.00));
+    assert_eq!(p_customer, Some(customer));
+    assert_eq!(p_note.as_deref(), Some("return overpayment"));
+
+    let (t_method, t_wallet, t_amount, t_line, t_ref, t_note): (
+        Uuid,
+        Uuid,
+        Decimal,
+        Uuid,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT payment_method_id, wallet_id, amount, journal_line_id, reference_number, note
+         FROM payment_tenders
+         WHERE payment_id = $1",
+    )
+    .bind(op_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(t_method, method);
+    assert_eq!(t_wallet, wallet_id);
+    assert_eq!(t_amount, dec!(35.00));
+    assert_eq!(t_line, wallet_movement_id);
+    assert_eq!(t_ref.as_deref(), Some("CR-REF-77"));
+    assert_eq!(t_note, None);
+
+    // 3. Idempotent replay returns identical metadata without advancing payments_doc_number_seq.
+    let seq_before_replay: i64 =
+        sqlx::query_scalar("SELECT last_value FROM payments_doc_number_seq")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let (status, replay) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/credit-refunds"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "cr-op-1",
+            "payment_method_id": method,
+            "amount": "35.00",
+            "note": "return overpayment",
+            "reference_number": "CR-REF-77",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "replay: {replay}");
+    assert_eq!(replay["refund_id"], first["refund_id"]);
+    assert_eq!(
+        replay["operational_payment_id"],
+        first["operational_payment_id"]
+    );
+    assert_eq!(replay["doc_number"], first["doc_number"]);
+    assert_eq!(replay["reference_number"], "CR-REF-77");
+    let seq_after_replay: i64 =
+        sqlx::query_scalar("SELECT last_value FROM payments_doc_number_seq")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(seq_after_replay, seq_before_replay);
+
+    // 4. Replay with a different or missing reference_number -> 409 Conflict.
+    for changed_ref in [json!("CR-REF-99"), Value::Null] {
+        let (status, conflict) = send(
+            &router,
+            "POST",
+            &format!("/api/v1/customers/{customer}/credit-refunds"),
+            Some(&cookie),
+            Some(json!({
+                "idempotency_key": "cr-op-1",
+                "payment_method_id": method,
+                "amount": "35.00",
+                "note": "return overpayment",
+                "reference_number": changed_ref,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "conflict: {conflict}");
+    }
+
+    // 5. Blank reference_number normalizes to null.
+    let (status, blank) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/credit-refunds"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "cr-blank-ref",
+            "payment_method_id": method,
+            "amount": "15.00",
+            "note": "second refund",
+            "reference_number": "   ",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "blank ref: {blank}");
+    assert_eq!(blank["doc_number"], 3);
+    assert_eq!(blank["reference_number"], Value::Null);
+}
+
+#[sqlx::test]
+async fn baseline_credit_refund_without_payments_header_replays_cleanly(pool: PgPool) {
+    let customer = seed_customer(&pool, "Baseline Refund Customer").await;
+    let (method, wallet_id) = seed_method(&pool, "Cash").await;
+    let router = app(pool.clone());
+    let (owner_id, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner", &owner_password).await;
+
+    // Seed unapplied credit via a normal receipt first.
+    let (status, receipt) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "60.00",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "seed receipt: {receipt}");
+    let receipt_line_id: Uuid = receipt["receipt_id"].as_str().unwrap().parse().unwrap();
+
+    let customer_acct: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM customers WHERE id = $1")
+            .bind(customer)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let wallet_acct: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM wallets WHERE id = $1")
+            .bind(wallet_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // Post a legacy credit refund directly in journal_entries + ledger_allocations with NO payments row.
+    let legacy_hash =
+        organox::money::credit_refund_idempotency_hash(method, dec!(20.00), "legacy refund", None);
+    let cash_line = organox::ledger::NewJournalLine::credit(
+        wallet_acct,
+        organox::ledger::JournalLineKind::CashLeg,
+        dec!(20.00),
+    )
+    .with_payment_method(Some(method));
+    let refund_line = organox::ledger::NewJournalLine::debit(
+        customer_acct,
+        organox::ledger::JournalLineKind::CreditRefund,
+        dec!(20.00),
+    )
+    .with_counterpart(cash_line.id);
+    let cash_line_id = cash_line.id;
+    let refund_line_id = refund_line.id;
+
+    let mut tx = pool.begin().await.unwrap();
+    organox::ledger::post_entry(
+        &mut tx,
+        organox::ledger::NewJournalEntry {
+            id: Uuid::now_v7(),
+            entry_type: organox::ledger::JournalEntryType::CreditRefund,
+            source: organox::ledger::JournalEntrySource::None,
+            reverses_entry_id: None,
+            idempotency_scope: Some(customer_acct),
+            idempotency_key: Some("legacy-cr-key"),
+            idempotency_hash: Some(&legacy_hash),
+            note: Some("legacy refund"),
+            created_by: owner_id,
+            lines: vec![cash_line, refund_line],
+        },
+    )
+    .await
+    .unwrap();
+    organox::ledger::insert_allocations(
+        &mut tx,
+        &[organox::ledger::NewAllocation {
+            source_line_id: receipt_line_id,
+            target_line_id: refund_line_id,
+            amount: dec!(20.00),
+        }],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // Replay without reference_number matches the legacy hash and returns null payment metadata.
+    let (status, replay) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/credit-refunds"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "legacy-cr-key",
+            "payment_method_id": method,
+            "amount": "20.00",
+            "note": "legacy refund",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "legacy replay: {replay}");
+    assert_eq!(replay["refund_id"], refund_line_id.to_string());
+    assert_eq!(replay["wallet_movement_id"], cash_line_id.to_string());
+    assert_eq!(replay["operational_payment_id"], Value::Null);
+    assert_eq!(replay["doc_number"], Value::Null);
+    assert_eq!(replay["reference_number"], Value::Null);
+
+    // Replay with a reference_number against the legacy hash -> 409 Conflict.
+    let (status, conflict) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/credit-refunds"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "legacy-cr-key",
+            "payment_method_id": method,
+            "amount": "20.00",
+            "note": "legacy refund",
+            "reference_number": "NEW-CR-REF",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "legacy conflict: {conflict}");
+}

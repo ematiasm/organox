@@ -69,6 +69,9 @@ pub struct CollectReceiptRequest {
     pub amount: Decimal,
     #[serde(default)]
     pub allocations: Vec<ReceiptAllocationRequest>,
+    /// Optional external payment reference (check, transfer, or card voucher).
+    #[schema(max_length = 120)]
+    pub reference_number: Option<String>,
     pub note: Option<String>,
 }
 
@@ -87,6 +90,14 @@ pub struct ReceiptResponse {
     pub receipt_id: Uuid,
     /// The `account_payment` movement that carried the money into the wallet.
     pub wallet_movement_id: Uuid,
+    /// Unified operational payment header id (`payments.id`), or `null` for
+    /// legacy baseline replays recorded without a `payments` header.
+    pub operational_payment_id: Option<Uuid>,
+    /// Sequential human-readable payment document number (`payments.doc_number`),
+    /// or `null` for legacy baseline replays.
+    pub doc_number: Option<i64>,
+    /// Optional external payment reference recorded on the tender.
+    pub reference_number: Option<String>,
     /// The customer's balance after the collection. Positive: they still
     /// owe. Negative: they hold money in their favour.
     #[schema(value_type = String, example = "40.00")]
@@ -106,6 +117,9 @@ pub struct RefundCreditRequest {
     pub amount: Decimal,
     /// Why the money is being handed back. Required and non-blank.
     pub note: String,
+    /// Optional external payment reference (check, transfer, or card voucher).
+    #[schema(max_length = 120)]
+    pub reference_number: Option<String>,
     /// Optional retry key. A repeated refund with the same key returns the
     /// first refund with `200` instead of handing the money back twice.
     #[schema(max_length = 100)]
@@ -119,6 +133,14 @@ pub struct CreditRefundResponse {
     /// The `account_payment_refund` movement that carried the money out of the
     /// wallet.
     pub wallet_movement_id: Uuid,
+    /// Unified operational payment header id (`payments.id`), or `null` for
+    /// legacy baseline replays recorded without a `payments` header.
+    pub operational_payment_id: Option<Uuid>,
+    /// Sequential human-readable payment document number (`payments.doc_number`),
+    /// or `null` for legacy baseline replays.
+    pub doc_number: Option<i64>,
+    /// Optional external payment reference recorded on the tender.
+    pub reference_number: Option<String>,
     /// The customer's balance after the refund. Never positive after a refund.
     #[schema(value_type = String, example = "-20.00")]
     pub balance: String,
@@ -344,6 +366,8 @@ pub struct ReceivablesResponse {
          body = ReceiptResponse),
         (status = 200, description = "Existing receipt returned for a repeated idempotency key; nothing was written",
          body = ReceiptResponse),
+        (status = 400, description = "Malformed request body or oversized reference_number or note", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
         (status = 401, description = "No session", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 404, description = "Unknown customer, or an allocation names an unknown sale", body = crate::openapi::Problem,
@@ -366,13 +390,6 @@ async fn collect_receipt(
         .map(|allocation| (allocation.sale_id, allocation.amount))
         .collect();
 
-    // A blank note is "no note", never a note of spaces, the same
-    // normalization the manual movements apply.
-    let note = body
-        .note
-        .map(|note| note.trim().to_string())
-        .filter(|note| !note.is_empty());
-
     let collected = service::collect(
         &state.pool,
         id,
@@ -381,7 +398,8 @@ async fn collect_receipt(
             amount: body.amount,
             allocations: &allocations,
             idempotency_key: body.idempotency_key.as_deref(),
-            note: note.as_deref(),
+            reference_number: body.reference_number.as_deref(),
+            note: body.note.as_deref(),
             actor: user.id(),
         },
     )
@@ -416,6 +434,8 @@ async fn collect_receipt(
          body = CreditRefundResponse),
         (status = 200, description = "Existing credit refund returned for a repeated idempotency key; nothing was written",
          body = CreditRefundResponse),
+        (status = 400, description = "Malformed request body or oversized reference_number or note", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
         (status = 401, description = "No session", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 404, description = "Unknown customer", body = crate::openapi::Problem,
@@ -440,6 +460,7 @@ async fn refund_credit(
             amount: body.amount,
             note: &body.note,
             idempotency_key: body.idempotency_key.as_deref(),
+            reference_number: body.reference_number.as_deref(),
             actor: user.id(),
         },
     )
@@ -604,6 +625,9 @@ fn to_response(collected: CollectedReceipt) -> ReceiptResponse {
     ReceiptResponse {
         receipt_id: collected.entry_id,
         wallet_movement_id: collected.wallet_movement_id,
+        operational_payment_id: collected.operational_payment_id,
+        doc_number: collected.doc_number,
+        reference_number: collected.reference_number,
         balance: format_money(collected.balance),
         available_credit: format_money(collected.available_credit),
         allocations: collected
@@ -621,6 +645,9 @@ fn to_refund_response(refunded: RefundedCredit) -> CreditRefundResponse {
     CreditRefundResponse {
         refund_id: refunded.entry_id,
         wallet_movement_id: refunded.wallet_movement_id,
+        operational_payment_id: refunded.operational_payment_id,
+        doc_number: refunded.doc_number,
+        reference_number: refunded.reference_number,
         balance: format_money(refunded.balance),
         available_credit: format_money(refunded.available_credit),
     }
@@ -749,6 +776,7 @@ impl From<ReceiptsError> for AppError {
             ReceiptsError::CustomerBusy
             | ReceiptsError::AlreadyRecorded
             | ReceiptsError::IdempotencyConflict => AppError::Conflict(err.to_string()),
+            ReceiptsError::InvalidPaymentText(_) => AppError::BadRequest(err.to_string()),
             ReceiptsError::MethodUnavailable
             | ReceiptsError::AmountTooLarge { .. }
             | ReceiptsError::RefundNoteRequired

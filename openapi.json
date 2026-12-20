@@ -1283,6 +1283,16 @@
               }
             }
           },
+          "400": {
+            "description": "Malformed request body or oversized reference_number or note",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "401": {
             "description": "No session",
             "content": {
@@ -1504,6 +1514,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReceiptResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request body or oversized reference_number or note",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -7163,6 +7183,14 @@
           "payment_method_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional external payment reference (check, transfer, or card voucher).",
+            "maxLength": 120
           }
         }
       },
@@ -7984,6 +8012,29 @@
             "type": "string",
             "description": "The customer's balance after the refund. Never positive after a refund.",
             "example": "-20.00"
+          },
+          "doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable payment document number (`payments.doc_number`),\nor `null` for legacy baseline replays."
+          },
+          "operational_payment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Unified operational payment header id (`payments.id`), or `null` for\nlegacy baseline replays recorded without a `payments` header."
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional external payment reference recorded on the tender."
           },
           "refund_id": {
             "type": "string",
@@ -9983,10 +10034,33 @@
             "description": "The customer's balance after the collection. Positive: they still\nowe. Negative: they hold money in their favour.",
             "example": "40.00"
           },
+          "doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable payment document number (`payments.doc_number`),\nor `null` for legacy baseline replays."
+          },
+          "operational_payment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Unified operational payment header id (`payments.id`), or `null` for\nlegacy baseline replays recorded without a `payments` header."
+          },
           "receipt_id": {
             "type": "string",
             "format": "uuid",
             "description": "The ledger entry that recorded the collection."
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional external payment reference recorded on the tender."
           },
           "wallet_movement_id": {
             "type": "string",
@@ -10177,6 +10251,14 @@
           "payment_method_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional external payment reference (check, transfer, or card voucher).",
+            "maxLength": 120
           }
         }
       },
