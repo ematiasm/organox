@@ -697,7 +697,7 @@ fn operational_payments_purchases_schemas_are_documented() {
             .expect("PurchaseResponse.on_account missing");
     assert!(
         purchase_on_account.contains("\"string\"") && !purchase_on_account.contains("\"number\""),
-        "PurchaseResponse.on_account must be string: {purchase_on_account}"
+        "PurchaseResponse.on_account must be string"
     );
 
     let paths = spec["paths"].as_object().expect("paths object");
