@@ -45,6 +45,7 @@
 	import {
 		currentLocale,
 		formatDateTime,
+		formatDocNumber,
 		formatMoney,
 		formatNumber,
 		t,
@@ -974,6 +975,7 @@
 			{:else}
 				<div class="grid gap-2">
 					{#each data.historyItems as purchase (purchase.id)}
+						{@const purchaseDocNumber = formatDocNumber('purchase', purchase.doc_number)}
 						{@const stamp = purchase.completed_at ?? purchase.created_at}
 						{@const isSelected = inspected?.id === purchase.id}
 						{@const matchedNames = matchingProductNames(purchase.items, data.productSearch)}
@@ -993,8 +995,17 @@
 								onclick={() => (inspected = purchase)}
 							>
 								<div class="flex items-baseline justify-between gap-2">
-									<span class="truncate text-sm font-semibold">
-										{purchase.supplier_name ?? t('purchases.noSupplier')}
+									<span class="flex min-w-0 items-baseline gap-1.5">
+										{#if purchaseDocNumber}
+											<span
+												class="shrink-0 font-mono text-xs font-medium text-muted-foreground tabular-nums"
+											>
+												{purchaseDocNumber}
+											</span>
+										{/if}
+										<span class="truncate text-sm font-semibold">
+											{purchase.supplier_name ?? t('purchases.noSupplier')}
+										</span>
 									</span>
 									<span class="flex-none text-sm font-semibold tabular-nums">
 										{formatMoney(purchase.total)}
@@ -1065,6 +1076,10 @@
 									{#if purchaseReturns.length > 0}
 										<div class="grid gap-1">
 											{#each purchaseReturns as purchaseReturn (purchaseReturn.id)}
+												{@const returnDocNumber = formatDocNumber(
+													'purchase_return',
+													purchaseReturn.doc_number
+												)}
 												<button
 													type="button"
 													onclick={() =>
@@ -1081,6 +1096,11 @@
 														<Badge variant="outline" class="text-[10px]">
 															{t('account.purchaseReturn')}
 														</Badge>
+														{#if returnDocNumber}
+															<span class="font-mono font-medium text-foreground tabular-nums">
+																{returnDocNumber}
+															</span>
+														{/if}
 														<span class="text-muted-foreground">
 															{formatDateTime(purchaseReturn.created_at)}
 														</span>
@@ -1142,16 +1162,24 @@
 	<div class="detail">
 		{#if completedBanner}
 			{@const pendingCostChanges = completedBanner.result.cost_changes ?? []}
+			{@const completedDocNumber = formatDocNumber('purchase', completedBanner.result.doc_number)}
 			<div
 				class="mb-4 rounded-xl border border-primary/40 bg-primary/5 px-4 py-3 text-sm"
 				role="status"
 			>
 				<div class="flex flex-wrap items-start justify-between gap-2">
 					<div>
-						<div class="font-medium">
-							{t('purchases.completedBanner', {
-								total: formatMoney(completedBanner.result.total)
-							})}
+						<div class="flex flex-wrap items-center gap-2 font-medium">
+							{#if completedDocNumber}
+								<Badge variant="outline" class="font-mono text-xs tabular-nums">
+									{completedDocNumber}
+								</Badge>
+							{/if}
+							<span>
+								{t('purchases.completedBanner', {
+									total: formatMoney(completedBanner.result.total)
+								})}
+							</span>
 						</div>
 						<div class="mt-0.5 text-xs text-muted-foreground">
 							{t('purchases.movementSummary', {
@@ -1816,6 +1844,7 @@
 <Sheet open={inspected !== null} onOpenChange={(open) => !open && (inspected = null)}>
 	<SheetContent side="right" class="gap-0 overflow-hidden p-0 sm:max-w-[580px]">
 		{#if inspected}
+			{@const inspectedDocNumber = formatDocNumber('purchase', inspected.doc_number)}
 			{@const inspectedReturns = data.returnsByPurchaseId[inspected.id] ?? []}
 			<SheetHeader class="border-b border-border px-5 py-4 pr-16">
 				<div class="flex items-start justify-between gap-4">
@@ -1824,6 +1853,11 @@
 							<SheetTitle class="min-w-0 truncate text-base font-semibold">
 								{inspected.supplier_name ?? t('purchases.noSupplier')}
 							</SheetTitle>
+							{#if inspectedDocNumber}
+								<Badge variant="secondary" class="font-mono text-xs tabular-nums">
+									{inspectedDocNumber}
+								</Badge>
+							{/if}
 							<Badge variant={inspected.status === 'completed' ? 'outline' : 'secondary'}>
 								{statusLabel(inspected.status)}
 							</Badge>
@@ -1926,6 +1960,10 @@
 						</h3>
 						<div class="grid gap-1.5">
 							{#each inspectedReturns as purchaseReturn (purchaseReturn.id)}
+								{@const returnDocNumber = formatDocNumber(
+									'purchase_return',
+									purchaseReturn.doc_number
+								)}
 								<button
 									type="button"
 									onclick={() => {
@@ -1945,6 +1983,11 @@
 											<Badge variant="outline" class="text-[10px]">
 												{t('account.purchaseReturn')}
 											</Badge>
+											{#if returnDocNumber}
+												<span class="font-mono font-medium text-foreground tabular-nums">
+													{returnDocNumber}
+												</span>
+											{/if}
 											<span class="text-muted-foreground">
 												{formatDateTime(purchaseReturn.created_at)}
 											</span>

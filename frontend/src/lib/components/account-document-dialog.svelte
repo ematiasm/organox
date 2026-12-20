@@ -35,6 +35,7 @@
 	import {
 		currentLocale,
 		formatDateTime,
+		formatDocNumber,
 		formatMoney,
 		formatNumber,
 		t
@@ -61,10 +62,15 @@
 
 	type LoadedDocument =
 		| { kind: 'sale'; sale: Sale; openSale: OutstandingSale | null }
-		| { kind: 'credit_note'; note: CreditNote | null; saleId: string }
+		| { kind: 'credit_note'; note: CreditNote | null; saleId: string; saleDocNumber: number | null }
 		| { kind: 'receipt'; receipt: ReceiptLog | null; methodName: string | null; walletName: string | null }
 		| { kind: 'purchase'; purchase: Purchase; openPurchase: OutstandingPurchase | null }
-		| { kind: 'purchase_return'; ret: PurchaseReturn | null; purchaseId: string }
+		| {
+				kind: 'purchase_return';
+				ret: PurchaseReturn | null;
+				purchaseId: string;
+				purchaseDocNumber: number | null;
+		  }
 		| {
 				kind: 'supplier_payment';
 				payment: SupplierPaymentLog | null;
@@ -118,7 +124,10 @@
 		return { methodName: null, walletName: byWallet?.wallet_name ?? null };
 	}
 
-	function dialogHeading(current: AccountDocumentTarget): { title: string; subtitle: string } {
+	function dialogHeading(
+		current: AccountDocumentTarget,
+		doc: LoadedDocument | null
+	): { title: string; subtitle: string; docNumber: string | null } {
 		if (current.party === 'customer') {
 			const e = current.entry;
 			switch (e.kind) {
@@ -127,35 +136,49 @@
 						title: t('account.document.saleTitle'),
 						subtitle: t('account.document.saleSubtitle', {
 							when: formatDateTime(e.created_at)
-						})
+						}),
+						docNumber: formatDocNumber(
+							'sale',
+							doc?.kind === 'sale' ? doc.sale.doc_number : e.doc_number
+						)
 					};
 				case 'credit_note':
 					return {
 						title: t('account.document.creditNoteTitle'),
 						subtitle: t('account.document.creditNoteSubtitle', {
 							when: formatDateTime(e.created_at)
-						})
+						}),
+						docNumber: formatDocNumber(
+							'credit_note',
+							doc?.kind === 'credit_note' && doc.note ? doc.note.doc_number : e.doc_number
+						)
 					};
 				case 'return_refund':
 					return {
 						title: t('account.document.returnRefundTitle'),
 						subtitle: t('account.document.returnRefundCustomerSubtitle', {
 							when: formatDateTime(e.created_at)
-						})
+						}),
+						docNumber:
+							doc?.kind === 'credit_note' && doc.note
+								? formatDocNumber('credit_note', doc.note.doc_number)
+								: null
 					};
 				case 'receipt':
 					return {
 						title: t('account.document.receiptTitle'),
 						subtitle: t('account.document.receiptSubtitle', {
 							when: formatDateTime(e.created_at)
-						})
+						}),
+						docNumber: formatDocNumber('payment', e.doc_number)
 					};
 				case 'credit_refund':
 					return {
 						title: t('account.document.creditRefundTitle'),
 						subtitle: t('account.document.creditRefundCustomerSubtitle', {
 							when: formatDateTime(e.created_at)
-						})
+						}),
+						docNumber: null
 					};
 			}
 		} else {
@@ -166,35 +189,49 @@
 						title: t('account.document.purchaseTitle'),
 						subtitle: t('account.document.purchaseSubtitle', {
 							when: formatDateTime(e.created_at)
-						})
+						}),
+						docNumber: formatDocNumber(
+							'purchase',
+							doc?.kind === 'purchase' ? doc.purchase.doc_number : e.doc_number
+						)
 					};
 				case 'purchase_return':
 					return {
 						title: t('account.document.purchaseReturnTitle'),
 						subtitle: t('account.document.purchaseReturnSubtitle', {
 							when: formatDateTime(e.created_at)
-						})
+						}),
+						docNumber: formatDocNumber(
+							'purchase_return',
+							doc?.kind === 'purchase_return' && doc.ret ? doc.ret.doc_number : e.doc_number
+						)
 					};
 				case 'return_refund':
 					return {
 						title: t('account.document.returnRefundTitle'),
 						subtitle: t('account.document.returnRefundSupplierSubtitle', {
 							when: formatDateTime(e.created_at)
-						})
+						}),
+						docNumber:
+							doc?.kind === 'purchase_return' && doc.ret
+								? formatDocNumber('purchase_return', doc.ret.doc_number)
+								: null
 					};
 				case 'payment':
 					return {
 						title: t('account.document.paymentTitle'),
 						subtitle: t('account.document.paymentSubtitle', {
 							when: formatDateTime(e.created_at)
-						})
+						}),
+						docNumber: formatDocNumber('payment', e.doc_number)
 					};
 				case 'credit_refund':
 					return {
 						title: t('account.document.creditRefundTitle'),
 						subtitle: t('account.document.creditRefundSupplierSubtitle', {
 							when: formatDateTime(e.created_at)
-						})
+						}),
+						docNumber: null
 					};
 			}
 		}
@@ -217,7 +254,12 @@
 					const summary = await api.saleCreditNotes(e.sale_id);
 					if (seq !== loadSeq) return;
 					const note = summary.credit_notes.find((n) => n.id === e.credit_note_id) ?? null;
-					loaded = { kind: 'credit_note', note, saleId: e.sale_id };
+					loaded = {
+						kind: 'credit_note',
+						note,
+						saleId: e.sale_id,
+						saleDocNumber: summary.sale_doc_number ?? null
+					};
 				} else if (e.kind === 'receipt') {
 					// One lookup by id: the log is bounded, so a receipt older than the
 					// newest page is not in the collection at all.
@@ -245,7 +287,12 @@
 					const summary = await api.purchaseReturns(e.purchase_id);
 					if (seq !== loadSeq) return;
 					const ret = summary.returns.find((r) => r.id === e.purchase_return_id) ?? null;
-					loaded = { kind: 'purchase_return', ret, purchaseId: e.purchase_id };
+					loaded = {
+						kind: 'purchase_return',
+						ret,
+						purchaseId: e.purchase_id,
+						purchaseDocNumber: summary.purchase_doc_number ?? null
+					};
 				} else if (e.kind === 'payment') {
 					// One lookup by id, for the same reason the receipt uses one.
 					const [payment, methods] = await Promise.all([
@@ -287,9 +334,16 @@
 <Dialog open={target !== null} onOpenChange={(o) => !o && onClose()}>
 	<DialogContent class="max-h-[85vh] overflow-y-auto sm:max-w-xl" data-slot="account-document-dialog">
 		{#if target}
-			{@const heading = dialogHeading(target)}
+			{@const heading = dialogHeading(target, loaded)}
 			<DialogHeader>
-				<DialogTitle class="font-mono text-base">{heading.title}</DialogTitle>
+				<DialogTitle class="flex flex-wrap items-center gap-2 text-base">
+					<span>{heading.title}</span>
+					{#if heading.docNumber}
+						<Badge variant="secondary" class="font-mono text-xs tabular-nums">
+							{heading.docNumber}
+						</Badge>
+					{/if}
+				</DialogTitle>
 				<DialogDescription>{heading.subtitle}</DialogDescription>
 			</DialogHeader>
 
@@ -405,6 +459,15 @@
 							<dt class="text-[11px] text-muted-foreground">{t('account.document.runningBalance')}</dt>
 							<dd class="font-medium tabular-nums">{formatMoney(target.entry.running_balance)}</dd>
 						</div>
+						{#if loaded.saleDocNumber}
+							{@const originSale = formatDocNumber('sale', loaded.saleDocNumber)}
+							{#if originSale}
+								<div>
+									<dt class="text-[11px] text-muted-foreground">{t('sales.sale')}</dt>
+									<dd class="font-mono font-medium tabular-nums">{originSale}</dd>
+								</div>
+							{/if}
+						{/if}
 						{#if loaded.note.operator ?? target.entry.operator}
 							<div>
 								<dt class="text-[11px] text-muted-foreground">{t('common.operator')}</dt>
@@ -539,13 +602,19 @@
 						</span>
 						<div class="grid gap-1 rounded-md border border-border p-2.5">
 							{#each loaded.receipt.allocations as alloc (alloc.sale_id)}
+								{@const saleDocNumber = formatDocNumber('sale', alloc.sale_doc_number)}
 								<div class="flex items-center justify-between gap-2">
 									<a
 										href={`/operations/sales/${alloc.sale_id}/credit-note`}
-										class="underline-offset-2 hover:underline"
-										aria-label={`${t('account.document.saleTitle')} · ${formatMoney(alloc.amount)}`}
+										class="inline-flex items-center gap-1.5 underline-offset-2 hover:underline"
+										aria-label={`${t('account.document.saleTitle')}${saleDocNumber ? ` ${saleDocNumber}` : ''} · ${formatMoney(alloc.amount)}`}
 									>
-										{t('account.document.saleTitle')}
+										<span>{t('account.document.saleTitle')}</span>
+										{#if saleDocNumber}
+											<span class="font-mono text-muted-foreground tabular-nums">
+												{saleDocNumber}
+											</span>
+										{/if}
 									</a>
 									<span class="font-medium tabular-nums">{formatMoney(alloc.amount)}</span>
 								</div>
@@ -673,6 +742,15 @@
 							<dt class="text-[11px] text-muted-foreground">{t('account.document.creditGranted')}</dt>
 							<dd class="tabular-nums">{formatMoney(loaded.ret.credit_granted)}</dd>
 						</div>
+						{#if loaded.purchaseDocNumber}
+							{@const originPurchase = formatDocNumber('purchase', loaded.purchaseDocNumber)}
+							{#if originPurchase}
+								<div>
+									<dt class="text-[11px] text-muted-foreground">{t('purchases.purchase')}</dt>
+									<dd class="font-mono font-medium tabular-nums">{originPurchase}</dd>
+								</div>
+							{/if}
+						{/if}
 						{#if loaded.ret.operator ?? target.entry.operator}
 							<div>
 								<dt class="text-[11px] text-muted-foreground">{t('common.operator')}</dt>
@@ -809,13 +887,19 @@
 						</span>
 						<div class="grid gap-1 rounded-md border border-border p-2.5">
 							{#each loaded.payment.allocations as alloc (alloc.purchase_id)}
+								{@const purchaseDocNumber = formatDocNumber('purchase', alloc.purchase_doc_number)}
 								<div class="flex items-center justify-between gap-2">
 									<a
 										href={`/operations/purchases/${alloc.purchase_id}/return`}
-										class="underline-offset-2 hover:underline"
-										aria-label={`${t('account.document.purchaseTitle')} · ${formatMoney(alloc.amount)}`}
+										class="inline-flex items-center gap-1.5 underline-offset-2 hover:underline"
+										aria-label={`${t('account.document.purchaseTitle')}${purchaseDocNumber ? ` ${purchaseDocNumber}` : ''} · ${formatMoney(alloc.amount)}`}
 									>
-										{t('account.document.purchaseTitle')}
+										<span>{t('account.document.purchaseTitle')}</span>
+										{#if purchaseDocNumber}
+											<span class="font-mono text-muted-foreground tabular-nums">
+												{purchaseDocNumber}
+											</span>
+										{/if}
 									</a>
 									<span class="font-medium tabular-nums">{formatMoney(alloc.amount)}</span>
 								</div>

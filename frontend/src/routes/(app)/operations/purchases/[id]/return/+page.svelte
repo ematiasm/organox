@@ -8,7 +8,14 @@
 		type SurplusMode
 	} from '$lib/api/client';
 	import { maxCents, minCents, parseCents } from '$lib/money';
-	import { formatDateTime, formatMoney, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
+	import {
+		formatDateTime,
+		formatDocNumber,
+		formatMoney,
+		formatNumber,
+		t,
+		tp
+	} from '$lib/i18n/index.svelte.ts';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -199,11 +206,15 @@
 		{t('purchaseReturn.onlyCompleted')}
 	</div>
 {:else}
+	{@const purchaseDocNumber = formatDocNumber('purchase', summary.purchase_doc_number)}
 	<div class="mb-4 flex flex-wrap items-start justify-between gap-4">
 		<div>
 			<h1 class="text-xl font-semibold tracking-tight">{t('purchaseReturn.title')}</h1>
 			<p class="mt-1 text-sm text-muted-foreground">
 				{t('purchases.purchase')}
+				{#if purchaseDocNumber}
+					<span class="font-mono font-medium text-foreground tabular-nums">{purchaseDocNumber}</span>
+				{/if}
 				{#if summary.supplier_name}
 					· {summary.supplier_name}
 				{/if}
@@ -222,8 +233,12 @@
 	{/if}
 
 	{#if created}
+		{@const createdDocNumber = formatDocNumber('purchase_return', created.doc_number)}
 		<div class="issued mb-6 rounded-lg border border-border p-4 text-sm" role="status">
 			<strong>{t('purchaseReturn.recorded')}</strong>
+			{#if createdDocNumber}
+				<span class="mx-1 font-mono font-semibold tabular-nums">{createdDocNumber}</span>
+			{/if}
 			{t('purchaseReturn.totalLine', { total: formatMoney(created.total) })}
 			<ul class="mt-2 space-y-0.5 text-muted-foreground">
 				{#if Number(created.debt_cancelled) > 0}
@@ -456,6 +471,7 @@
 				<Table id="purchase-returns-table">
 					<TableHeader>
 						<TableRow>
+							<TableHead>{t('common.number')}</TableHead>
 							<TableHead>{t('common.when')}</TableHead>
 							<TableHead>{t('common.operator')}</TableHead>
 							<TableHead>{t('common.reason')}</TableHead>
@@ -467,6 +483,9 @@
 					<TableBody>
 						{#each summary.returns as ret (ret.id)}
 							<TableRow>
+								<TableCell class="whitespace-nowrap font-mono text-xs font-medium tabular-nums">
+									{formatDocNumber('purchase_return', ret.doc_number) ?? t('common.none')}
+								</TableCell>
 								<TableCell class="text-muted-foreground">
 									{formatDateTime(ret.created_at)}
 								</TableCell>

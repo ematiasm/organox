@@ -21,7 +21,15 @@
 	} from '$lib/money';
 	import { CUSTOMER_ENTRY_LABEL, SUPPLIER_ENTRY_LABEL, labelKey } from '$lib/i18n/enums.ts';
 	import type { MessagesKey, MessagesPluralKey } from '$lib/i18n/en.ts';
-	import { currentLocale, formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
+	import {
+		currentLocale,
+		formatDateTime,
+		formatDocNumber,
+		formatMoney,
+		t,
+		tp,
+		type DocNumberKind
+	} from '$lib/i18n/index.svelte.ts';
 	import { formatIsoDate, isOverdueDate, todayInTimezone } from '$lib/dates';
 	import { currentTimezone } from '$lib/settings.svelte.ts';
 	import AccountDocumentDialog, {
@@ -70,6 +78,7 @@
 	/** Open document (outstanding sale or purchase) in party-neutral shape. */
 	type OpenDocument = {
 		id: string;
+		docNumber: number | null;
 		outstanding: string;
 		allocated: string;
 		cancelled: string;
@@ -85,6 +94,7 @@
 		amount: string;
 		running_balance: string;
 		created_at: string;
+		doc_number?: number | null;
 		note?: string | null;
 		operator?: ActorRef | null;
 	};
@@ -99,7 +109,10 @@
 		operator: ActorRef | null;
 		/** Badge or heading label (`Sale`, `Receipt`, `Credit note`, …). */
 		label: string;
-		/** Document reference rendered as `#…` (charge doc or reversing doc id). */
+		/** Document type and sequential number formatted reactively at render time. */
+		docKind: DocNumberKind | null;
+		docNumber: number | null;
+		/** Document reference rendered as `data-ref` (charge doc or reversing doc id). */
 		refId: string | null;
 		isCharge: boolean;
 		dialogTarget: AccountDocumentTarget;
@@ -143,6 +156,7 @@
 	/** How one party's raw statement entries plug into the shared ledger builder. */
 	type EntryAdapter<E extends EntrySource, D> = {
 		label: (entry: E) => string;
+		docKind: (entry: E) => DocNumberKind | null;
 		/** Owning document id (`sale_id` / `purchase_id`) for charges and nested rows. */
 		chargeDocId: (entry: E) => string | null;
 		/** Reversing document id (`credit_note_id` / `purchase_return_id`). */
@@ -158,7 +172,9 @@
 	 * the oldest-first money helper. Nothing party-specific lives elsewhere.
 	 */
 	type PartyAdapter = {
-		/** Catalog key for a charged document reference (`Sale #{id}` / `Purchase #{id}`). */
+		/** Operational document kind for charges (`sale` / `purchase`). */
+		chargeDocKind: DocNumberKind;
+		/** Catalog key for a charged document reference (`Sale` / `Purchase`). */
 		chargeRef: MessagesKey;
 		/** Catalog key for the cancelled amount on an open document (`Credited` / `Returned`). */
 		cancelledLabel: MessagesKey;
@@ -208,6 +224,18 @@
 			const key = labelKey(CUSTOMER_ENTRY_LABEL, entry.kind);
 			return key ? t(key) : entry.kind;
 		},
+		docKind: (entry) => {
+			switch (entry.kind) {
+				case 'sale_charge':
+					return 'sale';
+				case 'credit_note':
+					return 'credit_note';
+				case 'receipt':
+					return 'payment';
+				default:
+					return null;
+			}
+		},
 		chargeDocId: (entry) => entry.sale_id ?? null,
 		nestedRefId: (entry) => entry.credit_note_id ?? null,
 		isCharge: (entry) => entry.kind === 'sale_charge',
@@ -225,6 +253,18 @@
 		label: (entry) => {
 			const key = labelKey(SUPPLIER_ENTRY_LABEL, entry.kind);
 			return key ? t(key) : entry.kind;
+		},
+		docKind: (entry) => {
+			switch (entry.kind) {
+				case 'purchase_charge':
+					return 'purchase';
+				case 'purchase_return':
+					return 'purchase_return';
+				case 'payment':
+					return 'payment';
+				default:
+					return null;
+			}
 		},
 		chargeDocId: (entry) => entry.purchase_id ?? null,
 		nestedRefId: (entry) => entry.purchase_return_id ?? null,
@@ -272,6 +312,8 @@
 				note: entry.note ?? null,
 				operator: entry.operator ?? null,
 				label: entryAdapter.label(entry),
+				docKind: entryAdapter.docKind(entry),
+				docNumber: entry.doc_number ?? null,
 				refId: entryAdapter.isCharge(entry)
 					? entryAdapter.chargeDocId(entry)
 					: entryAdapter.isNested(entry)
@@ -315,6 +357,7 @@
 		for (const sale of account.outstanding_sales) {
 			const doc: OpenDocument = {
 				id: sale.sale_id,
+				docNumber: sale.doc_number ?? null,
 				outstanding: sale.outstanding,
 				allocated: sale.allocated,
 				cancelled: sale.cancelled,
@@ -343,6 +386,7 @@
 		for (const purchase of account.outstanding_purchases) {
 			const doc: OpenDocument = {
 				id: purchase.purchase_id,
+				docNumber: purchase.doc_number ?? null,
 				outstanding: purchase.outstanding,
 				allocated: purchase.allocated,
 				cancelled: purchase.cancelled,
@@ -364,6 +408,7 @@
 	}
 
 	const CUSTOMER_ADAPTER: PartyAdapter = {
+		chargeDocKind: 'sale',
 		chargeRef: 'account.saleRef',
 		cancelledLabel: 'account.credited',
 		nestedLabel: 'account.creditNote',
@@ -422,6 +467,7 @@
 	};
 
 	const SUPPLIER_ADAPTER: PartyAdapter = {
+		chargeDocKind: 'purchase',
 		chargeRef: 'account.purchaseRef',
 		cancelledLabel: 'account.returned',
 		nestedLabel: 'account.purchaseReturn',
@@ -1008,15 +1054,23 @@
 
 					<div class="grid gap-2 rounded-md border border-border bg-background/40 p-2.5">
 						{#each account.outstanding as doc (doc.id)}
+							{@const openDocNumber = formatDocNumber(adapter.chargeDocKind, doc.docNumber)}
 							<div class="flex items-center justify-between gap-3 text-xs">
 								<div class="min-w-0">
-									<div class="flex flex-wrap items-center gap-1.5">
-										{#if isOverdueDate(doc.due_date, todayIso)}
-											<Badge variant="destructive" class="text-[11px]">
-												{t('common.overdue')}
-											</Badge>
-										{/if}
-									</div>
+									{#if openDocNumber || isOverdueDate(doc.due_date, todayIso)}
+										<div class="flex flex-wrap items-center gap-1.5">
+											{#if openDocNumber}
+												<span class="font-mono font-medium text-foreground tabular-nums">
+													{openDocNumber}
+												</span>
+											{/if}
+											{#if isOverdueDate(doc.due_date, todayIso)}
+												<Badge variant="destructive" class="text-[11px]">
+													{t('common.overdue')}
+												</Badge>
+											{/if}
+										</div>
+									{/if}
 									<div class="text-muted-foreground">
 										{formatDateTime(doc.completed_at)} · {t('account.due')}
 										<span class="tabular-nums font-medium">{formatMoney(doc.outstanding)}</span>
@@ -1248,6 +1302,9 @@
 	{:else if account}
 		<div class="grid gap-2">
 			{#each account.items as item (item.entry.id)}
+				{@const entryDocNumber = item.entry.docKind
+					? formatDocNumber(item.entry.docKind, item.entry.docNumber)
+					: null}
 				<div class="overflow-hidden rounded-lg border border-border bg-muted/20">
 					<button
 						type="button"
@@ -1263,6 +1320,11 @@
 									<span class="text-xs font-medium">
 										{t(adapter.chargeRef)}
 									</span>
+									{#if entryDocNumber}
+										<span class="font-mono text-xs font-medium text-muted-foreground tabular-nums">
+											{entryDocNumber}
+										</span>
+									{/if}
 									{#if item.openDoc}
 										{#if isPartiallyPaid(item.openDoc)}
 											<Badge
@@ -1313,6 +1375,11 @@
 									<Badge variant="outline" class="text-[11px]">
 										{item.entry.label}
 									</Badge>
+									{#if entryDocNumber}
+										<span class="font-mono text-xs font-medium text-foreground tabular-nums">
+											{entryDocNumber}
+										</span>
+									{/if}
 									<span class="text-xs text-muted-foreground">
 										{formatDateTime(item.entry.created_at)}{#if item.entry.operator} · {item.entry.operator.display_name}{/if}
 									</span>
@@ -1346,6 +1413,9 @@
 					{#if item.nested.length > 0}
 						<div class="grid border-t border-border bg-background/30">
 							{#each item.nested as nested (nested.id)}
+								{@const nestedDocNumber = nested.docKind
+									? formatDocNumber(nested.docKind, nested.docNumber)
+									: null}
 								<button
 									type="button"
 									class="flex w-full cursor-pointer items-start justify-between gap-3 border-t border-border/60 px-3.5 py-2 text-left text-xs transition-colors first:border-t-0 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -1356,6 +1426,11 @@
 									<div class="flex min-w-0 flex-wrap items-center gap-1.5">
 										<span class="font-mono text-muted-foreground" aria-hidden="true">↳</span>
 										<Badge variant="outline" class="text-[10px]">{t(adapter.nestedLabel)}</Badge>
+										{#if nestedDocNumber}
+											<span class="font-mono font-medium text-foreground tabular-nums">
+												{nestedDocNumber}
+											</span>
+										{/if}
 										<span class="text-muted-foreground">{formatDateTime(nested.created_at)}</span>
 										{#if nested.operator}
 											<span class="text-muted-foreground">· {nested.operator.display_name}</span>
