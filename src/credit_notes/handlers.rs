@@ -89,6 +89,8 @@ pub struct CreditNoteRefundResponse {
 #[derive(Serialize, ToSchema)]
 pub struct CreditNoteResponse {
     pub id: Uuid,
+    /// Sequential human-readable document number assigned when the credit note is issued.
+    pub doc_number: i64,
     /// The sale being corrected. The sale itself never changes.
     pub sale_id: Uuid,
     /// Operator-chosen surplus handling for this credit note.
@@ -131,6 +133,8 @@ pub struct CreditableLineResponse {
 #[derive(Serialize, ToSchema)]
 pub struct SaleCreditNotesResponse {
     pub sale_id: Uuid,
+    /// Sequential human-readable document number of the parent sale (`null` while draft).
+    pub sale_doc_number: Option<i64>,
     pub sale_status: SaleStatus,
     pub customer_id: Option<Uuid>,
     pub customer_name: Option<String>,
@@ -251,6 +255,7 @@ async fn sale_credit_notes(
 
     Ok(Json(SaleCreditNotesResponse {
         sale_id: summary.sale_id,
+        sale_doc_number: summary.sale_doc_number,
         sale_status: summary.sale_status,
         customer_id: summary.customer_id,
         customer_name: summary.customer_name,
@@ -288,6 +293,7 @@ use crate::money::{format_money, format_quantity};
 fn to_response(detail: CreditNoteDetail) -> CreditNoteResponse {
     CreditNoteResponse {
         id: detail.note.id,
+        doc_number: detail.note.doc_number,
         sale_id: detail.note.sale_id,
         surplus_mode: detail.note.surplus_mode,
         reason: detail.note.reason,

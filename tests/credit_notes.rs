@@ -3378,3 +3378,98 @@ async fn credit_notes_keep_null_parent_sale_snapshots(pool: PgPool) {
     assert_eq!(created["items"][0]["product_sku"], serde_json::Value::Null);
     assert_eq!(created["items"][0]["unit_code"], "unit");
 }
+
+/// Credit notes receive sequential document numbers (`1`, `2`, ...) on create,
+/// idempotent replays return the original `doc_number` without burning the
+/// sequence, and the sale summary exposes `sale_doc_number` (`null` on draft,
+/// positive integer once completed).
+#[sqlx::test]
+async fn credit_notes_assign_sequential_doc_numbers_and_preserve_on_replay(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let cookie = login_cookie(&pool, &password).await;
+    let product = seed_product(&pool, "Flour", dec!(50.00)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+
+    // A draft sale has `sale_doc_number: null` on its credit-notes summary.
+    let (draft_id, _) = sales::open_draft(&pool, actor).await.expect("draft");
+    let (status, draft_summary) = get_json(
+        &pool,
+        &cookie,
+        &format!("/api/v1/sales/{draft_id}/credit-notes"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::OK,
+        "draft summary: {draft_summary}"
+    );
+    assert_eq!(draft_summary["sale_doc_number"], serde_json::Value::Null);
+
+    // A completed sale exposes its positive `sale_doc_number` on the summary.
+    let (sale, _, _) = charged_sale(&pool, actor, product, dec!(3)).await;
+    let (status, summary) = get_json(
+        &pool,
+        &cookie,
+        &format!("/api/v1/sales/{sale}/credit-notes"),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "summary: {summary}");
+    assert_eq!(summary["sale_doc_number"], 1);
+
+    // First credit note receives doc_number = 1.
+    let payload = serde_json::json!({
+        "reason": "Damaged bag",
+        "idempotency_key": "cn-doc-1",
+        "items": [{ "product_id": product, "quantity": "1" }],
+    });
+    let (status, first) = post_json(
+        &pool,
+        &cookie,
+        format!("/api/v1/sales/{sale}/credit-notes"),
+        payload.clone(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED, "first: {first}");
+    assert_eq!(first["doc_number"], 1);
+
+    // Idempotent replay returns 200 with the same doc_number and does not burn the sequence.
+    let (status, replay) = post_json(
+        &pool,
+        &cookie,
+        format!("/api/v1/sales/{sale}/credit-notes"),
+        payload,
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "replay: {replay}");
+    assert_eq!(replay["id"], first["id"]);
+    assert_eq!(replay["doc_number"], 1);
+
+    // Second distinct credit note receives doc_number = 2 (no gap from the replay).
+    let (status, second) = post_json(
+        &pool,
+        &cookie,
+        format!("/api/v1/sales/{sale}/credit-notes"),
+        serde_json::json!({
+            "reason": "Second return",
+            "idempotency_key": "cn-doc-2",
+            "items": [{ "product_id": product, "quantity": "1" }],
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED, "second: {second}");
+    assert_eq!(second["doc_number"], 2);
+
+    // Summary lists both credit notes with their sequential doc_numbers.
+    let (status, after) = get_json(
+        &pool,
+        &cookie,
+        &format!("/api/v1/sales/{sale}/credit-notes"),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "after: {after}");
+    assert_eq!(after["sale_doc_number"], 1);
+    let notes = after["credit_notes"].as_array().expect("credit_notes");
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0]["doc_number"], 1);
+    assert_eq!(notes[1]["doc_number"], 2);
+}

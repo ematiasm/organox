@@ -528,24 +528,32 @@ fn document_number_fields_are_exposed_in_openapi_schemas() {
     let spec = spec_json();
     let schemas = &spec["components"]["schemas"];
 
-    for (schema_name, nullable) in [
-        ("SaleResponse", true),
-        ("CompletedSaleResponse", false),
-        ("PurchaseResponse", true),
-        ("CompletedPurchaseResponse", false),
+    for (schema_name, field_name, nullable) in [
+        ("SaleResponse", "doc_number", true),
+        ("CompletedSaleResponse", "doc_number", false),
+        ("PurchaseResponse", "doc_number", true),
+        ("CompletedPurchaseResponse", "doc_number", false),
+        ("CreditNoteResponse", "doc_number", false),
+        ("SaleCreditNotesResponse", "sale_doc_number", true),
+        ("PurchaseReturnResponse", "doc_number", false),
+        (
+            "PurchaseReturnsSummaryResponse",
+            "purchase_doc_number",
+            true,
+        ),
     ] {
         let prop = schemas[schema_name]["properties"]
-            .get("doc_number")
-            .unwrap_or_else(|| panic!("{schema_name}.doc_number missing"));
+            .get(field_name)
+            .unwrap_or_else(|| panic!("{schema_name}.{field_name} missing"));
         let raw = serde_json::to_string(prop).unwrap();
         assert!(
             raw.contains("\"integer\""),
-            "{schema_name}.doc_number must be integer: {raw}"
+            "{schema_name}.{field_name} must be integer: {raw}"
         );
         assert_eq!(
             raw.contains("\"null\""),
             nullable,
-            "{schema_name}.doc_number nullability mismatch: {raw}"
+            "{schema_name}.{field_name} nullability mismatch: {raw}"
         );
     }
 }

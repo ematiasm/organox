@@ -245,6 +245,7 @@ where
 #[derive(Debug)]
 pub struct SaleCreditSummary {
     pub sale_id: Uuid,
+    pub sale_doc_number: Option<i64>,
     pub sale_status: SaleStatus,
     pub customer_id: Option<Uuid>,
     pub customer_name: Option<String>,
@@ -285,7 +286,8 @@ pub async fn for_sale(
 
     let sale = sqlx::query!(
         r#"
-        SELECT s.status AS "status: SaleStatus",
+        SELECT s.doc_number,
+               s.status AS "status: SaleStatus",
                s.total,
                s.customer_id,
                COALESCE(s.customer_name, c.name) AS "customer_name?",
@@ -334,6 +336,7 @@ pub async fn for_sale(
 
     Ok(Some(SaleCreditSummary {
         sale_id,
+        sale_doc_number: sale.doc_number,
         sale_status: sale.status,
         customer_id: sale.customer_id,
         customer_name: sale.customer_name,
@@ -351,6 +354,7 @@ pub async fn for_sale(
 /// One note row, before its lines and refunds are attached.
 struct StoredNote {
     id: Uuid,
+    doc_number: i64,
     sale_id: Uuid,
     surplus_mode: CreditNoteSurplusMode,
     reason: Option<String>,
@@ -377,6 +381,7 @@ where
         sqlx::query!(
             r#"
             SELECT cn.id,
+                   cn.doc_number,
                    cn.sale_id,
                    cn.surplus_mode AS "surplus_mode: CreditNoteSurplusMode",
                    cn.reason,
@@ -398,6 +403,7 @@ where
         .into_iter()
         .map(|row| StoredNote {
             id: row.id,
+            doc_number: row.doc_number,
             sale_id: row.sale_id,
             surplus_mode: row.surplus_mode,
             reason: row.reason,
@@ -414,6 +420,7 @@ where
         sqlx::query!(
             r#"
             SELECT cn.id,
+                   cn.doc_number,
                    cn.sale_id,
                    cn.surplus_mode AS "surplus_mode: CreditNoteSurplusMode",
                    cn.reason,
@@ -434,6 +441,7 @@ where
         .into_iter()
         .map(|row| StoredNote {
             id: row.id,
+            doc_number: row.doc_number,
             sale_id: row.sale_id,
             surplus_mode: row.surplus_mode,
             reason: row.reason,
@@ -634,6 +642,7 @@ fn attach_children(
     CreditNoteDetail {
         note: CreditNote {
             id: note.id,
+            doc_number: note.doc_number,
             sale_id: note.sale_id,
             surplus_mode: note.surplus_mode,
             reason: note.reason,
@@ -836,12 +845,12 @@ async fn insert_note_header(
     note_id: Uuid,
     new: &NewCreditNote<'_>,
     total: Decimal,
-) -> Result<DateTime<Utc>, sqlx::Error> {
-    sqlx::query_scalar!(
+) -> Result<(i64, DateTime<Utc>), sqlx::Error> {
+    let row = sqlx::query!(
         r#"
         INSERT INTO credit_notes (id, sale_id, total, surplus_mode, reason, created_by, idempotency_key)
         VALUES ($1, $2, $3, $4, $5, $6, $7)
-        RETURNING created_at AS "created_at!"
+        RETURNING doc_number, created_at AS "created_at!"
         "#,
         note_id,
         new.sale_id,
@@ -852,7 +861,9 @@ async fn insert_note_header(
         new.idempotency_key,
     )
     .fetch_one(&mut *conn)
-    .await
+    .await?;
+
+    Ok((row.doc_number, row.created_at))
 }
 
 /// The note's item rows and the stock movements that put the returned goods
@@ -1239,8 +1250,8 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
     let note_id = Uuid::now_v7();
     let insert = insert_note_header(&mut tx, note_id, &new, total).await;
 
-    let created_at: DateTime<Utc> = match insert {
-        Ok(created_at) => created_at,
+    let (doc_number, created_at): (i64, DateTime<Utc>) = match insert {
+        Ok(row) => row,
         Err(err) if violated_constraint(&err) == Some(IDEMPOTENCY_KEY_UNIQUE) => {
             tx.rollback().await?;
             let detail = load_notes(pool, new.sale_id, new.idempotency_key)
@@ -1281,6 +1292,7 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
         detail: CreditNoteDetail {
             note: CreditNote {
                 id: note_id,
+                doc_number,
                 sale_id: new.sale_id,
                 surplus_mode: new.surplus_mode,
                 reason: new.reason.map(str::to_string),

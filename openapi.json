@@ -7821,6 +7821,7 @@
         "type": "object",
         "required": [
           "id",
+          "doc_number",
           "sale_id",
           "surplus_mode",
           "total",
@@ -7842,6 +7843,11 @@
           "debt_cancelled": {
             "type": "string",
             "description": "Open customer-account debt cancelled by this note."
+          },
+          "doc_number": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sequential human-readable document number assigned when the credit note is issued."
           },
           "id": {
             "type": "string",
@@ -9483,6 +9489,7 @@
         "type": "object",
         "required": [
           "id",
+          "doc_number",
           "purchase_id",
           "surplus_mode",
           "total",
@@ -9504,6 +9511,11 @@
           "debt_cancelled": {
             "type": "string",
             "description": "Portion of `total` that cancelled open payable debt on the purchase."
+          },
+          "doc_number": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sequential human-readable document number assigned when the purchase return is issued."
           },
           "id": {
             "type": "string",
@@ -9572,6 +9584,14 @@
             "items": {
               "$ref": "#/components/schemas/ReturnablePurchaseLineResponse"
             }
+          },
+          "purchase_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable document number of the parent purchase (`null` while draft)."
           },
           "purchase_id": {
             "type": "string",
@@ -10134,6 +10154,14 @@
           },
           "refunded_total": {
             "type": "string"
+          },
+          "sale_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable document number of the parent sale (`null` while draft)."
           },
           "sale_id": {
             "type": "string",

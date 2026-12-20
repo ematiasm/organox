@@ -525,11 +525,25 @@ CREATE TABLE public.credit_note_items (
 
 --
 
+-- Name: credit_notes_doc_number_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.credit_notes_doc_number_seq
+    AS bigint
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+
 -- Name: credit_notes; Type: TABLE; Schema: public; Owner: -
 --
 
 CREATE TABLE public.credit_notes (
     id uuid NOT NULL,
+    doc_number bigint DEFAULT nextval('public.credit_notes_doc_number_seq'::regclass) NOT NULL,
     sale_id uuid NOT NULL,
     total numeric(14,2) NOT NULL,
     reason text,
@@ -537,10 +551,13 @@ CREATE TABLE public.credit_notes (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     idempotency_key text,
     surplus_mode public.credit_note_surplus_mode DEFAULT 'wallet_refund'::public.credit_note_surplus_mode NOT NULL,
+    CONSTRAINT credit_notes_doc_number_positive CHECK ((doc_number > 0)),
     CONSTRAINT credit_notes_idempotency_key_not_blank CHECK (((idempotency_key IS NULL) OR (btrim(idempotency_key) <> ''::text))),
     CONSTRAINT credit_notes_reason_not_blank CHECK (((reason IS NULL) OR (btrim(reason) <> ''::text))),
     CONSTRAINT credit_notes_total_not_negative CHECK ((total >= (0)::numeric))
 );
+
+ALTER SEQUENCE public.credit_notes_doc_number_seq OWNED BY public.credit_notes.doc_number;
 
 --
 
@@ -729,11 +746,25 @@ CREATE TABLE public.purchase_return_items (
 
 --
 
+-- Name: purchase_returns_doc_number_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.purchase_returns_doc_number_seq
+    AS bigint
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+
 -- Name: purchase_returns; Type: TABLE; Schema: public; Owner: -
 --
 
 CREATE TABLE public.purchase_returns (
     id uuid NOT NULL,
+    doc_number bigint DEFAULT nextval('public.purchase_returns_doc_number_seq'::regclass) NOT NULL,
     purchase_id uuid NOT NULL,
     total numeric(14,2) NOT NULL,
     surplus_mode public.purchase_return_surplus_mode DEFAULT 'wallet_refund'::public.purchase_return_surplus_mode NOT NULL,
@@ -741,10 +772,13 @@ CREATE TABLE public.purchase_returns (
     idempotency_key text,
     created_by uuid NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT purchase_returns_doc_number_positive CHECK ((doc_number > 0)),
     CONSTRAINT purchase_returns_idempotency_key_not_blank CHECK (((idempotency_key IS NULL) OR (btrim(idempotency_key) <> ''::text))),
     CONSTRAINT purchase_returns_reason_not_blank CHECK (((reason IS NULL) OR (btrim(reason) <> ''::text))),
     CONSTRAINT purchase_returns_total_not_negative CHECK ((total >= (0)::numeric))
 );
+
+ALTER SEQUENCE public.purchase_returns_doc_number_seq OWNED BY public.purchase_returns.doc_number;
 
 --
 
@@ -1136,6 +1170,14 @@ ALTER TABLE ONLY public.credit_notes
 
 --
 
+-- Name: credit_notes credit_notes_doc_number_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.credit_notes
+    ADD CONSTRAINT credit_notes_doc_number_unique UNIQUE (doc_number);
+
+--
+
 -- Name: customers customers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1245,6 +1287,14 @@ ALTER TABLE ONLY public.purchase_returns
 
 ALTER TABLE ONLY public.purchase_returns
     ADD CONSTRAINT purchase_returns_id_purchase_id_unique UNIQUE (id, purchase_id);
+
+--
+
+-- Name: purchase_returns purchase_returns_doc_number_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.purchase_returns
+    ADD CONSTRAINT purchase_returns_doc_number_unique UNIQUE (doc_number);
 
 --
 
@@ -3155,6 +3205,13 @@ COMMENT ON COLUMN public.credit_note_items.unit_code IS 'Product unit code snaps
 
 --
 
+-- Name: COLUMN credit_notes.doc_number; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.credit_notes.doc_number IS 'Sequential human-readable document number assigned from credit_notes_doc_number_seq when the credit note is issued.';
+
+--
+
 -- Name: COLUMN customers.payment_term_days; Type: COMMENT; Schema: public; Owner: -
 --
 
@@ -3292,6 +3349,13 @@ COMMENT ON COLUMN public.purchase_return_items.sku IS 'Product SKU snapshot copi
 --
 
 COMMENT ON COLUMN public.purchase_return_items.unit_code IS 'Product unit code snapshot copied from the returned purchase item when the purchase return is issued; reads return this frozen value.';
+
+--
+
+-- Name: COLUMN purchase_returns.doc_number; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.purchase_returns.doc_number IS 'Sequential human-readable document number assigned from purchase_returns_doc_number_seq when the purchase return is issued.';
 
 --
 

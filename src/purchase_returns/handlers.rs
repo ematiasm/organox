@@ -87,6 +87,8 @@ pub struct PurchaseReturnRefundResponse {
 #[derive(Serialize, ToSchema)]
 pub struct PurchaseReturnResponse {
     pub id: Uuid,
+    /// Sequential human-readable document number assigned when the purchase return is issued.
+    pub doc_number: i64,
     pub purchase_id: Uuid,
     pub surplus_mode: SurplusMode,
     /// The operator's reason for the return, or `null` when none was given.
@@ -125,6 +127,8 @@ pub struct ReturnablePurchaseLineResponse {
 #[derive(Serialize, ToSchema)]
 pub struct PurchaseReturnsSummaryResponse {
     pub purchase_id: Uuid,
+    /// Sequential human-readable document number of the parent purchase (`null` while draft).
+    pub purchase_doc_number: Option<i64>,
     pub purchase_status: PurchaseStatus,
     pub supplier_id: Option<Uuid>,
     pub supplier_name: Option<String>,
@@ -233,6 +237,7 @@ async fn purchase_returns(
 
     Ok(Json(PurchaseReturnsSummaryResponse {
         purchase_id: summary.purchase_id,
+        purchase_doc_number: summary.purchase_doc_number,
         purchase_status: summary.purchase_status,
         supplier_id: summary.supplier_id,
         supplier_name: summary.supplier_name,
@@ -270,6 +275,7 @@ use crate::money::{format_money, format_quantity};
 fn to_response(detail: PurchaseReturnDetail) -> PurchaseReturnResponse {
     PurchaseReturnResponse {
         id: detail.ret.id,
+        doc_number: detail.ret.doc_number,
         purchase_id: detail.ret.purchase_id,
         surplus_mode: detail.ret.surplus_mode,
         reason: detail.ret.reason,
