@@ -41,6 +41,12 @@ pub struct PurchaseReturn {
     pub surplus_mode: SurplusMode,
     /// The operator's reason for the return, or `None` when none was given.
     pub reason: Option<String>,
+    /// Operational payment header ID created when wallet refunds were posted;
+    /// `None` for debt-only, `supplier_credit`, zero-total, or legacy returns.
+    pub payment_id: Option<Uuid>,
+    /// Sequential operational payment document number (`payments.doc_number`),
+    /// or `None` when no operational payment header was recorded.
+    pub payment_doc_number: Option<i64>,
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,
     /// Public operator attribution for the user who registered the return.

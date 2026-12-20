@@ -71,11 +71,16 @@ refunds), `docs/payments.md` (wallets and the double-entry core),
        inside the same journal entry. Because `return_credit` (`-surplus`) and
        `return_refund` (`+surplus`) net to zero on `supplier_ap`, the supplier's
        balance stays exact while the statement shows both the return and the
-       cash refund. If remaining wallet capacity is smaller than `surplus` (for
-       instance, because the purchase was settled with prior supplier credit
-       rather than wallet money), the return is refused whole with `409` naming
-       the remaining wallet capacity so the operator can choose
-       `supplier_credit` instead.
+       cash refund. When at least one cash refund tender is posted, the same
+       transaction inserts one `payments` header
+       (`kind = 'purchase_return_refund'`, `direction = 'inflow'`,
+       `supplier_id = purchase.supplier_id`, `purchase_return_id = return.id`)
+       and `payment_tenders` 1:1 with each `cash_leg` `journal_line_id`. If
+       remaining wallet capacity is smaller than `surplus` (for instance,
+       because the purchase was settled with prior supplier credit rather than
+       wallet money), the return is refused whole with `409` naming the
+       remaining wallet capacity so the operator can choose `supplier_credit`
+       instead.
      - **`supplier_credit`**: allocates `surplus` from `return_credit`
        oldest-first against any open purchases of the same supplier inside the
        same locked transaction and leaves only the remaining surplus as
@@ -83,7 +88,8 @@ refunds), `docs/payments.md` (wallets and the double-entry core),
        settled via prior return credit remain returnable and refundable via
        `POST /api/v1/suppliers/{id}/credit-refunds`. Future on-account purchase
        debt automatically consumes unallocated `return_credit` lines oldest-first
-       via `apply_available_credit`.
+       via `apply_available_credit`. No `payments` row is created for
+       `supplier_credit`, debt-only, or zero-total purchase returns.
 5. **One lock order, idempotent retries, atomic rollback.** Every positive-total
    return locks in a deadlock-free hierarchy —
    `purchases FOR NO KEY UPDATE` → `products FOR UPDATE (product_id ASC)` →
@@ -167,8 +173,8 @@ directions.
 
 | Method | Route | What it does |
 |---|---|---|
-| GET | `/api/v1/purchases/{id}/returns` | `200` `PurchaseReturnsSummaryResponse`: `purchase_doc_number` (`null` while draft), frozen `supplier_tax_id`, purchase totals, `purchase_outstanding`, `wallet_refundable_capacity`, returnable lines (each with `product_name`, `product_sku`, `unit_code` snapshots from the completed purchase), and issued returns (each carrying sequential `doc_number` and `operator: { id, display_name } \| null` `ActorRef`, preserved even if the issuing user is later deactivated) in a `REPEATABLE READ, READ ONLY` snapshot (`404` unknown purchase) |
-| POST | `/api/v1/purchases/{id}/returns` | Creates a return from `{reason?, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}` (`reason` may be omitted, `null` or blank, at most 500 characters, and is `null` in the response when none was given); `201` fresh / `200` replay `PurchaseReturnResponse` (including sequential `doc_number` assigned from `purchase_returns_doc_number_seq` and preserved on replays without advancing the sequence, `operator: { id, display_name } \| null`, and frozen `product_name`, `product_sku`, `unit_code` on each item) |
+| GET | `/api/v1/purchases/{id}/returns` | `200` `PurchaseReturnsSummaryResponse`: `purchase_doc_number` (`null` while draft), frozen `supplier_tax_id`, purchase totals, `purchase_outstanding`, `wallet_refundable_capacity`, returnable lines (each with `product_name`, `product_sku`, `unit_code` snapshots from the completed purchase), and issued returns (each carrying sequential `doc_number`, `payment_id` and `payment_doc_number` when a wallet-refund operational payment was recorded or `null` otherwise, and `operator: { id, display_name } \| null` `ActorRef`, preserved even if the issuing user is later deactivated) in a `REPEATABLE READ, READ ONLY` snapshot (`404` unknown purchase) |
+| POST | `/api/v1/purchases/{id}/returns` | Creates a return from `{reason?, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}` (`reason` may be omitted, `null` or blank, at most 500 characters, and is `null` in the response when none was given); `201` fresh / `200` replay `PurchaseReturnResponse` (including sequential `doc_number` assigned from `purchase_returns_doc_number_seq`, `payment_id` and `payment_doc_number` when wallet refunds were posted — preserved on replays without advancing either sequence — `operator: { id, display_name } \| null`, and frozen `product_name`, `product_sku`, `unit_code` on each item) |
 
 ## UI
 

@@ -2332,6 +2332,18 @@ export interface components {
             id: string;
             items: components["schemas"]["CreditNoteItemResponse"][];
             operator?: components["schemas"]["ActorRef"] | null;
+            /**
+             * Format: int64
+             * @description Sequential operational payment document number (`payments.doc_number`);
+             *     `null` when no operational payment header was recorded.
+             */
+            payment_doc_number?: number | null;
+            /**
+             * Format: uuid
+             * @description Operational payment header ID created when wallet refunds were posted;
+             *     `null` for debt-only, `customer_credit`, zero-total, or legacy notes.
+             */
+            payment_id?: string | null;
             /** @description The operator's reason for the return, or `null` when none was given. */
             reason?: string | null;
             refunds: components["schemas"]["CreditNoteRefundResponse"][];
@@ -3188,6 +3200,18 @@ export interface components {
             id: string;
             items: components["schemas"]["PurchaseReturnItemResponse"][];
             operator?: components["schemas"]["ActorRef"] | null;
+            /**
+             * Format: int64
+             * @description Sequential operational payment document number (`payments.doc_number`);
+             *     `null` when no operational payment header was recorded.
+             */
+            payment_doc_number?: number | null;
+            /**
+             * Format: uuid
+             * @description Operational payment header ID created when wallet refunds were posted;
+             *     `null` for debt-only, `supplier_credit`, zero-total, or legacy returns.
+             */
+            payment_id?: string | null;
             /** Format: uuid */
             purchase_id: string;
             /** @description The operator's reason for the return, or `null` when none was given. */

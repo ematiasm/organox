@@ -31,6 +31,10 @@ use crate::ledger::{
     self, JournalEntrySource, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry,
     NewJournalLine, PURCHASES_COST_ACCOUNT_ID, RefundableTender,
 };
+use crate::payments::operational::{
+    NewOperationalPayment, NewPaymentTender, OperationalPaymentError, OperationalPaymentKind,
+    insert_operational_payment,
+};
 use crate::purchases::model::PurchaseStatus;
 use crate::supplier_accounts::repository as supplier_accounts;
 
@@ -160,6 +164,8 @@ struct StoredReturn {
     total: Decimal,
     surplus_mode: SurplusMode,
     reason: Option<String>,
+    payment_id: Option<Uuid>,
+    payment_doc_number: Option<i64>,
     created_by: Uuid,
     created_at: DateTime<Utc>,
     operator: Option<crate::auth::ActorRef>,
@@ -172,6 +178,15 @@ fn map_account_error(err: supplier_accounts::RepoError) -> RepoError {
         supplier_accounts::RepoError::Database(sql) => RepoError::Database(sql),
         other => RepoError::Database(sqlx::Error::Protocol(format!(
             "the supplier account refused a purchase return this transaction had validated: {other}"
+        ))),
+    }
+}
+
+fn map_operational_payment_error(err: OperationalPaymentError) -> RepoError {
+    match err {
+        OperationalPaymentError::Database(sql) => RepoError::Database(sql),
+        other => RepoError::Database(sqlx::Error::Protocol(format!(
+            "operational payment insert failed for validated purchase return refund: {other}"
         ))),
     }
 }
@@ -284,11 +299,14 @@ where
                    pr.total,
                    pr.surplus_mode AS "surplus_mode: SurplusMode",
                    pr.reason,
+                   p.id AS "payment_id?",
+                   p.doc_number AS "payment_doc_number?",
                    pr.created_by,
                    pr.created_at AS "created_at!",
                    u.id AS "operator_id?",
                    u.display_name AS "operator_display_name?"
             FROM purchase_returns pr
+            LEFT JOIN payments p ON p.purchase_return_id = pr.id
             LEFT JOIN users u ON u.id = pr.created_by
             WHERE pr.purchase_id = $1 AND pr.idempotency_key = $2
             ORDER BY pr.created_at, pr.id
@@ -306,6 +324,8 @@ where
             total: row.total,
             surplus_mode: row.surplus_mode,
             reason: row.reason,
+            payment_id: row.payment_id,
+            payment_doc_number: row.payment_doc_number,
             created_by: row.created_by,
             created_at: row.created_at,
             operator: crate::auth::ActorRef::from_optional(
@@ -323,11 +343,14 @@ where
                    pr.total,
                    pr.surplus_mode AS "surplus_mode: SurplusMode",
                    pr.reason,
+                   p.id AS "payment_id?",
+                   p.doc_number AS "payment_doc_number?",
                    pr.created_by,
                    pr.created_at AS "created_at!",
                    u.id AS "operator_id?",
                    u.display_name AS "operator_display_name?"
             FROM purchase_returns pr
+            LEFT JOIN payments p ON p.purchase_return_id = pr.id
             LEFT JOIN users u ON u.id = pr.created_by
             WHERE pr.purchase_id = $1
             ORDER BY pr.created_at, pr.id
@@ -344,6 +367,8 @@ where
             total: row.total,
             surplus_mode: row.surplus_mode,
             reason: row.reason,
+            payment_id: row.payment_id,
+            payment_doc_number: row.payment_doc_number,
             created_by: row.created_by,
             created_at: row.created_at,
             operator: crate::auth::ActorRef::from_optional(
@@ -544,6 +569,8 @@ fn attach_children(
             total: ret.total,
             surplus_mode: ret.surplus_mode,
             reason: ret.reason,
+            payment_id: ret.payment_id,
+            payment_doc_number: ret.payment_doc_number,
             created_by: ret.created_by,
             created_at: ret.created_at,
             operator: ret.operator,
@@ -1066,6 +1093,15 @@ async fn insert_return_items_and_stock(
     Ok(items)
 }
 
+#[derive(Debug)]
+struct AppliedSettlement {
+    debt_cancelled: Decimal,
+    credit_granted: Decimal,
+    refunds: Vec<PurchaseReturnRefund>,
+    journal_entry_id: Option<Uuid>,
+    tenders: Vec<NewPaymentTender>,
+}
+
 /// Pass 4: post the balanced double-entry journal entry for this purchase
 /// return under Option A (ADR 0015), insert allocations, and (for
 /// `SupplierCredit`) auto-apply to other open purchases oldest-first.
@@ -1077,7 +1113,7 @@ async fn apply_settlement(
     label: &str,
     new: &NewPurchaseReturn<'_>,
     plan: SettlementPlan,
-) -> Result<(Decimal, Decimal, Vec<PurchaseReturnRefund>), RepoError> {
+) -> Result<AppliedSettlement, RepoError> {
     if (plan.debt_cancelled > Decimal::ZERO || plan.credit_granted > Decimal::ZERO)
         && lock.is_none()
     {
@@ -1085,11 +1121,18 @@ async fn apply_settlement(
     }
 
     if total <= Decimal::ZERO {
-        return Ok((Decimal::ZERO, Decimal::ZERO, Vec::new()));
+        return Ok(AppliedSettlement {
+            debt_cancelled: Decimal::ZERO,
+            credit_granted: Decimal::ZERO,
+            refunds: Vec::new(),
+            journal_entry_id: None,
+            tenders: Vec::new(),
+        });
     }
 
     let lock = lock.ok_or(RepoError::SettlementWithoutLock)?;
 
+    let entry_id = Uuid::now_v7();
     let cost_line = NewJournalLine::credit(
         PURCHASES_COST_ACCOUNT_ID,
         JournalLineKind::PurchasesLeg,
@@ -1121,13 +1164,15 @@ async fn apply_settlement(
     }
 
     let mut refunds = Vec::with_capacity(plan.planned_refunds.len());
+    let mut tenders = Vec::with_capacity(plan.planned_refunds.len());
     for (tender, share) in plan.planned_refunds {
         let cash_line =
             NewJournalLine::debit(tender.wallet_account_id, JournalLineKind::CashLeg, share)
                 .with_payment_method(Some(tender.payment_method_id));
+        let cash_line_id = cash_line.id;
         let refund_line =
             NewJournalLine::credit(lock.account_id(), JournalLineKind::ReturnRefund, share)
-                .with_counterpart(cash_line.id);
+                .with_counterpart(cash_line_id);
 
         allocs.push(NewAllocation {
             source_line_id: return_credit_id,
@@ -1137,6 +1182,14 @@ async fn apply_settlement(
         lines.push(cash_line);
         lines.push(refund_line);
 
+        tenders.push(NewPaymentTender {
+            payment_method_id: tender.payment_method_id,
+            wallet_id: tender.wallet_id,
+            amount: share,
+            journal_line_id: cash_line_id,
+            reference_number: None,
+            note: None,
+        });
         refunds.push(PurchaseReturnRefund {
             wallet_id: tender.wallet_id,
             wallet_name: tender.wallet_name,
@@ -1149,7 +1202,7 @@ async fn apply_settlement(
     ledger::post_entry(
         &mut *conn,
         NewJournalEntry {
-            id: Uuid::now_v7(),
+            id: entry_id,
             entry_type: JournalEntryType::PurchaseReturn,
             source: JournalEntrySource::PurchaseReturn(return_id),
             reverses_entry_id: None,
@@ -1176,7 +1229,13 @@ async fn apply_settlement(
         .map_err(map_account_error)?;
     }
 
-    Ok((plan.debt_cancelled, plan.credit_granted, refunds))
+    Ok(AppliedSettlement {
+        debt_cancelled: plan.debt_cancelled,
+        credit_granted: plan.credit_granted,
+        refunds,
+        journal_entry_id: Some(entry_id),
+        tenders,
+    })
 }
 
 /// Issue a purchase return atomically across `purchase_returns`,
@@ -1250,8 +1309,37 @@ pub async fn create(
 
     // Pass 4: post balanced double-entry journal entry and allocations.
     let lock = plan.lock.take();
-    let (debt_cancelled, credit_granted, refunds) =
+    let settlement =
         apply_settlement(&mut tx, lock.as_ref(), return_id, total, &label, &new, plan).await?;
+
+    let (payment_id, payment_doc_number) = if !settlement.tenders.is_empty() {
+        let journal_entry_id = settlement.journal_entry_id.ok_or_else(|| {
+            RepoError::Database(sqlx::Error::Protocol(format!(
+                "purchase return {return_id} posted wallet refunds without a journal entry"
+            )))
+        })?;
+        let recorded = insert_operational_payment(
+            &mut tx,
+            NewOperationalPayment {
+                kind: OperationalPaymentKind::PurchaseReturnRefund,
+                journal_entry_id,
+                customer_id: None,
+                supplier_id: Some(supplier_id),
+                sale_id: None,
+                purchase_id: None,
+                credit_note_id: None,
+                purchase_return_id: Some(return_id),
+                note: None,
+                created_by: new.created_by,
+                tenders: settlement.tenders,
+            },
+        )
+        .await
+        .map_err(map_operational_payment_error)?;
+        (Some(recorded.id), Some(recorded.doc_number))
+    } else {
+        (None, None)
+    };
 
     let operator = crate::auth::repository::find_actor_ref(&mut *tx, new.created_by)
         .await
@@ -1271,14 +1359,16 @@ pub async fn create(
                 total,
                 surplus_mode: new.surplus_mode,
                 reason: new.reason.map(str::to_string),
+                payment_id,
+                payment_doc_number,
                 created_by: new.created_by,
                 created_at,
                 operator,
             },
-            debt_cancelled,
-            credit_granted,
+            debt_cancelled: settlement.debt_cancelled,
+            credit_granted: settlement.credit_granted,
             items,
-            refunds,
+            refunds: settlement.refunds,
         },
         replayed: false,
     })

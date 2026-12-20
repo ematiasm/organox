@@ -823,3 +823,29 @@ fn operational_payments_supplier_accounts_schemas_are_documented() {
         );
     }
 }
+
+#[test]
+fn operational_payments_returns_schemas_are_documented() {
+    let spec = spec_json();
+    let schemas = &spec["components"]["schemas"];
+
+    for schema_name in ["CreditNoteResponse", "PurchaseReturnResponse"] {
+        let payment_id = schemas[schema_name]["properties"]
+            .get("payment_id")
+            .unwrap_or_else(|| panic!("{schema_name}.payment_id missing"));
+        let payment_id_raw = serde_json::to_string(payment_id).unwrap();
+        assert!(
+            payment_id_raw.contains("\"string\"") && payment_id_raw.contains("\"null\""),
+            "{schema_name}.payment_id must be nullable string: {payment_id_raw}"
+        );
+
+        let doc_prop = schemas[schema_name]["properties"]
+            .get("payment_doc_number")
+            .unwrap_or_else(|| panic!("{schema_name}.payment_doc_number missing"));
+        let raw = serde_json::to_string(doc_prop).unwrap();
+        assert!(
+            raw.contains("\"integer\"") && raw.contains("\"null\""),
+            "{schema_name}.payment_doc_number must be nullable integer: {raw}"
+        );
+    }
+}

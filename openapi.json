@@ -7993,6 +7993,22 @@
               }
             ]
           },
+          "payment_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential operational payment document number (`payments.doc_number`);\n`null` when no operational payment header was recorded."
+          },
+          "payment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Operational payment header ID created when wallet refunds were posted;\n`null` for debt-only, `customer_credit`, zero-total, or legacy notes."
+          },
           "reason": {
             "type": [
               "string",
@@ -9789,6 +9805,22 @@
                 "type": "null"
               }
             ]
+          },
+          "payment_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential operational payment document number (`payments.doc_number`);\n`null` when no operational payment header was recorded."
+          },
+          "payment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Operational payment header ID created when wallet refunds were posted;\n`null` for debt-only, `supplier_credit`, zero-total, or legacy returns."
           },
           "purchase_id": {
             "type": "string",
