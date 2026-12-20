@@ -11,10 +11,12 @@
 import {
 	LOCALE_TAG,
 	formatDateTime as formatDateTimeCore,
+	formatDocNumber as formatDocNumberCore,
 	formatMoney as formatMoneyCore,
 	formatNumber as formatNumberCore,
 	translate,
 	translatePlural,
+	type DocNumberKind,
 	type Locale,
 	type MessageParams
 } from './core.ts';
@@ -25,6 +27,7 @@ import { currentTimeFormat, currentTimezone } from '../settings.svelte.ts';
 
 /** Storage key for the user's choice; see `storage.ts` for the reader and writer. */
 export { LOCALE_STORAGE_KEY };
+export type { DocNumberKind };
 
 const catalogs: Record<Locale, Messages> = { en, es };
 
@@ -90,4 +93,12 @@ export function formatDateTime(iso: string): string {
 
 export function formatNumber(value: number, options?: Intl.NumberFormatOptions): string {
 	return formatNumberCore(value, locale, options);
+}
+
+/** A sequential operational document number with the active locale's prefix. */
+export function formatDocNumber(
+	kind: DocNumberKind,
+	docNumber: number | null | undefined
+): string | null {
+	return formatDocNumberCore(kind, docNumber, locale);
 }

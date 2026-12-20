@@ -33,6 +33,7 @@ export const en = {
 		name: 'Name',
 		type: 'Type',
 		document: 'Document',
+		number: 'Number',
 		email: 'Email',
 		phone: 'Phone',
 		balance: 'Balance',

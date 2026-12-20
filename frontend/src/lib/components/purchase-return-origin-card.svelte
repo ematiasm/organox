@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Purchase, PurchaseReturnsSummary } from '$lib/api/client';
 	import { formatIsoDate } from '$lib/dates';
-	import { currentLocale, formatMoney, t } from '$lib/i18n/index.svelte.ts';
+	import { currentLocale, formatDocNumber, formatMoney, t } from '$lib/i18n/index.svelte.ts';
 
 	let {
 		purchase,
@@ -10,6 +10,10 @@
 		purchase: Purchase | null;
 		summary: PurchaseReturnsSummary | null;
 	} = $props();
+
+	const purchaseDocNumber = $derived(
+		formatDocNumber('purchase', purchase?.doc_number ?? summary?.purchase_doc_number)
+	);
 </script>
 
 {#if purchase || summary}
@@ -18,6 +22,12 @@
 		class="rounded-lg border border-border bg-muted/30 p-3"
 	>
 		<dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-3">
+			{#if purchaseDocNumber}
+				<div>
+					<dt class="text-[11px] text-muted-foreground">{t('purchases.purchase')}</dt>
+					<dd class="font-mono font-medium tabular-nums">{purchaseDocNumber}</dd>
+				</div>
+			{/if}
 			<div>
 				<dt class="text-[11px] text-muted-foreground">{t('purchases.supplier')}</dt>
 				<dd class="font-medium">

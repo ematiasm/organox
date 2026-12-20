@@ -222,3 +222,41 @@ export function formatMoney(value: string | bigint | null | undefined, locale: L
 
 	return `${negative ? '-' : ''}${grouped}${decimalSeparator(tag)}${fraction}`;
 }
+
+/** Operational document types that carry a sequential display number. */
+export type DocNumberKind = 'sale' | 'purchase' | 'credit_note' | 'purchase_return' | 'payment';
+
+/** Localized display prefix per operational document type. */
+export const DOC_NUMBER_PREFIX = {
+	en: {
+		sale: 'S-',
+		purchase: 'P-',
+		credit_note: 'CN-',
+		purchase_return: 'PR-',
+		payment: 'PAY-'
+	},
+	es: {
+		sale: 'V-',
+		purchase: 'C-',
+		credit_note: 'NC-',
+		purchase_return: 'DP-',
+		payment: 'PAG-'
+	}
+} as const satisfies Record<Locale, Record<DocNumberKind, string>>;
+
+/**
+ * Format a sequential operational document number with its localized prefix
+ * (e.g. `S-42` in `en`, `V-42` in `es`). Returns `null` when absent or not a
+ * positive safe integer so callers can omit or fall back cleanly.
+ */
+export function formatDocNumber(
+	kind: DocNumberKind,
+	docNumber: number | null | undefined,
+	locale: Locale
+): string | null {
+	if (docNumber == null || !Number.isSafeInteger(docNumber) || docNumber <= 0) {
+		return null;
+	}
+	return `${DOC_NUMBER_PREFIX[locale][kind]}${docNumber}`;
+}
+

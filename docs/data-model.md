@@ -684,6 +684,17 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   `credit_note_id`, `purchase_return` `purchase_return_id`, and
   `receipt`/`payment`/`credit_refund`/`expense`/`wallet_adjustment`/`reversal`
   all four NULL.
+- **Sequential document numbers & UI prefixes**: `sales.doc_number`,
+  `purchases.doc_number`, `credit_notes.doc_number`, and
+  `purchase_returns.doc_number` store plain positive `bigint` values from
+  independent PostgreSQL sequences (`sales_doc_number_seq`,
+  `purchases_doc_number_seq`, `credit_notes_doc_number_seq`,
+  `purchase_returns_doc_number_seq`) — `NULL` on open sale/purchase drafts and
+  assigned on completion or issue without zero-padding or stored prefixes. The
+  UI formats them per active locale via `formatDocNumber`
+  (`frontend/src/lib/i18n/core.ts`): `en` uses `S-`, `P-`, `CN-`, `PR-`, `PAY-`;
+  `es` uses `V-`, `C-`, `NC-`, `DP-`, `PAG-` (`payment` prefixes are reserved
+  for upcoming payment document numbers).
 
 Quantity rules follow the product's unit (`docs/adr/0014-quantity-rules-follow-the-product-unit.md`):
 - **No quantity row for a service** across `stock_movements`, `sale_items`,

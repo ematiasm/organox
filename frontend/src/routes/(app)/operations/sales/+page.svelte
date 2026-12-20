@@ -22,6 +22,7 @@
 	import {
 		currentLocale,
 		formatDateTime,
+		formatDocNumber,
 		formatMoney,
 		formatNumber,
 		t,
@@ -101,6 +102,7 @@
 		<Table>
 			<TableHeader>
 				<TableRow>
+					<TableHead>{t('common.number')}</TableHead>
 					<TableHead>{t('common.when')}</TableHead>
 					<TableHead>{t('common.customer')}</TableHead>
 					<TableHead>{t('common.operator')}</TableHead>
@@ -112,6 +114,7 @@
 			</TableHeader>
 			<TableBody>
 				{#each data.items as sale (sale.id)}
+					{@const docNumber = formatDocNumber('sale', sale.doc_number)}
 					{@const stamp = sale.completed_at ?? sale.created_at}
 					{@const when = stamp ? formatDateTime(stamp) : t('common.none')}
 					{@const isSelected = inspected?.id === sale.id}
@@ -120,18 +123,19 @@
 						data-active={isSelected}
 						onclick={() => (inspected = sale)}
 					>
-						<!-- The date is the row's keyboard handle: this button has no handler
+						<!-- The number cell is the row's keyboard handle: this button has no handler
 						     of its own, so activating it bubbles to the row and opens the
 						     drawer, exactly like a pointer click anywhere else in the row. -->
-						<TableCell class="text-muted-foreground">
+						<TableCell class="whitespace-nowrap font-mono text-xs font-medium tabular-nums">
 							<button
 								type="button"
 								class="text-left"
-								aria-label={`${t('sales.openDetail')}: ${when}`}
+								aria-label={`${t('sales.openDetail')}: ${docNumber ?? when}`}
 							>
-								{when}
+								{docNumber ?? t('common.none')}
 							</button>
 						</TableCell>
+						<TableCell class="text-muted-foreground">{when}</TableCell>
 						<!-- The name the server carries: for a charged sale it is the one
 						     frozen at checkout, never the registry's live name. -->
 						<TableCell>{sale.customer_name ?? t('common.none')}</TableCell>
@@ -208,6 +212,7 @@
 <Sheet open={inspected !== null} onOpenChange={(open) => !open && (inspected = null)}>
 	<SheetContent side="right" class="gap-0 overflow-hidden p-0 sm:max-w-[580px]">
 		{#if inspected}
+			{@const docNumber = formatDocNumber('sale', inspected.doc_number)}
 			{@const dueDate = inspected.due_date
 				? formatIsoDate(inspected.due_date, currentLocale())
 				: t('common.none')}
@@ -216,6 +221,11 @@
 					<SheetTitle class="text-base font-semibold">
 						{t('sales.sale')}
 					</SheetTitle>
+					{#if docNumber}
+						<Badge variant="secondary" class="font-mono text-xs tabular-nums">
+							{docNumber}
+						</Badge>
+					{/if}
 					<Badge variant={inspected.status === 'completed' ? 'outline' : 'secondary'}>
 						{statusLabel(inspected.status)}
 					</Badge>

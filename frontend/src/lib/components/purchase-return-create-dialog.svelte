@@ -28,7 +28,7 @@
 		TableHeader,
 		TableRow
 	} from '$lib/components/ui/table';
-	import { formatMoney, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
+	import { formatDocNumber, formatMoney, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
 	import {
 		newPurchaseReturnIdempotencyKey,
 		purchaseReturnPreview,
@@ -170,10 +170,16 @@
 	>
 		{#if summary}
 			{@const current = summary}
+			{@const purchaseDocNumber = formatDocNumber(
+				'purchase',
+				purchase?.doc_number ?? current.purchase_doc_number
+			)}
 			<DialogHeader>
 				<DialogTitle>{t('purchaseReturn.title')}</DialogTitle>
 				<DialogDescription>
-					{t('purchases.purchase')}{#if current.supplier_name} · {current.supplier_name}{/if} {t('purchaseReturn.subtitle')}
+					{t('purchases.purchase')}{#if purchaseDocNumber}{' '}<span
+							class="font-mono font-medium text-foreground tabular-nums">{purchaseDocNumber}</span
+						>{/if}{#if current.supplier_name} · {current.supplier_name}{/if} {t('purchaseReturn.subtitle')}
 				</DialogDescription>
 			</DialogHeader>
 

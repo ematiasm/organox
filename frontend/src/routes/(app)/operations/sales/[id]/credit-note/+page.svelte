@@ -8,7 +8,14 @@
 		type CreditNoteSurplusMode
 	} from '$lib/api/client';
 	import { formatCents, maxCents, minCents, parseCents } from '$lib/money';
-	import { formatDateTime, formatMoney, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
+	import {
+		formatDateTime,
+		formatDocNumber,
+		formatMoney,
+		formatNumber,
+		t,
+		tp
+	} from '$lib/i18n/index.svelte.ts';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -201,11 +208,15 @@
 		<Button variant="outline" href="/operations/sales">{t('creditNote.back')}</Button>
 	</div>
 {:else}
+	{@const saleDocNumber = formatDocNumber('sale', credits.sale_doc_number)}
 	<div class="mb-4 flex flex-wrap items-start justify-between gap-4">
 		<div>
 			<h1 class="text-xl font-semibold tracking-tight">{t('creditNote.title')}</h1>
 			<p class="mt-1 text-sm text-muted-foreground">
 				{t('sales.sale')}
+				{#if saleDocNumber}
+					<span class="font-mono font-medium text-foreground tabular-nums">{saleDocNumber}</span>
+				{/if}
 				{#if credits.customer_name}
 					· {credits.customer_name}
 				{/if}
@@ -224,8 +235,13 @@
 	{/if}
 
 	{#if created}
+		{@const createdDocNumber = formatDocNumber('credit_note', created.doc_number)}
 		<div class="issued mb-6 rounded-lg border border-border p-4 text-sm" role="status">
-			<strong>{t('creditNote.issued')}</strong> {t('creditNote.issuedTotal', {
+			<strong>{t('creditNote.issued')}</strong>
+			{#if createdDocNumber}
+				<span class="mx-1 font-mono font-semibold tabular-nums">{createdDocNumber}</span>
+			{/if}
+			{t('creditNote.issuedTotal', {
 				total: formatMoney(created.total)
 			})}
 			<ul class="mt-2 space-y-0.5 text-muted-foreground">
@@ -456,6 +472,7 @@
 				<Table id="credit-notes-table">
 					<TableHeader>
 						<TableRow>
+							<TableHead>{t('common.number')}</TableHead>
 							<TableHead>{t('common.when')}</TableHead>
 							<TableHead>{t('common.operator')}</TableHead>
 							<TableHead>{t('common.reason')}</TableHead>
@@ -467,6 +484,9 @@
 					<TableBody>
 						{#each credits.credit_notes as note (note.id)}
 							<TableRow>
+								<TableCell class="whitespace-nowrap font-mono text-xs font-medium tabular-nums">
+									{formatDocNumber('credit_note', note.doc_number) ?? t('common.none')}
+								</TableCell>
 								<TableCell class="text-muted-foreground">{formatDateTime(note.created_at)}</TableCell>
 								<TableCell class="text-muted-foreground"
 									>{note.operator?.display_name ?? t('common.none')}</TableCell

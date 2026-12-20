@@ -12,7 +12,7 @@
 	import PartyPicker from '$lib/components/party-picker.svelte';
 	import { dueDateOverrideForComplete } from '$lib/dates';
 	import { formatCents, minCents, normalizeDecimalInput, parseCents } from '$lib/money';
-	import { formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
+	import { formatDocNumber, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import {
 		inStock,
 		normalizeQuantity,
@@ -46,6 +46,7 @@
 	let checkoutIdempotencyKey: string | null = null;
 	let scanInput: HTMLInputElement | undefined = $state();
 	let completed = $state<{
+		docNumber: number;
 		total: string;
 		paid: string | null;
 		method: string | null;
@@ -319,6 +320,7 @@
 			const creditAppliedCents = parseCents(done.credit_applied) ?? 0n;
 			const tillPayment = payments[0] ?? null;
 			completed = {
+				docNumber: done.doc_number,
 				total: done.total,
 				paid: tillPayment ? tillPayment.amount : null,
 				method: tillPayment ? (selectedMethod?.name ?? null) : null,
@@ -445,8 +447,13 @@
 		</header>
 
 		{#if completed}
+			{@const completedDocNumber = formatDocNumber('sale', completed.docNumber)}
 			<div class="done" role="status">
-				<strong>{t('pos.charged')}</strong> {t('pos.chargedTotal', { total: formatMoney(completed.total) })}
+				<strong>{t('pos.charged')}</strong>
+				{#if completedDocNumber}
+					<code class="done-doc">{completedDocNumber}</code>
+				{/if}
+				{t('pos.chargedTotal', { total: formatMoney(completed.total) })}
 				{#if completed.paid && completed.method && completed.destination}
 					{#if completed.onAccount}
 						{t('pos.paidAmount', {
@@ -1297,6 +1304,17 @@
 	.done button {
 		font-size: 0.85rem;
 		padding: 0.3rem 0.7rem;
+	}
+
+	.done-doc {
+		font-family: ui-monospace, monospace;
+		font-size: 0.8rem;
+		font-weight: 600;
+		font-variant-numeric: tabular-nums;
+		padding: 0.1rem 0.45rem;
+		border-radius: 999px;
+		border: 1px solid color-mix(in srgb, var(--color-primary) 40%, var(--color-border));
+		background: var(--color-card);
 	}
 
 	@media (max-width: 980px) {

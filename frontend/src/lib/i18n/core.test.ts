@@ -8,9 +8,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+	type DocNumberKind,
 	type HourFormat,
 	LOCALE_TAG,
 	formatDateTime,
+	formatDocNumber,
 	formatMoney,
 	formatNumber,
 	pluralCategory,
@@ -206,3 +208,53 @@ test('a plural call cannot override the count it is deciding on', () => {
 // mistake surfaces in `svelte-check` instead of as a runtime throw.
 // @ts-expect-error - `halfpair` has `_one` only, so it is not a PluralKey.
 translatePlural({ halfpair_one: 'one only' }, 'en', 'halfpair', 1);
+
+const docNumberRows: ReadonlyArray<readonly [DocNumberKind, number, 'en' | 'es', string]> = [
+	['sale', 1, 'en', 'S-1'],
+	['sale', 42, 'es', 'V-42'],
+	['purchase', 1, 'en', 'P-1'],
+	['purchase', 108, 'es', 'C-108'],
+	['credit_note', 7, 'en', 'CN-7'],
+	['credit_note', 7, 'es', 'NC-7'],
+	['purchase_return', 3, 'en', 'PR-3'],
+	['purchase_return', 3, 'es', 'DP-3'],
+	['payment', 12, 'en', 'PAY-12'],
+	['payment', 12, 'es', 'PAG-12'],
+	// Unpadded plain integers, without locale thousand grouping.
+	['sale', 10000, 'en', 'S-10000'],
+	['sale', 10000, 'es', 'V-10000']
+];
+
+test('formatDocNumber applies the localized prefix for every operational document kind', () => {
+	for (const [kind, num, locale, expected] of docNumberRows) {
+		assert.equal(
+			formatDocNumber(kind, num, locale),
+			expected,
+			`formatDocNumber(${kind}, ${num}, ${locale})`
+		);
+	}
+});
+
+test('formatDocNumber returns null for missing or non-positive/non-integer inputs', () => {
+	const invalid: ReadonlyArray<number | null | undefined> = [
+		null,
+		undefined,
+		0,
+		-1,
+		-42,
+		1.5,
+		Number.NaN,
+		Number.POSITIVE_INFINITY,
+		Number.NEGATIVE_INFINITY,
+		Number.MAX_SAFE_INTEGER + 1
+	];
+	for (const value of invalid) {
+		for (const locale of ['en', 'es'] as const) {
+			assert.equal(
+				formatDocNumber('sale', value, locale),
+				null,
+				`formatDocNumber(sale, ${String(value)}, ${locale}) must return null`
+			);
+		}
+	}
+});

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Purchase, PurchaseReturn, PurchaseReturnsSummary } from '$lib/api/client';
 	import PurchaseReturnOriginCard from '$lib/components/purchase-return-origin-card.svelte';
+	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import {
 		Dialog,
@@ -18,7 +19,13 @@
 		TableHeader,
 		TableRow
 	} from '$lib/components/ui/table';
-	import { formatDateTime, formatMoney, formatNumber, t } from '$lib/i18n/index.svelte.ts';
+	import {
+		formatDateTime,
+		formatDocNumber,
+		formatMoney,
+		formatNumber,
+		t
+	} from '$lib/i18n/index.svelte.ts';
 
 	let {
 		purchaseReturn,
@@ -43,9 +50,15 @@
 	<DialogContent class="max-h-[85vh] overflow-y-auto sm:max-w-xl" data-slot="purchase-return-detail-dialog">
 		{#if purchaseReturn}
 			{@const ret = purchaseReturn}
+			{@const returnDocNumber = formatDocNumber('purchase_return', ret.doc_number)}
 			<DialogHeader>
-				<DialogTitle class="font-mono text-base">
-					{t('account.document.purchaseReturnTitle')}
+				<DialogTitle class="flex flex-wrap items-center gap-2 text-base">
+					<span>{t('account.document.purchaseReturnTitle')}</span>
+					{#if returnDocNumber}
+						<Badge variant="secondary" class="font-mono text-xs tabular-nums">
+							{returnDocNumber}
+						</Badge>
+					{/if}
 				</DialogTitle>
 				<DialogDescription>
 					{t('account.document.purchaseReturnSubtitle', {

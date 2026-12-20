@@ -29,6 +29,7 @@ export const es = {
 		name: 'Nombre',
 		type: 'Tipo',
 		document: 'Documento',
+		number: 'Número',
 		email: 'Correo electrónico',
 		phone: 'Teléfono',
 		balance: 'Saldo',
