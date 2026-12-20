@@ -7,6 +7,7 @@
 pub mod handlers;
 pub mod model;
 pub mod operational;
+pub mod operational_reads;
 pub mod repository;
 pub mod service;
 

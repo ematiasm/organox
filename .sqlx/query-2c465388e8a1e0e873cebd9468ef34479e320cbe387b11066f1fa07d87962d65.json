@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COUNT(*) AS \"count!\"\n        FROM payments p\n        LEFT JOIN customers c ON c.id = p.customer_id\n        LEFT JOIN suppliers sup ON sup.id = p.supplier_id\n        WHERE ($1::text IS NULL OR p.kind = $1)\n          AND ($2::text IS NULL OR p.direction = $2)\n          AND (\n              $3::uuid IS NULL\n              OR EXISTS (\n                  SELECT 1\n                  FROM payment_tenders pt_w\n                  WHERE pt_w.payment_id = p.id\n                    AND pt_w.wallet_id = $3\n              )\n          )\n          AND (\n              $4::uuid IS NULL\n              OR EXISTS (\n                  SELECT 1\n                  FROM payment_tenders pt_m\n                  WHERE pt_m.payment_id = p.id\n                    AND pt_m.payment_method_id = $4\n              )\n          )\n          AND ($5::uuid IS NULL OR p.customer_id = $5)\n          AND ($6::uuid IS NULL OR p.supplier_id = $6)\n          AND ($7::timestamptz IS NULL OR p.created_at >= $7)\n          AND ($8::timestamptz IS NULL OR p.created_at <= $8)\n          AND (\n              $9::text IS NULL\n              OR CAST(p.doc_number AS TEXT) ILIKE $9::text ESCAPE E'\\\\'\n              OR ('PAY-' || CAST(p.doc_number AS TEXT)) ILIKE $9::text ESCAPE E'\\\\'\n              OR ('PAG-' || CAST(p.doc_number AS TEXT)) ILIKE $9::text ESCAPE E'\\\\'\n              OR p.note ILIKE $9::text ESCAPE E'\\\\'\n              OR c.name ILIKE $9::text ESCAPE E'\\\\'\n              OR sup.name ILIKE $9::text ESCAPE E'\\\\'\n              OR EXISTS (\n                  SELECT 1\n                  FROM payment_tenders pt_q\n                  WHERE pt_q.payment_id = p.id\n                    AND (\n                        pt_q.reference_number ILIKE $9::text ESCAPE E'\\\\'\n                        OR pt_q.note ILIKE $9::text ESCAPE E'\\\\'\n                    )\n              )\n          )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2c465388e8a1e0e873cebd9468ef34479e320cbe387b11066f1fa07d87962d65"
+}

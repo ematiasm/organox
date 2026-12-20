@@ -30,6 +30,9 @@ pub enum RepoError {
     #[error("the name is already in use")]
     NameTaken,
 
+    #[error("invalid operational payment data: {0}")]
+    InvalidPaymentData(#[from] super::operational::ParsePaymentEnumError),
+
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -462,6 +465,9 @@ pub async fn list_movements(
                        ELSE NULL
                    END AS purchase_id,
                    jl.payment_method_id,
+                   p.id AS "payment_id?",
+                   p.doc_number AS "payment_doc_number?",
+                   pt.reference_number AS "reference_number?",
                    je.note,
                    je.created_by,
                    u.id AS "operator_id?",
@@ -469,6 +475,8 @@ pub async fn list_movements(
                    je.posted_at
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
+            LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.id
+            LEFT JOIN payments p ON p.id = pt.payment_id
             LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id
             LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id
             LEFT JOIN users u ON u.id = je.created_by
@@ -495,6 +503,9 @@ pub async fn list_movements(
                 sale_id: row.sale_id,
                 purchase_id: row.purchase_id,
                 payment_method_id: row.payment_method_id,
+                payment_id: row.payment_id,
+                payment_doc_number: row.payment_doc_number,
+                reference_number: row.reference_number,
                 note: row.note,
                 created_by: Some(row.created_by),
                 operator: crate::auth::ActorRef::from_optional(
@@ -542,6 +553,9 @@ pub async fn list_movements(
                            ELSE NULL
                        END AS purchase_id,
                        jl.payment_method_id,
+                       p.id AS "payment_id?",
+                       p.doc_number AS "payment_doc_number?",
+                       pt.reference_number AS "reference_number?",
                        je.note,
                        je.created_by,
                        u.id AS "operator_id?",
@@ -549,6 +563,8 @@ pub async fn list_movements(
                        je.posted_at
                 FROM journal_lines jl
                 JOIN journal_entries je ON je.id = jl.entry_id
+                LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.id
+                LEFT JOIN payments p ON p.id = pt.payment_id
                 LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id
                 LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id
                 LEFT JOIN users u ON u.id = je.created_by
@@ -578,6 +594,9 @@ pub async fn list_movements(
                     sale_id: row.sale_id,
                     purchase_id: row.purchase_id,
                     payment_method_id: row.payment_method_id,
+                    payment_id: row.payment_id,
+                    payment_doc_number: row.payment_doc_number,
+                    reference_number: row.reference_number,
                     note: row.note,
                     created_by: Some(row.created_by),
                     operator: crate::auth::ActorRef::from_optional(

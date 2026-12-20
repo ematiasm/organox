@@ -128,6 +128,8 @@ pub struct Problem {
         crate::sales::handlers::list_sales,
         crate::credit_notes::handlers::create_credit_note,
         crate::credit_notes::handlers::sale_credit_notes,
+        crate::payments::handlers::list_payments,
+        crate::payments::handlers::get_payment,
         crate::payments::handlers::list_wallets,
         crate::payments::handlers::create_wallet,
         crate::payments::handlers::get_wallet,
@@ -251,6 +253,12 @@ pub struct Problem {
         crate::sales::handlers::SetSaleCustomerRequest,
         crate::sales::handlers::SetSaleDueDateRequest,
         crate::sales::model::SaleStatus,
+        crate::payments::handlers::OperationalPaymentsPageResponse,
+        crate::payments::handlers::OperationalPaymentListItemResponse,
+        crate::payments::handlers::OperationalPaymentDetailResponse,
+        crate::payments::handlers::OperationalPaymentTenderResponse,
+        crate::payments::operational::OperationalPaymentKind,
+        crate::payments::operational::PaymentDirection,
         crate::payments::handlers::WalletResponse,
         crate::payments::handlers::PaymentMethodResponse,
         crate::payments::handlers::WalletMovementResponse,
@@ -441,6 +449,8 @@ mod tests {
             "/api/v1/purchases/{id}/complete",
             "/api/v1/purchases/{id}/cancel",
             "/api/v1/purchases/{id}/returns",
+            "/api/v1/payments",
+            "/api/v1/payments/{id}",
         ] {
             assert!(
                 paths.contains_key(expected),
@@ -597,6 +607,10 @@ mod tests {
             ("AddPurchaseItemRequest", &["quantity", "unit_cost"]),
             ("SetPurchaseItemRequest", &["quantity", "unit_cost"]),
             ("PurchasePaymentRequest", &["amount"]),
+            ("OperationalPaymentListItemResponse", &["total"]),
+            ("OperationalPaymentDetailResponse", &["total"]),
+            ("OperationalPaymentTenderResponse", &["amount"]),
+            ("WalletMovementResponse", &["amount", "signed_amount"]),
         ];
 
         let doc = json();

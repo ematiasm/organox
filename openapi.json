@@ -1868,6 +1868,209 @@
         }
       }
     },
+    "/api/v1/payments": {
+      "get": {
+        "tags": [
+          "payments"
+        ],
+        "summary": "List unified operational payments, newest first, with optional filters.",
+        "operationId": "payments_list_payments",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Filter by operational payment kind.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/OperationalPaymentKind"
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "description": "Filter by cash direction (`inflow` or `outflow`).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PaymentDirection"
+            }
+          },
+          {
+            "name": "wallet_id",
+            "in": "query",
+            "description": "Filter payments having at least one tender targeting this wallet.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "payment_method_id",
+            "in": "query",
+            "description": "Filter payments having at least one tender using this payment method.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "customer_id",
+            "in": "query",
+            "description": "Filter by customer counterparty.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "supplier_id",
+            "in": "query",
+            "description": "Filter by supplier counterparty.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive lower bound on `created_at` (RFC 3339 timestamp).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Inclusive upper bound on `created_at` (RFC 3339 timestamp).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Case-insensitive substring search across payment `doc_number` (raw or\n`PAY-`/`PAG-` prefixed), tender `reference_number`, tender/payment `note`,\ncustomer name, and supplier name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of payments to return (default 50, clamped to 1..=200).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Payments to skip from the newest (default 0, clamped >= 0).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operational payments page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationalPaymentsPageResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed query parameter",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/payments/{id}": {
+      "get": {
+        "tags": [
+          "payments"
+        ],
+        "summary": "Inspect one operational payment with its full ordered tender breakdown.",
+        "operationId": "payments_get_payment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Operational payment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operational payment detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationalPaymentDetailResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Operational payment not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/product-groups": {
       "get": {
         "tags": [
@@ -8491,6 +8694,416 @@
           }
         }
       },
+      "OperationalPaymentDetailResponse": {
+        "type": "object",
+        "description": "Full operational payment detail returned by `GET /api/v1/payments/{id}`.",
+        "required": [
+          "id",
+          "doc_number",
+          "kind",
+          "direction",
+          "total",
+          "journal_entry_id",
+          "created_at",
+          "tenders"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "credit_note_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "credit_note_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "customer_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "customer_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "direction": {
+            "$ref": "#/components/schemas/PaymentDirection"
+          },
+          "doc_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "journal_entry_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/OperationalPaymentKind"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who recorded the payment."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "purchase_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "purchase_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "purchase_return_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "purchase_return_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "sale_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "sale_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "supplier_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "supplier_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tenders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperationalPaymentTenderResponse"
+            }
+          },
+          "total": {
+            "type": "string",
+            "example": "150.00"
+          }
+        }
+      },
+      "OperationalPaymentKind": {
+        "type": "string",
+        "description": "Operational business event represented by a row in `payments`.",
+        "enum": [
+          "sale_payment",
+          "purchase_payment",
+          "customer_receipt",
+          "supplier_payment",
+          "credit_note_refund",
+          "purchase_return_refund",
+          "customer_credit_refund",
+          "supplier_credit_refund"
+        ]
+      },
+      "OperationalPaymentListItemResponse": {
+        "type": "object",
+        "description": "Summary item returned by `GET /api/v1/payments`.",
+        "required": [
+          "id",
+          "doc_number",
+          "kind",
+          "direction",
+          "total",
+          "tenders_count",
+          "payment_method_names",
+          "wallet_names",
+          "reference_numbers",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "credit_note_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "credit_note_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "customer_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "customer_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "direction": {
+            "$ref": "#/components/schemas/PaymentDirection"
+          },
+          "doc_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/OperationalPaymentKind"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef",
+                "description": "Public operator attribution for the user who recorded the payment."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "payment_method_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "purchase_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "purchase_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "purchase_return_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "purchase_return_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "reference_numbers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sale_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "sale_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "supplier_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "supplier_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tenders_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "string",
+            "example": "150.00"
+          },
+          "wallet_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "OperationalPaymentTenderResponse": {
+        "type": "object",
+        "description": "One tender leg inside an operational payment detail response.",
+        "required": [
+          "id",
+          "line_no",
+          "payment_method_id",
+          "payment_method_name",
+          "wallet_id",
+          "wallet_name",
+          "amount",
+          "created_at"
+        ],
+        "properties": {
+          "amount": {
+            "type": "string",
+            "example": "150.00"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "line_no": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "payment_method_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "payment_method_name": {
+            "type": "string"
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wallet_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "wallet_name": {
+            "type": "string"
+          }
+        }
+      },
+      "OperationalPaymentsPageResponse": {
+        "type": "object",
+        "description": "Paginated list of operational payments.",
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperationalPaymentListItemResponse"
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "OutstandingPurchaseResponse": {
         "type": "object",
         "description": "One completed purchase that still has an open payable on the supplier's\naccount.",
@@ -8713,6 +9326,14 @@
             "example": "175.00"
           }
         }
+      },
+      "PaymentDirection": {
+        "type": "string",
+        "description": "Cash direction of an operational payment from the business's perspective.",
+        "enum": [
+          "inflow",
+          "outflow"
+        ]
       },
       "PaymentMethodResponse": {
         "type": "object",
@@ -12411,6 +13032,22 @@
               }
             ]
           },
+          "payment_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential operational payment document number (`payments.doc_number`),\nor `null` when no operational payment header is linked."
+          },
+          "payment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Unified operational payment header id (`payments.id`) when this movement\nbelongs to an operational payment; `null` for manual movements and\nlegacy baseline rows lacking a `payments` header."
+          },
           "payment_method_id": {
             "type": [
               "string",
@@ -12426,6 +13063,13 @@
             ],
             "format": "uuid",
             "description": "Set for a `purchase_payment` or `purchase_refund`: which purchase this\nmoney paid out or came back for."
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional external payment reference recorded on the linked tender, or\n`null` when absent."
           },
           "sale_id": {
             "type": [

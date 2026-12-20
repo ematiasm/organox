@@ -175,7 +175,14 @@ async fn movement_count(pool: &PgPool, wallet: Uuid) -> i64 {
 
 #[sqlx::test]
 async fn payments_endpoints_require_a_session(pool: PgPool) {
-    for uri in ["/api/v1/wallets", "/api/v1/payment-methods"] {
+    let missing = Uuid::now_v7();
+    let payment_detail = format!("/api/v1/payments/{missing}");
+    for uri in [
+        "/api/v1/payments",
+        payment_detail.as_str(),
+        "/api/v1/wallets",
+        "/api/v1/payment-methods",
+    ] {
         let response = app(pool.clone())
             .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
             .await
@@ -1031,4 +1038,800 @@ async fn manual_movement_on_inactive_wallet_returns_422(pool: PgPool) {
     .await;
     assert_eq!(ok_status, StatusCode::CREATED);
     assert_eq!(movement_count(&pool, wallet).await, 1);
+}
+
+// --- Operational Payments Read API & Wallet Movements Enrichment --------
+
+async fn login_as(pool: &PgPool, username: &str, display_name: &str, role: Role) -> (Uuid, String) {
+    let password = test_password();
+    let parsed_username = validation::ValidatedUsername::parse(username).expect("username");
+    let parsed_display =
+        validation::ValidatedDisplayName::parse(display_name).expect("display_name");
+    let hash = password::hash(&password).expect("hash");
+    let user_id = repository::create_user(
+        pool,
+        NewUser {
+            username: &parsed_username,
+            display_name: &parsed_display,
+            email: None,
+            password_hash: &hash,
+            role,
+        },
+    )
+    .await
+    .expect("user");
+
+    let response = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "username": username, "password": password }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = response
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    (user_id, cookie)
+}
+
+async fn req_expect(
+    pool: &PgPool,
+    cookie: &str,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    expected: StatusCode,
+) -> Value {
+    let (status, payload) = call(pool, cookie, method, uri, body).await;
+    assert_eq!(status, expected, "{method} {uri} -> {payload}");
+    payload
+}
+
+async fn get_ok(pool: &PgPool, cookie: &str, uri: &str) -> Value {
+    req_expect(pool, cookie, "GET", uri, None, StatusCode::OK).await
+}
+
+fn uuid_field(val: &Value, key: &str) -> Uuid {
+    Uuid::parse_str(val[key].as_str().unwrap()).unwrap()
+}
+
+#[sqlx::test]
+async fn operational_payments_list_filters_pagination_detail_and_rbac(pool: PgPool) {
+    let (_owner_id, owner_cookie) = login_as(&pool, "owner", "Store Owner", Role::Owner).await;
+    let (_manager_id, manager_cookie) =
+        login_as(&pool, "manager", "Shift Manager", Role::Manager).await;
+
+    let cash_wallet = create_wallet(&pool, &owner_cookie, "Cash Box").await;
+    let bank_wallet = create_wallet(&pool, &owner_cookie, "Bank Account").await;
+    let cash_method = create_method(&pool, &owner_cookie, "Cash", cash_wallet).await;
+    let transfer_method = create_method(&pool, &owner_cookie, "Transfer", bank_wallet).await;
+
+    let product = uuid_field(
+        &req_expect(
+            &pool,
+            &owner_cookie,
+            "POST",
+            "/api/v1/products",
+            Some(json!({ "kind": "product", "name": "Espresso Beans", "price": "50.00" })),
+            StatusCode::CREATED,
+        )
+        .await,
+        "id",
+    );
+    let customer = uuid_field(
+        &req_expect(
+            &pool,
+            &owner_cookie,
+            "POST",
+            "/api/v1/customers",
+            Some(json!({ "name": "Alice %_Store" })),
+            StatusCode::CREATED,
+        )
+        .await,
+        "id",
+    );
+    let supplier = uuid_field(
+        &req_expect(
+            &pool,
+            &owner_cookie,
+            "POST",
+            "/api/v1/suppliers",
+            Some(json!({ "name": "Bravo Supply Co" })),
+            StatusCode::CREATED,
+        )
+        .await,
+        "id",
+    );
+
+    // 1. Purchase payment (outflow, 60.00 Transfer + 40.00 on account; stocks 10 units).
+    let purchase_id = uuid_field(
+        &req_expect(
+            &pool,
+            &owner_cookie,
+            "POST",
+            "/api/v1/purchases/draft",
+            None,
+            StatusCode::CREATED,
+        )
+        .await,
+        "id",
+    );
+    req_expect(
+        &pool,
+        &owner_cookie,
+        "PUT",
+        &format!("/api/v1/purchases/{purchase_id}/supplier"),
+        Some(json!({ "supplier_id": supplier })),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    req_expect(
+        &pool,
+        &owner_cookie,
+        "POST",
+        &format!("/api/v1/purchases/{purchase_id}/items"),
+        Some(json!({ "product_id": product, "quantity": "10", "unit_cost": "10.00" })),
+        StatusCode::OK,
+    )
+    .await;
+    let completed_p = req_expect(
+        &pool,
+        &owner_cookie,
+        "POST",
+        &format!("/api/v1/purchases/{purchase_id}/complete"),
+        Some(json!({
+            "payments": [{
+                "payment_method_id": transfer_method,
+                "amount": "60.00",
+                "reference_number": "WIRE-100",
+                "note": "Supplier wire"
+            }],
+            "on_account": "40.00",
+            "note": "Initial stock purchase"
+        })),
+        StatusCode::OK,
+    )
+    .await;
+    let purchase_doc_number = completed_p["doc_number"].as_i64().unwrap();
+    let purchase_payment_id = uuid_field(&completed_p, "payment_id");
+
+    // 2. Supplier payment (outflow, 40.00 Cash).
+    let supplier_payment_id = uuid_field(
+        &req_expect(
+            &pool,
+            &owner_cookie,
+            "POST",
+            &format!("/api/v1/suppliers/{supplier}/payments"),
+            Some(json!({
+                "payment_method_id": cash_method,
+                "amount": "40.00",
+                "reference_number": "SUP-REC-20",
+                "note": "Settled balance"
+            })),
+            StatusCode::CREATED,
+        )
+        .await,
+        "operational_payment_id",
+    );
+
+    // 3. Sale payment (inflow, split 120.00 Cash + 30.00 Transfer + 50.00 on account).
+    let sale_id = uuid_field(
+        &req_expect(
+            &pool,
+            &owner_cookie,
+            "POST",
+            "/api/v1/sales/draft",
+            None,
+            StatusCode::CREATED,
+        )
+        .await,
+        "id",
+    );
+    req_expect(
+        &pool,
+        &owner_cookie,
+        "PUT",
+        &format!("/api/v1/sales/{sale_id}/customer"),
+        Some(json!({ "customer_id": customer })),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    req_expect(
+        &pool,
+        &owner_cookie,
+        "POST",
+        &format!("/api/v1/sales/{sale_id}/items"),
+        Some(json!({ "product_id": product, "quantity": "4" })),
+        StatusCode::OK,
+    )
+    .await;
+    let completed_s = req_expect(
+        &pool,
+        &owner_cookie,
+        "POST",
+        &format!("/api/v1/sales/{sale_id}/complete"),
+        Some(json!({
+            "payments": [
+                {
+                    "payment_method_id": cash_method,
+                    "amount": "120.00",
+                    "reference_number": "TILL-01",
+                    "note": "Cash leg"
+                },
+                {
+                    "payment_method_id": transfer_method,
+                    "amount": "30.00",
+                    "reference_number": "TRF-02",
+                    "note": "Bank leg"
+                }
+            ],
+            "on_account": "50.00"
+        })),
+        StatusCode::OK,
+    )
+    .await;
+    let sale_doc_number = completed_s["doc_number"].as_i64().unwrap();
+    let sale_payment_id = uuid_field(&completed_s, "payment_id");
+    let sale_payment_doc_number = completed_s["payment_doc_number"].as_i64().unwrap();
+
+    // 4. Customer receipt (inflow, 50.00 Transfer).
+    let customer_receipt_id = uuid_field(
+        &req_expect(
+            &pool,
+            &owner_cookie,
+            "POST",
+            &format!("/api/v1/customers/{customer}/receipts"),
+            Some(json!({
+                "payment_method_id": transfer_method,
+                "amount": "50.00",
+                "reference_number": "CUST-50",
+                "note": "Account collection"
+            })),
+            StatusCode::CREATED,
+        )
+        .await,
+        "operational_payment_id",
+    );
+
+    // 5. Credit note wallet refund (outflow, 50.00 returning 1 unit).
+    let cn = req_expect(
+        &pool,
+        &owner_cookie,
+        "POST",
+        &format!("/api/v1/sales/{sale_id}/credit-notes"),
+        Some(json!({
+            "reason": "Damaged bag",
+            "surplus_mode": "wallet_refund",
+            "items": [{ "product_id": product, "quantity": "1" }]
+        })),
+        StatusCode::CREATED,
+    )
+    .await;
+    let credit_note_id = uuid_field(&cn, "id");
+    let credit_note_doc_number = cn["doc_number"].as_i64().unwrap();
+    let cn_payment_id = uuid_field(&cn, "payment_id");
+
+    // Default listing: newest first (`created_at DESC, id DESC`), total = 5.
+    let list = get_ok(&pool, &owner_cookie, "/api/v1/payments").await;
+    assert_eq!(list["total"], 5);
+    assert_eq!(list["limit"], 50);
+    assert_eq!(list["offset"], 0);
+    let items = list["items"].as_array().unwrap();
+    let expected_order = vec![
+        cn_payment_id.to_string(),
+        customer_receipt_id.to_string(),
+        sale_payment_id.to_string(),
+        supplier_payment_id.to_string(),
+        purchase_payment_id.to_string(),
+    ];
+    let actual_order: Vec<String> = items
+        .iter()
+        .map(|it| it["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(actual_order, expected_order);
+
+    // Split-tender sale payment summary row exposes ordered tender arrays and operator (never created_by).
+    let sale_item = &items[2];
+    assert_eq!(sale_item["kind"], "sale_payment");
+    assert_eq!(sale_item["direction"], "inflow");
+    assert_eq!(sale_item["total"], "150.00");
+    assert_eq!(sale_item["doc_number"], sale_payment_doc_number);
+    assert_eq!(sale_item["customer_id"], customer.to_string());
+    assert_eq!(sale_item["customer_name"], "Alice %_Store");
+    assert_eq!(sale_item["sale_id"], sale_id.to_string());
+    assert_eq!(sale_item["sale_doc_number"], sale_doc_number);
+    assert_eq!(sale_item["tenders_count"], 2);
+    assert_eq!(
+        sale_item["payment_method_names"],
+        json!(["Cash", "Transfer"])
+    );
+    assert_eq!(
+        sale_item["wallet_names"],
+        json!(["Cash Box", "Bank Account"])
+    );
+    assert_eq!(sale_item["reference_numbers"], json!(["TILL-01", "TRF-02"]));
+    assert_eq!(sale_item["operator"]["display_name"], "Store Owner");
+    assert!(sale_item.get("created_by").is_none());
+
+    // Pagination: windowed pages + out-of-range offset still reports exact total.
+    let p0 = get_ok(&pool, &owner_cookie, "/api/v1/payments?limit=2&offset=0").await;
+    assert_eq!(
+        (&p0["total"], &p0["limit"], &p0["offset"]),
+        (&json!(5), &json!(2), &json!(0))
+    );
+    assert_eq!(p0["items"][0]["id"], expected_order[0]);
+    assert_eq!(p0["items"][1]["id"], expected_order[1]);
+
+    let p1 = get_ok(&pool, &owner_cookie, "/api/v1/payments?limit=2&offset=2").await;
+    assert_eq!(p1["total"], 5);
+    assert_eq!(p1["items"][0]["id"], expected_order[2]);
+    assert_eq!(p1["items"][1]["id"], expected_order[3]);
+
+    let p_past = get_ok(&pool, &owner_cookie, "/api/v1/payments?limit=2&offset=20").await;
+    assert_eq!(p_past["total"], 5);
+    assert!(p_past["items"].as_array().unwrap().is_empty());
+
+    // Filters: kind, direction, wallet_id, payment_method_id, customer_id, supplier_id.
+    for (kind, expected_id) in [
+        ("sale_payment", sale_payment_id),
+        ("purchase_payment", purchase_payment_id),
+        ("customer_receipt", customer_receipt_id),
+        ("supplier_payment", supplier_payment_id),
+        ("credit_note_refund", cn_payment_id),
+    ] {
+        let res = get_ok(
+            &pool,
+            &owner_cookie,
+            &format!("/api/v1/payments?kind={kind}"),
+        )
+        .await;
+        assert_eq!(res["total"], 1, "kind={kind}");
+        assert_eq!(res["items"][0]["id"], expected_id.to_string());
+    }
+
+    assert_eq!(
+        get_ok(&pool, &owner_cookie, "/api/v1/payments?direction=inflow").await["total"],
+        2
+    );
+    assert_eq!(
+        get_ok(&pool, &owner_cookie, "/api/v1/payments?direction=outflow").await["total"],
+        3
+    );
+
+    let by_bank = get_ok(
+        &pool,
+        &owner_cookie,
+        &format!("/api/v1/payments?wallet_id={bank_wallet}"),
+    )
+    .await;
+    let bank_ids: Vec<&str> = by_bank["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert!(bank_ids.contains(&purchase_payment_id.to_string().as_str()));
+    assert!(bank_ids.contains(&sale_payment_id.to_string().as_str()));
+    assert!(bank_ids.contains(&customer_receipt_id.to_string().as_str()));
+    assert!(!bank_ids.contains(&supplier_payment_id.to_string().as_str()));
+
+    let by_cash_method = get_ok(
+        &pool,
+        &owner_cookie,
+        &format!("/api/v1/payments?payment_method_id={cash_method}"),
+    )
+    .await;
+    let cash_ids: Vec<&str> = by_cash_method["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert!(cash_ids.contains(&supplier_payment_id.to_string().as_str()));
+    assert!(cash_ids.contains(&sale_payment_id.to_string().as_str()));
+    assert!(!cash_ids.contains(&purchase_payment_id.to_string().as_str()));
+    assert!(!cash_ids.contains(&customer_receipt_id.to_string().as_str()));
+
+    assert_eq!(
+        get_ok(
+            &pool,
+            &owner_cookie,
+            &format!("/api/v1/payments?customer_id={customer}")
+        )
+        .await["total"],
+        3
+    );
+    assert_eq!(
+        get_ok(
+            &pool,
+            &owner_cookie,
+            &format!("/api/v1/payments?supplier_id={supplier}")
+        )
+        .await["total"],
+        2
+    );
+
+    // Date-range filters (`from` / `to` inclusive).
+    let encoded_ts = sale_item["created_at"]
+        .as_str()
+        .unwrap()
+        .replace('+', "%2B");
+    let exact_window = get_ok(
+        &pool,
+        &owner_cookie,
+        &format!("/api/v1/payments?from={encoded_ts}&to={encoded_ts}"),
+    )
+    .await;
+    assert!(
+        exact_window["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == sale_payment_id.to_string())
+    );
+    assert_eq!(
+        get_ok(
+            &pool,
+            &owner_cookie,
+            "/api/v1/payments?from=2099-01-01T00:00:00Z"
+        )
+        .await["total"],
+        0
+    );
+    assert_eq!(
+        get_ok(
+            &pool,
+            &owner_cookie,
+            "/api/v1/payments?to=2000-01-01T00:00:00Z"
+        )
+        .await["total"],
+        0
+    );
+
+    // Search (`q`): doc_number, PAY-/PAG- prefix, reference_number, tender/payment note, counterparty, LIKE escaping, blank.
+    for (query, expected_id) in [
+        (format!("q={sale_payment_doc_number}"), sale_payment_id),
+        (format!("q=PAY-{sale_payment_doc_number}"), sale_payment_id),
+        (format!("q=pag-{sale_payment_doc_number}"), sale_payment_id),
+        ("q=trf-02".to_string(), sale_payment_id),
+        ("q=Bank%20leg".to_string(), sale_payment_id),
+        ("q=wire-100".to_string(), purchase_payment_id),
+        ("q=Settled%20balance".to_string(), supplier_payment_id),
+    ] {
+        let res = get_ok(&pool, &owner_cookie, &format!("/api/v1/payments?{query}")).await;
+        assert_eq!(res["total"], 1, "{query}: {res}");
+        assert_eq!(res["items"][0]["id"], expected_id.to_string(), "{query}");
+    }
+    assert_eq!(
+        get_ok(&pool, &owner_cookie, "/api/v1/payments?q=bravo").await["total"],
+        2
+    );
+    assert_eq!(
+        get_ok(&pool, &owner_cookie, "/api/v1/payments?q=%25_Store").await["total"],
+        3,
+        "literal `%_Store` must match only Alice %_Store payments"
+    );
+    assert_eq!(
+        get_ok(&pool, &owner_cookie, "/api/v1/payments?q=%20%20").await["total"],
+        5
+    );
+
+    // Detail endpoint (`GET /api/v1/payments/{id}`): full header + ordered tenders.
+    let detail = get_ok(
+        &pool,
+        &owner_cookie,
+        &format!("/api/v1/payments/{sale_payment_id}"),
+    )
+    .await;
+    assert_eq!(detail["id"], sale_payment_id.to_string());
+    assert_eq!(detail["doc_number"], sale_payment_doc_number);
+    assert_eq!(detail["kind"], "sale_payment");
+    assert_eq!(detail["direction"], "inflow");
+    assert_eq!(detail["total"], "150.00");
+    assert!(Uuid::parse_str(detail["journal_entry_id"].as_str().unwrap()).is_ok());
+    assert_eq!(detail["customer_id"], customer.to_string());
+    assert_eq!(detail["customer_name"], "Alice %_Store");
+    assert_eq!(detail["sale_id"], sale_id.to_string());
+    assert_eq!(detail["sale_doc_number"], sale_doc_number);
+    assert_eq!(detail["operator"]["display_name"], "Store Owner");
+    assert!(detail.get("created_by").is_none());
+
+    let tenders = detail["tenders"].as_array().unwrap();
+    assert_eq!(tenders.len(), 2);
+    assert_eq!(
+        (
+            &tenders[0]["line_no"],
+            &tenders[0]["payment_method_id"],
+            &tenders[0]["payment_method_name"],
+            &tenders[0]["wallet_id"],
+            &tenders[0]["wallet_name"],
+            &tenders[0]["amount"],
+            &tenders[0]["reference_number"],
+            &tenders[0]["note"],
+        ),
+        (
+            &json!(1),
+            &json!(cash_method.to_string()),
+            &json!("Cash"),
+            &json!(cash_wallet.to_string()),
+            &json!("Cash Box"),
+            &json!("120.00"),
+            &json!("TILL-01"),
+            &json!("Cash leg"),
+        )
+    );
+    assert_eq!(
+        (
+            &tenders[1]["line_no"],
+            &tenders[1]["payment_method_id"],
+            &tenders[1]["payment_method_name"],
+            &tenders[1]["wallet_id"],
+            &tenders[1]["wallet_name"],
+            &tenders[1]["amount"],
+            &tenders[1]["reference_number"],
+            &tenders[1]["note"],
+        ),
+        (
+            &json!(2),
+            &json!(transfer_method.to_string()),
+            &json!("Transfer"),
+            &json!(bank_wallet.to_string()),
+            &json!("Bank Account"),
+            &json!("30.00"),
+            &json!("TRF-02"),
+            &json!("Bank leg"),
+        )
+    );
+
+    let pur_detail = get_ok(
+        &pool,
+        &owner_cookie,
+        &format!("/api/v1/payments/{purchase_payment_id}"),
+    )
+    .await;
+    assert_eq!(pur_detail["purchase_id"], purchase_id.to_string());
+    assert_eq!(pur_detail["purchase_doc_number"], purchase_doc_number);
+
+    let cn_detail = get_ok(
+        &pool,
+        &owner_cookie,
+        &format!("/api/v1/payments/{cn_payment_id}"),
+    )
+    .await;
+    assert_eq!(cn_detail["credit_note_id"], credit_note_id.to_string());
+    assert_eq!(cn_detail["credit_note_doc_number"], credit_note_doc_number);
+
+    // Unknown payment id -> 404 Not Found.
+    req_expect(
+        &pool,
+        &owner_cookie,
+        "GET",
+        &format!("/api/v1/payments/{}", Uuid::now_v7()),
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    // RBAC: manager role can read operational payments (matching operational read routes).
+    assert_eq!(
+        get_ok(&pool, &manager_cookie, "/api/v1/payments").await["total"],
+        5
+    );
+    let mgr_detail = get_ok(
+        &pool,
+        &manager_cookie,
+        &format!("/api/v1/payments/{sale_payment_id}"),
+    )
+    .await;
+    assert_eq!(mgr_detail["id"], sale_payment_id.to_string());
+}
+
+#[sqlx::test]
+async fn wallet_movements_enrich_operational_payments_and_preserve_manual_and_legacy_rows(
+    pool: PgPool,
+) {
+    let (owner_id, cookie) = login_as(&pool, "owner", "Store Owner", Role::Owner).await;
+    let wallet = create_wallet(&pool, &cookie, "Main Till").await;
+    let method = create_method(&pool, &cookie, "Cash", wallet).await;
+    let product = uuid_field(
+        &req_expect(
+            &pool,
+            &cookie,
+            "POST",
+            "/api/v1/products",
+            Some(json!({ "kind": "product", "name": "Coffee Mug", "price": "100.00" })),
+            StatusCode::CREATED,
+        )
+        .await,
+        "id",
+    );
+    req_expect(
+        &pool,
+        &cookie,
+        "POST",
+        &format!("/api/v1/products/{product}/movements"),
+        Some(json!({ "reason": "purchase", "quantity": "5" })),
+        StatusCode::CREATED,
+    )
+    .await;
+
+    // 1. Manual adjustment_in movement (no payments row).
+    assert_eq!(
+        record(&pool, &cookie, wallet, "adjustment_in", "50.00").await,
+        StatusCode::CREATED
+    );
+
+    // 2. Legacy baseline operational movement: balanced receipt journal entry
+    //    seeded directly into the ledger WITHOUT any `payments`/`payment_tenders` row.
+    let legacy_customer = uuid_field(
+        &req_expect(
+            &pool,
+            &cookie,
+            "POST",
+            "/api/v1/customers",
+            Some(json!({ "name": "Legacy Customer" })),
+            StatusCode::CREATED,
+        )
+        .await,
+        "id",
+    );
+    let customer_account_id: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM customers WHERE id = $1")
+            .bind(legacy_customer)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let wallet_account_id: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM wallets WHERE id = $1")
+            .bind(wallet)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let cash_line = organox::ledger::NewJournalLine::debit(
+        wallet_account_id,
+        organox::ledger::JournalLineKind::CashLeg,
+        dec!(75.00),
+    )
+    .with_payment_method(Some(method));
+    let payment_line = organox::ledger::NewJournalLine::credit(
+        customer_account_id,
+        organox::ledger::JournalLineKind::Payment,
+        dec!(75.00),
+    )
+    .with_counterpart(cash_line.id);
+    let legacy_cash_line_id = cash_line.id;
+
+    let mut tx = pool.begin().await.unwrap();
+    organox::ledger::post_entry(
+        &mut tx,
+        organox::ledger::NewJournalEntry {
+            id: Uuid::now_v7(),
+            entry_type: organox::ledger::JournalEntryType::Receipt,
+            source: organox::ledger::JournalEntrySource::None,
+            reverses_entry_id: None,
+            idempotency_scope: None,
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: Some("Legacy baseline receipt"),
+            created_by: owner_id,
+            lines: vec![cash_line, payment_line],
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // 3. Operational sale payment (has payments + payment_tenders with reference_number).
+    let sale_id = uuid_field(
+        &req_expect(
+            &pool,
+            &cookie,
+            "POST",
+            "/api/v1/sales/draft",
+            None,
+            StatusCode::CREATED,
+        )
+        .await,
+        "id",
+    );
+    req_expect(
+        &pool,
+        &cookie,
+        "POST",
+        &format!("/api/v1/sales/{sale_id}/items"),
+        Some(json!({ "product_id": product, "quantity": "1" })),
+        StatusCode::OK,
+    )
+    .await;
+    let completed = req_expect(
+        &pool,
+        &cookie,
+        "POST",
+        &format!("/api/v1/sales/{sale_id}/complete"),
+        Some(json!({
+            "payments": [{
+                "payment_method_id": method,
+                "amount": "100.00",
+                "reference_number": "POS-REF-77"
+            }]
+        })),
+        StatusCode::OK,
+    )
+    .await;
+    let sale_payment_id = completed["payment_id"].as_str().unwrap().to_string();
+    let sale_payment_doc_number = completed["payment_doc_number"].as_i64().unwrap();
+
+    // 4. Manual expense movement (newest; no payments row).
+    assert_eq!(
+        record(&pool, &cookie, wallet, "expense", "10.00").await,
+        StatusCode::CREATED
+    );
+
+    // Fetch all 4 movements via first-page query.
+    let body = get_ok(
+        &pool,
+        &cookie,
+        &format!("/api/v1/wallets/{wallet}/movements"),
+    )
+    .await;
+    let rows = body.as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+
+    // Row 0: manual expense -> nulls.
+    assert_eq!(rows[0]["kind"], "expense");
+    assert!(rows[0]["payment_id"].is_null());
+    assert!(rows[0]["payment_doc_number"].is_null());
+    assert!(rows[0]["reference_number"].is_null());
+
+    // Row 1: operational sale payment -> enriched.
+    assert_eq!(rows[1]["kind"], "sale_payment");
+    assert_eq!(rows[1]["amount"], "100.00");
+    assert_eq!(rows[1]["payment_id"], sale_payment_id);
+    assert_eq!(rows[1]["payment_doc_number"], sale_payment_doc_number);
+    assert_eq!(rows[1]["reference_number"], "POS-REF-77");
+
+    // Row 2: legacy baseline account_payment lacking a payments row -> still present with nulls.
+    assert_eq!(rows[2]["id"], legacy_cash_line_id.to_string());
+    assert_eq!(rows[2]["kind"], "account_payment");
+    assert_eq!(rows[2]["amount"], "75.00");
+    assert!(rows[2]["payment_id"].is_null());
+    assert!(rows[2]["payment_doc_number"].is_null());
+    assert!(rows[2]["reference_number"].is_null());
+
+    // Row 3: manual adjustment_in -> nulls.
+    assert_eq!(rows[3]["kind"], "adjustment_in");
+    assert!(rows[3]["payment_id"].is_null());
+    assert!(rows[3]["payment_doc_number"].is_null());
+    assert!(rows[3]["reference_number"].is_null());
+
+    // Also verify the `before_id` cursor branch returns the same enriched & null fields.
+    let newest_id = rows[0]["id"].as_str().unwrap();
+    let page2 = get_ok(
+        &pool,
+        &cookie,
+        &format!("/api/v1/wallets/{wallet}/movements?limit=3&before_id={newest_id}"),
+    )
+    .await;
+    let p2 = page2.as_array().unwrap();
+    assert_eq!(p2.len(), 3);
+    assert_eq!(p2[0]["payment_id"], sale_payment_id);
+    assert_eq!(p2[0]["payment_doc_number"], sale_payment_doc_number);
+    assert_eq!(p2[0]["reference_number"], "POS-REF-77");
+    assert_eq!(p2[1]["id"], legacy_cash_line_id.to_string());
+    assert!(p2[1]["payment_id"].is_null());
+    assert!(p2[2]["payment_id"].is_null());
 }

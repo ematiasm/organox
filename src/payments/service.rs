@@ -8,6 +8,9 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use super::model::{PaymentMethod, WalletMovement, WalletMovementKind, WalletWithBalance};
+use super::operational_reads::{
+    self, OperationalPaymentDetail, OperationalPaymentsFilter, OperationalPaymentsPage,
+};
 use super::repository::{self, RepoError};
 use crate::money::MAX_AMOUNT;
 
@@ -26,6 +29,9 @@ pub enum PaymentsError {
 
     #[error("payment method not found")]
     MethodNotFound,
+
+    #[error("operational payment not found")]
+    PaymentNotFound,
 
     #[error("the name is already in use")]
     NameTaken,
@@ -46,7 +52,9 @@ impl From<RepoError> for PaymentsError {
             RepoError::WalletInactive => PaymentsError::WalletInactive,
             RepoError::MethodNotFound => PaymentsError::MethodNotFound,
             RepoError::NameTaken => PaymentsError::NameTaken,
-            RepoError::Database(_) => PaymentsError::Internal(err),
+            RepoError::InvalidPaymentData(_) | RepoError::Database(_) => {
+                PaymentsError::Internal(err)
+            }
         }
     }
 }
@@ -185,6 +193,22 @@ pub async fn list_movements(
         return Err(PaymentsError::WalletNotFound);
     }
     Ok(repository::list_movements(pool, wallet_id, limit, before_id).await?)
+}
+
+pub async fn list_operational_payments(
+    pool: &sqlx::PgPool,
+    filter: &OperationalPaymentsFilter,
+) -> Result<OperationalPaymentsPage, PaymentsError> {
+    Ok(operational_reads::list_operational_payments(pool, filter).await?)
+}
+
+pub async fn get_operational_payment(
+    pool: &sqlx::PgPool,
+    id: Uuid,
+) -> Result<OperationalPaymentDetail, PaymentsError> {
+    operational_reads::get_operational_payment(pool, id)
+        .await?
+        .ok_or(PaymentsError::PaymentNotFound)
 }
 
 /// Record money moving by hand: an expense, or an adjustment for a mistake.
