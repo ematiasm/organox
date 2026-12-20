@@ -708,3 +708,59 @@ fn operational_payments_purchases_schemas_are_documented() {
         "POST /api/v1/purchases/{{id}}/complete must document 400 response"
     );
 }
+
+#[test]
+fn operational_payments_customer_accounts_schemas_are_documented() {
+    let spec = spec_json();
+    let schemas = &spec["components"]["schemas"];
+
+    for schema_name in ["CollectReceiptRequest", "RefundCreditRequest"] {
+        assert!(
+            schemas[schema_name]["properties"]
+                .get("reference_number")
+                .is_some(),
+            "{schema_name}.reference_number missing"
+        );
+    }
+
+    for schema_name in [
+        "ReceiptResponse",
+        "CreditRefundResponse",
+        "ReceiptLogResponse",
+    ] {
+        for field in ["operational_payment_id", "reference_number"] {
+            assert!(
+                schemas[schema_name]["properties"].get(field).is_some(),
+                "{schema_name}.{field} missing"
+            );
+        }
+        let doc_prop = schemas[schema_name]["properties"]
+            .get("doc_number")
+            .unwrap_or_else(|| panic!("{schema_name}.doc_number missing"));
+        let raw = serde_json::to_string(doc_prop).unwrap();
+        assert!(
+            raw.contains("\"integer\"") && raw.contains("\"null\""),
+            "{schema_name}.doc_number must be nullable integer: {raw}"
+        );
+    }
+
+    for field in ["doc_number", "operational_payment_id", "reference_number"] {
+        assert!(
+            schemas["AccountStatementEntryResponse"]["properties"]
+                .get(field)
+                .is_some(),
+            "AccountStatementEntryResponse.{field} missing"
+        );
+    }
+
+    let paths = spec["paths"].as_object().expect("paths object");
+    for path in [
+        "/api/v1/customers/{id}/receipts",
+        "/api/v1/customers/{id}/credit-refunds",
+    ] {
+        assert!(
+            paths[path]["post"]["responses"].get("400").is_some(),
+            "POST {path} must document 400 response"
+        );
+    }
+}

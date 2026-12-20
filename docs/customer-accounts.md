@@ -217,21 +217,33 @@ Walk-in sales (no customer) post `Dr SalesRevenue / Cr Wallet` directly. See
   `journal_entry` (`entry_type = 'receipt'`, no document source FK) with
   `Dr Wallet (cash_leg)` and `Cr CustomerAR (payment)`, paired 1:1 via
   `counterpart_line_id`, plus explicit and oldest-first `ledger_allocations` to
-  open sale `charge` lines. Optional `idempotency_key` (trimmed, 1..=100 chars,
-  enforced by `journal_entries_idempotency_pair` and
-  `journal_entries_idempotency_uniq`): fresh writes answer `201`,
-  matching-payload replays (verified via canonical SHA-256 `idempotency_hash`)
-  answer `200` with the original receipt and current account position,
-  mismatched payload replays answer `409`, and cross-kind key collisions answer
-  `409`.
+  open sale `charge` lines, and records a unified operational payment header in
+  `payments` (`kind = 'customer_receipt'`, `direction = 'inflow'`, sequential
+  `doc_number` from `payments_doc_number_seq`) with one `payment_tenders` row
+  paired 1:1 to the wallet `cash_leg`. Accepts an optional `reference_number`
+  (trimmed; blank normalizes to `null`; >120 chars returns `400` with zero DB
+  side effects). Optional `idempotency_key` (trimmed, 1..=100 chars, enforced by
+  `journal_entries_idempotency_pair` and `journal_entries_idempotency_uniq`):
+  fresh writes answer `201`, matching-payload replays (verified via canonical
+  SHA-256 `idempotency_hash`, including normalized `reference_number` while
+  preserving legacy hashes when omitted/blank) answer `200` with the original
+  receipt (`receipt_id`, `wallet_movement_id`, `operational_payment_id`,
+  `doc_number`, `reference_number`) and current account position without
+  advancing `payments_doc_number_seq`, mismatched payload replays answer `409`,
+  and cross-kind key collisions answer `409`.
 - **Credit refunds (`POST /api/v1/customers/{id}/credit-refunds`)**: posts one
   balanced `journal_entry` (`entry_type = 'credit_refund'`, no document source FK)
   with `Dr CustomerAR (credit_refund)` and `Cr Wallet (cash_leg)` (no
-  wallet-balance floor) and attributes the refund against unapplied credit-source
+  wallet-balance floor), attributes the refund against unapplied credit-source
   lines — same-wallet sources first, then oldest `(seq ASC, line_no ASC)` — so
-  `journal_lines_refund_attribution_check` is satisfied. Requires a non-blank
-  `note` and `amount <= max(min(available_credit, -balance), 0)` (`422`
-  otherwise). Supports the same `idempotency_key` contract (`201`/`200`/`409`).
+  `journal_lines_refund_attribution_check` is satisfied, and records a unified
+  operational payment header in `payments` (`kind = 'customer_credit_refund'`,
+  `direction = 'outflow'`, sequential `doc_number`) with one `payment_tenders`
+  row paired 1:1 to the wallet `cash_leg`. Requires a non-blank `note` (capped
+  at 500 chars) and `amount <= max(min(available_credit, -balance), 0)` (`422`
+  otherwise). Accepts optional `reference_number` (trimmed; blank normalizes to
+  `null`; >120 chars returns `400`) and supports the same `idempotency_key`
+  contract (`201`/`200`/`409`).
 - **Deactivation guard (`POST /api/v1/customers/{id}/deactivate`,
   `PATCH /api/v1/customers/{id}` with `is_active: false`)**: acquires the
   customer's `ledger_account_id` advisory lock, checks the account position, and
@@ -242,9 +254,12 @@ Walk-in sales (no customer) post `Dr SalesRevenue / Cr Wallet` directly. See
 
 - **`GET /api/v1/customers/{id}/account`**: runs in a `REPEATABLE READ READ ONLY`
   transaction so customer existence, position (`balance`, `available_credit`,
-  `outstanding_total`), statement `entries` with `running_balance` and optional
+  `outstanding_total`), statement `entries` with `running_balance`, optional
   `doc_number` (`sales.doc_number` for `sale_charge`, `credit_notes.doc_number`
-  for `credit_note`, `null` for receipts and refunds), and `outstanding_sales`
+  for `credit_note` and `return_refund`, `payments.doc_number` via `LEFT JOIN`
+  for `receipt` and `credit_refund`, `null` for legacy baseline entries lacking
+  a `payments` header), `operational_payment_id` (for cash-paired lines), and
+  `reference_number` (via `LEFT JOIN payment_tenders`), and `outstanding_sales`
   (`doc_number`, `charged`, `cancelled`, `allocated`, `outstanding`) come from
   one consistent snapshot with zero write locks. Entries paginate with
   `?limit=` (default 100, `1..=500`) and `?offset=` (default 0), ordered
@@ -254,11 +269,14 @@ Walk-in sales (no customer) post `Dr SalesRevenue / Cr Wallet` directly. See
   every AR line.
 - **`GET /api/v1/customers/{id}/receipts`**: drawer-collection log
   (`entry_type = 'receipt'`), newest first (`?limit=`, default 50, `1..=200`,
-  cursor `?before_id=`), joining the paired wallet `cash_leg` line and
-  batch-loading `ledger_allocations` (each carrying `sale_doc_number`).
+  cursor `?before_id=`), joining the paired wallet `cash_leg` line, `LEFT JOIN`
+  on `payments` and `payment_tenders` (`operational_payment_id`, `doc_number`,
+  `reference_number`), and batch-loading `ledger_allocations` (each carrying
+  `sale_doc_number`).
 - **`GET /api/v1/customers/{id}/receipts/{receipt_id}`**: single collection by
   `journal_lines.id` (`404` if unknown, another customer, or another line kind);
   resolves any AR `payment` line, including an upfront sale payment, with
+  `operational_payment_id`, `doc_number`, `reference_number`, and
   `sale_doc_number` on each allocation.
 - **`GET /api/v1/accounts/receivables`**: every customer with `balance != 0` or
   `available_credit != 0` from `ledger_party_balances`, plus portfolio totals
@@ -281,11 +299,11 @@ customers. Errors are `application/problem+json` (RFC 7807).
 
 | Method | Route | Result |
 |---|---|---|
-| GET | `/api/v1/customers/{id}/account` | `200` `CustomerAccountResponse` (position, entries with running balance, `operator: { id, display_name } \| null`, `entries_total`, open sales; `?limit=` 1..=500, `?offset=`, `?order=` `oldest_first`/`newest_first`); `404` unknown customer; `400` unknown order |
-| GET | `/api/v1/customers/{id}/receipts?limit=&before_id=` | `200` `ReceiptLogResponse[]` (newest first, `limit` 1..=200, default 50, with `operator` `ActorRef`); `404` unknown customer |
-| GET | `/api/v1/customers/{id}/receipts/{receipt_id}` | `200` `ReceiptLogResponse` (wallet, method, allocations, note, `operator` `ActorRef`); `404` unknown customer, unknown receipt, or receipt of another customer |
-| POST | `/api/v1/customers/{id}/receipts` | `201` fresh / `200` replay `ReceiptResponse`; `404` unknown customer or sale; `409` busy account, reused key with different payload, or cross-kind collision; `422` invalid method, amount, key, or allocation |
-| POST | `/api/v1/customers/{id}/credit-refunds` | `201` fresh / `200` replay `CreditRefundResponse`; `404` unknown customer; `409` busy account, reused key with different payload, or cross-kind collision; `422` invalid method, blank note, bad amount, or insufficient credit |
+| GET | `/api/v1/customers/{id}/account` | `200` `CustomerAccountResponse` (position, entries with running balance, `doc_number`, `operational_payment_id`, `reference_number`, `operator: { id, display_name } \| null`, `entries_total`, open sales; `?limit=` 1..=500, `?offset=`, `?order=` `oldest_first`/`newest_first`); `404` unknown customer; `400` unknown order |
+| GET | `/api/v1/customers/{id}/receipts?limit=&before_id=` | `200` `ReceiptLogResponse[]` (newest first, `limit` 1..=200, default 50, with `operational_payment_id`, `doc_number`, `reference_number`, `operator` `ActorRef`); `404` unknown customer |
+| GET | `/api/v1/customers/{id}/receipts/{receipt_id}` | `200` `ReceiptLogResponse` (wallet, method, `operational_payment_id`, `doc_number`, `reference_number`, allocations, note, `operator` `ActorRef`); `404` unknown customer, unknown receipt, or receipt of another customer |
+| POST | `/api/v1/customers/{id}/receipts` | `201` fresh / `200` replay `ReceiptResponse` (`receipt_id`, `wallet_movement_id`, `operational_payment_id`, `doc_number`, `reference_number`, balances, allocations); `400` malformed body or oversized `reference_number`/`note`; `404` unknown customer or sale; `409` busy account, reused key with different payload, or cross-kind collision; `422` invalid method, amount, key, or allocation |
+| POST | `/api/v1/customers/{id}/credit-refunds` | `201` fresh / `200` replay `CreditRefundResponse` (`refund_id`, `wallet_movement_id`, `operational_payment_id`, `doc_number`, `reference_number`, balances); `400` malformed body or oversized `reference_number`/`note`; `404` unknown customer; `409` busy account, reused key with different payload, or cross-kind collision; `422` invalid method, blank note, bad amount, or insufficient credit |
 | GET | `/api/v1/accounts/receivables?limit=&offset=&search=` | `200` `ReceivablesResponse` (portfolio totals, aging buckets, open-position customers, `items_total`; `?limit=` 1..=200, `?offset=`, `?search=`) |
 
 Checkout (`POST /api/v1/sales/{id}/complete`), credit notes
