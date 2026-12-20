@@ -71,26 +71,36 @@ pub enum RepoError {
 
     #[error("the credit application disagreed with the ledger's own guards")]
     CreditApplicationBroken,
+
+    #[error(transparent)]
+    InvalidPaymentText(#[from] crate::payments::operational::PaymentTextError),
 }
 
 /// A supplier payment to record atomically as one balanced double-entry
-/// journal entry.
+/// journal entry plus its unified operational payment header and tender.
 pub struct NewSupplierPayment<'a> {
+    pub wallet_id: Uuid,
     pub wallet_account_id: Uuid,
     pub payment_method_id: Uuid,
     pub amount: Decimal,
     pub allocations: &'a [(Uuid, Decimal)],
     pub idempotency_key: Option<&'a str>,
     pub idempotency_hash: Option<&'a str>,
+    pub reference_number: Option<&'a str>,
     pub note: Option<&'a str>,
     pub created_by: Uuid,
 }
 
 /// The payment as recorded: its AP `payment` line id, its wallet `cash_leg`
-/// line id (`wallet_movement_id`), and every purchase its allocations paid.
+/// line id (`wallet_movement_id`), its operational payment metadata, and every
+/// purchase its allocations paid.
+#[derive(Debug)]
 pub struct RecordedSupplierPayment {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
+    pub operational_payment_id: Uuid,
+    pub doc_number: i64,
+    pub reference_number: Option<String>,
     pub allocated_purchase_ids: Vec<Uuid>,
 }
 
@@ -98,25 +108,46 @@ pub struct RecordedSupplierPayment {
 pub struct ExistingSupplierPayment {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
+    pub operational_payment_id: Option<Uuid>,
+    pub doc_number: Option<i64>,
+    pub reference_number: Option<String>,
     pub idempotency_hash: Option<String>,
     pub purchase_ids: Vec<Uuid>,
 }
 
 /// A supplier credit refund to record atomically as one balanced double-entry
-/// journal entry.
+/// journal entry plus its unified operational payment header and tender.
 pub struct NewSupplierCreditRefund<'a> {
+    pub wallet_id: Uuid,
     pub wallet_account_id: Uuid,
     pub payment_method_id: Uuid,
     pub amount: Decimal,
     pub idempotency_key: Option<&'a str>,
     pub idempotency_hash: Option<&'a str>,
+    pub reference_number: Option<&'a str>,
     pub note: Option<&'a str>,
     pub created_by: Uuid,
+}
+
+/// The supplier credit refund as recorded: its AP `credit_refund` line id, its
+/// wallet `cash_leg` line id (`wallet_movement_id`), its operational payment
+/// metadata, and the post-refund account balances.
+#[derive(Debug)]
+pub struct RecordedSupplierCreditRefund {
+    pub entry_id: Uuid,
+    pub wallet_movement_id: Uuid,
+    pub operational_payment_id: Uuid,
+    pub doc_number: i64,
+    pub reference_number: Option<String>,
+    pub balances: crate::accounts::AccountBalances,
 }
 
 /// An already-recorded supplier credit refund for idempotent replay.
 pub struct ExistingSupplierCreditRefund {
     pub entry_id: Uuid,
     pub wallet_movement_id: Uuid,
+    pub operational_payment_id: Option<Uuid>,
+    pub doc_number: Option<i64>,
+    pub reference_number: Option<String>,
     pub idempotency_hash: Option<String>,
 }

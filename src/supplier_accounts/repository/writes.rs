@@ -2,12 +2,15 @@
 //! sub-ledger (ADR 0015).
 
 use rust_decimal::Decimal;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::reads::account_balances_in;
-use super::{NewSupplierCreditRefund, NewSupplierPayment, RecordedSupplierPayment, RepoError};
+use super::{
+    NewSupplierCreditRefund, NewSupplierPayment, RecordedSupplierCreditRefund,
+    RecordedSupplierPayment, RepoError,
+};
 use crate::accounts::{
     AccountBalances, AmountError, ensure_distinct_ids, plan_credit_application,
     plan_refund_attribution, refundable_credit, validate_amount,
@@ -16,6 +19,10 @@ use crate::db::violated_constraint;
 use crate::ledger::{
     self, AccountLock, JournalEntrySource, JournalEntryType, JournalLineKind, NewAllocation,
     NewJournalEntry, NewJournalLine,
+};
+use crate::payments::operational::{
+    NewOperationalPayment, NewPaymentTender, OperationalPaymentError, OperationalPaymentKind,
+    insert_operational_payment, normalize_reference_number, normalize_tender_note,
 };
 
 /// Proof that the active transaction holds the advisory lock on a supplier's
@@ -79,6 +86,20 @@ fn ensure_cents(amount: Decimal) -> Result<(), RepoError> {
         AmountError::TooManyDecimals { amount } => RepoError::TooManyDecimals { amount },
         AmountError::TooLarge { max } => RepoError::AmountTooLarge { max },
     })
+}
+
+fn map_operational_payment_error(err: OperationalPaymentError) -> RepoError {
+    match err {
+        OperationalPaymentError::InvalidText(text) => RepoError::InvalidPaymentText(text),
+        OperationalPaymentError::TenderAmountNotPositive => RepoError::NonPositiveAmount,
+        OperationalPaymentError::AmountTooLarge => RepoError::AmountTooLarge {
+            max: crate::money::MAX_AMOUNT,
+        },
+        OperationalPaymentError::Database(sql) => RepoError::Database(sql),
+        other => RepoError::Database(sqlx::Error::Protocol(format!(
+            "operational payment write rejected validated supplier account entry: {other}"
+        ))),
+    }
 }
 
 /// Verify the supplier is active before completing a purchase.
@@ -225,14 +246,17 @@ async fn open_charge_lines(
 }
 
 /// Record a supplier payment as one atomic double-entry journal entry
-/// (`Cr Wallet(cash_leg)` / `Dr SupplierAP(payment)`) plus explicit and
-/// automatic oldest-first allocations to open purchase charges.
+/// (`Cr Wallet(cash_leg)` / `Dr SupplierAP(payment)`), its explicit and
+/// automatic oldest-first allocations to open purchase charges, and its
+/// unified `payments` + `payment_tenders` rows.
 pub async fn record_payment(
-    conn: &mut PgConnection,
+    tx: &mut Transaction<'_, Postgres>,
     lock: &SupplierLock,
     payment: NewSupplierPayment<'_>,
 ) -> Result<RecordedSupplierPayment, RepoError> {
     ensure_cents(payment.amount)?;
+    let reference_number = normalize_reference_number(payment.reference_number)?;
+    let note = normalize_tender_note(payment.note)?;
     ensure_distinct_ids(payment.allocations)
         .map_err(|purchase_id| RepoError::DuplicateAllocation { purchase_id })?;
 
@@ -248,7 +272,7 @@ pub async fn record_payment(
             "#,
             purchase_id
         )
-        .fetch_optional(&mut *conn)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or(RepoError::PurchaseNotFound)?;
 
@@ -260,7 +284,7 @@ pub async fn record_payment(
         }
 
         let Some((_, charged, used)) =
-            ledger::charge_line_for_purchase(&mut *conn, lock.account_id(), purchase_id).await?
+            ledger::charge_line_for_purchase(&mut **tx, lock.account_id(), purchase_id).await?
         else {
             return Err(RepoError::OutstandingExceeded {
                 requested: amount,
@@ -289,7 +313,7 @@ pub async fn record_payment(
         });
     }
 
-    let open_charges = open_charge_lines(&mut *conn, lock.account_id()).await?;
+    let open_charges = open_charge_lines(tx, lock.account_id()).await?;
     let charge_line_by_purchase: HashMap<Uuid, Uuid> = open_charges
         .iter()
         .map(|c| (c.purchase_id, c.charge_line_id))
@@ -325,17 +349,18 @@ pub async fn record_payment(
         allocated_purchase_ids.push(purchase_id);
     }
 
+    let journal_entry_id = Uuid::now_v7();
     ledger::post_entry(
-        &mut *conn,
+        tx,
         NewJournalEntry {
-            id: Uuid::now_v7(),
+            id: journal_entry_id,
             entry_type: JournalEntryType::Payment,
             source: JournalEntrySource::None,
             reverses_entry_id: None,
             idempotency_scope: payment.idempotency_key.map(|_| lock.account_id()),
             idempotency_key: payment.idempotency_key,
             idempotency_hash: payment.idempotency_hash,
-            note: payment.note,
+            note: note.as_deref(),
             created_by: payment.created_by,
             lines: vec![cash_line, payment_line],
         },
@@ -349,27 +374,64 @@ pub async fn record_payment(
         }
     })?;
 
-    ledger::insert_allocations(&mut *conn, &allocs).await?;
+    ledger::insert_allocations(tx, &allocs).await?;
+
+    let recorded_payment = insert_operational_payment(
+        tx,
+        NewOperationalPayment {
+            kind: OperationalPaymentKind::SupplierPayment,
+            journal_entry_id,
+            customer_id: None,
+            supplier_id: Some(lock.supplier_id()),
+            sale_id: None,
+            purchase_id: None,
+            credit_note_id: None,
+            purchase_return_id: None,
+            note,
+            created_by: payment.created_by,
+            tenders: vec![NewPaymentTender {
+                payment_method_id: payment.payment_method_id,
+                wallet_id: payment.wallet_id,
+                amount: payment.amount,
+                journal_line_id: cash_line_id,
+                reference_number,
+                note: None,
+            }],
+        },
+    )
+    .await
+    .map_err(map_operational_payment_error)?;
+
+    let reference_number = recorded_payment
+        .tenders
+        .into_iter()
+        .next()
+        .and_then(|tender| tender.reference_number);
 
     Ok(RecordedSupplierPayment {
         entry_id: payment_line_id,
         wallet_movement_id: cash_line_id,
+        operational_payment_id: recorded_payment.id,
+        doc_number: recorded_payment.doc_number,
+        reference_number,
         allocated_purchase_ids,
     })
 }
 
 /// Record an explicit supplier credit refund as one atomic double-entry
-/// journal entry (`Dr Wallet(cash_leg)` / `Cr SupplierAP(credit_refund)`) and
+/// journal entry (`Dr Wallet(cash_leg)` / `Cr SupplierAP(credit_refund)`),
 /// attribute it to unapplied credit sources (same-wallet first, then oldest
-/// `seq`).
+/// `seq`), and persist its unified `payments` + `payment_tenders` rows.
 pub async fn record_credit_refund(
-    conn: &mut PgConnection,
+    tx: &mut Transaction<'_, Postgres>,
     lock: &SupplierLock,
     refund: NewSupplierCreditRefund<'_>,
-) -> Result<(Uuid, Uuid, AccountBalances), RepoError> {
+) -> Result<RecordedSupplierCreditRefund, RepoError> {
     ensure_cents(refund.amount)?;
+    let reference_number = normalize_reference_number(refund.reference_number)?;
+    let note = normalize_tender_note(refund.note)?;
 
-    let balances = account_balances_in(&mut *conn, lock.supplier_id()).await?;
+    let balances = account_balances_in(tx, lock.supplier_id()).await?;
     let available = refundable_credit(&balances);
     if refund.amount > available {
         return Err(RepoError::CreditRefundExceedsCredit {
@@ -378,12 +440,9 @@ pub async fn record_credit_refund(
         });
     }
 
-    let sources = ledger::unapplied_credit_sources(
-        &mut *conn,
-        lock.account_id(),
-        Some(refund.wallet_account_id),
-    )
-    .await?;
+    let sources =
+        ledger::unapplied_credit_sources(tx, lock.account_id(), Some(refund.wallet_account_id))
+            .await?;
 
     let cash_line = NewJournalLine::debit(
         refund.wallet_account_id,
@@ -417,17 +476,18 @@ pub async fn record_credit_refund(
         })
         .collect();
 
+    let journal_entry_id = Uuid::now_v7();
     ledger::post_entry(
-        &mut *conn,
+        tx,
         NewJournalEntry {
-            id: Uuid::now_v7(),
+            id: journal_entry_id,
             entry_type: JournalEntryType::CreditRefund,
             source: JournalEntrySource::None,
             reverses_entry_id: None,
             idempotency_scope: refund.idempotency_key.map(|_| lock.account_id()),
             idempotency_key: refund.idempotency_key,
             idempotency_hash: refund.idempotency_hash,
-            note: refund.note,
+            note: note.as_deref(),
             created_by: refund.created_by,
             lines: vec![cash_line, refund_line],
         },
@@ -441,14 +501,49 @@ pub async fn record_credit_refund(
         }
     })?;
 
-    ledger::insert_allocations(&mut *conn, &allocs).await?;
+    ledger::insert_allocations(tx, &allocs).await?;
 
-    Ok((
-        refund_line_id,
-        cash_line_id,
-        AccountBalances {
+    let recorded_payment = insert_operational_payment(
+        tx,
+        NewOperationalPayment {
+            kind: OperationalPaymentKind::SupplierCreditRefund,
+            journal_entry_id,
+            customer_id: None,
+            supplier_id: Some(lock.supplier_id()),
+            sale_id: None,
+            purchase_id: None,
+            credit_note_id: None,
+            purchase_return_id: None,
+            note,
+            created_by: refund.created_by,
+            tenders: vec![NewPaymentTender {
+                payment_method_id: refund.payment_method_id,
+                wallet_id: refund.wallet_id,
+                amount: refund.amount,
+                journal_line_id: cash_line_id,
+                reference_number,
+                note: None,
+            }],
+        },
+    )
+    .await
+    .map_err(map_operational_payment_error)?;
+
+    let reference_number = recorded_payment
+        .tenders
+        .into_iter()
+        .next()
+        .and_then(|tender| tender.reference_number);
+
+    Ok(RecordedSupplierCreditRefund {
+        entry_id: refund_line_id,
+        wallet_movement_id: cash_line_id,
+        operational_payment_id: recorded_payment.id,
+        doc_number: recorded_payment.doc_number,
+        reference_number,
+        balances: AccountBalances {
             balance: balances.balance + refund.amount,
             available_credit: balances.available_credit - refund.amount,
         },
-    ))
+    })
 }

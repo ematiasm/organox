@@ -809,6 +809,9 @@ pub async fn payment_by_key_in(
         r#"
         SELECT jl.id AS "entry_id!: Uuid",
                jl.counterpart_line_id AS "wallet_movement_id!: Uuid",
+               p.id AS "operational_payment_id?",
+               p.doc_number AS "doc_number?",
+               pt.reference_number AS "reference_number?",
                je.idempotency_hash,
                COALESCE(
                    ARRAY_REMOVE(ARRAY_AGG(tgt_je.purchase_id ORDER BY a.id), NULL),
@@ -816,13 +819,15 @@ pub async fn payment_by_key_in(
                ) AS "purchase_ids!: Vec<Uuid>"
         FROM journal_entries je
         JOIN journal_lines jl ON jl.entry_id = je.id AND jl.account_id = $1 AND jl.line_kind = 'payment'
+        LEFT JOIN payments p ON p.journal_entry_id = je.id
+        LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.counterpart_line_id
         LEFT JOIN ledger_allocations a ON a.source_line_id = jl.id
         LEFT JOIN journal_lines tgt ON tgt.id = a.target_line_id AND tgt.line_kind = 'charge'
         LEFT JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
         WHERE je.idempotency_scope = $1
           AND je.idempotency_key = $2
           AND je.entry_type = 'payment'
-        GROUP BY jl.id, jl.counterpart_line_id, je.idempotency_hash
+        GROUP BY jl.id, jl.counterpart_line_id, p.id, p.doc_number, pt.reference_number, je.idempotency_hash
         "#,
         account_id,
         idempotency_key,
@@ -833,6 +838,9 @@ pub async fn payment_by_key_in(
     Ok(row.map(|row| ExistingSupplierPayment {
         entry_id: row.entry_id,
         wallet_movement_id: row.wallet_movement_id,
+        operational_payment_id: row.operational_payment_id,
+        doc_number: row.doc_number,
+        reference_number: row.reference_number,
         idempotency_hash: row.idempotency_hash,
         purchase_ids: row.purchase_ids,
     }))
@@ -851,9 +859,14 @@ pub async fn credit_refund_by_key_in(
         r#"
         SELECT jl.id AS "entry_id!: Uuid",
                jl.counterpart_line_id AS "wallet_movement_id!: Uuid",
+               p.id AS "operational_payment_id?",
+               p.doc_number AS "doc_number?",
+               pt.reference_number AS "reference_number?",
                je.idempotency_hash
         FROM journal_entries je
         JOIN journal_lines jl ON jl.entry_id = je.id AND jl.account_id = $1 AND jl.line_kind = 'credit_refund'
+        LEFT JOIN payments p ON p.journal_entry_id = je.id
+        LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.counterpart_line_id
         WHERE je.idempotency_scope = $1
           AND je.idempotency_key = $2
           AND je.entry_type = 'credit_refund'
@@ -867,6 +880,9 @@ pub async fn credit_refund_by_key_in(
     Ok(row.map(|row| ExistingSupplierCreditRefund {
         entry_id: row.entry_id,
         wallet_movement_id: row.wallet_movement_id,
+        operational_payment_id: row.operational_payment_id,
+        doc_number: row.doc_number,
+        reference_number: row.reference_number,
         idempotency_hash: row.idempotency_hash,
     }))
 }

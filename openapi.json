@@ -5559,6 +5559,16 @@
               }
             }
           },
+          "400": {
+            "description": "Malformed request body or oversized reference_number or note",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "401": {
             "description": "No session",
             "content": {
@@ -5780,6 +5790,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SupplierPaymentResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request body or oversized reference_number or note",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -10253,11 +10273,20 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "maxLength": 500
           },
           "payment_method_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional external payment reference (check, transfer, or card voucher).",
+            "maxLength": 120
           }
         }
       },
@@ -10323,11 +10352,20 @@
           },
           "note": {
             "type": "string",
-            "description": "Why the supplier refunded the advance credit. Required and non-blank."
+            "description": "Why the supplier refunded the advance credit. Required and non-blank.",
+            "maxLength": 500
           },
           "payment_method_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional external payment reference (check, transfer, or card voucher).",
+            "maxLength": 120
           }
         }
       },
@@ -11215,6 +11253,29 @@
             "description": "The supplier's balance after the refund. Never positive after a refund.",
             "example": "-20.00"
           },
+          "doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable payment document number (`payments.doc_number`),\nor `null` for legacy baseline replays."
+          },
+          "operational_payment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Unified operational payment header id (`payments.id`), or `null` for\nlegacy baseline replays recorded without a `payments` header."
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional external payment reference recorded on the tender."
+          },
           "refund_id": {
             "type": "string",
             "format": "uuid",
@@ -11436,10 +11497,33 @@
             "description": "The supplier's balance after the payment. Positive: we still owe the\nsupplier. Negative: we hold advance credit with them.",
             "example": "40.00"
           },
+          "doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable payment document number (`payments.doc_number`),\nor `null` for legacy baseline replays."
+          },
+          "operational_payment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Unified operational payment header id (`payments.id`), or `null` for\nlegacy baseline replays recorded without a `payments` header."
+          },
           "payment_id": {
             "type": "string",
             "format": "uuid",
             "description": "The ledger entry that recorded the payment."
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional external payment reference recorded on the tender."
           },
           "wallet_movement_id": {
             "type": "string",
