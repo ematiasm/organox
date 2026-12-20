@@ -1069,8 +1069,8 @@ async fn receipt_allocation_rejects_decimal_max_without_panicking(pool: PgPool) 
     .await;
     assert_eq!(status, StatusCode::CREATED);
     let _ = created;
-    let wallet_account_id: Uuid = sqlx::query_scalar(
-        "SELECT w.ledger_account_id
+    let (wallet_id, wallet_account_id): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT w.id, w.ledger_account_id
          FROM payment_methods pm
          JOIN wallets w ON w.id = pm.wallet_id
          WHERE pm.id = $1",
@@ -1086,12 +1086,14 @@ async fn receipt_allocation_rejects_decimal_max_without_panicking(pool: PgPool) 
         &mut tx,
         &lock,
         organox::customer_accounts::repository::NewReceipt {
+            wallet_id,
             wallet_account_id,
             payment_method_id: method,
             amount: dec!(10.00),
             allocations: &[(sale, Decimal::MAX)],
             idempotency_key: None,
             idempotency_hash: None,
+            reference_number: None,
             note: None,
             created_by: actor,
         },
@@ -1291,4 +1293,308 @@ async fn replayed_fifo_collection_returns_same_allocations(pool: PgPool) {
     assert_eq!(s_replay, StatusCode::OK, "replay: {replay}");
     assert_eq!(replay["receipt_id"], first["receipt_id"]);
     assert_eq!(replay["allocations"], first["allocations"]);
+}
+
+#[sqlx::test]
+async fn receipt_creates_operational_payment_validates_reference_and_replays_idempotently(
+    pool: PgPool,
+) {
+    let customer = seed_customer(&pool, "Ana Operational").await;
+    let s1 = seed_completed_sale(&pool, customer, dec!(100.00)).await;
+    charge_sale(&pool, customer, s1, dec!(100.00)).await;
+    let (method, wallet_id) = seed_method(&pool, "Bank").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner", &owner_password).await;
+
+    // 1. Oversized reference_number (>120 chars) -> 400 Bad Request with zero DB side effects.
+    let (status, problem) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "rcpt-too-long",
+            "payment_method_id": method,
+            "amount": "40.00",
+            "reference_number": "R".repeat(121),
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "oversized ref: {problem}");
+    let payments_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let tenders_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payment_tenders")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(payments_count, 0);
+    assert_eq!(tenders_count, 0);
+
+    // 2. Fresh receipt with padded reference_number creates payments + payment_tenders.
+    let (status, first) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "rcpt-op-1",
+            "payment_method_id": method,
+            "amount": "40.00",
+            "allocations": [{ "sale_id": s1, "amount": "40.00" }],
+            "reference_number": "  TRF-9001  ",
+            "note": "  wire receipt  ",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "first receipt: {first}");
+    let op_id: Uuid = first["operational_payment_id"]
+        .as_str()
+        .expect("operational_payment_id")
+        .parse()
+        .unwrap();
+    let doc_number = first["doc_number"].as_i64().expect("doc_number");
+    assert_eq!(doc_number, 1);
+    assert_eq!(first["reference_number"], "TRF-9001");
+    let wallet_movement_id: Uuid = first["wallet_movement_id"]
+        .as_str()
+        .expect("wallet_movement_id")
+        .parse()
+        .unwrap();
+
+    // Verify DB rows in payments and payment_tenders.
+    let (kind, direction, total, p_customer, p_note): (
+        String,
+        String,
+        Decimal,
+        Option<Uuid>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT kind, direction, total, customer_id, note FROM payments WHERE id = $1",
+    )
+    .bind(op_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kind, "customer_receipt");
+    assert_eq!(direction, "inflow");
+    assert_eq!(total, dec!(40.00));
+    assert_eq!(p_customer, Some(customer));
+    assert_eq!(p_note.as_deref(), Some("wire receipt"));
+
+    let (t_method, t_wallet, t_amount, t_line, t_ref, t_note): (
+        Uuid,
+        Uuid,
+        Decimal,
+        Uuid,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT payment_method_id, wallet_id, amount, journal_line_id, reference_number, note
+         FROM payment_tenders
+         WHERE payment_id = $1",
+    )
+    .bind(op_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(t_method, method);
+    assert_eq!(t_wallet, wallet_id);
+    assert_eq!(t_amount, dec!(40.00));
+    assert_eq!(t_line, wallet_movement_id);
+    assert_eq!(t_ref.as_deref(), Some("TRF-9001"));
+    assert_eq!(t_note, None);
+
+    // 3. Idempotent replay returns identical metadata without advancing payments_doc_number_seq.
+    let seq_before: i64 = sqlx::query_scalar("SELECT last_value FROM payments_doc_number_seq")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let (status, replay) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "rcpt-op-1",
+            "payment_method_id": method,
+            "amount": "40.00",
+            "allocations": [{ "sale_id": s1, "amount": "40.00" }],
+            "reference_number": "TRF-9001",
+            "note": "wire receipt",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "replay: {replay}");
+    assert_eq!(replay["receipt_id"], first["receipt_id"]);
+    assert_eq!(
+        replay["operational_payment_id"],
+        first["operational_payment_id"]
+    );
+    assert_eq!(replay["doc_number"], first["doc_number"]);
+    assert_eq!(replay["reference_number"], "TRF-9001");
+    let seq_after: i64 = sqlx::query_scalar("SELECT last_value FROM payments_doc_number_seq")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(seq_after, seq_before, "replay must not consume sequence");
+
+    // 4. Replay with a different reference_number (or omitted reference_number) -> 409 Conflict.
+    for changed_ref in [json!("TRF-9002"), Value::Null] {
+        let (status, conflict) = send(
+            &router,
+            "POST",
+            &format!("/api/v1/customers/{customer}/receipts"),
+            Some(&cookie),
+            Some(json!({
+                "idempotency_key": "rcpt-op-1",
+                "payment_method_id": method,
+                "amount": "40.00",
+                "allocations": [{ "sale_id": s1, "amount": "40.00" }],
+                "reference_number": changed_ref,
+                "note": "wire receipt",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "conflict: {conflict}");
+    }
+
+    // 5. Blank reference_number normalizes to null, and replaying with Some("REF-X") -> 409.
+    let (status, blank) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "rcpt-blank-ref",
+            "payment_method_id": method,
+            "amount": "20.00",
+            "reference_number": "   \t ",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "blank ref: {blank}");
+    assert_eq!(blank["doc_number"], 2);
+    assert_eq!(blank["reference_number"], Value::Null);
+
+    let (status, conflict) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "rcpt-blank-ref",
+            "payment_method_id": method,
+            "amount": "20.00",
+            "reference_number": "REF-LATER",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "blank->some ref: {conflict}");
+}
+
+#[sqlx::test]
+async fn baseline_receipt_without_payments_header_replays_cleanly(pool: PgPool) {
+    let customer = seed_customer(&pool, "Baseline Receipt Customer").await;
+    let (method, wallet_id) = seed_method(&pool, "Cash").await;
+    let router = app(pool.clone());
+    let (owner_id, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner", &owner_password).await;
+
+    let customer_acct: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM customers WHERE id = $1")
+            .bind(customer)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let wallet_acct: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM wallets WHERE id = $1")
+            .bind(wallet_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // Post a legacy baseline receipt directly in journal_entries with NO payments header.
+    let legacy_hash = organox::money::payment_idempotency_hash(
+        method,
+        dec!(25.00),
+        &[],
+        Some("legacy receipt"),
+        None,
+    );
+    let cash_line = organox::ledger::NewJournalLine::debit(
+        wallet_acct,
+        organox::ledger::JournalLineKind::CashLeg,
+        dec!(25.00),
+    )
+    .with_payment_method(Some(method));
+    let payment_line = organox::ledger::NewJournalLine::credit(
+        customer_acct,
+        organox::ledger::JournalLineKind::Payment,
+        dec!(25.00),
+    )
+    .with_counterpart(cash_line.id);
+    let cash_line_id = cash_line.id;
+    let payment_line_id = payment_line.id;
+
+    let mut tx = pool.begin().await.unwrap();
+    organox::ledger::post_entry(
+        &mut tx,
+        organox::ledger::NewJournalEntry {
+            id: Uuid::now_v7(),
+            entry_type: organox::ledger::JournalEntryType::Receipt,
+            source: organox::ledger::JournalEntrySource::None,
+            reverses_entry_id: None,
+            idempotency_scope: Some(customer_acct),
+            idempotency_key: Some("legacy-rcpt-key"),
+            idempotency_hash: Some(&legacy_hash),
+            note: Some("legacy receipt"),
+            created_by: owner_id,
+            lines: vec![cash_line, payment_line],
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // Replay without reference_number matches the legacy hash and returns null payment metadata.
+    let (status, replay) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "legacy-rcpt-key",
+            "payment_method_id": method,
+            "amount": "25.00",
+            "note": "legacy receipt",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "legacy replay: {replay}");
+    assert_eq!(replay["receipt_id"], payment_line_id.to_string());
+    assert_eq!(replay["wallet_movement_id"], cash_line_id.to_string());
+    assert_eq!(replay["operational_payment_id"], Value::Null);
+    assert_eq!(replay["doc_number"], Value::Null);
+    assert_eq!(replay["reference_number"], Value::Null);
+
+    // Replay adding a reference_number against the legacy hash returns 409 Conflict.
+    let (status, conflict) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "idempotency_key": "legacy-rcpt-key",
+            "payment_method_id": method,
+            "amount": "25.00",
+            "note": "legacy receipt",
+            "reference_number": "NEW-REF",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "legacy conflict: {conflict}");
 }

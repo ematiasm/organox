@@ -354,12 +354,14 @@ async fn receipts_allocations_position_and_light_balances_stay_consistent(pool: 
             &mut tx,
             &lock,
             NewReceipt {
+                wallet_id,
                 wallet_account_id: wallet_acct,
                 payment_method_id: method_id,
                 amount: dec!(50.00),
                 allocations: &[(other_sale, dec!(50.00))],
                 idempotency_key: None,
                 idempotency_hash: None,
+                reference_number: None,
                 note: None,
                 created_by: actor,
             },
@@ -372,12 +374,14 @@ async fn receipts_allocations_position_and_light_balances_stay_consistent(pool: 
             &mut tx,
             &lock,
             NewReceipt {
+                wallet_id,
                 wallet_account_id: wallet_acct,
                 payment_method_id: method_id,
                 amount: dec!(50.00),
                 allocations: &[(s1, dec!(60.00))],
                 idempotency_key: None,
                 idempotency_hash: None,
+                reference_number: None,
                 note: None,
                 created_by: actor,
             },
@@ -390,12 +394,14 @@ async fn receipts_allocations_position_and_light_balances_stay_consistent(pool: 
             &mut tx,
             &lock,
             NewReceipt {
+                wallet_id,
                 wallet_account_id: wallet_acct,
                 payment_method_id: method_id,
                 amount: dec!(150.00),
                 allocations: &[(s1, dec!(120.00))],
                 idempotency_key: None,
                 idempotency_hash: None,
+                reference_number: None,
                 note: None,
                 created_by: actor,
             },
@@ -408,12 +414,14 @@ async fn receipts_allocations_position_and_light_balances_stay_consistent(pool: 
             &mut tx,
             &lock,
             NewReceipt {
+                wallet_id,
                 wallet_account_id: wallet_acct,
                 payment_method_id: method_id,
                 amount: dec!(50.00),
                 allocations: &[(s1, dec!(10.00)), (s1, dec!(10.00))],
                 idempotency_key: None,
                 idempotency_hash: None,
+                reference_number: None,
                 note: None,
                 created_by: actor,
             },
@@ -432,12 +440,14 @@ async fn receipts_allocations_position_and_light_balances_stay_consistent(pool: 
         &mut tx,
         &lock,
         NewReceipt {
+            wallet_id,
             wallet_account_id: wallet_acct,
             payment_method_id: method_id,
             amount: dec!(220.00),
             allocations: &[(s1, dec!(70.00))],
             idempotency_key: Some("rcpt-1"),
             idempotency_hash: Some("h1"),
+            reference_number: Some("REF-RCPT-1"),
             note: Some("partial + fifo + advance"),
             created_by: actor,
         },
@@ -445,6 +455,8 @@ async fn receipts_allocations_position_and_light_balances_stay_consistent(pool: 
     .await
     .expect("record receipt");
     assert_eq!(rec.allocated_sale_ids, vec![s1, s2]);
+    assert!(rec.doc_number > 0);
+    assert_eq!(rec.reference_number.as_deref(), Some("REF-RCPT-1"));
     tx.commit().await.unwrap();
 
     let pos = repo::account_position(&pool, customer).await.unwrap();
@@ -470,7 +482,7 @@ async fn receipts_allocations_position_and_light_balances_stay_consistent(pool: 
 #[sqlx::test]
 async fn apply_available_credit_consumes_more_than_100_receipts_oldest_first(pool: PgPool) {
     let customer = seed_customer(&pool, "ManyReceipts", None).await;
-    let (method_id, _wallet_id, wallet_acct) = seed_method(&pool, "Cash").await;
+    let (method_id, wallet_id, wallet_acct) = seed_method(&pool, "Cash").await;
     let actor = seed_actor(&pool, "actor").await;
 
     let mut receipt_ids = Vec::with_capacity(105);
@@ -481,12 +493,14 @@ async fn apply_available_credit_consumes_more_than_100_receipts_oldest_first(poo
             &mut tx,
             &lock,
             NewReceipt {
+                wallet_id,
                 wallet_account_id: wallet_acct,
                 payment_method_id: method_id,
                 amount: dec!(1.00),
                 allocations: &[],
                 idempotency_key: None,
                 idempotency_hash: None,
+                reference_number: None,
                 note: None,
                 created_by: actor,
             },
@@ -548,12 +562,14 @@ async fn credit_refund_prefers_same_wallet_splits_cross_wallet_and_matches_posit
         &mut tx,
         &lock,
         NewReceipt {
+            wallet_id: bank_wallet,
             wallet_account_id: bank_acct,
             payment_method_id: bank_method,
             amount: dec!(50.00),
             allocations: &[],
             idempotency_key: None,
             idempotency_hash: None,
+            reference_number: None,
             note: None,
             created_by: actor,
         },
@@ -564,12 +580,14 @@ async fn credit_refund_prefers_same_wallet_splits_cross_wallet_and_matches_posit
         &mut tx,
         &lock,
         NewReceipt {
+            wallet_id: cash_wallet,
             wallet_account_id: cash_acct,
             payment_method_id: cash_method,
             amount: dec!(30.00),
             allocations: &[],
             idempotency_key: None,
             idempotency_hash: None,
+            reference_number: None,
             note: None,
             created_by: actor,
         },
@@ -582,21 +600,29 @@ async fn credit_refund_prefers_same_wallet_splits_cross_wallet_and_matches_posit
     // then $10 from the older Bank receipt.
     let mut tx = pool.begin().await.unwrap();
     let lock = repo::lock_customer(&mut tx, customer).await.unwrap();
-    let (refund_line, _cash_leg, _returned_balances) = repo::record_credit_refund_with_key(
+    let recorded_refund = repo::record_credit_refund_with_key(
         &mut tx,
         &lock,
         NewCreditRefund {
+            wallet_id: cash_wallet,
             wallet_account_id: cash_acct,
             payment_method_id: cash_method,
             amount: dec!(40.00),
             idempotency_key: Some("ref-1"),
             idempotency_hash: Some("rh-1"),
+            reference_number: Some("REF-CR-1"),
             note: Some("partial refund"),
             created_by: actor,
         },
     )
     .await
     .expect("credit refund");
+    let refund_line = recorded_refund.entry_id;
+    assert!(recorded_refund.doc_number > 0);
+    assert_eq!(
+        recorded_refund.reference_number.as_deref(),
+        Some("REF-CR-1")
+    );
     tx.commit().await.unwrap();
 
     let attrs: Vec<(Uuid, Decimal)> = sqlx::query_as(
@@ -641,11 +667,13 @@ async fn credit_refund_prefers_same_wallet_splits_cross_wallet_and_matches_posit
         &mut tx,
         &lock,
         NewCreditRefund {
+            wallet_id: bank_wallet,
             wallet_account_id: bank_acct,
             payment_method_id: bank_method,
             amount: dec!(40.01),
             idempotency_key: None,
             idempotency_hash: None,
+            reference_number: None,
             note: None,
             created_by: actor,
         },

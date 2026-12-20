@@ -171,11 +171,16 @@ fn sha256_hex(payload: &str) -> String {
 /// Canonical SHA-256 fingerprint for a customer receipt or supplier payment
 /// payload, stored alongside `idempotency_key` so retries with a different
 /// payload are rejected with `409 Conflict` instead of silently replayed.
+///
+/// When `reference_number` is `None` (or blank after trimming), the key is
+/// omitted from the canonical payload so baseline hashes written before
+/// `reference_number` existed still match verbatim on replay.
 pub fn payment_idempotency_hash(
     payment_method_id: Uuid,
     amount: Decimal,
     allocations: &[(Uuid, Decimal)],
     note: Option<&str>,
+    reference_number: Option<&str>,
 ) -> String {
     let mut normalized_allocations: Vec<(String, String)> = allocations
         .iter()
@@ -183,30 +188,59 @@ pub fn payment_idempotency_hash(
         .collect();
     normalized_allocations.sort();
     let normalized_note = note.map(str::trim).filter(|s| !s.is_empty());
+    let normalized_reference = reference_number.map(str::trim).filter(|s| !s.is_empty());
 
-    let canonical = serde_json::json!({
-        "allocations": normalized_allocations,
-        "amount": format_money(amount),
-        "note": normalized_note,
-        "payment_method_id": payment_method_id.to_string(),
-    })
-    .to_string();
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "allocations".to_string(),
+        serde_json::json!(normalized_allocations),
+    );
+    map.insert(
+        "amount".to_string(),
+        serde_json::json!(format_money(amount)),
+    );
+    map.insert("note".to_string(), serde_json::json!(normalized_note));
+    map.insert(
+        "payment_method_id".to_string(),
+        serde_json::json!(payment_method_id.to_string()),
+    );
+    if let Some(reference) = normalized_reference {
+        map.insert("reference_number".to_string(), serde_json::json!(reference));
+    }
+
+    let canonical = serde_json::Value::Object(map).to_string();
     sha256_hex(&canonical)
 }
 
 /// Canonical SHA-256 fingerprint for a customer or supplier credit-refund
 /// payload, stored alongside `idempotency_key`.
+///
+/// When `reference_number` is `None` (or blank after trimming), the key is
+/// omitted from the canonical payload so baseline hashes written before
+/// `reference_number` existed still match verbatim on replay.
 pub fn credit_refund_idempotency_hash(
     payment_method_id: Uuid,
     amount: Decimal,
     note: &str,
+    reference_number: Option<&str>,
 ) -> String {
-    let canonical = serde_json::json!({
-        "amount": format_money(amount),
-        "note": note.trim(),
-        "payment_method_id": payment_method_id.to_string(),
-    })
-    .to_string();
+    let normalized_reference = reference_number.map(str::trim).filter(|s| !s.is_empty());
+
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "amount".to_string(),
+        serde_json::json!(format_money(amount)),
+    );
+    map.insert("note".to_string(), serde_json::json!(note.trim()));
+    map.insert(
+        "payment_method_id".to_string(),
+        serde_json::json!(payment_method_id.to_string()),
+    );
+    if let Some(reference) = normalized_reference {
+        map.insert("reference_number".to_string(), serde_json::json!(reference));
+    }
+
+    let canonical = serde_json::Value::Object(map).to_string();
     sha256_hex(&canonical)
 }
 
@@ -358,6 +392,7 @@ mod tests {
             dec!(100),
             &[(doc_1, dec!(40)), (doc_2, dec!(60.00))],
             Some("  cash register 1 "),
+            None,
         );
         // Same semantic payload with different formatting/order must match.
         let normalized = payment_idempotency_hash(
@@ -365,14 +400,31 @@ mod tests {
             dec!(100.00),
             &[(doc_2, dec!(60)), (doc_1, dec!(40.00))],
             Some("cash register 1"),
+            Some("   "),
         );
         assert_eq!(base, normalized);
         assert_eq!(base.len(), 64);
 
+        // `None` (and blank) must match the exact legacy JSON hash written before
+        // `reference_number` existed.
+        let legacy = sha256_hex(
+            &serde_json::json!({
+                "allocations": [
+                    [doc_1.to_string(), "40.00"],
+                    [doc_2.to_string(), "60.00"],
+                ],
+                "amount": "100.00",
+                "note": "cash register 1",
+                "payment_method_id": method_a.to_string(),
+            })
+            .to_string(),
+        );
+        assert_eq!(base, legacy);
+
         // Blank notes normalize to None.
         assert_eq!(
-            payment_idempotency_hash(method_a, dec!(50.00), &[], None),
-            payment_idempotency_hash(method_a, dec!(50), &[], Some("   ")),
+            payment_idempotency_hash(method_a, dec!(50.00), &[], None, None),
+            payment_idempotency_hash(method_a, dec!(50), &[], Some("   "), None),
         );
 
         // Changing any field produces a different digest.
@@ -383,6 +435,7 @@ mod tests {
                 dec!(100.00),
                 &[(doc_1, dec!(40.00)), (doc_2, dec!(60.00))],
                 Some("cash register 1"),
+                None,
             )
         );
         assert_ne!(
@@ -392,6 +445,7 @@ mod tests {
                 dec!(100.01),
                 &[(doc_1, dec!(40.00)), (doc_2, dec!(60.00))],
                 Some("cash register 1"),
+                None,
             )
         );
         assert_ne!(
@@ -401,6 +455,7 @@ mod tests {
                 dec!(100.00),
                 &[(doc_1, dec!(50.00)), (doc_2, dec!(50.00))],
                 Some("cash register 1"),
+                None,
             )
         );
         assert_ne!(
@@ -410,8 +465,35 @@ mod tests {
                 dec!(100.00),
                 &[(doc_1, dec!(40.00)), (doc_2, dec!(60.00))],
                 Some("other note"),
+                None,
             )
         );
+
+        // Reference number trims whitespace and distinguishes None vs Some and distinct values.
+        let ref_1 = payment_idempotency_hash(
+            method_a,
+            dec!(100.00),
+            &[(doc_1, dec!(40.00)), (doc_2, dec!(60.00))],
+            Some("cash register 1"),
+            Some("REF-1"),
+        );
+        let ref_1_padded = payment_idempotency_hash(
+            method_a,
+            dec!(100.00),
+            &[(doc_1, dec!(40.00)), (doc_2, dec!(60.00))],
+            Some("cash register 1"),
+            Some("  REF-1  "),
+        );
+        let ref_2 = payment_idempotency_hash(
+            method_a,
+            dec!(100.00),
+            &[(doc_1, dec!(40.00)), (doc_2, dec!(60.00))],
+            Some("cash register 1"),
+            Some("REF-2"),
+        );
+        assert_eq!(ref_1, ref_1_padded);
+        assert_ne!(base, ref_1);
+        assert_ne!(ref_1, ref_2);
     }
 
     #[test]
@@ -419,22 +501,44 @@ mod tests {
         let method_a = Uuid::nil();
         let method_b = Uuid::from_u128(2);
 
-        let base = credit_refund_idempotency_hash(method_a, dec!(75), "  overpayment ");
+        let base = credit_refund_idempotency_hash(method_a, dec!(75), "  overpayment ", None);
         assert_eq!(
             base,
-            credit_refund_idempotency_hash(method_a, dec!(75.00), "overpayment")
+            credit_refund_idempotency_hash(method_a, dec!(75.00), "overpayment", Some("   "))
+        );
+
+        // `None` must match the exact legacy hash written before `reference_number` existed.
+        let legacy = sha256_hex(
+            &serde_json::json!({
+                "amount": "75.00",
+                "note": "overpayment",
+                "payment_method_id": method_a.to_string(),
+            })
+            .to_string(),
+        );
+        assert_eq!(base, legacy);
+
+        assert_ne!(
+            base,
+            credit_refund_idempotency_hash(method_b, dec!(75.00), "overpayment", None)
         );
         assert_ne!(
             base,
-            credit_refund_idempotency_hash(method_b, dec!(75.00), "overpayment")
+            credit_refund_idempotency_hash(method_a, dec!(75.01), "overpayment", None)
         );
         assert_ne!(
             base,
-            credit_refund_idempotency_hash(method_a, dec!(75.01), "overpayment")
+            credit_refund_idempotency_hash(method_a, dec!(75.00), "different reason", None)
         );
-        assert_ne!(
-            base,
-            credit_refund_idempotency_hash(method_a, dec!(75.00), "different reason")
-        );
+
+        let ref_1 =
+            credit_refund_idempotency_hash(method_a, dec!(75.00), "overpayment", Some("REF-1"));
+        let ref_1_padded =
+            credit_refund_idempotency_hash(method_a, dec!(75.00), "overpayment", Some(" REF-1 "));
+        let ref_2 =
+            credit_refund_idempotency_hash(method_a, dec!(75.00), "overpayment", Some("REF-2"));
+        assert_eq!(ref_1, ref_1_padded);
+        assert_ne!(base, ref_1);
+        assert_ne!(ref_1, ref_2);
     }
 }

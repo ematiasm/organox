@@ -743,9 +743,11 @@ async fn account_statement_defaults_to_100_entries_per_page(pool: PgPool) {
             &mut tx,
             &lock,
             organox::customer_accounts::repository::NewReceipt {
+                wallet_id,
                 wallet_account_id,
                 payment_method_id: method_id,
                 amount: rust_decimal_macros::dec!(1.00),
+                reference_number: None,
                 note: Some(&note),
                 created_by: owner_id,
                 idempotency_key: None,
@@ -1654,9 +1656,11 @@ async fn receivables_defaults_to_50_items_per_page(pool: PgPool) {
             &mut tx,
             &lock,
             organox::customer_accounts::repository::NewReceipt {
+                wallet_id,
                 wallet_account_id,
                 payment_method_id: method_id,
                 amount: rust_decimal_macros::dec!(10.00),
+                reference_number: None,
                 note: Some("advance"),
                 created_by: owner_id,
                 idempotency_key: None,
