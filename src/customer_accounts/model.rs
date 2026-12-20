@@ -95,6 +95,9 @@ pub struct CustomerAccountEntry {
     pub amount: Decimal,
     pub sale_id: Option<Uuid>,
     pub credit_note_id: Option<Uuid>,
+    /// Sequential document number of the originating sale (`sale_charge`) or
+    /// credit note (`credit_note`); `None` for receipts and refunds.
+    pub doc_number: Option<i64>,
     pub wallet_movement_id: Option<Uuid>,
     pub note: Option<String>,
     pub created_by: Uuid,
@@ -106,6 +109,7 @@ pub struct CustomerAccountEntry {
 #[derive(Debug, Clone)]
 pub struct SaleOutstanding {
     pub sale_id: Uuid,
+    pub doc_number: Option<i64>,
     pub completed_at: DateTime<Utc>,
     pub due_date: Option<NaiveDate>,
     pub charged: Decimal,
@@ -135,6 +139,7 @@ pub struct AccountStatement {
 #[derive(Debug, Clone)]
 pub struct ReceiptLogAllocation {
     pub sale_id: Uuid,
+    pub sale_doc_number: Option<i64>,
     pub amount: Decimal,
     pub created_at: DateTime<Utc>,
 }

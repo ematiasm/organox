@@ -188,6 +188,9 @@ pub struct SupplierAccountStatementEntryResponse {
     pub running_balance: String,
     pub purchase_id: Option<Uuid>,
     pub purchase_return_id: Option<Uuid>,
+    /// Sequential document number of the originating purchase (`purchase_charge`)
+    /// or purchase return (`purchase_return`); `null` for payments and refunds.
+    pub doc_number: Option<i64>,
     pub wallet_movement_id: Option<Uuid>,
     pub note: Option<String>,
     /// Public operator attribution for the user who recorded the entry.
@@ -200,6 +203,8 @@ pub struct SupplierAccountStatementEntryResponse {
 #[derive(Serialize, ToSchema)]
 pub struct OutstandingPurchaseResponse {
     pub purchase_id: Uuid,
+    /// Sequential human-readable document number of the purchase.
+    pub doc_number: Option<i64>,
     pub completed_at: DateTime<Utc>,
     /// Optional payment due date (`YYYY-MM-DD`).
     pub due_date: Option<NaiveDate>,
@@ -244,6 +249,8 @@ pub struct SupplierAccountResponse {
 #[derive(Serialize, ToSchema)]
 pub struct SupplierPaymentLogAllocationResponse {
     pub purchase_id: Uuid,
+    /// Sequential human-readable document number of the allocated purchase.
+    pub purchase_doc_number: Option<i64>,
     #[schema(value_type = String, example = "50.00")]
     pub amount: String,
     pub created_at: DateTime<Utc>,
@@ -635,6 +642,7 @@ fn to_statement_entry(
         running_balance: format_money(item.running_balance),
         purchase_id: item.entry.purchase_id,
         purchase_return_id: item.entry.purchase_return_id,
+        doc_number: item.entry.doc_number,
         wallet_movement_id: item.entry.wallet_movement_id,
         note: item.entry.note,
         operator: item.entry.operator,
@@ -645,6 +653,7 @@ fn to_statement_entry(
 fn to_outstanding_purchase(purchase: PurchaseOutstanding) -> OutstandingPurchaseResponse {
     OutstandingPurchaseResponse {
         purchase_id: purchase.purchase_id,
+        doc_number: purchase.doc_number,
         completed_at: purchase.completed_at,
         due_date: purchase.due_date,
         charged: format_money(purchase.charged),
@@ -687,6 +696,7 @@ fn to_payment_log(item: SupplierPaymentLogItem) -> SupplierPaymentLogResponse {
             .into_iter()
             .map(|alloc| SupplierPaymentLogAllocationResponse {
                 purchase_id: alloc.purchase_id,
+                purchase_doc_number: alloc.purchase_doc_number,
                 amount: format_money(alloc.amount),
                 created_at: alloc.created_at,
             })

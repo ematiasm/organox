@@ -2684,3 +2684,175 @@ async fn replayed_fifo_supplier_payment_returns_same_allocations(pool: PgPool) {
     assert_eq!(replay["payment_id"], first["payment_id"]);
     assert_eq!(replay["allocations"], first["allocations"]);
 }
+
+/// Supplier account statements, open purchases, and payment allocations expose
+/// the sequential document numbers of their originating purchases and purchase
+/// returns, while payments and refund entries leave `doc_number: null`.
+#[sqlx::test(migrations = "./migrations")]
+async fn supplier_account_statement_open_purchases_and_payments_expose_doc_numbers(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool, "Cash").await;
+    let product_id = seed_good(&pool, "Flour").await;
+    let app = app(pool);
+    let cookie = login(&app, "owner", &pw).await;
+
+    let supplier_id = create_supplier(&app, &cookie, "Doc Number Supplier", None, None).await;
+
+    // Open and complete a purchase of 4 * 25.00 = 100.00 with 20.00 paid upfront and 80.00 on account.
+    let (status, _, draft) =
+        send(&app, "POST", "/api/v1/purchases/draft", Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::CREATED, "draft: {draft}");
+    let purchase_id = Uuid::parse_str(draft["id"].as_str().expect("purchase id")).expect("uuid");
+
+    let (status, _, body) = send(
+        &app,
+        "PUT",
+        &format!("/api/v1/purchases/{purchase_id}/supplier"),
+        Some(&cookie),
+        Some(json!({ "supplier_id": supplier_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "supplier: {body}");
+
+    let (status, _, body) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/purchases/{purchase_id}/items"),
+        Some(&cookie),
+        Some(json!({
+            "product_id": product_id,
+            "quantity": "4",
+            "unit_cost": "25.00",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "item: {body}");
+
+    let (status, _, completed) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/purchases/{purchase_id}/complete"),
+        Some(&cookie),
+        Some(json!({
+            "payments": [{ "payment_method_id": method_id, "amount": "20.00" }],
+            "on_account": "80.00",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "complete: {completed}");
+    let purchase_doc_number = completed["doc_number"]
+        .as_i64()
+        .expect("purchase doc_number");
+    assert_eq!(purchase_doc_number, 1);
+
+    // Issue a partial purchase return of 1 unit (25.00 cancelled from open payable).
+    let (status, _, ret) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/purchases/{purchase_id}/returns"),
+        Some(&cookie),
+        Some(json!({
+            "reason": "Partial supplier return",
+            "items": [{ "product_id": product_id, "quantity": "1" }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "purchase return: {ret}");
+    let pr_doc_number = ret["doc_number"]
+        .as_i64()
+        .expect("purchase return doc_number");
+    assert_eq!(pr_doc_number, 1);
+
+    // Record a drawer supplier payment of 30.00 allocated to the purchase (leaving 25.00 open).
+    let (status, _, payment) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method_id,
+            "amount": "30.00",
+            "allocations": [{ "purchase_id": purchase_id, "amount": "30.00" }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "payment: {payment}");
+    let payment_id = payment["payment_id"].as_str().expect("payment_id");
+
+    // Verify statement in both `oldest_first` and `newest_first` orders.
+    for order in ["oldest_first", "newest_first"] {
+        let (status, _, stmt) = send(
+            &app,
+            "GET",
+            &format!("/api/v1/suppliers/{supplier_id}/account?order={order}"),
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "statement ({order}): {stmt}");
+
+        let entries = stmt["entries"].as_array().expect("entries");
+        assert_eq!(entries.len(), 4, "entries ({order}): {stmt}");
+
+        let purchase_charge = entries
+            .iter()
+            .find(|e| e["kind"] == "purchase_charge")
+            .expect("purchase_charge entry");
+        assert_eq!(purchase_charge["doc_number"], purchase_doc_number);
+
+        let return_entry = entries
+            .iter()
+            .find(|e| e["kind"] == "purchase_return")
+            .expect("purchase_return entry");
+        assert_eq!(return_entry["doc_number"], pr_doc_number);
+
+        // Both the upfront payment (inside purchase_completion) and the drawer payment
+        // must have doc_number = null.
+        let payment_entries: Vec<&Value> =
+            entries.iter().filter(|e| e["kind"] == "payment").collect();
+        assert_eq!(payment_entries.len(), 2);
+        for p in payment_entries {
+            assert_eq!(
+                p["doc_number"],
+                Value::Null,
+                "payment entry must have null doc_number ({order}): {p}"
+            );
+        }
+
+        let open_purchases = stmt["outstanding_purchases"]
+            .as_array()
+            .expect("outstanding_purchases");
+        assert_eq!(open_purchases.len(), 1);
+        assert_eq!(open_purchases[0]["purchase_id"], purchase_id.to_string());
+        assert_eq!(open_purchases[0]["doc_number"], purchase_doc_number);
+    }
+
+    // Verify payment log list and single-payment lookup expose purchase_doc_number.
+    let (status, _, payments_list) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/payments"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "payments list: {payments_list}");
+    assert_eq!(
+        payments_list[0]["allocations"][0]["purchase_doc_number"],
+        purchase_doc_number
+    );
+
+    let (status, _, single_payment) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/suppliers/{supplier_id}/payments/{payment_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "single payment: {single_payment}");
+    assert_eq!(
+        single_payment["allocations"][0]["purchase_doc_number"],
+        purchase_doc_number
+    );
+}

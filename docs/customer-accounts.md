@@ -242,9 +242,11 @@ Walk-in sales (no customer) post `Dr SalesRevenue / Cr Wallet` directly. See
 
 - **`GET /api/v1/customers/{id}/account`**: runs in a `REPEATABLE READ READ ONLY`
   transaction so customer existence, position (`balance`, `available_credit`,
-  `outstanding_total`), statement `entries` with `running_balance`, and
-  `outstanding_sales` (`charged`, `cancelled`, `allocated`, `outstanding`) come
-  from one consistent snapshot with zero write locks. Entries paginate with
+  `outstanding_total`), statement `entries` with `running_balance` and optional
+  `doc_number` (`sales.doc_number` for `sale_charge`, `credit_notes.doc_number`
+  for `credit_note`, `null` for receipts and refunds), and `outstanding_sales`
+  (`doc_number`, `charged`, `cancelled`, `allocated`, `outstanding`) come from
+  one consistent snapshot with zero write locks. Entries paginate with
   `?limit=` (default 100, `1..=500`) and `?offset=` (default 0), ordered
   deterministically by `(seq ASC, line_no ASC)` for `oldest_first` (default) or
   `(seq DESC, line_no DESC)` for `newest_first`. `running_balance` is a window
@@ -253,10 +255,11 @@ Walk-in sales (no customer) post `Dr SalesRevenue / Cr Wallet` directly. See
 - **`GET /api/v1/customers/{id}/receipts`**: drawer-collection log
   (`entry_type = 'receipt'`), newest first (`?limit=`, default 50, `1..=200`,
   cursor `?before_id=`), joining the paired wallet `cash_leg` line and
-  batch-loading `ledger_allocations`.
+  batch-loading `ledger_allocations` (each carrying `sale_doc_number`).
 - **`GET /api/v1/customers/{id}/receipts/{receipt_id}`**: single collection by
   `journal_lines.id` (`404` if unknown, another customer, or another line kind);
-  resolves any AR `payment` line, including an upfront sale payment.
+  resolves any AR `payment` line, including an upfront sale payment, with
+  `sale_doc_number` on each allocation.
 - **`GET /api/v1/accounts/receivables`**: every customer with `balance != 0` or
   `available_credit != 0` from `ledger_party_balances`, plus portfolio totals
   (`total_balance`, `total_available_credit`, `total_outstanding`) and aging

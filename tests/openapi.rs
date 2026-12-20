@@ -541,6 +541,16 @@ fn document_number_fields_are_exposed_in_openapi_schemas() {
             "purchase_doc_number",
             true,
         ),
+        ("AccountStatementEntryResponse", "doc_number", true),
+        ("OutstandingSaleResponse", "doc_number", true),
+        ("ReceiptLogAllocationResponse", "sale_doc_number", true),
+        ("SupplierAccountStatementEntryResponse", "doc_number", true),
+        ("OutstandingPurchaseResponse", "doc_number", true),
+        (
+            "SupplierPaymentLogAllocationResponse",
+            "purchase_doc_number",
+            true,
+        ),
     ] {
         let prop = schemas[schema_name]["properties"]
             .get(field_name)

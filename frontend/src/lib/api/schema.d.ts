@@ -1673,6 +1673,12 @@ export interface components {
             created_at: string;
             /** Format: uuid */
             credit_note_id?: string | null;
+            /**
+             * Format: int64
+             * @description Sequential document number of the originating sale (`sale_charge`) or
+             *     credit note (`credit_note`); `null` for receipts and refunds.
+             */
+            doc_number?: number | null;
             /** Format: uuid */
             id: string;
             /** Format: uuid */
@@ -2531,6 +2537,11 @@ export interface components {
             /** Format: date-time */
             completed_at: string;
             /**
+             * Format: int64
+             * @description Sequential human-readable document number of the purchase.
+             */
+            doc_number?: number | null;
+            /**
              * Format: date
              * @description Optional payment due date (`YYYY-MM-DD`).
              */
@@ -2550,6 +2561,11 @@ export interface components {
             charged: string;
             /** Format: date-time */
             completed_at: string;
+            /**
+             * Format: int64
+             * @description Sequential human-readable document number of the sale.
+             */
+            doc_number?: number | null;
             /**
              * Format: date
              * @description Optional payment due date (`YYYY-MM-DD`).
@@ -3131,6 +3147,11 @@ export interface components {
             amount: string;
             /** Format: date-time */
             created_at: string;
+            /**
+             * Format: int64
+             * @description Sequential human-readable document number of the allocated sale.
+             */
+            sale_doc_number?: number | null;
             /** Format: uuid */
             sale_id: string;
         };
@@ -3667,6 +3688,12 @@ export interface components {
             amount: string;
             /** Format: date-time */
             created_at: string;
+            /**
+             * Format: int64
+             * @description Sequential document number of the originating purchase (`purchase_charge`)
+             *     or purchase return (`purchase_return`); `null` for payments and refunds.
+             */
+            doc_number?: number | null;
             /** Format: uuid */
             id: string;
             /** Format: uuid */
@@ -3756,6 +3783,11 @@ export interface components {
             amount: string;
             /** Format: date-time */
             created_at: string;
+            /**
+             * Format: int64
+             * @description Sequential human-readable document number of the allocated purchase.
+             */
+            purchase_doc_number?: number | null;
             /** Format: uuid */
             purchase_id: string;
         };

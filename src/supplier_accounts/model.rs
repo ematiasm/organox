@@ -105,6 +105,9 @@ pub struct SupplierAccountEntry {
     pub amount: Decimal,
     pub purchase_id: Option<Uuid>,
     pub purchase_return_id: Option<Uuid>,
+    /// Sequential document number of the originating purchase (`purchase_charge`)
+    /// or purchase return (`purchase_return`); `None` for payments and refunds.
+    pub doc_number: Option<i64>,
     pub wallet_movement_id: Option<Uuid>,
     pub note: Option<String>,
     pub created_by: Uuid,
@@ -116,6 +119,7 @@ pub struct SupplierAccountEntry {
 #[derive(Debug, Clone)]
 pub struct PurchaseOutstanding {
     pub purchase_id: Uuid,
+    pub doc_number: Option<i64>,
     pub completed_at: DateTime<Utc>,
     pub due_date: Option<NaiveDate>,
     pub charged: Decimal,
@@ -150,6 +154,7 @@ pub struct SupplierAccountStatement {
 #[derive(Debug, Clone)]
 pub struct SupplierPaymentLogAllocation {
     pub purchase_id: Uuid,
+    pub purchase_doc_number: Option<i64>,
     pub amount: Decimal,
     pub created_at: DateTime<Utc>,
 }
