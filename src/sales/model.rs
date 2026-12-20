@@ -113,6 +113,9 @@ pub struct SalePayment {
 pub struct Sale {
     pub id: Uuid,
     pub status: SaleStatus,
+    /// Sequential human-readable document number assigned at completion;
+    /// `None` while the sale is still a draft.
+    pub doc_number: Option<i64>,
     pub items: Vec<SaleItem>,
     /// Frozen total persisted when the sale was completed; `None` while draft.
     pub frozen_total: Option<Decimal>,
@@ -190,6 +193,7 @@ mod tests {
         let sale = Sale {
             id: Uuid::now_v7(),
             status: SaleStatus::Draft,
+            doc_number: None,
             items: vec![
                 item(dec!(2), dec!(2800.00)),
                 item(dec!(1.5), dec!(1200.33)),
@@ -216,6 +220,7 @@ mod tests {
         let sale = Sale {
             id: Uuid::now_v7(),
             status: SaleStatus::Completed,
+            doc_number: Some(1),
             items: vec![item(dec!(0.500), dec!(1.01)), item(dec!(0.500), dec!(1.01))],
             frozen_total: Some(dec!(1.01)),
             created_by: Uuid::now_v7(),
@@ -236,6 +241,7 @@ mod tests {
         let sale = Sale {
             id: Uuid::now_v7(),
             status: SaleStatus::Draft,
+            doc_number: None,
             items: vec![],
             frozen_total: None,
             created_by: Uuid::now_v7(),
@@ -266,6 +272,7 @@ mod tests {
         let mut sale = Sale {
             id: Uuid::now_v7(),
             status: SaleStatus::Completed,
+            doc_number: Some(1),
             items: vec![item.clone()],
             frozen_total: Some(dec!(100)),
             created_by: Uuid::now_v7(),
@@ -285,6 +292,7 @@ mod tests {
 
         let draft = Sale {
             status: SaleStatus::Draft,
+            doc_number: None,
             frozen_total: None,
             completed_at: None,
             payments: vec![],

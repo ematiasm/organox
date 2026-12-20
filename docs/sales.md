@@ -72,7 +72,7 @@ The database pins the snapshot text with `sale_items_product_name_not_blank`,
 
 ```text
 BEGIN
-  SELECT status, customer_id, total, completed_at, idempotency_key
+  SELECT status, doc_number, customer_id, total, completed_at, idempotency_key
     FROM sales WHERE id = ? FOR UPDATE   -- the sale
   load items and read app_settings.allow_out_of_stock_sales
   for each item (ordered by product_id):
@@ -86,8 +86,8 @@ BEGIN
     if on_account > 0 → authorize_credit (active customer + credit_limit)
   for each item: INSERT stock_movements (reason='sale', sale_id=sale.id)
   UPDATE sale_items SET product_name=?, sku=?, unit_code=? FROM locked products + product_units
-  UPDATE sales SET status='completed', total=?, completed_at=now(),
-    idempotency_key=?, customer_name=?, customer_tax_id=?, due_date=...
+  UPDATE sales SET status='completed', doc_number=nextval('public.sales_doc_number_seq'),
+    total=?, completed_at=now(), idempotency_key=?, customer_name=?, customer_tax_id=?, due_date=...
   if total > 0:
     POST balanced journal_entry (entry_type='sale_completion', sale_id=sale.id)
     if on_account > 0 → apply_available_credit
@@ -205,8 +205,9 @@ Inside the completion transaction the `sales` row is locked `FOR UPDATE`:
 
 - **Completed row with the same key**: this is a retry, not a second sale. The
 transaction rolls back without writing, and the API answers `200` with the
-original `CompletedSaleResponse` reconstructed from persisted rows: `total` and
-`completed_at` from the locked row, `movement_ids` from `stock_movements.sale_id`,
+original `CompletedSaleResponse` reconstructed from persisted rows: `doc_number`,
+`total`, and `completed_at` from the locked row (without advancing
+`sales_doc_number_seq`), `movement_ids` from `stock_movements.sale_id`,
 `payment_movement_ids` from the `sale_completion` journal entry's `cash_leg`
 lines, and `credit_applied` from the allocations targeting that entry's
 `charge` line whose source entry predates the sale entry. Later customer
@@ -245,15 +246,15 @@ the row.
 | Method | Route | What it does |
 |---|---|---|
 | POST | `/api/v1/sales/draft` | Opens a draft or returns the open one (`reused: true`) |
-| GET | `/api/v1/sales/{id}` | Sale with items (each carrying `product_name`, `product_sku`, `unit_code`, and its product's `unit`), total, `payments` (each tender as `{payment_method_id, payment_method_name, wallet_id, wallet_name, amount}`), `on_account`, `customer_id`, `customer_name`, `customer_tax_id`, `due_date`, and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the sale, or its creator while draft; preserved if deactivated, `null` only if the user row is gone) |
+| GET | `/api/v1/sales/{id}` | Sale with `doc_number` (`null` while draft, sequential positive integer once completed), items (each carrying `product_name`, `product_sku`, `unit_code`, and its product's `unit`), total, `payments` (each tender as `{payment_method_id, payment_method_name, wallet_id, wallet_name, amount}`), `on_account`, `customer_id`, `customer_name`, `customer_tax_id`, `due_date`, and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the sale, or its creator while draft; preserved if deactivated, `null` only if the user row is gone) |
 | POST | `/api/v1/sales/{id}/items` | Adds; if it was already there, adds the quantity |
 | PUT | `/api/v1/sales/{id}/items/{product_id}` | Sets the quantity; `0` removes it |
 | DELETE | `/api/v1/sales/{id}/items/{product_id}` | Removes the item |
-| POST | `/api/v1/sales/{id}/complete` | Charges; takes the list of `payments`, the optional `on_account` part, an optional tri-state `due_date`, and an optional `idempotency_key`; repeating the same key on this sale replays `200` without writing again, a different/missing key on a closed sale or a key owned by another sale is `409`, and a blank/overlong key is `422` |
-| POST | `/api/v1/sales/{id}/cancel` | Cancels the draft |
+| POST | `/api/v1/sales/{id}/complete` | Charges and assigns `doc_number` from `sales_doc_number_seq`; takes the list of `payments`, the optional `on_account` part, an optional tri-state `due_date`, and an optional `idempotency_key`; repeating the same key on this sale replays `200` with the same `doc_number` without writing again, a different/missing key on a closed sale or a key owned by another sale is `409`, and a blank/overlong key is `422` |
+| POST | `/api/v1/sales/{id}/cancel` | Cancels the draft (without consuming a `doc_number`) |
 | PUT | `/api/v1/sales/{id}/customer` | Attaches or clears the draft's customer; body `{"customer_id": "<uuid>"}` or `{"customer_id": null}` |
 | PUT | `/api/v1/sales/{id}/due-date` | Sets or clears the draft's `due_date` (`{"due_date": "YYYY-MM-DD"}` or `null`) |
-| GET | `/api/v1/sales` | Charged sales, newest first, paginated with `limit` (1–200, default 50) and `offset`; returns `{items, limit, offset, total}`, where each sale carries its `payments`, `on_account`, and `operator: { id, display_name } \| null` (`ActorRef`) |
+| GET | `/api/v1/sales` | Charged sales, newest first, paginated with `limit` (1–200, default 50) and `offset`; returns `{items, limit, offset, total}`, where each sale carries its `doc_number`, `payments`, `on_account`, and `operator: { id, display_name } \| null` (`ActorRef`) |
 
 `GET /api/v1/sales` answers one page of charged sales plus the total number of
 charged sales, so a client can walk the history without asking for an unbounded

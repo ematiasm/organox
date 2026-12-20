@@ -2028,7 +2028,8 @@ async fn midpoint_rounding_and_line_subtotal_sum_stay_consistent_between_db_and_
     }
     sqlx::query(
         "UPDATE purchases
-         SET status = 'completed', supplier_name = 'Rounding Mill', total = 1.01,
+         SET status = 'completed', doc_number = nextval('public.purchases_doc_number_seq'),
+             supplier_name = 'Rounding Mill', total = 1.01,
              completed_by = $2, completed_at = now()
          WHERE id = $1",
     )
@@ -4345,6 +4346,7 @@ async fn concurrent_keyed_purchase_completions_commit_once_and_return_the_same_r
     assert_eq!(second.0, StatusCode::OK);
     for field in [
         "purchase_id",
+        "doc_number",
         "total",
         "credit_applied",
         "movement_ids",
@@ -4360,4 +4362,140 @@ async fn concurrent_keyed_purchase_completions_commit_once_and_return_the_same_r
         catalog::get_product(&pool, product).await.unwrap().stock,
         Some(dec!(1))
     );
+}
+
+#[sqlx::test]
+async fn purchase_doc_numbers_assign_on_completion_skip_drafts_and_preserve_on_replay(
+    pool: PgPool,
+) {
+    let (actor, password) = seed_user(&pool, "buyer-docnum", Role::Manager).await;
+    let supplier = seed_supplier(&pool, "DocNum Mill").await;
+    let product = seed_good(&pool, "Flour").await;
+    let (_wallet, method) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+    let router = app(pool.clone());
+    let cookie = login_cookie(&router, "buyer-docnum", &password).await;
+
+    // 1. Open draft has doc_number = null.
+    let first_draft =
+        prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(50.00)).await;
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/purchases/{first_draft}"))
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let draft_bytes = axum::body::to_bytes(res.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let draft_json: Value = serde_json::from_slice(&draft_bytes).unwrap();
+    assert!(
+        draft_json["doc_number"].is_null(),
+        "draft purchase must report null doc_number: {draft_json}"
+    );
+
+    // 2. Completing the first purchase assigns doc_number = 1 and exposes it on
+    //    completion, detail, and list responses.
+    let first_body = json!({
+        "payments": [{ "payment_method_id": method, "amount": "50.00" }],
+        "idempotency_key": "purchase-docnum-1"
+    });
+    let (status, first_done) =
+        complete_purchase_json(&router, &cookie, first_draft, first_body.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first_done["doc_number"].as_i64(), Some(1));
+
+    // 3. Replaying with the same idempotency_key returns doc_number = 1 and
+    //    does not advance purchases_doc_number_seq.
+    let (status, first_replay) =
+        complete_purchase_json(&router, &cookie, first_draft, first_body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first_replay["doc_number"].as_i64(), Some(1));
+
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/purchases/{first_draft}"))
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let detail_bytes = axum::body::to_bytes(res.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let first_detail: Value = serde_json::from_slice(&detail_bytes).unwrap();
+    assert_eq!(first_detail["doc_number"].as_i64(), Some(1));
+
+    // 4. Opening and discarding a draft must not consume a sequence number.
+    let discarded_draft =
+        prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(50.00)).await;
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/purchases/{discarded_draft}/cancel"))
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    // 5. Completing the next purchase gets doc_number = 2 (contiguous after 1).
+    let second_draft =
+        prepare_http_draft(&pool, actor, supplier, product, dec!(1), dec!(50.00)).await;
+    let (status, second_done) = complete_purchase_json(
+        &router,
+        &cookie,
+        second_draft,
+        json!({
+            "payments": [{ "payment_method_id": method, "amount": "50.00" }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(second_done["doc_number"].as_i64(), Some(2));
+
+    // 6. GET /api/v1/purchases returns both completed purchases with their doc_numbers.
+    let res = router
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/purchases?status=completed")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let list_bytes = axum::body::to_bytes(res.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let list_json: Value = serde_json::from_slice(&list_bytes).unwrap();
+    let items = list_json["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(
+        items[0]["id"].as_str(),
+        Some(second_draft.to_string().as_str())
+    );
+    assert_eq!(items[0]["doc_number"].as_i64(), Some(2));
+    assert_eq!(
+        items[1]["id"].as_str(),
+        Some(first_draft.to_string().as_str())
+    );
+    assert_eq!(items[1]["doc_number"].as_i64(), Some(1));
 }

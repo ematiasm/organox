@@ -1434,3 +1434,135 @@ async fn baseline_schema_enforces_status_text_and_draft_cascade(pool: sqlx::PgPo
         );
     }
 }
+
+#[sqlx::test]
+async fn baseline_schema_enforces_document_numbers(pool: sqlx::PgPool) {
+    // 1. Both document headers carry a nullable bigint doc_number column.
+    for table in ["sales", "purchases"] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM information_schema.columns \
+             WHERE table_schema = 'public' \
+               AND table_name = $1 \
+               AND column_name = 'doc_number' \
+               AND data_type = 'bigint' \
+               AND is_nullable = 'YES'",
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing nullable bigint column {table}.doc_number"
+        );
+    }
+
+    // 2. Both dedicated bigint sequences exist, start at 1, increment by 1,
+    //    and are owned by their respective doc_number column.
+    for (table, seq_name) in [
+        ("sales", "sales_doc_number_seq"),
+        ("purchases", "purchases_doc_number_seq"),
+    ] {
+        let seq_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_sequences \
+             WHERE schemaname = 'public' \
+               AND sequencename = $1 \
+               AND data_type = 'bigint'::regtype \
+               AND start_value = 1 \
+               AND increment_by = 1",
+        )
+        .bind(seq_name)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            seq_count > 0,
+            "baseline schema is missing sequence public.{seq_name} (bigint, start 1, increment 1)"
+        );
+
+        let owned_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_depend d \
+             JOIN pg_class seq ON seq.oid = d.objid \
+             JOIN pg_class tbl ON tbl.oid = d.refobjid \
+             JOIN pg_attribute a ON a.attrelid = tbl.oid AND a.attnum = d.refobjsubid \
+             WHERE seq.relnamespace = 'public'::regnamespace \
+               AND seq.relname = $1 \
+               AND tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $2 \
+               AND a.attname = 'doc_number' \
+               AND d.deptype = 'a'",
+        )
+        .bind(seq_name)
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            owned_count > 0,
+            "sequence public.{seq_name} must be owned by public.{table}.doc_number"
+        );
+    }
+
+    // 3. Four CHECK constraints pin status coupling and positivity.
+    for (table, constraint) in [
+        ("sales", "sales_doc_number_matches_status"),
+        ("sales", "sales_doc_number_positive"),
+        ("purchases", "purchases_doc_number_matches_status"),
+        ("purchases", "purchases_doc_number_positive"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class tbl ON tbl.oid = c.conrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND c.contype = 'c' \
+               AND c.conname = $2",
+        )
+        .bind(table)
+        .bind(constraint)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing CHECK constraint {constraint} on {table}"
+        );
+    }
+
+    // 4. Partial unique indexes enforce uniqueness for non-null doc_number values.
+    for (table, index) in [
+        ("sales", "sales_doc_number_unique"),
+        ("purchases", "purchases_doc_number_unique"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_index i \
+             JOIN pg_class tbl ON tbl.oid = i.indrelid \
+             JOIN pg_class idx ON idx.oid = i.indexrelid \
+             JOIN pg_attribute a \
+               ON a.attrelid = i.indrelid AND a.attnum = (i.indkey)[0] \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND idx.relname = $2 \
+               AND i.indisunique \
+               AND i.indisvalid \
+               AND i.indpred IS NOT NULL \
+               AND i.indnkeyatts = 1 \
+               AND a.attname = 'doc_number' \
+               AND NOT a.attisdropped",
+        )
+        .bind(table)
+        .bind(index)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing the partial unique index {index} on {table}.doc_number"
+        );
+    }
+}

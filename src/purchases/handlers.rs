@@ -76,6 +76,8 @@ pub struct PurchaseItemResponse {
 pub struct PurchaseResponse {
     pub id: Uuid,
     pub status: PurchaseStatus,
+    /// Sequential human-readable document number assigned at completion; `null` while draft.
+    pub doc_number: Option<i64>,
     pub items: Vec<PurchaseItemResponse>,
     #[schema(value_type = String, example = "1255.00")]
     pub total: String,
@@ -149,6 +151,8 @@ pub struct PurchaseCostChangeResponse {
 #[derive(Serialize, ToSchema)]
 pub struct CompletedPurchaseResponse {
     pub purchase_id: Uuid,
+    /// Sequential human-readable document number assigned at completion.
+    pub doc_number: i64,
     #[schema(value_type = String, example = "1255.00")]
     pub total: String,
     pub movement_ids: Vec<Uuid>,
@@ -631,6 +635,7 @@ async fn complete_purchase(
 
     Ok(Json(CompletedPurchaseResponse {
         purchase_id: completed.purchase_id,
+        doc_number: completed.doc_number,
         total: format_money(completed.total),
         movement_ids: completed.movement_ids,
         payment_movement_ids: completed.payment_movement_ids,
@@ -693,6 +698,7 @@ fn to_response(purchase: Purchase) -> PurchaseResponse {
     PurchaseResponse {
         id: purchase.id,
         status: purchase.status,
+        doc_number: purchase.doc_number,
         items: purchase
             .items
             .into_iter()

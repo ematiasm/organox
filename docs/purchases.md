@@ -133,7 +133,7 @@ never a `500`, and never the trigger's own text, which stays in the server log.
 
 ```text
 BEGIN
-  SELECT status, supplier_id, total, completed_at, idempotency_key
+  SELECT status, doc_number, supplier_id, total, completed_at, idempotency_key
     FROM purchases WHERE id = ? FOR UPDATE
   verify status = 'draft', supplier_id IS NOT NULL, items non-empty
   for each item (ordered by product_id):
@@ -150,7 +150,7 @@ BEGIN
   for each item:
     INSERT stock_movements (reason = 'purchase', quantity, unit_cost, purchase_id = purchases.id)
   UPDATE purchase_items SET product_name = ?, sku = ?, unit_code = ? FROM locked products + product_units
-  UPDATE purchases SET status = 'completed', supplier_name = ?, supplier_tax_id = (SELECT tax_id FROM suppliers WHERE id = purchases.supplier_id), total = ?, completed_by = ?, completed_at = now(), idempotency_key = ?, note = ?, purchase_date = COALESCE(?, purchase_date),
+  UPDATE purchases SET status = 'completed', doc_number = nextval('public.purchases_doc_number_seq'), supplier_name = ?, supplier_tax_id = (SELECT tax_id FROM suppliers WHERE id = purchases.supplier_id), total = ?, completed_by = ?, completed_at = now(), idempotency_key = ?, note = ?, purchase_date = COALESCE(?, purchase_date),
     external_reference = CASE WHEN ? THEN ? ELSE external_reference END,
     due_date = CASE WHEN ? THEN ? ELSE due_date END
   for each item with unit_cost > 0: UPSERT product_supplier_costs
@@ -202,9 +202,9 @@ Inside the completion transaction the `purchases` row is locked `FOR UPDATE`:
 
 - **Completed row with the same key**: this is a retry, not a second purchase.
 The transaction rolls back without writing, and the API answers `200` with the
-original `CompletedPurchaseResponse` reconstructed from persisted rows: `total`
-and `completed_at` from the locked row, `movement_ids` from
-`stock_movements.purchase_id`, `payment_movement_ids` from the
+original `CompletedPurchaseResponse` reconstructed from persisted rows:
+`doc_number`, `total`, and `completed_at` from the locked row (without advancing
+`purchases_doc_number_seq`), `movement_ids` from `stock_movements.purchase_id`, `payment_movement_ids` from the
 `purchase_completion` journal entry's `cash_leg` lines, and `credit_applied`
 from the allocations targeting that entry's `charge` line whose source entry
 predates the purchase entry. Later supplier payments or return credits
@@ -376,8 +376,8 @@ All routes require a session (`401` without a cookie). Errors use
 | Method | Route | What it does |
 |---|---|---|
 | POST | `/api/v1/purchases/draft` | Opens a draft or reuses the operator's open one (`201` created, `200` reused) |
-| GET | `/api/v1/purchases?status=&supplier_id=&supplier_search=&product_search=&limit=&offset=` | Paginated purchases (`{items, limit, offset, total}`), newest first; every item carries `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the purchase, or of its creator while draft; preserved even if the user is later deactivated, `null` only if the user row is gone) |
-| GET | `/api/v1/purchases/{id}` | Full purchase with items (including `product_name`, `product_sku`, `unit_code`, and live `catalog_cost`), `purchase_date`, `due_date`, `external_reference`, `operator` (`ActorRef`), supplier snapshot/live name and tax ID (`supplier_tax_id`), and calculated/frozen total |
+| GET | `/api/v1/purchases?status=&supplier_id=&supplier_search=&product_search=&limit=&offset=` | Paginated purchases (`{items, limit, offset, total}`), newest first; every item carries `doc_number` (`null` while draft, sequential positive integer once completed) and `operator: { id, display_name } \| null` (`ActorRef` of the user who completed the purchase, or of its creator while draft; preserved even if the user is later deactivated, `null` only if the user row is gone) |
+| GET | `/api/v1/purchases/{id}` | Full purchase with `doc_number`, items (including `product_name`, `product_sku`, `unit_code`, and live `catalog_cost`), `purchase_date`, `due_date`, `external_reference`, `operator` (`ActorRef`), supplier snapshot/live name and tax ID (`supplier_tax_id`), and calculated/frozen total |
 | PUT | `/api/v1/purchases/{id}/supplier` | Attaches or clears the draft's supplier (`{"supplier_id": "<uuid>"}` or `null`) and applies/clears default `due_date` from `payment_term_days` |
 | PUT | `/api/v1/purchases/{id}/date` | Updates the draft's `purchase_date` (`{"purchase_date": "YYYY-MM-DD"}`) and shifts default `due_date` if untouched |
 | PUT | `/api/v1/purchases/{id}/due-date` | Sets or clears the draft's `due_date` (`{"due_date": "YYYY-MM-DD"}` or `null`) |
@@ -385,8 +385,8 @@ All routes require a session (`401` without a cookie). Errors use
 | POST | `/api/v1/purchases/{id}/items` | Adds a line (if already present, adds quantity and updates `unit_cost`) |
 | PUT | `/api/v1/purchases/{id}/items/{product_id}` | Sets `quantity` (`> 0`) and `unit_cost` |
 | DELETE | `/api/v1/purchases/{id}/items/{product_id}` | Removes the line |
-| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase (`payments`, optional `on_account`, optional `note`, optional `purchase_date`, optional `external_reference`, optional tri-state `due_date`), writes `stock_movements`, `product_supplier_costs` (for `unit_cost > 0`), and a balanced `journal_entry` (Option A `charge` + upfront `payment`/`cash_leg` + automatic `credit_applied`), returning `cost_changes[]` for lines differing from `products.cost` |
-| POST | `/api/v1/purchases/{id}/cancel` | Discards a `draft` by physically deleting it and its items (`204`); `409` on completed, `404` if missing |
+| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase and assigns `doc_number` from `purchases_doc_number_seq` (`payments`, optional `on_account`, optional `note`, optional `purchase_date`, optional `external_reference`, optional tri-state `due_date`, optional `idempotency_key`), writes `stock_movements`, `product_supplier_costs` (for `unit_cost > 0`), and a balanced `journal_entry` (Option A `charge` + upfront `payment`/`cash_leg` + automatic `credit_applied`), returning `doc_number` and `cost_changes[]` for lines differing from `products.cost` |
+| POST | `/api/v1/purchases/{id}/cancel` | Discards a `draft` by physically deleting it and its items (`204`, without consuming a `doc_number`); `409` on completed, `404` if missing |
 
 ## What is missing
 

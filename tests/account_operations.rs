@@ -136,9 +136,9 @@ async fn seed_completed_sale(pool: &PgPool, customer_id: Uuid, total: Decimal) -
 
     sqlx::query(
         r#"
-        INSERT INTO sales (id, status, total, created_by, completed_by, completed_at,
+        INSERT INTO sales (id, status, doc_number, total, created_by, completed_by, completed_at,
                            customer_id, customer_name)
-        VALUES ($1, 'completed', $2, $3, $3, now(), $4, $5)
+        VALUES ($1, 'completed', nextval('public.sales_doc_number_seq'), $2, $3, $3, now(), $4, $5)
         "#,
     )
     .bind(id)

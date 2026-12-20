@@ -7229,6 +7229,7 @@
         "type": "object",
         "required": [
           "purchase_id",
+          "doc_number",
           "total",
           "movement_ids",
           "payment_movement_ids",
@@ -7252,6 +7253,11 @@
             "type": "string",
             "description": "Unapplied supplier advance credit automatically allocated to this\npurchase upon completion (`\"0.00\"` when none applied).",
             "example": "0.00"
+          },
+          "doc_number": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sequential human-readable document number assigned at completion."
           },
           "movement_ids": {
             "type": "array",
@@ -7281,6 +7287,7 @@
         "type": "object",
         "required": [
           "sale_id",
+          "doc_number",
           "total",
           "credit_applied",
           "movement_ids",
@@ -7295,6 +7302,11 @@
           "credit_applied": {
             "type": "string",
             "description": "How much of the on-account part the customer's available credit paid\nautomatically: `on_account - credit_applied` is the debt the sale\nactually added. Money with two decimals, like `total`; `\"0.00\"` for\na sale that never used the account."
+          },
+          "doc_number": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sequential human-readable document number assigned at completion."
           },
           "movement_ids": {
             "type": "array",
@@ -9289,6 +9301,14 @@
             "type": "string",
             "format": "date-time"
           },
+          "doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable document number assigned at completion; `null` while draft."
+          },
           "due_date": {
             "type": [
               "string",
@@ -10307,6 +10327,14 @@
               "null"
             ],
             "description": "The live registry tax ID while the sale is a draft; the snapshot frozen\nat completion once closed, so a later edit never leaks onto the sale.\n`null` for anonymous sales and customers without a tax ID."
+          },
+          "doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable document number assigned at completion; `null` while draft."
           },
           "due_date": {
             "type": [

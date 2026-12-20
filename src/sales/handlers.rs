@@ -81,6 +81,8 @@ pub struct SalePaymentResponse {
 pub struct SaleResponse {
     pub id: Uuid,
     pub status: SaleStatus,
+    /// Sequential human-readable document number assigned at completion; `null` while draft.
+    pub doc_number: Option<i64>,
     pub items: Vec<SaleItemResponse>,
     /// Calculated on the server. The client displays it, not decides it.
     pub total: String,
@@ -129,6 +131,8 @@ pub struct DraftResponse {
 #[derive(Serialize, ToSchema)]
 pub struct CompletedSaleResponse {
     pub sale_id: Uuid,
+    /// Sequential human-readable document number assigned at completion.
+    pub doc_number: i64,
     pub total: String,
     /// How much of the on-account part the customer's available credit paid
     /// automatically: `on_account - credit_applied` is the debt the sale
@@ -418,6 +422,7 @@ async fn complete_sale(
     .await?;
     Ok(Json(CompletedSaleResponse {
         sale_id: done.sale_id,
+        doc_number: done.doc_number,
         total: format_money(done.total),
         credit_applied: format_money(done.credit_applied),
         movement_ids: done.movement_ids,
@@ -601,6 +606,7 @@ fn to_response(sale: Sale) -> SaleResponse {
     SaleResponse {
         id: sale.id,
         status: sale.status,
+        doc_number: sale.doc_number,
         item_count: items.len(),
         total,
         items,

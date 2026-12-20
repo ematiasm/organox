@@ -127,6 +127,9 @@ pub struct PurchasePaymentInput {
 pub struct Purchase {
     pub id: Uuid,
     pub status: PurchaseStatus,
+    /// Sequential human-readable document number assigned at completion;
+    /// `None` while the purchase is still a draft.
+    pub doc_number: Option<i64>,
     pub items: Vec<PurchaseItem>,
     /// Frozen total for completed purchases; `None` while draft.
     pub frozen_total: Option<Decimal>,
@@ -187,6 +190,7 @@ mod tests {
         let purchase = Purchase {
             id: Uuid::now_v7(),
             status: PurchaseStatus::Draft,
+            doc_number: None,
             items: vec![item(dec!(2.5), dec!(120.10)), item(dec!(3), dec!(50.00))],
             frozen_total: None,
             supplier_id: None,

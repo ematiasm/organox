@@ -522,3 +522,30 @@ fn purchase_cost_updates_and_supplier_costs_paths_and_schemas_are_documented() {
         "PurchaseItemResponse.catalog_cost missing"
     );
 }
+
+#[test]
+fn document_number_fields_are_exposed_in_openapi_schemas() {
+    let spec = spec_json();
+    let schemas = &spec["components"]["schemas"];
+
+    for (schema_name, nullable) in [
+        ("SaleResponse", true),
+        ("CompletedSaleResponse", false),
+        ("PurchaseResponse", true),
+        ("CompletedPurchaseResponse", false),
+    ] {
+        let prop = schemas[schema_name]["properties"]
+            .get("doc_number")
+            .unwrap_or_else(|| panic!("{schema_name}.doc_number missing"));
+        let raw = serde_json::to_string(prop).unwrap();
+        assert!(
+            raw.contains("\"integer\""),
+            "{schema_name}.doc_number must be integer: {raw}"
+        );
+        assert_eq!(
+            raw.contains("\"null\""),
+            nullable,
+            "{schema_name}.doc_number nullability mismatch: {raw}"
+        );
+    }
+}

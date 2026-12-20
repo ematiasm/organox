@@ -754,6 +754,7 @@ CREATE TABLE public.purchase_returns (
 CREATE TABLE public.purchases (
     id uuid NOT NULL,
     status text DEFAULT 'draft'::text NOT NULL,
+    doc_number bigint,
     supplier_id uuid,
     supplier_name text,
     supplier_tax_id text,
@@ -771,6 +772,8 @@ CREATE TABLE public.purchases (
     CONSTRAINT purchases_completed_has_supplier CHECK (((status <> 'completed'::text) OR ((supplier_id IS NOT NULL) AND (supplier_name IS NOT NULL)))),
     CONSTRAINT purchases_completed_has_timestamp CHECK (((status <> 'completed'::text) OR (completed_at IS NOT NULL))),
     CONSTRAINT purchases_completed_has_total CHECK (((status <> 'completed'::text) OR (total IS NOT NULL))),
+    CONSTRAINT purchases_doc_number_matches_status CHECK ((((status <> 'completed'::text) OR (doc_number IS NOT NULL)) AND ((status <> 'draft'::text) OR (doc_number IS NULL)))),
+    CONSTRAINT purchases_doc_number_positive CHECK (((doc_number IS NULL) OR (doc_number > 0))),
     CONSTRAINT purchases_idempotency_key_not_blank CHECK (((idempotency_key IS NULL) OR (btrim(idempotency_key) <> ''::text))),
     CONSTRAINT purchases_idempotency_key_only_when_completed CHECK (((idempotency_key IS NULL) OR (status = 'completed'::text))),
     CONSTRAINT purchases_status_valid CHECK ((status = ANY (ARRAY['draft'::text, 'completed'::text]))),
@@ -779,6 +782,21 @@ CREATE TABLE public.purchases (
     CONSTRAINT purchases_supplier_tax_id_not_blank CHECK (((supplier_tax_id IS NULL) OR (btrim(supplier_tax_id) <> ''::text))),
     CONSTRAINT purchases_total_not_negative CHECK (((total IS NULL) OR (total >= (0)::numeric)))
 );
+
+--
+
+-- Name: purchases_doc_number_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.purchases_doc_number_seq
+    AS bigint
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.purchases_doc_number_seq OWNED BY public.purchases.doc_number;
 
 --
 
@@ -810,6 +828,7 @@ CREATE TABLE public.sale_items (
 CREATE TABLE public.sales (
     id uuid NOT NULL,
     status text DEFAULT 'draft'::text NOT NULL,
+    doc_number bigint,
     total numeric(14,2),
     created_by uuid NOT NULL,
     completed_by uuid,
@@ -827,11 +846,28 @@ CREATE TABLE public.sales (
     CONSTRAINT sales_customer_name_needs_its_customer CHECK (((customer_id IS NOT NULL) OR (customer_name IS NULL))),
     CONSTRAINT sales_customer_tax_id_needs_its_customer CHECK (((customer_id IS NOT NULL) OR (customer_tax_id IS NULL))),
     CONSTRAINT sales_customer_tax_id_not_blank CHECK (((customer_tax_id IS NULL) OR (btrim(customer_tax_id) <> ''::text))),
+    CONSTRAINT sales_doc_number_matches_status CHECK ((((status <> 'completed'::text) OR (doc_number IS NOT NULL)) AND ((status <> 'draft'::text) OR (doc_number IS NULL)))),
+    CONSTRAINT sales_doc_number_positive CHECK (((doc_number IS NULL) OR (doc_number > 0))),
     CONSTRAINT sales_idempotency_key_not_blank CHECK (((idempotency_key IS NULL) OR (btrim(idempotency_key) <> ''::text))),
     CONSTRAINT sales_idempotency_key_only_when_completed CHECK (((idempotency_key IS NULL) OR (status = 'completed'::text))),
     CONSTRAINT sales_status_valid CHECK ((status = ANY (ARRAY['draft'::text, 'completed'::text]))),
     CONSTRAINT sales_total_not_negative CHECK (((total IS NULL) OR (total >= (0)::numeric)))
 );
+
+--
+
+-- Name: sales_doc_number_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.sales_doc_number_seq
+    AS bigint
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.sales_doc_number_seq OWNED BY public.sales.doc_number;
 
 --
 
@@ -1842,6 +1878,13 @@ CREATE INDEX purchases_created_by_idx ON public.purchases USING btree (created_b
 
 --
 
+-- Name: purchases_doc_number_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX purchases_doc_number_unique ON public.purchases USING btree (doc_number) WHERE (doc_number IS NOT NULL);
+
+--
+
 -- Name: purchases_due_date_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1923,6 +1966,13 @@ CREATE INDEX sales_created_by_idx ON public.sales USING btree (created_by);
 --
 
 CREATE INDEX sales_customer_id_idx ON public.sales USING btree (customer_id) WHERE (customer_id IS NOT NULL);
+
+--
+
+-- Name: sales_doc_number_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX sales_doc_number_unique ON public.sales USING btree (doc_number) WHERE (doc_number IS NOT NULL);
 
 --
 
@@ -3245,6 +3295,13 @@ COMMENT ON COLUMN public.purchase_return_items.unit_code IS 'Product unit code s
 
 --
 
+-- Name: COLUMN purchases.doc_number; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.purchases.doc_number IS 'Sequential human-readable document number assigned from purchases_doc_number_seq when the purchase completes; NULL while draft so discarded drafts never consume numbers.';
+
+--
+
 -- Name: COLUMN purchases.supplier_tax_id; Type: COMMENT; Schema: public; Owner: -
 --
 
@@ -3298,6 +3355,13 @@ COMMENT ON COLUMN public.sale_items.sku IS 'Product SKU snapshot refreshed from 
 --
 
 COMMENT ON COLUMN public.sale_items.unit_code IS 'Product unit code snapshot refreshed from the locked catalog at completion; reads of closed sales return this frozen value.';
+
+--
+
+-- Name: COLUMN sales.doc_number; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.sales.doc_number IS 'Sequential human-readable document number assigned from sales_doc_number_seq when the sale completes; NULL while draft so discarded drafts never consume numbers.';
 
 --
 

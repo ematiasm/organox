@@ -686,6 +686,7 @@ pub async fn find_purchase(
         SELECT
             p.id AS "id!",
             p.status AS "status!: PurchaseStatus",
+            p.doc_number,
             p.total,
             p.supplier_id,
             COALESCE(p.supplier_name, s.name) AS supplier_name,
@@ -750,6 +751,7 @@ pub async fn find_purchase(
     Ok(Some(Purchase {
         id: row.id,
         status: row.status,
+        doc_number: row.doc_number,
         items,
         frozen_total: if row.status == PurchaseStatus::Completed {
             row.total
@@ -787,6 +789,7 @@ pub async fn list_purchases(
         SELECT
             p.id AS "id!",
             p.status AS "status!: PurchaseStatus",
+            p.doc_number,
             p.total,
             p.supplier_id,
             COALESCE(p.supplier_name, s.name) AS supplier_name,
@@ -890,6 +893,7 @@ pub async fn list_purchases(
         .map(|row| Purchase {
             id: row.id,
             status: row.status,
+            doc_number: row.doc_number,
             items: items_by_purchase.remove(&row.id).unwrap_or_default(),
             frozen_total: if row.status == PurchaseStatus::Completed {
                 row.total
@@ -964,6 +968,7 @@ pub async fn count_purchases(
 #[derive(Debug)]
 pub struct CompletedPurchase {
     pub purchase_id: Uuid,
+    pub doc_number: i64,
     pub total: Decimal,
     pub movement_ids: Vec<Uuid>,
     pub payment_movement_ids: Vec<Uuid>,
@@ -1074,6 +1079,7 @@ fn map_account_write_error(err: crate::supplier_accounts::repository::RepoError)
 /// completion, and the persisted fields rebuild the response on a keyed retry.
 struct LockedPurchase {
     status: PurchaseStatus,
+    doc_number: Option<i64>,
     supplier_id: Option<Uuid>,
     total: Option<Decimal>,
     completed_at: Option<DateTime<Utc>>,
@@ -1087,7 +1093,7 @@ async fn lock_draft(
 ) -> Result<LockedPurchase, RepoError> {
     let row = sqlx::query!(
         r#"
-        SELECT status AS "status: PurchaseStatus", supplier_id, total, completed_at,
+        SELECT status AS "status: PurchaseStatus", doc_number, supplier_id, total, completed_at,
                idempotency_key
         FROM purchases
         WHERE id = $1
@@ -1101,6 +1107,7 @@ async fn lock_draft(
 
     Ok(LockedPurchase {
         status: row.status,
+        doc_number: row.doc_number,
         supplier_id: row.supplier_id,
         total: row.total,
         completed_at: row.completed_at,
@@ -1511,7 +1518,7 @@ async fn close_purchase(
     external_reference: Option<Option<&str>>,
     due_date: Option<Option<NaiveDate>>,
     idempotency_key: Option<&str>,
-) -> Result<DateTime<Utc>, RepoError> {
+) -> Result<(i64, DateTime<Utc>), RepoError> {
     let (replace_reference, reference) = match external_reference {
         Some(value) => (true, value),
         None => (false, None),
@@ -1523,10 +1530,11 @@ async fn close_purchase(
 
     freeze_item_snapshots(conn, purchase_id).await?;
 
-    let completed_at = sqlx::query_scalar!(
+    let closed = sqlx::query!(
         r#"
         UPDATE purchases
         SET status        = 'completed',
+            doc_number    = nextval('public.purchases_doc_number_seq'),
             total         = $2,
             supplier_name = $3,
             supplier_tax_id = (SELECT tax_id FROM suppliers WHERE id = purchases.supplier_id),
@@ -1538,7 +1546,7 @@ async fn close_purchase(
             external_reference = CASE WHEN $7::boolean THEN $8::text ELSE external_reference END,
             due_date      = CASE WHEN $9::boolean THEN $10::date ELSE due_date END
         WHERE id = $1 AND status = 'draft'
-        RETURNING completed_at AS "completed_at!"
+        RETURNING doc_number AS "doc_number!", completed_at AS "completed_at!"
         "#,
         purchase_id,
         total,
@@ -1562,8 +1570,8 @@ async fn close_purchase(
         }
     })?;
 
-    match completed_at {
-        Some(completed_at) => Ok(completed_at),
+    match closed {
+        Some(row) => Ok((row.doc_number, row.completed_at)),
         None => {
             // Either it does not exist, or it was no longer a draft: the
             // locked read in `complete` refuses that first, and this repeat
@@ -1784,6 +1792,7 @@ async fn reconstruct_completed_purchase(
             "completed purchase {purchase_id} is missing {field}"
         )))
     };
+    let doc_number = locked.doc_number.ok_or_else(|| missing("doc_number"))?;
     let total = locked.total.ok_or_else(|| missing("total"))?;
     let completed_at = locked.completed_at.ok_or_else(|| missing("completed_at"))?;
     let supplier_id = locked.supplier_id.ok_or_else(|| missing("supplier_id"))?;
@@ -1837,6 +1846,7 @@ async fn reconstruct_completed_purchase(
 
     Ok(CompletedPurchase {
         purchase_id,
+        doc_number,
         total,
         movement_ids,
         payment_movement_ids,
@@ -1917,7 +1927,7 @@ pub async fn complete_with_idempotency(
 
     let movement_ids =
         insert_stock_movements(&mut tx, purchase_id, &items, &ledger_note, actor).await?;
-    let completed_at = match close_purchase(
+    let (doc_number, completed_at) = match close_purchase(
         &mut tx,
         purchase_id,
         total,
@@ -1931,7 +1941,7 @@ pub async fn complete_with_idempotency(
     )
     .await
     {
-        Ok(completed_at) => completed_at,
+        Ok(closed) => closed,
         Err(RepoError::IdempotencyKeyConflict) => {
             tx.rollback().await?;
             return Err(RepoError::IdempotencyKeyConflict);
@@ -1959,6 +1969,7 @@ pub async fn complete_with_idempotency(
 
     Ok(CompletedPurchase {
         purchase_id,
+        doc_number,
         total,
         movement_ids,
         payment_movement_ids,
@@ -2051,7 +2062,7 @@ mod close_guard_tests {
         .unwrap();
 
         let mut conn = pool.acquire().await.unwrap();
-        close_purchase(
+        let (doc_number, _) = close_purchase(
             &mut conn,
             purchase_id,
             Decimal::ONE,
@@ -2065,6 +2076,7 @@ mod close_guard_tests {
         )
         .await
         .unwrap();
+        assert!(doc_number > 0);
         let status: String = sqlx::query_scalar("SELECT status::text FROM purchases WHERE id = $1")
             .bind(purchase_id)
             .fetch_one(&mut *conn)

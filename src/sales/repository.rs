@@ -556,7 +556,7 @@ pub async fn cancel(pool: &PgPool, sale_id: Uuid) -> Result<(), RepoError> {
 pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, RepoError> {
     let row = sqlx::query!(
         r#"
-        SELECT s.id, s.status AS "status: SaleStatus", s.total, s.created_by, s.created_at, s.completed_at,
+        SELECT s.id, s.status AS "status: SaleStatus", s.doc_number, s.total, s.created_by, s.created_at, s.completed_at,
                -- Name precedence: a completed sale carries the frozen snapshot
                -- (non-NULL), which wins; a draft has none yet, so the joined
                -- live name shows and still tracks a rename.
@@ -622,6 +622,7 @@ pub async fn find_sale(pool: &PgPool, sale_id: Uuid) -> Result<Option<Sale>, Rep
     Ok(Some(Sale {
         id: row.id,
         status: row.status,
+        doc_number: row.doc_number,
         frozen_total,
         created_by: row.created_by,
         created_at: row.created_at,
@@ -726,6 +727,7 @@ async fn sale_payments(
 #[derive(Debug)]
 pub struct CompletedSale {
     pub sale_id: Uuid,
+    pub doc_number: i64,
     pub total: Decimal,
     /// How much of the on-account part the customer's available credit paid
     /// at completion. `on_account - credit_applied` is the debt the sale
@@ -883,6 +885,7 @@ fn validate_on_account(on_account: Decimal) -> Result<(), RepoError> {
 /// completion, and the persisted fields rebuild the response on a keyed retry.
 struct LockedSale {
     status: SaleStatus,
+    doc_number: Option<i64>,
     customer_id: Option<Uuid>,
     total: Option<Decimal>,
     completed_at: Option<DateTime<Utc>>,
@@ -893,7 +896,7 @@ struct LockedSale {
 /// the locked row so completion can tell a fresh draft from a keyed replay.
 async fn lock_draft(conn: &mut sqlx::PgConnection, sale_id: Uuid) -> Result<LockedSale, RepoError> {
     let row = sqlx::query!(
-        r#"SELECT status AS "status: SaleStatus", customer_id, total, completed_at,
+        r#"SELECT status AS "status: SaleStatus", doc_number, customer_id, total, completed_at,
                   idempotency_key
            FROM sales WHERE id = $1 FOR UPDATE"#,
         sale_id
@@ -904,6 +907,7 @@ async fn lock_draft(conn: &mut sqlx::PgConnection, sale_id: Uuid) -> Result<Lock
 
     Ok(LockedSale {
         status: row.status,
+        doc_number: row.doc_number,
         customer_id: row.customer_id,
         total: row.total,
         completed_at: row.completed_at,
@@ -929,6 +933,7 @@ async fn reconstruct_completed_sale(
             "completed sale {sale_id} is missing {field}"
         )))
     };
+    let doc_number = locked.doc_number.ok_or_else(|| missing("doc_number"))?;
     let total = locked.total.ok_or_else(|| missing("total"))?;
     let completed_at = locked.completed_at.ok_or_else(|| missing("completed_at"))?;
 
@@ -979,6 +984,7 @@ async fn reconstruct_completed_sale(
 
     Ok(CompletedSale {
         sale_id,
+        doc_number,
         total,
         credit_applied,
         movement_ids,
@@ -1336,7 +1342,7 @@ async fn close_sale(
     actor: Uuid,
     due_date: Option<Option<NaiveDate>>,
     idempotency_key: Option<&str>,
-) -> Result<DateTime<Utc>, RepoError> {
+) -> Result<(i64, DateTime<Utc>), RepoError> {
     let (replace_due_date, due_date_value) = match due_date {
         Some(value) => (true, value),
         None => (false, None),
@@ -1344,10 +1350,12 @@ async fn close_sale(
 
     freeze_item_snapshots(conn, sale_id).await?;
 
-    let completed_at = sqlx::query_scalar!(
+    let closed = sqlx::query!(
         r#"
         UPDATE sales
-        SET status = 'completed', total = $2, completed_by = $3, completed_at = now(),
+        SET status = 'completed',
+            doc_number = nextval('public.sales_doc_number_seq'),
+            total = $2, completed_by = $3, completed_at = now(),
             idempotency_key = $6,
             -- Freeze the customer name and tax ID in the SAME statement that
             -- closes the sale: the snapshots and the status flip commit
@@ -1360,7 +1368,7 @@ async fn close_sale(
             customer_tax_id = (SELECT tax_id FROM customers WHERE id = sales.customer_id),
             due_date = CASE WHEN $4::boolean THEN $5::date ELSE due_date END
         WHERE id = $1 AND status = 'draft'
-        RETURNING completed_at AS "completed_at!"
+        RETURNING doc_number AS "doc_number!", completed_at AS "completed_at!"
         "#,
         sale_id,
         total,
@@ -1379,8 +1387,8 @@ async fn close_sale(
         }
     })?;
 
-    match completed_at {
-        Some(completed_at) => Ok(completed_at),
+    match closed {
+        Some(row) => Ok((row.doc_number, row.completed_at)),
         None => {
             // Either it does not exist, or it was no longer a draft: the
             // locked read in `complete` refuses that first, and this repeat
@@ -1484,9 +1492,9 @@ pub async fn complete_with_idempotency(
     let note = format!("Sale {}", &sale_id.to_string()[..8]);
 
     let movement_ids = insert_stock_movements(&mut tx, sale_id, &items, &note, actor).await?;
-    let completed_at =
+    let (doc_number, completed_at) =
         match close_sale(&mut tx, sale_id, total, actor, due_date, idempotency_key).await {
-            Ok(completed_at) => completed_at,
+            Ok(closed) => closed,
             Err(RepoError::IdempotencyKeyConflict) => {
                 tx.rollback().await?;
                 return Err(RepoError::IdempotencyKeyConflict);
@@ -1509,6 +1517,7 @@ pub async fn complete_with_idempotency(
 
     Ok(CompletedSale {
         sale_id,
+        doc_number,
         total,
         credit_applied,
         movement_ids,
@@ -1531,7 +1540,7 @@ pub async fn list_completed(
 ) -> Result<(Vec<Sale>, i64), RepoError> {
     let rows = sqlx::query!(
         r#"
-        SELECT s.id, s.status AS "status: SaleStatus", s.total, s.created_by,
+        SELECT s.id, s.status AS "status: SaleStatus", s.doc_number, s.total, s.created_by,
                s.created_at, s.completed_at,
                COALESCE(s.customer_name, c.name) AS "customer_name?",
                CASE WHEN s.status = 'draft' THEN c.tax_id ELSE s.customer_tax_id END AS "customer_tax_id?",
@@ -1607,6 +1616,7 @@ pub async fn list_completed(
         .map(|row| Sale {
             id: row.id,
             status: row.status,
+            doc_number: row.doc_number,
             items: items_by_sale.remove(&row.id).unwrap_or_default(),
             frozen_total: if row.status == SaleStatus::Completed {
                 row.total
@@ -1710,9 +1720,10 @@ mod close_guard_tests {
             .unwrap();
 
         let mut conn = pool.acquire().await.unwrap();
-        close_sale(&mut conn, sale_id, Decimal::ONE, actor, None, None)
+        let (doc_number, _) = close_sale(&mut conn, sale_id, Decimal::ONE, actor, None, None)
             .await
             .unwrap();
+        assert!(doc_number > 0);
         let status: String = sqlx::query_scalar("SELECT status::text FROM sales WHERE id = $1")
             .bind(sale_id)
             .fetch_one(&mut *conn)

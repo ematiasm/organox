@@ -1,59 +1,70 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT status AS \"status: PurchaseStatus\", supplier_id, total, completed_at,\n               idempotency_key\n        FROM purchases\n        WHERE id = $1\n        FOR UPDATE\n        ",
+  "query": "SELECT status AS \"status: SaleStatus\", doc_number, customer_id, total, completed_at,\n                  idempotency_key\n           FROM sales WHERE id = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "status: PurchaseStatus",
+        "name": "status: SaleStatus",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "purchases",
+            "table": "sales",
             "name": "status"
           }
         }
       },
       {
         "ordinal": 1,
-        "name": "supplier_id",
-        "type_info": "Uuid",
+        "name": "doc_number",
+        "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "purchases",
-            "name": "supplier_id"
+            "table": "sales",
+            "name": "doc_number"
           }
         }
       },
       {
         "ordinal": 2,
-        "name": "total",
-        "type_info": "Numeric",
+        "name": "customer_id",
+        "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "purchases",
-            "name": "total"
+            "table": "sales",
+            "name": "customer_id"
           }
         }
       },
       {
         "ordinal": 3,
-        "name": "completed_at",
-        "type_info": "Timestamptz",
+        "name": "total",
+        "type_info": "Numeric",
         "origin": {
           "Table": {
-            "table": "purchases",
-            "name": "completed_at"
+            "table": "sales",
+            "name": "total"
           }
         }
       },
       {
         "ordinal": 4,
+        "name": "completed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "sales",
+            "name": "completed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
         "name": "idempotency_key",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "purchases",
+            "table": "sales",
             "name": "idempotency_key"
           }
         }
@@ -69,8 +80,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "307696f767171386ec5b3607ce8a6d08de001f0f6f667bc5345aa3a162c26f21"
+  "hash": "170837984f5cce7ff1f6f97326e6f5406f7c8c7950ab6194564f83789b5cb6ed"
 }

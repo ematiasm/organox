@@ -2033,6 +2033,11 @@ export interface components {
              * @example 0.00
              */
             credit_applied: string;
+            /**
+             * Format: int64
+             * @description Sequential human-readable document number assigned at completion.
+             */
+            doc_number: number;
             movement_ids: string[];
             payment_movement_ids: string[];
             /** Format: uuid */
@@ -2050,6 +2055,11 @@ export interface components {
              *     a sale that never used the account.
              */
             credit_applied: string;
+            /**
+             * Format: int64
+             * @description Sequential human-readable document number assigned at completion.
+             */
+            doc_number: number;
             movement_ids: string[];
             /**
              * @description One movement per payment, so the client can follow the money into its
@@ -2963,6 +2973,11 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             /**
+             * Format: int64
+             * @description Sequential human-readable document number assigned at completion; `null` while draft.
+             */
+            doc_number?: number | null;
+            /**
              * Format: date
              * @description Optional payment due date (`YYYY-MM-DD`).
              */
@@ -3400,6 +3415,11 @@ export interface components {
              *     `null` for anonymous sales and customers without a tax ID.
              */
             customer_tax_id?: string | null;
+            /**
+             * Format: int64
+             * @description Sequential human-readable document number assigned at completion; `null` while draft.
+             */
+            doc_number?: number | null;
             /**
              * Format: date
              * @description Optional payment due date (`YYYY-MM-DD`).
