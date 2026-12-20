@@ -1337,3 +1337,100 @@ async fn baseline_schema_enforces_completion_idempotency_keys(pool: sqlx::PgPool
         );
     }
 }
+
+#[sqlx::test]
+async fn baseline_schema_enforces_status_text_and_draft_cascade(pool: sqlx::PgPool) {
+    // 1. Legacy Postgres ENUM types `sale_status` and `purchase_status` must not exist.
+    for enum_name in ["sale_status", "purchase_status"] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_type t \
+             WHERE t.typnamespace = 'public'::regnamespace \
+               AND t.typname = $1",
+        )
+        .bind(enum_name)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert_eq!(
+            count, 0,
+            "baseline schema must not define legacy enum type public.{enum_name}"
+        );
+    }
+
+    // 2. Both `sales.status` and `purchases.status` are NOT NULL `text` columns
+    //    defaulted to `'draft'::text`.
+    for table in ["sales", "purchases"] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM information_schema.columns \
+             WHERE table_schema = 'public' \
+               AND table_name = $1 \
+               AND column_name = 'status' \
+               AND data_type = 'text' \
+               AND is_nullable = 'NO' \
+               AND column_default = '''draft''::text'",
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema must declare {table}.status as text DEFAULT 'draft'::text NOT NULL"
+        );
+    }
+
+    // 3. Explicit CHECK constraints pin the allowed statuses to ('draft', 'completed').
+    for (table, constraint) in [
+        ("sales", "sales_status_valid"),
+        ("purchases", "purchases_status_valid"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class tbl ON tbl.oid = c.conrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND c.contype = 'c' \
+               AND c.conname = $2",
+        )
+        .bind(table)
+        .bind(constraint)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing CHECK constraint {constraint} on {table}"
+        );
+    }
+
+    // 4. Line-item parent FKs use ON DELETE CASCADE (`confdeltype = 'c'`) so
+    //    physically deleting a draft cascades its items while BEFORE DELETE
+    //    triggers still reject deleting any completed document.
+    for (table, fk_name) in [
+        ("sale_items", "sale_items_sale_id_fkey"),
+        ("purchase_items", "purchase_items_purchase_id_fkey"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class tbl ON tbl.oid = c.conrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND c.contype = 'f' \
+               AND c.conname = $2 \
+               AND c.confdeltype = 'c'",
+        )
+        .bind(table)
+        .bind(fk_name)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema must declare {fk_name} on {table} with ON DELETE CASCADE"
+        );
+    }
+}

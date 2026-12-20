@@ -10,12 +10,11 @@ use uuid::Uuid;
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
 )]
-#[sqlx(type_name = "purchase_status", rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 pub enum PurchaseStatus {
     Draft,
     Completed,
-    Cancelled,
 }
 
 impl PurchaseStatus {
@@ -23,7 +22,6 @@ impl PurchaseStatus {
         match self {
             PurchaseStatus::Draft => "draft",
             PurchaseStatus::Completed => "completed",
-            PurchaseStatus::Cancelled => "cancelled",
         }
     }
 
@@ -45,9 +43,8 @@ impl FromStr for PurchaseStatus {
         match s.to_ascii_lowercase().as_str() {
             "draft" => Ok(PurchaseStatus::Draft),
             "completed" => Ok(PurchaseStatus::Completed),
-            "cancelled" => Ok(PurchaseStatus::Cancelled),
             other => Err(format!(
-                "unknown status: {other:?} (valid: draft, completed, cancelled)"
+                "unknown status: {other:?} (valid: draft, completed)"
             )),
         }
     }
@@ -205,5 +202,24 @@ mod tests {
             operator: None,
         };
         assert_eq!(purchase.total(), dec!(450.25));
+    }
+
+    #[test]
+    fn only_drafts_are_editable() {
+        assert!(PurchaseStatus::Draft.is_editable());
+        assert!(!PurchaseStatus::Completed.is_editable());
+    }
+
+    #[test]
+    fn status_parses_expected_spellings() {
+        assert_eq!(
+            PurchaseStatus::from_str("draft").unwrap(),
+            PurchaseStatus::Draft
+        );
+        assert_eq!(
+            PurchaseStatus::from_str("COMPLETED").unwrap(),
+            PurchaseStatus::Completed
+        );
+        assert!(PurchaseStatus::from_str("cancelled").is_err());
     }
 }

@@ -17,18 +17,7 @@
       {
         "ordinal": 1,
         "name": "status!: PurchaseStatus",
-        "type_info": {
-          "Custom": {
-            "name": "purchase_status",
-            "kind": {
-              "Enum": [
-                "draft",
-                "completed",
-                "cancelled"
-              ]
-            }
-          }
-        },
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "purchases",

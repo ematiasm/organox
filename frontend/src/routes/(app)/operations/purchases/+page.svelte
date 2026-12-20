@@ -350,7 +350,6 @@
 
 	function statusLabel(status: PurchaseStatus): string {
 		if (status === 'completed') return t('purchases.statusCompleted');
-		if (status === 'cancelled') return t('purchases.statusCancelled');
 		return t('purchases.statusDraft');
 	}
 
@@ -874,8 +873,7 @@
 				>
 					{#each [
 						{ id: 'all', label: t('purchases.all') },
-						{ id: 'completed', label: t('purchases.completed') },
-						{ id: 'cancelled', label: t('purchases.cancelled') }
+						{ id: 'completed', label: t('purchases.completed') }
 					] as tab (tab.id)}
 						<Button
 							type="button"

@@ -513,12 +513,12 @@ async fn only_a_charged_sale_can_be_credited(pool: PgPool) {
     assert_eq!(current_stock(&pool, product).await, dec!(10));
     assert_eq!(note_count(&pool, draft).await, 0);
 
-    // A cancelled sale never charged either.
+    // A discarded draft is physically deleted and no longer exists.
     sales::cancel(&pool, draft).await.expect("cancel");
-    let err = credit_notes::create(&pool, draft, actor, "Cancelled", &[line(product, dec!(1))])
+    let err = credit_notes::create(&pool, draft, actor, "Discarded", &[line(product, dec!(1))])
         .await
-        .expect_err("cancelled");
-    assert!(matches!(err, CreditNotesError::SaleNotCreditable));
+        .expect_err("discarded");
+    assert!(matches!(err, CreditNotesError::SaleNotFound));
     assert_eq!(note_count(&pool, draft).await, 0);
 }
 

@@ -61,28 +61,6 @@ CREATE TYPE public.purchase_return_surplus_mode AS ENUM (
 
 --
 
--- Name: purchase_status; Type: TYPE; Schema: public; Owner: -
---
-
-CREATE TYPE public.purchase_status AS ENUM (
-    'draft',
-    'completed',
-    'cancelled'
-);
-
---
-
--- Name: sale_status; Type: TYPE; Schema: public; Owner: -
---
-
-CREATE TYPE public.sale_status AS ENUM (
-    'draft',
-    'completed',
-    'cancelled'
-);
-
---
-
 -- Name: user_role; Type: TYPE; Schema: public; Owner: -
 --
 
@@ -308,7 +286,7 @@ CREATE FUNCTION public.purchase_items_closed_purchase_are_immutable() RETURNS tr
     LANGUAGE plpgsql
     AS $$
 DECLARE
-    v_status purchase_status;
+    v_status text;
 BEGIN
     IF TG_OP IN ('UPDATE', 'DELETE') THEN
         SELECT status INTO v_status
@@ -384,7 +362,7 @@ CREATE FUNCTION public.sale_items_closed_sale_are_immutable() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 DECLARE
-    v_status sale_status;
+    v_status text;
 BEGIN
     IF TG_OP IN ('UPDATE', 'DELETE') THEN
         SELECT status INTO v_status
@@ -775,7 +753,7 @@ CREATE TABLE public.purchase_returns (
 
 CREATE TABLE public.purchases (
     id uuid NOT NULL,
-    status public.purchase_status DEFAULT 'draft'::public.purchase_status NOT NULL,
+    status text DEFAULT 'draft'::text NOT NULL,
     supplier_id uuid,
     supplier_name text,
     supplier_tax_id text,
@@ -790,11 +768,12 @@ CREATE TABLE public.purchases (
     external_reference text,
     due_date date,
     idempotency_key text,
-    CONSTRAINT purchases_completed_has_supplier CHECK (((status <> 'completed'::public.purchase_status) OR ((supplier_id IS NOT NULL) AND (supplier_name IS NOT NULL)))),
-    CONSTRAINT purchases_completed_has_timestamp CHECK (((status <> 'completed'::public.purchase_status) OR (completed_at IS NOT NULL))),
-    CONSTRAINT purchases_completed_has_total CHECK (((status <> 'completed'::public.purchase_status) OR (total IS NOT NULL))),
+    CONSTRAINT purchases_completed_has_supplier CHECK (((status <> 'completed'::text) OR ((supplier_id IS NOT NULL) AND (supplier_name IS NOT NULL)))),
+    CONSTRAINT purchases_completed_has_timestamp CHECK (((status <> 'completed'::text) OR (completed_at IS NOT NULL))),
+    CONSTRAINT purchases_completed_has_total CHECK (((status <> 'completed'::text) OR (total IS NOT NULL))),
     CONSTRAINT purchases_idempotency_key_not_blank CHECK (((idempotency_key IS NULL) OR (btrim(idempotency_key) <> ''::text))),
-    CONSTRAINT purchases_idempotency_key_only_when_completed CHECK (((idempotency_key IS NULL) OR (status = 'completed'::public.purchase_status))),
+    CONSTRAINT purchases_idempotency_key_only_when_completed CHECK (((idempotency_key IS NULL) OR (status = 'completed'::text))),
+    CONSTRAINT purchases_status_valid CHECK ((status = ANY (ARRAY['draft'::text, 'completed'::text]))),
     CONSTRAINT purchases_supplier_name_needs_its_supplier CHECK (((supplier_name IS NULL) OR (supplier_id IS NOT NULL))),
     CONSTRAINT purchases_supplier_tax_id_needs_its_supplier CHECK (((supplier_id IS NOT NULL) OR (supplier_tax_id IS NULL))),
     CONSTRAINT purchases_supplier_tax_id_not_blank CHECK (((supplier_tax_id IS NULL) OR (btrim(supplier_tax_id) <> ''::text))),
@@ -830,7 +809,7 @@ CREATE TABLE public.sale_items (
 
 CREATE TABLE public.sales (
     id uuid NOT NULL,
-    status public.sale_status DEFAULT 'draft'::public.sale_status NOT NULL,
+    status text DEFAULT 'draft'::text NOT NULL,
     total numeric(14,2),
     created_by uuid NOT NULL,
     completed_by uuid,
@@ -843,13 +822,14 @@ CREATE TABLE public.sales (
     customer_tax_id text,
     due_date date,
     idempotency_key text,
-    CONSTRAINT sales_completed_has_timestamp CHECK (((status <> 'completed'::public.sale_status) OR (completed_at IS NOT NULL))),
-    CONSTRAINT sales_completed_has_total CHECK (((status <> 'completed'::public.sale_status) OR (total IS NOT NULL))),
+    CONSTRAINT sales_completed_has_timestamp CHECK (((status <> 'completed'::text) OR (completed_at IS NOT NULL))),
+    CONSTRAINT sales_completed_has_total CHECK (((status <> 'completed'::text) OR (total IS NOT NULL))),
     CONSTRAINT sales_customer_name_needs_its_customer CHECK (((customer_id IS NOT NULL) OR (customer_name IS NULL))),
     CONSTRAINT sales_customer_tax_id_needs_its_customer CHECK (((customer_id IS NOT NULL) OR (customer_tax_id IS NULL))),
     CONSTRAINT sales_customer_tax_id_not_blank CHECK (((customer_tax_id IS NULL) OR (btrim(customer_tax_id) <> ''::text))),
     CONSTRAINT sales_idempotency_key_not_blank CHECK (((idempotency_key IS NULL) OR (btrim(idempotency_key) <> ''::text))),
-    CONSTRAINT sales_idempotency_key_only_when_completed CHECK (((idempotency_key IS NULL) OR (status = 'completed'::public.sale_status))),
+    CONSTRAINT sales_idempotency_key_only_when_completed CHECK (((idempotency_key IS NULL) OR (status = 'completed'::text))),
+    CONSTRAINT sales_status_valid CHECK ((status = ANY (ARRAY['draft'::text, 'completed'::text]))),
     CONSTRAINT sales_total_not_negative CHECK (((total IS NULL) OR (total >= (0)::numeric)))
 );
 
@@ -1412,7 +1392,7 @@ ALTER TABLE ONLY public.purchase_items
 --
 
 ALTER TABLE ONLY public.purchase_items
-    ADD CONSTRAINT purchase_items_purchase_id_fkey FOREIGN KEY (purchase_id) REFERENCES public.purchases(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT purchase_items_purchase_id_fkey FOREIGN KEY (purchase_id) REFERENCES public.purchases(id) ON DELETE CASCADE;
 
 --
 
@@ -1468,7 +1448,7 @@ ALTER TABLE ONLY public.sale_items
 --
 
 ALTER TABLE ONLY public.sale_items
-    ADD CONSTRAINT sale_items_sale_id_fkey FOREIGN KEY (sale_id) REFERENCES public.sales(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT sale_items_sale_id_fkey FOREIGN KEY (sale_id) REFERENCES public.sales(id) ON DELETE CASCADE;
 
 --
 
@@ -1886,7 +1866,7 @@ CREATE UNIQUE INDEX purchases_idempotency_key_unique ON public.purchases USING b
 -- Name: purchases_one_open_draft_per_user_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX purchases_one_open_draft_per_user_idx ON public.purchases USING btree (created_by) WHERE (status = 'draft'::public.purchase_status);
+CREATE UNIQUE INDEX purchases_one_open_draft_per_user_idx ON public.purchases USING btree (created_by) WHERE (status = 'draft'::text);
 
 --
 
@@ -1921,7 +1901,7 @@ CREATE INDEX sale_items_product_id_idx ON public.sale_items USING btree (product
 -- Name: sales_completed_at_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX sales_completed_at_id_idx ON public.sales USING btree (completed_at DESC, id DESC) WHERE (status = 'completed'::public.sale_status);
+CREATE INDEX sales_completed_at_id_idx ON public.sales USING btree (completed_at DESC, id DESC) WHERE (status = 'completed'::text);
 
 --
 
@@ -1963,7 +1943,7 @@ CREATE UNIQUE INDEX sales_idempotency_key_unique ON public.sales USING btree (id
 -- Name: sales_one_open_draft_per_user_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX sales_one_open_draft_per_user_idx ON public.sales USING btree (created_by) WHERE (status = 'draft'::public.sale_status);
+CREATE UNIQUE INDEX sales_one_open_draft_per_user_idx ON public.sales USING btree (created_by) WHERE (status = 'draft'::text);
 
 --
 
@@ -2773,7 +2753,7 @@ CREATE FUNCTION public.credit_notes_fit_sale_total() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 DECLARE
-    v_sale_status public.sale_status;
+    v_sale_status text;
     v_sale_total numeric(14,2);
     v_notes_total numeric(14,2);
 BEGIN
@@ -2799,7 +2779,7 @@ CREATE FUNCTION public.purchase_returns_fit_purchase_total() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 DECLARE
-    v_purchase_status public.purchase_status;
+    v_purchase_status text;
     v_purchase_total numeric(14,2);
     v_returns_total numeric(14,2);
 BEGIN
@@ -3296,7 +3276,7 @@ COMMENT ON COLUMN public.purchases.due_date IS 'Optional payment due date (YYYY-
 -- Name: COLUMN purchases.idempotency_key; Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON COLUMN public.purchases.idempotency_key IS 'Client-supplied idempotency key stored when the purchase is completed; NULL while draft/cancelled or when the caller sent none. Unique when present so a keyed retry returns the original completion without writing again.';
+COMMENT ON COLUMN public.purchases.idempotency_key IS 'Client-supplied idempotency key stored when the purchase is completed; NULL while draft or when the caller sent none. Unique when present so a keyed retry returns the original completion without writing again.';
 
 --
 
@@ -3338,7 +3318,7 @@ COMMENT ON COLUMN public.sales.due_date IS 'Optional payment due date (YYYY-MM-D
 -- Name: COLUMN sales.idempotency_key; Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON COLUMN public.sales.idempotency_key IS 'Client-supplied idempotency key stored when the sale is completed; NULL while draft/cancelled or when the caller sent none. Unique when present so a keyed retry returns the original completion without writing again.';
+COMMENT ON COLUMN public.sales.idempotency_key IS 'Client-supplied idempotency key stored when the sale is completed; NULL while draft or when the caller sent none. Unique when present so a keyed retry returns the original completion without writing again.';
 
 --
 

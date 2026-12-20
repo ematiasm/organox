@@ -25,8 +25,10 @@ Why:
 2. **The total is computed by the server.** Every line mutation (`POST`, `PUT`,
    `DELETE` on `/purchases/{id}/items`) returns the full recalculated purchase.
    The client renders and validates inputs for UX, never as the source of truth.
-3. **A draft never touches the stock or financial ledgers.** An abandoned or
-   cancelled draft leaves no trace in `stock_movements` or `journal_entries`.
+3. **A draft never touches the stock or financial ledgers.** Discarding a draft
+   (`POST /api/v1/purchases/{id}/cancel`) physically deletes the draft and its
+   `purchase_items` (`ON DELETE CASCADE`) and leaves no trace in
+   `stock_movements` or `journal_entries`.
 
 ## Unit cost, supplier cost history, and catalog cost-change detection
 
@@ -213,7 +215,7 @@ so a retry before applying pricing still presents the pending cost review and
 a retry after applying it returns an empty list. No second stock movement,
 journal entry, or allocation is written.
 - **Completed row with no key or a different key**: `409 Conflict` (the purchase
-is closed), as before. A cancelled purchase is also `409`.
+is closed), as before. A discarded draft is physically deleted and returns `404`.
 - **Draft row**: completion proceeds normally and stores the key. If another
 completed purchase already owns that key, the partial unique index violation is
 mapped to `409 Conflict` and the entire transaction rolls back, leaving the
@@ -309,12 +311,11 @@ positive-total purchase posts through the supplier's AP sub-ledger:
 See `docs/supplier-accounts.md` for the full payables sub-ledger, supplier
 payments, credit refunds, and payables aging.
 
-## Why a completed purchase cannot be edited or cancelled
+## Why a completed purchase cannot be edited or discarded
 
-`completed` and `cancelled` are terminal states; mutating items, supplier,
-purchase date, external reference, cancelling, or re-completing a closed
-purchase returns `409`. History is immutable so stock movements and journal
-entries remain auditable.
+`completed` is terminal; mutating items, supplier, purchase date, external
+reference, discarding, or re-completing a completed purchase returns `409`.
+History is immutable so stock movements and journal entries remain auditable.
 
 ## External document reference
 
@@ -385,7 +386,7 @@ All routes require a session (`401` without a cookie). Errors use
 | PUT | `/api/v1/purchases/{id}/items/{product_id}` | Sets `quantity` (`> 0`) and `unit_cost` |
 | DELETE | `/api/v1/purchases/{id}/items/{product_id}` | Removes the line |
 | POST | `/api/v1/purchases/{id}/complete` | Completes the purchase (`payments`, optional `on_account`, optional `note`, optional `purchase_date`, optional `external_reference`, optional tri-state `due_date`), writes `stock_movements`, `product_supplier_costs` (for `unit_cost > 0`), and a balanced `journal_entry` (Option A `charge` + upfront `payment`/`cash_leg` + automatic `credit_applied`), returning `cost_changes[]` for lines differing from `products.cost` |
-| POST | `/api/v1/purchases/{id}/cancel` | Cancels a `draft` (`204`) |
+| POST | `/api/v1/purchases/{id}/cancel` | Discards a `draft` by physically deleting it and its items (`204`); `409` on completed, `404` if missing |
 
 ## What is missing
 
@@ -398,25 +399,25 @@ purchase.
 
 ## Lifecycle
 
-`purchases.status` is `public.purchase_status`, whose values are `draft`,
-`completed` and `cancelled`, defaulted to `draft` (`migrations/0001_init.sql`).
-`PurchaseStatus::is_editable` is `true` for `draft` alone
-(`src/purchases/model.rs`).
+`purchases.status` is `text DEFAULT 'draft'::text NOT NULL`, guarded by
+`purchases_status_valid` (`CHECK (status IN ('draft', 'completed'))`)
+(`migrations/0001_init.sql`). `PurchaseStatus::is_editable` is `true` for
+`draft` alone (`src/purchases/model.rs`). Discarding a draft physically deletes
+the row and cascades its `purchase_items`.
 
 ```mermaid
 stateDiagram-v2
     [*] --> draft: POST /api/v1/purchases/draft
     draft --> completed: POST /api/v1/purchases/{id}/complete
-    draft --> cancelled: POST /api/v1/purchases/{id}/cancel
+    draft --> [*]: POST /api/v1/purchases/{id}/cancel (DELETE)
     completed --> [*]
-    cancelled --> [*]
 ```
 
 | Transition | Trigger | Guard | Code |
 |---|---|---|---|
 | (none) -> `draft` | `POST /api/v1/purchases/draft` | one open draft per user: partial unique index `purchases_one_open_draft_per_user_idx` with `INSERT ... ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING` | `src/purchases/repository.rs` `open_or_find_draft`; `migrations/0001_init.sql` |
 | `draft` -> `completed` | `POST /api/v1/purchases/{id}/complete` | `purchases FOR UPDATE` + `PurchaseStatus::is_editable()`; closing `UPDATE` repeats `status = 'draft'`; supplier attached; at least one line; every product active and not a service; `Σ payments + on_account == total`; a positive-total purchase takes the supplier `ledger_account_id` advisory lock and `suppliers FOR UPDATE` verifies active supplier on both cash and on-account paths (a zero-total purchase still locks `suppliers FOR UPDATE`) | `src/purchases/repository.rs` (`lock_draft`, `load_draft_lines`, `lock_products_and_compute_total`, `close_purchase`, `complete`) |
-| `draft` -> `cancelled` | `POST /api/v1/purchases/{id}/cancel` | `WHERE status = 'draft'` in the `UPDATE` itself; a closed purchase matches no row and answers `NotEditable` | `src/purchases/repository.rs` `cancel` |
-| `completed` or `cancelled` -> anything | — | refused: trigger `purchases_prevent_closed_mutation` (`purchases_closed_are_immutable`) raises `closed purchases are immutable` on every `UPDATE` and `DELETE` of a non-draft row | `migrations/0001_init.sql` `purchases_closed_are_immutable` |
+| `draft` -> (deleted) | `POST /api/v1/purchases/{id}/cancel` | `DELETE FROM purchases WHERE id = $1 AND status = 'draft'` (cascades `purchase_items` via `ON DELETE CASCADE`); if 0 rows affected, checks `EXISTS`: existing completed row answers `NotEditable` (`409`), missing row answers `NotFound` (`404`) | `src/purchases/repository.rs` `cancel` |
+| `completed` -> anything | — | refused: trigger `purchases_prevent_closed_mutation` (`purchases_closed_are_immutable`) raises `closed purchases are immutable` on every `UPDATE` and `DELETE` of a non-draft row (firing `BEFORE DELETE` so FK cascade never touches completed `purchase_items`) | `migrations/0001_init.sql` `purchases_closed_are_immutable` |
 
 **Findings.** None found.

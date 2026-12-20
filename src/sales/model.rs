@@ -14,12 +14,11 @@ use uuid::Uuid;
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
 )]
-#[sqlx(type_name = "sale_status", rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 pub enum SaleStatus {
     Draft,
     Completed,
-    Cancelled,
 }
 
 impl SaleStatus {
@@ -27,13 +26,11 @@ impl SaleStatus {
         match self {
             SaleStatus::Draft => "draft",
             SaleStatus::Completed => "completed",
-            SaleStatus::Cancelled => "cancelled",
         }
     }
 
     /// Only a draft is editable. A completed sale is a fact, and a fact is not
-    /// corrected: a credit note is issued (`credit_notes`), which is why
-    /// `cancelled` applies only to drafts.
+    /// edited or deleted: a credit note is issued (`credit_notes`).
     pub fn is_editable(self) -> bool {
         matches!(self, SaleStatus::Draft)
     }
@@ -52,9 +49,8 @@ impl FromStr for SaleStatus {
         match s.to_ascii_lowercase().as_str() {
             "draft" | "borrador" => Ok(SaleStatus::Draft),
             "completed" | "completada" => Ok(SaleStatus::Completed),
-            "cancelled" | "cancelada" => Ok(SaleStatus::Cancelled),
             other => Err(format!(
-                "unknown status: {other:?} (valid: draft, completed, cancelled)"
+                "unknown status: {other:?} (valid: draft, completed)"
             )),
         }
     }
@@ -301,7 +297,6 @@ mod tests {
     fn only_drafts_are_editable() {
         assert!(SaleStatus::Draft.is_editable());
         assert!(!SaleStatus::Completed.is_editable());
-        assert!(!SaleStatus::Cancelled.is_editable());
     }
 
     #[test]
@@ -311,6 +306,7 @@ mod tests {
             SaleStatus::from_str("COMPLETED").unwrap(),
             SaleStatus::Completed
         );
+        assert!(SaleStatus::from_str("cancelled").is_err());
         assert!(SaleStatus::from_str("abierta").is_err());
     }
 }

@@ -182,8 +182,8 @@ it on the ticket. Clearing is the explicit `null`.
 The link is optional because a walk-in buyer is still a sale: a `NOT NULL`
 column would break every anonymous row already charged and push every counter
 to invent a fake "consumidor final" customer. And it is **draft-only**: a
-completed or cancelled sale is a fact that takes no new customer (`409`). The
-draft guard lives in the `WHERE status = 'draft'` clause of a single
+completed sale is a fact that takes no new customer (`409`), and a discarded
+draft is physically deleted (`404`). The draft guard lives in the `WHERE status = 'draft'` clause of a single
 `UPDATE`, not in a read-then-write pair: a sale completed between the two
 statements could otherwise land a customer on a closed sale with no snapshot.
 The customer must exist (`404`) and be active (`409`) — those checks call the

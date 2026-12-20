@@ -18,7 +18,12 @@
         "ordinal": 1,
         "name": "status!",
         "type_info": "Text",
-        "origin": "Expression"
+        "origin": {
+          "Table": {
+            "table": "sales",
+            "name": "status"
+          }
+        }
       }
     ],
     "parameters": {
@@ -28,7 +33,7 @@
     },
     "nullable": [
       true,
-      null
+      false
     ]
   },
   "hash": "de75c33be50bb3ce2c7463e56a01515c1357c166e7bc14c87f227063bd91f0ff"

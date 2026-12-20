@@ -33,12 +33,13 @@ sum, does not validate and does not decide: it only renders.
 ## A draft never touches the stock or financial ledgers
 
 A sale writes `stock_movements` and its double-entry `journal_entries` **only at
-checkout**. An abandoned or cancelled draft leaves no trace in either ledger.
-Each sale stock movement carries `sale_id = sale.id` and leaves `purchase_id`,
-`credit_note_id`, and `purchase_return_id` `NULL`.
+checkout**. Discarding a draft (`POST /api/v1/sales/{id}/cancel`) physically
+deletes the draft and its `sale_items` (`ON DELETE CASCADE`) and leaves no trace
+in either ledger. Each sale stock movement carries `sale_id = sale.id` and
+leaves `purchase_id`, `credit_note_id`, and `purchase_return_id` `NULL`.
 
 That is why the `sales` table needs no stock or balance column, and why
-`cancelled` only applies to drafts: there is nothing to revert.
+discarding only applies to drafts: there is nothing to revert.
 
 ## The price is frozen when the item is added
 
@@ -162,10 +163,10 @@ text, which stays in the server log.
 ## The customer is optional, and its name and tax ID freeze at checkout
 
 A sale may name the customer it serves: `PUT /sales/{id}/customer` attaches or
-clears one, and only on a draft — a completed or cancelled sale is a fact that
-takes no new customer (`409`). The customer must exist (`404`) and be active
-(`409`): those checks reuse the customers module's own rule, not a copy in
-sales SQL.
+clears one, and only on a draft — a completed sale is a fact that takes no new
+customer (`409`), and a discarded draft no longer exists (`404`). The customer
+must exist (`404`) and be active (`409`): those checks reuse the customers
+module's own rule, not a copy in sales SQL.
 
 `SaleResponse.customer_name` and `SaleResponse.customer_tax_id` follow the live
 registry while the sale is a draft — the sale is still editable, so both are
@@ -213,7 +214,7 @@ receipts or return credits allocated to the same charge line are never
 included, so `credit_applied` stays what checkout originally reported. No
 second stock movement, journal entry, or allocation is written.
 - **Completed row with no key or a different key**: `409 Conflict` (the sale is
-closed), as before. A cancelled sale is also `409`.
+closed), as before. A discarded draft is physically deleted and returns `404`.
 - **Draft row**: completion proceeds normally and stores the key. If another
 completed sale already owns that key, the partial unique index violation is
 mapped to `409 Conflict` and the entire transaction rolls back, leaving the
@@ -287,9 +288,9 @@ Charging requires that `Σ payments + on_account == sale.total`.
 Reading a sale back reports the same split: `SaleResponse.payments` lists every
 checkout tender (method, wallet, amount) in posting order and
 `SaleResponse.on_account` is the part charged to the customer's account, so for
-a completed sale `Σ payments + on_account == total`. A draft or cancelled sale
-reports no payments and `"0.00"` on account. Credit-note refunds are separate
-documents and never rewrite the sale's original payments.
+a completed sale `Σ payments + on_account == total`. A draft sale reports no
+payments and `"0.00"` on account. Credit-note refunds are separate documents and
+never rewrite the sale's original payments.
 
 Wallets, payment methods, and the unified double-entry core have their own
 document: `docs/payments.md`. The receivables sub-ledger, collections, credit
@@ -318,25 +319,26 @@ routes and the refund ledger.
 
 ## Lifecycle
 
-`sales.status` is `public.sale_status`, whose values are `draft`, `completed` and
-`cancelled`, defaulted to `draft` (`migrations/0001_init.sql`).
-`SaleStatus::is_editable` is `true` for `draft` alone (`src/sales/model.rs`),
-and every mutation of the row and its lines consults that predicate.
+`sales.status` is `text DEFAULT 'draft'::text NOT NULL`, guarded by
+`sales_status_valid` (`CHECK (status IN ('draft', 'completed'))`)
+(`migrations/0001_init.sql`). `SaleStatus::is_editable` is `true` for `draft`
+alone (`src/sales/model.rs`), and every mutation of the row and its lines
+consults that predicate. Discarding a draft physically deletes the row and
+cascades its `sale_items`.
 
 ```mermaid
 stateDiagram-v2
     [*] --> draft: POST /api/v1/sales/draft
     draft --> completed: POST /api/v1/sales/{id}/complete
-    draft --> cancelled: POST /api/v1/sales/{id}/cancel
+    draft --> [*]: POST /api/v1/sales/{id}/cancel (DELETE)
     completed --> [*]
-    cancelled --> [*]
 ```
 
 | Transition | Trigger | Guard | Code |
 |---|---|---|---|
 | (none) -> `draft` | `POST /api/v1/sales/draft` | one open draft per user: partial unique index `sales_one_open_draft_per_user_idx` with `INSERT ... ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING` | `src/sales/repository.rs` `open_or_find_draft`; `migrations/0001_init.sql` |
 | `draft` -> `completed` | `POST /api/v1/sales/{id}/complete` | `sales FOR UPDATE` + `SaleStatus::is_editable()`; closing `UPDATE` repeats `status = 'draft'`; stock verified under `products FOR UPDATE` unless `allow_out_of_stock_sales` is true; `Σ payments + on_account == total`; registered customers on positive-total sales acquire `ledger_account_id` advisory lock through `lock_customer`, and `on_account > 0` runs `authorize_credit` (active + `credit_limit`) | `src/sales/repository.rs` (`lock_draft`, `lock_products_and_check_stock`, `close_sale`, `complete`) |
-| `draft` -> `cancelled` | `POST /api/v1/sales/{id}/cancel` | `WHERE status = 'draft'` in the `UPDATE` itself; a closed sale matches no row and answers `NotEditable` | `src/sales/repository.rs` `cancel` |
-| `completed` or `cancelled` -> anything | — | refused: trigger `sales_prevent_closed_mutation` (`sales_closed_are_immutable`) raises `closed sales are immutable` on every `UPDATE` and `DELETE` of a non-draft row | `migrations/0001_init.sql` `sales_closed_are_immutable` |
+| `draft` -> (deleted) | `POST /api/v1/sales/{id}/cancel` | `DELETE FROM sales WHERE id = $1 AND status = 'draft'` (cascades `sale_items` via `ON DELETE CASCADE`); if 0 rows affected, checks `EXISTS`: existing completed row answers `NotEditable` (`409`), missing row answers `NotFound` (`404`) | `src/sales/repository.rs` `cancel` |
+| `completed` -> anything | — | refused: trigger `sales_prevent_closed_mutation` (`sales_closed_are_immutable`) raises `closed sales are immutable` on every `UPDATE` and `DELETE` of a non-draft row (firing `BEFORE DELETE` so FK cascade never touches completed `sale_items`) | `migrations/0001_init.sql` `sales_closed_are_immutable` |
 
 **Findings.** None found.

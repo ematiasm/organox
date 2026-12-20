@@ -650,20 +650,23 @@ pub async fn remove_item(
     Ok(())
 }
 
-/// Cancel a draft purchase. Completed or already-cancelled purchases return `NotEditable`.
+/// Discard a draft purchase by physically deleting it (its draft line items cascade).
+/// Completed purchases return `NotEditable`.
 pub async fn cancel(pool: &PgPool, purchase_id: Uuid) -> Result<(), RepoError> {
     let result = sqlx::query!(
-        "UPDATE purchases SET status = 'cancelled' WHERE id = $1 AND status = 'draft'",
+        "DELETE FROM purchases WHERE id = $1 AND status = 'draft'",
         purchase_id
     )
     .execute(pool)
     .await?;
 
     if result.rows_affected() == 0 {
-        let exists = sqlx::query_scalar!("SELECT 1 FROM purchases WHERE id = $1", purchase_id)
-            .fetch_optional(pool)
-            .await?
-            .is_some();
+        let exists = sqlx::query_scalar!(
+            r#"SELECT EXISTS(SELECT 1 FROM purchases WHERE id = $1) AS "exists!""#,
+            purchase_id
+        )
+        .fetch_one(pool)
+        .await?;
         return Err(if exists {
             RepoError::NotEditable
         } else {
@@ -801,7 +804,7 @@ pub async fn list_purchases(
         FROM purchases p
         LEFT JOIN suppliers s ON s.id = p.supplier_id
         LEFT JOIN users u ON u.id = COALESCE(p.completed_by, p.created_by)
-        WHERE ($1::purchase_status IS NULL OR p.status = $1)
+        WHERE ($1::text IS NULL OR p.status = $1)
           AND ($2::uuid IS NULL OR p.supplier_id = $2)
           AND (
               $3::text IS NULL
@@ -825,7 +828,7 @@ pub async fn list_purchases(
         ORDER BY p.created_at DESC, p.id DESC
         LIMIT $5 OFFSET $6
         "#,
-        status as Option<PurchaseStatus>,
+        status.map(PurchaseStatus::as_str),
         supplier_id,
         supplier_search,
         product_search,
@@ -925,7 +928,7 @@ pub async fn count_purchases(
         SELECT COUNT(*) AS "count!"
         FROM purchases p
         LEFT JOIN suppliers s ON s.id = p.supplier_id
-        WHERE ($1::purchase_status IS NULL OR p.status = $1)
+        WHERE ($1::text IS NULL OR p.status = $1)
           AND ($2::uuid IS NULL OR p.supplier_id = $2)
           AND (
               $3::text IS NULL
@@ -947,7 +950,7 @@ pub async fn count_purchases(
               )
           )
         "#,
-        status as Option<PurchaseStatus>,
+        status.map(PurchaseStatus::as_str),
         supplier_id,
         supplier_search,
         product_search,
@@ -1901,7 +1904,6 @@ pub async fn complete_with_idempotency(
             }
             return Err(RepoError::NotEditable);
         }
-        PurchaseStatus::Cancelled => return Err(RepoError::NotEditable),
         PurchaseStatus::Draft => {}
     }
     let supplier_id = locked.supplier_id.ok_or(RepoError::SupplierRequired)?;

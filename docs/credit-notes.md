@@ -68,8 +68,8 @@ Why:
    stores it. The client sends only an optional reason, `{product_id, quantity}` lines,
    and the optional `surplus_mode` and `idempotency_key`: no price, no total,
    no way to decide what the customer is owed.
-5. **Only a `completed` sale can be credited.** A draft or a cancelled sale is
-   a `409` whose detail says the sale is not completed; an unknown sale is
+5. **Only a `completed` sale can be credited.** A draft sale is a `409` whose
+   detail says the sale is not completed; an unknown or discarded draft sale is
    `404`. An empty line list, a product that is not on the sale, a
    non-positive quantity or a reason longer than 200 characters is `422`; a
    quantity above what is still returnable is a `409` whose detail names what is

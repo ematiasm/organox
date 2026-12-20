@@ -3294,7 +3294,7 @@
         "tags": [
           "purchases"
         ],
-        "summary": "Cancel a draft purchase. Completed purchases cannot be cancelled.",
+        "summary": "Discard a draft purchase by physically deleting it (along with its draft items).\nCompleted purchases cannot be discarded.",
         "operationId": "purchases_cancel_purchase",
         "parameters": [
           {
@@ -3310,7 +3310,7 @@
         ],
         "responses": {
           "204": {
-            "description": "Purchase cancelled"
+            "description": "Draft deleted"
           },
           "401": {
             "description": "No session",
@@ -4267,7 +4267,7 @@
         "tags": [
           "sales"
         ],
-        "summary": "Cancel a draft. Does not touch the stock ledger, because it never did.",
+        "summary": "Discard a draft by physically deleting it (along with its draft items).\nDoes not touch the stock or accounting ledgers, because a draft never did.",
         "operationId": "sales_cancel_sale",
         "parameters": [
           {
@@ -4283,7 +4283,7 @@
         ],
         "responses": {
           "204": {
-            "description": "Draft cancelled"
+            "description": "Draft deleted"
           },
           "401": {
             "description": "No session",
@@ -9609,8 +9609,7 @@
         "type": "string",
         "enum": [
           "draft",
-          "completed",
-          "cancelled"
+          "completed"
         ]
       },
       "ReceiptAllocationRequest": {
@@ -10366,8 +10365,7 @@
         "type": "string",
         "enum": [
           "draft",
-          "completed",
-          "cancelled"
+          "completed"
         ]
       },
       "SetPurchaseDateRequest": {

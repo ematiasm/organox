@@ -525,22 +525,25 @@ pub async fn set_due_date(
     Ok(())
 }
 
-/// Cancel a draft. Does not touch the stock ledger because a draft never did:
-/// that is the virtue of not deducting until checkout.
+/// Discard a draft by physically deleting it (its draft line items cascade).
+/// Does not touch the stock or accounting ledgers because a draft never did.
 pub async fn cancel(pool: &PgPool, sale_id: Uuid) -> Result<(), RepoError> {
     let result = sqlx::query!(
-        "UPDATE sales SET status = 'cancelled' WHERE id = $1 AND status = 'draft'",
+        "DELETE FROM sales WHERE id = $1 AND status = 'draft'",
         sale_id
     )
     .execute(pool)
     .await?;
 
     if result.rows_affected() == 0 {
-        // Either it does not exist, or it was no longer a draft.
-        let exists = sqlx::query_scalar!("SELECT 1::bool FROM sales WHERE id = $1", sale_id)
-            .fetch_optional(pool)
-            .await?;
-        return Err(if exists.is_some() {
+        // Either it does not exist, or it was already completed.
+        let exists = sqlx::query_scalar!(
+            r#"SELECT EXISTS(SELECT 1 FROM sales WHERE id = $1) AS "exists!""#,
+            sale_id
+        )
+        .fetch_one(pool)
+        .await?;
+        return Err(if exists {
             RepoError::NotEditable
         } else {
             RepoError::NotFound
@@ -1458,7 +1461,6 @@ pub async fn complete_with_idempotency(
             }
             return Err(RepoError::NotEditable);
         }
-        SaleStatus::Cancelled => return Err(RepoError::NotEditable),
         SaleStatus::Draft => {}
     }
     validate_on_account(on_account)?;

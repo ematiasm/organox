@@ -13,7 +13,7 @@ import { ledgerReturnsByPurchaseId, ledgerSummariesByPurchaseId } from '$lib/pur
 const PAGE_SIZE = 25;
 
 function parseStatus(raw: string | null): PurchaseStatus | undefined {
-	if (raw === 'completed' || raw === 'cancelled' || raw === 'draft') return raw;
+	if (raw === 'completed' || raw === 'draft') return raw;
 	if (raw === 'all') return undefined;
 	return 'completed';
 }

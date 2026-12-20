@@ -36,8 +36,8 @@ test('buildPurchasesUrl omits default status, page 1, and blank searches', () =>
 		'/operations/purchases?status=all&supplier_search=Norte&product_search=CAF-001&page=2'
 	);
 	assert.equal(
-		buildPurchasesUrl({ status: 'cancelled', page: 1 }),
-		'/operations/purchases?status=cancelled'
+		buildPurchasesUrl({ status: 'draft', page: 1 }),
+		'/operations/purchases?status=draft'
 	);
 });
 
