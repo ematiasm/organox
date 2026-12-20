@@ -159,10 +159,10 @@
 						subtitle: t('account.document.returnRefundCustomerSubtitle', {
 							when: formatDateTime(e.created_at)
 						}),
-						docNumber:
-							doc?.kind === 'credit_note' && doc.note
-								? formatDocNumber('credit_note', doc.note.doc_number)
-								: null
+						docNumber: formatDocNumber(
+							'credit_note',
+							doc?.kind === 'credit_note' && doc.note ? doc.note.doc_number : e.doc_number
+						)
 					};
 				case 'receipt':
 					return {
@@ -170,7 +170,12 @@
 						subtitle: t('account.document.receiptSubtitle', {
 							when: formatDateTime(e.created_at)
 						}),
-						docNumber: formatDocNumber('payment', e.doc_number)
+						docNumber: formatDocNumber(
+							'payment',
+							doc?.kind === 'receipt' && doc.receipt
+								? (doc.receipt.doc_number ?? e.doc_number)
+								: e.doc_number
+						)
 					};
 				case 'credit_refund':
 					return {
@@ -178,7 +183,7 @@
 						subtitle: t('account.document.creditRefundCustomerSubtitle', {
 							when: formatDateTime(e.created_at)
 						}),
-						docNumber: null
+						docNumber: formatDocNumber('payment', e.doc_number)
 					};
 			}
 		} else {
@@ -212,10 +217,10 @@
 						subtitle: t('account.document.returnRefundSupplierSubtitle', {
 							when: formatDateTime(e.created_at)
 						}),
-						docNumber:
-							doc?.kind === 'purchase_return' && doc.ret
-								? formatDocNumber('purchase_return', doc.ret.doc_number)
-								: null
+						docNumber: formatDocNumber(
+							'purchase_return',
+							doc?.kind === 'purchase_return' && doc.ret ? doc.ret.doc_number : e.doc_number
+						)
 					};
 				case 'payment':
 					return {
@@ -223,7 +228,12 @@
 						subtitle: t('account.document.paymentSubtitle', {
 							when: formatDateTime(e.created_at)
 						}),
-						docNumber: formatDocNumber('payment', e.doc_number)
+						docNumber: formatDocNumber(
+							'payment',
+							doc?.kind === 'supplier_payment' && doc.payment
+								? (doc.payment.doc_number ?? e.doc_number)
+								: e.doc_number
+						)
 					};
 				case 'credit_refund':
 					return {
@@ -231,7 +241,7 @@
 						subtitle: t('account.document.creditRefundSupplierSubtitle', {
 							when: formatDateTime(e.created_at)
 						}),
-						docNumber: null
+						docNumber: formatDocNumber('payment', e.doc_number)
 					};
 			}
 		}
@@ -395,6 +405,15 @@
 							</dd>
 						</div>
 					{/if}
+					{#if loaded.sale.payment_doc_number}
+						{@const salePayDoc = formatDocNumber('payment', loaded.sale.payment_doc_number)}
+						{#if salePayDoc}
+							<div>
+								<dt class="text-[11px] text-muted-foreground">{t('account.document.paymentNumber')}</dt>
+								<dd class="font-mono font-medium tabular-nums">{salePayDoc}</dd>
+							</div>
+						{/if}
+					{/if}
 					{#if loaded.sale.operator ?? target.entry.operator}
 						<div>
 							<dt class="text-[11px] text-muted-foreground">{t('common.operator')}</dt>
@@ -512,10 +531,18 @@
 					{/if}
 
 					{#if loaded.note.refunds.length > 0}
+						{@const cnPayDoc = formatDocNumber('payment', loaded.note.payment_doc_number)}
 						<div class="grid gap-1.5 text-xs">
-							<span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-								{t('account.document.walletRefunds')}
-							</span>
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+									{t('account.document.walletRefunds')}
+								</span>
+								{#if cnPayDoc}
+									<Badge variant="secondary" class="font-mono text-[11px] tabular-nums">
+										{cnPayDoc}
+									</Badge>
+								{/if}
+							</div>
 							<div class="grid gap-1 rounded-md border border-border p-2.5">
 								{#each loaded.note.refunds as refund, idx (idx)}
 									<div class="flex items-center justify-between gap-2">
@@ -585,6 +612,14 @@
 						<div>
 							<dt class="text-[11px] text-muted-foreground">{t('common.operator')}</dt>
 							<dd>{(loaded.receipt?.operator ?? target.entry.operator)?.display_name}</dd>
+						</div>
+					{/if}
+					{#if loaded.receipt?.reference_number ?? target.entry.reference_number}
+						<div>
+							<dt class="text-[11px] text-muted-foreground">{t('account.document.referenceNumber')}</dt>
+							<dd class="font-mono">
+								{loaded.receipt?.reference_number ?? target.entry.reference_number}
+							</dd>
 						</div>
 					{/if}
 					{#if loaded.receipt?.note ?? target.entry.note}
@@ -669,6 +704,15 @@
 								{/if}
 							</dd>
 						</div>
+					{/if}
+					{#if loaded.purchase.payment_doc_number}
+						{@const purchasePayDoc = formatDocNumber('payment', loaded.purchase.payment_doc_number)}
+						{#if purchasePayDoc}
+							<div>
+								<dt class="text-[11px] text-muted-foreground">{t('account.document.paymentNumber')}</dt>
+								<dd class="font-mono font-medium tabular-nums">{purchasePayDoc}</dd>
+							</div>
+						{/if}
 					{/if}
 					{#if loaded.purchase.operator ?? target.entry.operator}
 						<div>
@@ -795,10 +839,18 @@
 					{/if}
 
 					{#if loaded.ret.refunds.length > 0}
+						{@const prPayDoc = formatDocNumber('payment', loaded.ret.payment_doc_number)}
 						<div class="grid gap-1.5 text-xs">
-							<span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-								{t('account.document.walletRefunds')}
-							</span>
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+									{t('account.document.walletRefunds')}
+								</span>
+								{#if prPayDoc}
+									<Badge variant="secondary" class="font-mono text-[11px] tabular-nums">
+										{prPayDoc}
+									</Badge>
+								{/if}
+							</div>
 							<div class="grid gap-1 rounded-md border border-border p-2.5">
 								{#each loaded.ret.refunds as refund, idx (idx)}
 									<div class="flex items-center justify-between gap-2">
@@ -872,6 +924,14 @@
 							<dd>{(loaded.payment?.operator ?? target.entry.operator)?.display_name}</dd>
 						</div>
 					{/if}
+					{#if loaded.payment?.reference_number ?? target.entry.reference_number}
+						<div>
+							<dt class="text-[11px] text-muted-foreground">{t('account.document.referenceNumber')}</dt>
+							<dd class="font-mono">
+								{loaded.payment?.reference_number ?? target.entry.reference_number}
+							</dd>
+						</div>
+					{/if}
 					{#if loaded.payment?.note ?? target.entry.note}
 						<div class="col-span-2">
 							<dt class="text-[11px] text-muted-foreground">{t('common.note')}</dt>
@@ -939,6 +999,12 @@
 						<div>
 							<dt class="text-[11px] text-muted-foreground">{t('common.operator')}</dt>
 							<dd>{target.entry.operator.display_name}</dd>
+						</div>
+					{/if}
+					{#if target.entry.reference_number}
+						<div>
+							<dt class="text-[11px] text-muted-foreground">{t('account.document.referenceNumber')}</dt>
+							<dd class="font-mono">{target.entry.reference_number}</dd>
 						</div>
 					{/if}
 					{#if target.entry.note}

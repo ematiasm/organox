@@ -15,7 +15,13 @@
 	import * as Select from '$lib/components/ui/select';
 	import type { MessagesKey } from '$lib/i18n/en.ts';
 	import { activeLabelKey } from '$lib/i18n/enums.ts';
-	import { formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
+	import {
+		formatDateTime,
+		formatDocNumber,
+		formatMoney,
+		t,
+		tp
+	} from '$lib/i18n/index.svelte.ts';
 	import { normalizeDecimalInput } from '$lib/money';
 	import { cn } from '$lib/utils';
 	import {
@@ -417,13 +423,32 @@
 										{:else}
 											<ul class="space-y-2">
 												{#each movements[wallet.id] ?? [] as movement (movement.id)}
+													{@const paymentDocNumber = formatDocNumber(
+														'payment',
+														movement.payment_doc_number
+													)}
 													<li
 														class="flex flex-wrap items-start justify-between gap-2 border-b pb-2 last:border-b-0"
 													>
 														<div class="min-w-0">
-															<Badge variant="outline" class="text-[10px] uppercase">
-																{t(KIND_LABELS[movement.kind])}
-															</Badge>
+															<div class="flex flex-wrap items-center gap-1.5">
+																<Badge variant="outline" class="text-[10px] uppercase">
+																	{t(KIND_LABELS[movement.kind])}
+																</Badge>
+																{#if paymentDocNumber}
+																	<Badge
+																		variant="secondary"
+																		class="font-mono text-[10px] tabular-nums"
+																	>
+																		{paymentDocNumber}
+																	</Badge>
+																{/if}
+																{#if movement.reference_number}
+																	<span class="font-mono text-[11px] text-muted-foreground">
+																		{t('common.reference')}: {movement.reference_number}
+																	</span>
+																{/if}
+															</div>
 															<p class="mt-1 text-xs text-muted-foreground">
 																{movement.note ?? t('common.none')}
 															</p>

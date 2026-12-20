@@ -121,6 +121,12 @@ export type PaymentMethod = components['schemas']['PaymentMethodResponse'];
 export type WalletMovement = components['schemas']['WalletMovementResponse'];
 export type WalletMovementKind = components['schemas']['WalletMovementKind'];
 export type SalePayment = components['schemas']['SalePaymentRequest'];
+export type OperationalPaymentKind = components['schemas']['OperationalPaymentKind'];
+export type PaymentDirection = components['schemas']['PaymentDirection'];
+export type OperationalPaymentListItem = components['schemas']['OperationalPaymentListItemResponse'];
+export type OperationalPaymentDetail = components['schemas']['OperationalPaymentDetailResponse'];
+export type OperationalPaymentTender = components['schemas']['OperationalPaymentTenderResponse'];
+export type OperationalPaymentsPage = components['schemas']['OperationalPaymentsPageResponse'];
 export type ChangePasswordRequest = components['schemas']['ChangePasswordRequest'];
 export type ResetPasswordRequest = components['schemas']['ResetPasswordRequest'];
 export type SetupStatusResponse = components['schemas']['SetupStatusResponse'];
@@ -884,6 +890,43 @@ export const api = {
 		id: string,
 		body: { name?: string; wallet_id?: string; is_active?: boolean }
 	) => request<void>(`/api/v1/payment-methods/${id}`, { method: 'PATCH', body }),
+
+	// --- Operational payments ---
+	//
+	// Unified read-only feed of operational cash/bank inflows and outflows
+	// across sales, purchases, account settlements, and refunds.
+
+	listOperationalPayments: (params?: {
+		kind?: OperationalPaymentKind;
+		direction?: PaymentDirection;
+		walletId?: string;
+		paymentMethodId?: string;
+		customerId?: string;
+		supplierId?: string;
+		from?: string;
+		to?: string;
+		q?: string;
+		limit?: number;
+		offset?: number;
+	}) =>
+		request<OperationalPaymentsPage>('/api/v1/payments', {
+			query: {
+				kind: params?.kind,
+				direction: params?.direction,
+				wallet_id: params?.walletId,
+				payment_method_id: params?.paymentMethodId,
+				customer_id: params?.customerId,
+				supplier_id: params?.supplierId,
+				from: params?.from,
+				to: params?.to,
+				q: params?.q?.trim() || undefined,
+				limit: params?.limit,
+				offset: params?.offset
+			}
+		}),
+
+	getOperationalPayment: (id: string) =>
+		request<OperationalPaymentDetail>(`/api/v1/payments/${encodeURIComponent(id)}`),
 
 	// --- Sales ---
 	//

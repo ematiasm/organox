@@ -126,10 +126,18 @@
 			{/if}
 
 			{#if ret.refunds.length > 0}
+				{@const refundPayDocNumber = formatDocNumber('payment', ret.payment_doc_number)}
 				<div class="grid gap-1.5 text-xs">
-					<span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-						{t('account.document.walletRefunds')}
-					</span>
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+							{t('account.document.walletRefunds')}
+						</span>
+						{#if refundPayDocNumber}
+							<Badge variant="secondary" class="font-mono text-[11px] tabular-nums">
+								{refundPayDocNumber}
+							</Badge>
+						{/if}
+					</div>
 					<div class="grid gap-1 rounded-md border border-border p-2.5">
 						{#each ret.refunds as refund, idx (idx)}
 							<div class="flex items-center justify-between gap-2">

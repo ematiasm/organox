@@ -213,6 +213,7 @@
 	<SheetContent side="right" class="gap-0 overflow-hidden p-0 sm:max-w-[580px]">
 		{#if inspected}
 			{@const docNumber = formatDocNumber('sale', inspected.doc_number)}
+			{@const paymentDocNumber = formatDocNumber('payment', inspected.payment_doc_number)}
 			{@const dueDate = inspected.due_date
 				? formatIsoDate(inspected.due_date, currentLocale())
 				: t('common.none')}
@@ -308,9 +309,16 @@
 					class="mt-4 border-t border-border pt-4"
 					aria-labelledby="sale-detail-payments-heading"
 				>
-					<h3 class="mb-2 text-sm font-semibold" id="sale-detail-payments-heading">
-						{t('sales.payments')}
-					</h3>
+					<div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+						<h3 class="text-sm font-semibold" id="sale-detail-payments-heading">
+							{t('sales.payments')}
+						</h3>
+						{#if paymentDocNumber}
+							<Badge variant="secondary" class="font-mono text-xs tabular-nums">
+								{paymentDocNumber}
+							</Badge>
+						{/if}
+					</div>
 					{#if inspected.payments.length === 0 && Number(inspected.on_account) === 0}
 						<p class="text-sm text-muted-foreground">{t('sales.noPayments')}</p>
 					{:else}
@@ -326,7 +334,19 @@
 								<TableBody>
 									{#each inspected.payments as payment, index (index)}
 										<TableRow>
-											<TableCell class="font-medium">{payment.payment_method_name}</TableCell>
+											<TableCell class="whitespace-normal">
+												<div class="font-medium">{payment.payment_method_name}</div>
+												{#if payment.reference_number}
+													<div class="mt-0.5 font-mono text-xs text-muted-foreground">
+														{t('sales.paymentReference')}: {payment.reference_number}
+													</div>
+												{/if}
+												{#if payment.note}
+													<div class="mt-0.5 text-xs text-muted-foreground">
+														{payment.note}
+													</div>
+												{/if}
+											</TableCell>
 											<TableCell class="text-muted-foreground">{payment.wallet_name}</TableCell>
 											<TableCell class="text-right font-semibold tabular-nums">
 												{formatMoney(payment.amount)}
