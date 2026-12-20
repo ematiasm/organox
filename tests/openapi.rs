@@ -630,3 +630,81 @@ fn operational_payments_sales_schemas_are_documented() {
         "POST /api/v1/sales/{{id}}/complete must document 400 response"
     );
 }
+
+#[test]
+fn operational_payments_purchases_schemas_are_documented() {
+    let spec = spec_json();
+    let schemas = &spec["components"]["schemas"];
+
+    for field in ["reference_number", "note"] {
+        assert!(
+            schemas["PurchasePaymentRequest"]["properties"]
+                .get(field)
+                .is_some(),
+            "PurchasePaymentRequest.{field} missing"
+        );
+    }
+
+    for field in [
+        "payment_method_id",
+        "payment_method_name",
+        "wallet_id",
+        "wallet_name",
+        "amount",
+        "reference_number",
+        "note",
+    ] {
+        assert!(
+            schemas["PurchasePaymentResponse"]["properties"]
+                .get(field)
+                .is_some(),
+            "PurchasePaymentResponse.{field} missing"
+        );
+    }
+    let amount_raw =
+        serde_json::to_string(&schemas["PurchasePaymentResponse"]["properties"]["amount"])
+            .expect("amount schema");
+    assert!(
+        amount_raw.contains("\"string\"") && !amount_raw.contains("\"number\""),
+        "PurchasePaymentResponse.amount must be string: {amount_raw}"
+    );
+
+    for schema_name in ["PurchaseResponse", "CompletedPurchaseResponse"] {
+        assert!(
+            schemas[schema_name]["properties"]
+                .get("payment_id")
+                .is_some(),
+            "{schema_name}.payment_id missing"
+        );
+        let doc_prop = schemas[schema_name]["properties"]
+            .get("payment_doc_number")
+            .unwrap_or_else(|| panic!("{schema_name}.payment_doc_number missing"));
+        let raw = serde_json::to_string(doc_prop).unwrap();
+        assert!(
+            raw.contains("\"integer\"") && raw.contains("\"null\""),
+            "{schema_name}.payment_doc_number must be nullable integer: {raw}"
+        );
+    }
+
+    assert!(
+        schemas["PurchaseResponse"]["properties"]
+            .get("payments")
+            .is_some(),
+        "PurchaseResponse.payments missing"
+    );
+    let purchase_on_account =
+        serde_json::to_string(&schemas["PurchaseResponse"]["properties"]["on_account"])
+            .expect("PurchaseResponse.on_account missing");
+    assert!(
+        purchase_on_account.contains("\"string\"") && !purchase_on_account.contains("\"number\""),
+        "PurchaseResponse.on_account must be string"
+    );
+
+    let paths = spec["paths"].as_object().expect("paths object");
+    assert!(
+        paths["/api/v1/purchases/{id}/complete"]["post"]["responses"]
+            .get("400")
+            .is_some(),
+        "POST /api/v1/purchases/{{id}}/complete must document 400 response"
+    );
+}

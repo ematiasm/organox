@@ -2045,6 +2045,18 @@ export interface components {
              */
             doc_number: number;
             movement_ids: string[];
+            /**
+             * Format: int64
+             * @description Sequential operational payment document number assigned at completion;
+             *     `null` when no operational payment was recorded.
+             */
+            payment_doc_number?: number | null;
+            /**
+             * Format: uuid
+             * @description Operational payment header ID created when upfront tenders were paid;
+             *     `null` for zero-total or 100% on-account purchases.
+             */
+            payment_id?: string | null;
             payment_movement_ids: string[];
             /** Format: uuid */
             purchase_id: string;
@@ -2997,8 +3009,40 @@ export interface components {
         PurchasePaymentRequest: {
             /** @example 1255.00 */
             amount: string;
+            /**
+             * @description Optional tender-level note. Trimmed; blank strings normalize to `null`;
+             *     max 500 characters.
+             */
+            note?: string | null;
             /** Format: uuid */
             payment_method_id: string;
+            /**
+             * @description Optional external payment reference (transfer ID, check number, receipt).
+             *     Trimmed; blank strings normalize to `null`; max 120 characters.
+             */
+            reference_number?: string | null;
+        };
+        /**
+         * @description One tender paid at purchase completion: the method used, the wallet the
+         *     money left, how much, and optional reference/note. A purchase can have
+         *     several; a draft has none.
+         */
+        PurchasePaymentResponse: {
+            /**
+             * @description Money with two decimals.
+             * @example 1255.00
+             */
+            amount: string;
+            /** @description Optional tender-level note recorded for this tender. */
+            note?: string | null;
+            /** Format: uuid */
+            payment_method_id: string;
+            payment_method_name: string;
+            /** @description Optional external payment reference recorded for this tender. */
+            reference_number?: string | null;
+            /** Format: uuid */
+            wallet_id: string;
+            wallet_name: string;
         };
         PurchaseResponse: {
             /** Format: date-time */
@@ -3025,7 +3069,28 @@ export interface components {
             item_count: number;
             items: components["schemas"]["PurchaseItemResponse"][];
             note?: string | null;
+            /**
+             * @description Portion of the total charged to the supplier's account instead of paid
+             *     upfront from wallets; `"0.00"` unless the purchase used the account.
+             *     `Σ payments + on_account == total` for a completed purchase.
+             * @example 0.00
+             */
+            on_account: string;
             operator?: components["schemas"]["ActorRef"] | null;
+            /**
+             * Format: int64
+             * @description Sequential operational payment document number assigned at completion;
+             *     `null` when no operational payment was recorded.
+             */
+            payment_doc_number?: number | null;
+            /**
+             * Format: uuid
+             * @description Operational payment header ID created at completion when upfront tenders
+             *     were paid; `null` for drafts, zero-total purchases, or 100% on-account purchases.
+             */
+            payment_id?: string | null;
+            /** @description Tenders paid from wallets at completion, ordered by `payment_tenders.line_no`. */
+            payments: components["schemas"]["PurchasePaymentResponse"][];
             /**
              * Format: date
              * @description Business/invoice date (`YYYY-MM-DD`).
@@ -6794,6 +6859,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CompletedPurchaseResponse"];
+                };
+            };
+            /** @description Malformed payload or tender reference_number/note exceeds max length */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description No session */

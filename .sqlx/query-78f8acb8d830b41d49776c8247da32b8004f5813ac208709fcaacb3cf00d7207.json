@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id AS \"id!\",\n            p.status AS \"status!: PurchaseStatus\",\n            p.doc_number,\n            p.total,\n            p.supplier_id,\n            COALESCE(p.supplier_name, s.name) AS supplier_name,\n            CASE WHEN p.status = 'draft' THEN s.tax_id ELSE p.supplier_tax_id END AS \"supplier_tax_id?\",\n            p.purchase_date AS \"purchase_date!\",\n            p.due_date,\n            p.note,\n            p.external_reference,\n            p.created_by AS \"created_by!\",\n            p.created_at AS \"created_at!\",\n            p.completed_at,\n            u.id AS \"operator_id?\",\n            u.display_name AS \"operator_display_name?\"\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        LEFT JOIN users u ON u.id = COALESCE(p.completed_by, p.created_by)\n        WHERE p.id = $1\n        ",
+  "query": "\n        SELECT\n            p.id AS \"id!\",\n            p.status AS \"status!: PurchaseStatus\",\n            p.doc_number,\n            p.total,\n            p.supplier_id,\n            COALESCE(p.supplier_name, s.name) AS supplier_name,\n            CASE WHEN p.status = 'draft' THEN s.tax_id ELSE p.supplier_tax_id END AS \"supplier_tax_id?\",\n            p.purchase_date AS \"purchase_date!\",\n            p.due_date,\n            p.note,\n            p.external_reference,\n            p.created_by AS \"created_by!\",\n            p.created_at AS \"created_at!\",\n            p.completed_at,\n            u.id AS \"operator_id?\",\n            u.display_name AS \"operator_display_name?\",\n            pay.id AS \"payment_id?\",\n            pay.doc_number AS \"payment_doc_number?\"\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        LEFT JOIN users u ON u.id = COALESCE(p.completed_by, p.created_by)\n        LEFT JOIN payments pay ON pay.purchase_id = p.id AND pay.kind = 'purchase_payment'\n        WHERE p.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -168,6 +168,28 @@
             "name": "display_name"
           }
         }
+      },
+      {
+        "ordinal": 16,
+        "name": "payment_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "payment_doc_number?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "doc_number"
+          }
+        }
       }
     ],
     "parameters": {
@@ -191,8 +213,10 @@
       false,
       true,
       true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "f78fd36c12c6d6baaf8b5cb5ddd49050ddfb5a8f8dd7bc8aefdd9490c14b5b19"
+  "hash": "78f8acb8d830b41d49776c8247da32b8004f5813ac208709fcaacb3cf00d7207"
 }

@@ -72,6 +72,24 @@ pub struct PurchaseItemResponse {
     pub subtotal: String,
 }
 
+/// One tender paid at purchase completion: the method used, the wallet the
+/// money left, how much, and optional reference/note. A purchase can have
+/// several; a draft has none.
+#[derive(Serialize, ToSchema)]
+pub struct PurchasePaymentResponse {
+    pub payment_method_id: Uuid,
+    pub payment_method_name: String,
+    pub wallet_id: Uuid,
+    pub wallet_name: String,
+    /// Money with two decimals.
+    #[schema(value_type = String, example = "1255.00")]
+    pub amount: String,
+    /// Optional external payment reference recorded for this tender.
+    pub reference_number: Option<String>,
+    /// Optional tender-level note recorded for this tender.
+    pub note: Option<String>,
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct PurchaseResponse {
     pub id: Uuid,
@@ -102,6 +120,19 @@ pub struct PurchaseResponse {
     /// Public operator attribution for the purchase: the user who completed it,
     /// or its creator while it is still a draft. `null` when that user row is gone.
     pub operator: Option<crate::auth::ActorRef>,
+    /// Tenders paid from wallets at completion, ordered by `payment_tenders.line_no`.
+    pub payments: Vec<PurchasePaymentResponse>,
+    /// Portion of the total charged to the supplier's account instead of paid
+    /// upfront from wallets; `"0.00"` unless the purchase used the account.
+    /// `Σ payments + on_account == total` for a completed purchase.
+    #[schema(value_type = String, example = "0.00")]
+    pub on_account: String,
+    /// Operational payment header ID created at completion when upfront tenders
+    /// were paid; `null` for drafts, zero-total purchases, or 100% on-account purchases.
+    pub payment_id: Option<Uuid>,
+    /// Sequential operational payment document number assigned at completion;
+    /// `null` when no operational payment was recorded.
+    pub payment_doc_number: Option<i64>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -157,6 +188,12 @@ pub struct CompletedPurchaseResponse {
     pub total: String,
     pub movement_ids: Vec<Uuid>,
     pub payment_movement_ids: Vec<Uuid>,
+    /// Operational payment header ID created when upfront tenders were paid;
+    /// `null` for zero-total or 100% on-account purchases.
+    pub payment_id: Option<Uuid>,
+    /// Sequential operational payment document number assigned at completion;
+    /// `null` when no operational payment was recorded.
+    pub payment_doc_number: Option<i64>,
     /// Unapplied supplier advance credit automatically allocated to this
     /// purchase upon completion (`"0.00"` when none applied).
     #[schema(value_type = String, example = "0.00")]
@@ -223,6 +260,14 @@ pub struct PurchasePaymentRequest {
     pub payment_method_id: Uuid,
     #[schema(value_type = String, example = "1255.00")]
     pub amount: Decimal,
+    /// Optional external payment reference (transfer ID, check number, receipt).
+    /// Trimmed; blank strings normalize to `null`; max 120 characters.
+    #[serde(default)]
+    pub reference_number: Option<String>,
+    /// Optional tender-level note. Trimmed; blank strings normalize to `null`;
+    /// max 500 characters.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -594,6 +639,8 @@ async fn remove_item(
     request_body = CompletePurchaseRequest,
     responses(
         (status = 200, description = "Purchase completed", body = CompletedPurchaseResponse),
+        (status = 400, description = "Malformed payload or tender reference_number/note exceeds max length", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
         (status = 401, description = "No session", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 404, description = "Purchase, supplier or product not found", body = crate::openapi::Problem,
@@ -616,6 +663,8 @@ async fn complete_purchase(
         .map(|p| PurchasePaymentInput {
             payment_method_id: p.payment_method_id,
             amount: p.amount,
+            reference_number: p.reference_number,
+            note: p.note,
         })
         .collect();
 
@@ -639,6 +688,8 @@ async fn complete_purchase(
         total: format_money(completed.total),
         movement_ids: completed.movement_ids,
         payment_movement_ids: completed.payment_movement_ids,
+        payment_id: completed.payment_id,
+        payment_doc_number: completed.payment_doc_number,
         credit_applied: format_money(completed.credit_applied),
         completed_at: completed.completed_at,
         cost_changes: completed
@@ -694,7 +745,22 @@ use crate::money::{format_money, format_percent};
 
 fn to_response(purchase: Purchase) -> PurchaseResponse {
     let total = purchase.total();
+    let on_account = purchase.on_account();
     let item_count = purchase.item_count();
+    let payments = purchase
+        .payments
+        .into_iter()
+        .map(|payment| PurchasePaymentResponse {
+            payment_method_id: payment.payment_method_id,
+            payment_method_name: payment.payment_method_name,
+            wallet_id: payment.wallet_id,
+            wallet_name: payment.wallet_name,
+            amount: format_money(payment.amount),
+            reference_number: payment.reference_number,
+            note: payment.note,
+        })
+        .collect();
+
     PurchaseResponse {
         id: purchase.id,
         status: purchase.status,
@@ -725,6 +791,10 @@ fn to_response(purchase: Purchase) -> PurchaseResponse {
         created_at: purchase.created_at,
         completed_at: purchase.completed_at,
         operator: purchase.operator,
+        payments,
+        on_account: format_money(on_account),
+        payment_id: purchase.payment_id,
+        payment_doc_number: purchase.payment_doc_number,
     }
 }
 
@@ -784,6 +854,7 @@ impl From<PurchaseError> for AppError {
             PurchaseError::QuantityRuleConflict => {
                 AppError::Conflict(crate::error::QUANTITY_RULE_CONFLICT_MESSAGE.into())
             }
+            PurchaseError::InvalidPaymentText(_) => AppError::BadRequest(err.to_string()),
             PurchaseError::Internal(repo) => AppError::Internal(repo.to_string()),
         }
     }

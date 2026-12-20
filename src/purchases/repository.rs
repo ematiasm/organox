@@ -13,13 +13,18 @@ use uuid::Uuid;
 
 use super::model::{
     CostChangeDirection, Purchase, PurchaseCostChange, PurchaseCostChangeGroupSync, PurchaseItem,
-    PurchasePaymentInput, PurchaseStatus,
+    PurchasePayment, PurchasePaymentInput, PurchaseStatus,
 };
 use crate::catalog::model::{ProductKind, StockMovementSource};
 use crate::db::violated_constraint;
 use crate::ledger::{
     self, JournalEntrySource, JournalEntryType, JournalLineKind, NewAllocation, NewJournalEntry,
     NewJournalLine, PURCHASES_COST_ACCOUNT_ID,
+};
+use crate::payments::operational::{
+    NewOperationalPayment, NewPaymentTender, OperationalPaymentError, OperationalPaymentKind,
+    PaymentTextError, insert_operational_payment, normalize_reference_number,
+    normalize_tender_note,
 };
 use crate::payments::repository as payments;
 
@@ -104,6 +109,9 @@ pub enum RepoError {
     /// was never written.
     #[error("the settlement decided an account entry but holds no account lock")]
     SettlementWithoutLock,
+
+    #[error(transparent)]
+    InvalidPaymentText(#[from] PaymentTextError),
 
     #[error(transparent)]
     Database(#[from] sqlx::Error),
@@ -677,6 +685,67 @@ pub async fn cancel(pool: &PgPool, purchase_id: Uuid) -> Result<(), RepoError> {
     Ok(())
 }
 
+/// Tenders paid from wallets at completion for each purchase in `purchase_ids`,
+/// keyed by purchase and ordered by `payment_tenders.line_no` (falling back to
+/// `journal_lines.line_no`).
+///
+/// Queries the ledger `cash_leg` lines and `LEFT JOIN`s `payment_tenders` on
+/// `journal_line_id` so newly completed purchases expose `reference_number` and
+/// `note` while any baseline completed purchase lacking an operational
+/// `payments` header still reports its exact paid tenders and `on_account`.
+async fn purchase_payments(
+    pool: &PgPool,
+    purchase_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<PurchasePayment>>, RepoError> {
+    if purchase_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let rows = sqlx::query!(
+        r#"
+        SELECT je.purchase_id AS "purchase_id!",
+               jl.payment_method_id AS "payment_method_id!",
+               pm.name AS "payment_method_name!",
+               w.id AS "wallet_id!",
+               w.name AS "wallet_name!",
+               jl.credit::numeric(14,2) AS "amount!: Decimal",
+               pt.reference_number,
+               pt.note
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.id
+        JOIN payment_methods pm ON pm.id = jl.payment_method_id
+        JOIN wallets w ON w.ledger_account_id = jl.account_id
+        WHERE je.entry_type = 'purchase_completion'
+          AND je.purchase_id = ANY($1)
+          AND jl.line_kind = 'cash_leg'
+          AND jl.payment_method_id IS NOT NULL
+        ORDER BY je.purchase_id, je.seq, COALESCE(pt.line_no, jl.line_no), jl.line_no
+        "#,
+        purchase_ids
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut by_purchase: HashMap<Uuid, Vec<PurchasePayment>> = HashMap::new();
+    for row in rows {
+        by_purchase
+            .entry(row.purchase_id)
+            .or_default()
+            .push(PurchasePayment {
+                payment_method_id: row.payment_method_id,
+                payment_method_name: row.payment_method_name,
+                wallet_id: row.wallet_id,
+                wallet_name: row.wallet_name,
+                amount: row.amount,
+                reference_number: row.reference_number,
+                note: row.note,
+            });
+    }
+
+    Ok(by_purchase)
+}
+
 pub async fn find_purchase(
     pool: &PgPool,
     purchase_id: Uuid,
@@ -699,10 +768,13 @@ pub async fn find_purchase(
             p.created_at AS "created_at!",
             p.completed_at,
             u.id AS "operator_id?",
-            u.display_name AS "operator_display_name?"
+            u.display_name AS "operator_display_name?",
+            pay.id AS "payment_id?",
+            pay.doc_number AS "payment_doc_number?"
         FROM purchases p
         LEFT JOIN suppliers s ON s.id = p.supplier_id
         LEFT JOIN users u ON u.id = COALESCE(p.completed_by, p.created_by)
+        LEFT JOIN payments pay ON pay.purchase_id = p.id AND pay.kind = 'purchase_payment'
         WHERE p.id = $1
         "#,
         purchase_id
@@ -748,6 +820,16 @@ pub async fn find_purchase(
     })
     .collect();
 
+    let (payments, payment_id, payment_doc_number) = if row.status != PurchaseStatus::Draft {
+        let tenders = purchase_payments(pool, &[purchase_id])
+            .await?
+            .remove(&purchase_id)
+            .unwrap_or_default();
+        (tenders, row.payment_id, row.payment_doc_number)
+    } else {
+        (Vec::new(), None, None)
+    };
+
     Ok(Some(Purchase {
         id: row.id,
         status: row.status,
@@ -772,6 +854,9 @@ pub async fn find_purchase(
             .operator_id
             .zip(row.operator_display_name)
             .map(|(id, display_name)| crate::auth::ActorRef { id, display_name }),
+        payments,
+        payment_id,
+        payment_doc_number,
     }))
 }
 
@@ -803,10 +888,13 @@ pub async fn list_purchases(
             p.completed_at,
             u.id AS "operator_id?",
             u.display_name AS "operator_display_name?",
+            pay.id AS "payment_id?",
+            pay.doc_number AS "payment_doc_number?",
             COUNT(*) OVER () AS "row_total!"
         FROM purchases p
         LEFT JOIN suppliers s ON s.id = p.supplier_id
         LEFT JOIN users u ON u.id = COALESCE(p.completed_by, p.created_by)
+        LEFT JOIN payments pay ON pay.purchase_id = p.id AND pay.kind = 'purchase_payment'
         WHERE ($1::text IS NULL OR p.status = $1)
           AND ($2::uuid IS NULL OR p.supplier_id = $2)
           AND (
@@ -871,6 +959,13 @@ pub async fn list_purchases(
     .fetch_all(pool)
     .await?;
 
+    let completed_ids: Vec<Uuid> = rows
+        .iter()
+        .filter(|r| r.status != PurchaseStatus::Draft)
+        .map(|r| r.id)
+        .collect();
+    let mut payments_by_purchase = purchase_payments(pool, &completed_ids).await?;
+
     let mut items_by_purchase: HashMap<Uuid, Vec<PurchaseItem>> = HashMap::new();
     for item in item_rows {
         items_by_purchase
@@ -890,30 +985,44 @@ pub async fn list_purchases(
 
     let items = rows
         .into_iter()
-        .map(|row| Purchase {
-            id: row.id,
-            status: row.status,
-            doc_number: row.doc_number,
-            items: items_by_purchase.remove(&row.id).unwrap_or_default(),
-            frozen_total: if row.status == PurchaseStatus::Completed {
-                row.total
-            } else {
-                None
-            },
-            supplier_id: row.supplier_id,
-            supplier_name: row.supplier_name,
-            supplier_tax_id: row.supplier_tax_id,
-            purchase_date: row.purchase_date,
-            due_date: row.due_date,
-            note: row.note,
-            external_reference: row.external_reference,
-            created_by: row.created_by,
-            created_at: row.created_at,
-            completed_at: row.completed_at,
-            operator: row
-                .operator_id
-                .zip(row.operator_display_name)
-                .map(|(id, display_name)| crate::auth::ActorRef { id, display_name }),
+        .map(|row| {
+            let is_completed = row.status != PurchaseStatus::Draft;
+            Purchase {
+                id: row.id,
+                status: row.status,
+                doc_number: row.doc_number,
+                items: items_by_purchase.remove(&row.id).unwrap_or_default(),
+                frozen_total: if row.status == PurchaseStatus::Completed {
+                    row.total
+                } else {
+                    None
+                },
+                supplier_id: row.supplier_id,
+                supplier_name: row.supplier_name,
+                supplier_tax_id: row.supplier_tax_id,
+                purchase_date: row.purchase_date,
+                due_date: row.due_date,
+                note: row.note,
+                external_reference: row.external_reference,
+                created_by: row.created_by,
+                created_at: row.created_at,
+                completed_at: row.completed_at,
+                operator: row
+                    .operator_id
+                    .zip(row.operator_display_name)
+                    .map(|(id, display_name)| crate::auth::ActorRef { id, display_name }),
+                payments: if is_completed {
+                    payments_by_purchase.remove(&row.id).unwrap_or_default()
+                } else {
+                    Vec::new()
+                },
+                payment_id: if is_completed { row.payment_id } else { None },
+                payment_doc_number: if is_completed {
+                    row.payment_doc_number
+                } else {
+                    None
+                },
+            }
         })
         .collect();
 
@@ -972,6 +1081,8 @@ pub struct CompletedPurchase {
     pub total: Decimal,
     pub movement_ids: Vec<Uuid>,
     pub payment_movement_ids: Vec<Uuid>,
+    pub payment_id: Option<Uuid>,
+    pub payment_doc_number: Option<i64>,
     pub credit_applied: Decimal,
     pub completed_at: DateTime<Utc>,
     pub cost_changes: Vec<PurchaseCostChange>,
@@ -979,8 +1090,11 @@ pub struct CompletedPurchase {
 
 struct ResolvedPayment {
     payment_method_id: Uuid,
+    wallet_id: Uuid,
     wallet_account_id: Uuid,
     amount: Decimal,
+    reference_number: Option<String>,
+    note: Option<String>,
 }
 
 async fn resolve_payments(
@@ -1003,6 +1117,9 @@ async fn resolve_payments(
     let mut resolved = Vec::with_capacity(payments_input.len());
 
     for payment in payments_input {
+        let reference_number = normalize_reference_number(payment.reference_number.as_deref())?;
+        let note = normalize_tender_note(payment.note.as_deref())?;
+
         if payment.amount <= Decimal::ZERO {
             return Err(RepoError::PaymentAmountNotPositive);
         }
@@ -1026,8 +1143,11 @@ async fn resolve_payments(
 
         resolved.push(ResolvedPayment {
             payment_method_id: method.id,
+            wallet_id: method.wallet_id,
             wallet_account_id: method.wallet_account_id,
             amount: payment.amount,
+            reference_number,
+            note,
         });
     }
 
@@ -1048,6 +1168,19 @@ fn map_payment_error(err: payments::RepoError) -> RepoError {
     match err {
         payments::RepoError::Database(sql) => RepoError::Database(sql),
         _ => RepoError::PaymentMethodUnavailable,
+    }
+}
+
+fn map_operational_payment_error(err: OperationalPaymentError) -> RepoError {
+    match err {
+        OperationalPaymentError::InvalidText(text) => RepoError::InvalidPaymentText(text),
+        OperationalPaymentError::TenderAmountNotPositive => RepoError::PaymentAmountNotPositive,
+        OperationalPaymentError::TenderAmountPrecision => RepoError::PaymentAmountPrecision,
+        OperationalPaymentError::AmountTooLarge => RepoError::PaymentAmountTooLarge,
+        OperationalPaymentError::Database(sql) => RepoError::Database(sql),
+        other => RepoError::Database(sqlx::Error::Protocol(format!(
+            "operational payment write rejected validated purchase tenders: {other}"
+        ))),
     }
 }
 
@@ -1368,11 +1501,16 @@ async fn insert_stock_movements(
     Ok(movement_ids)
 }
 
+#[derive(Debug)]
+struct PostedPurchaseLedger {
+    journal_entry_id: Option<Uuid>,
+    payment_movement_ids: Vec<Uuid>,
+    credit_applied: Decimal,
+}
+
 /// Post the balanced double-entry journal entry for a completed purchase under
 /// Option A (ADR 0015), allocate upfront payments to the AP charge, and
 /// auto-apply pre-existing supplier credit to any remaining `on_account` debt.
-///
-/// Returns `(payment_movement_ids, credit_applied)`.
 #[allow(clippy::too_many_arguments)]
 async fn post_purchase_ledger_entry(
     conn: &mut sqlx::PgConnection,
@@ -1383,16 +1521,21 @@ async fn post_purchase_ledger_entry(
     on_account: Decimal,
     ledger_note: &str,
     actor: Uuid,
-) -> Result<(Vec<Uuid>, Decimal), RepoError> {
+) -> Result<PostedPurchaseLedger, RepoError> {
     if on_account > Decimal::ZERO && supplier_lock.is_none() {
         return Err(RepoError::SettlementWithoutLock);
     }
     if total <= Decimal::ZERO {
-        return Ok((Vec::new(), Decimal::ZERO));
+        return Ok(PostedPurchaseLedger {
+            journal_entry_id: None,
+            payment_movement_ids: Vec::new(),
+            credit_applied: Decimal::ZERO,
+        });
     }
 
     let lock = supplier_lock.ok_or(RepoError::SettlementWithoutLock)?;
 
+    let entry_id = Uuid::now_v7();
     let cost_line = NewJournalLine::debit(
         PURCHASES_COST_ACCOUNT_ID,
         JournalLineKind::PurchasesLeg,
@@ -1432,7 +1575,7 @@ async fn post_purchase_ledger_entry(
     ledger::post_entry(
         &mut *conn,
         NewJournalEntry {
-            id: Uuid::now_v7(),
+            id: entry_id,
             entry_type: JournalEntryType::PurchaseCompletion,
             source: JournalEntrySource::Purchase(purchase_id),
             reverses_entry_id: None,
@@ -1461,7 +1604,11 @@ async fn post_purchase_ledger_entry(
         Decimal::ZERO
     };
 
-    Ok((payment_movement_ids, credit_applied))
+    Ok(PostedPurchaseLedger {
+        journal_entry_id: Some(entry_id),
+        payment_movement_ids,
+        credit_applied,
+    })
 }
 
 /// Refresh each line's product snapshot from the locked live catalog rows
@@ -1842,6 +1989,21 @@ async fn reconstruct_completed_purchase(
     .fetch_one(&mut *conn)
     .await?;
 
+    let payment = sqlx::query!(
+        r#"
+        SELECT id, doc_number
+        FROM payments
+        WHERE purchase_id = $1
+          AND kind = 'purchase_payment'
+        "#,
+        purchase_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (payment_id, payment_doc_number) = payment
+        .map(|p| (Some(p.id), Some(p.doc_number)))
+        .unwrap_or((None, None));
+
     let cost_changes = replay_cost_changes(&mut *conn, purchase_id, supplier_id).await?;
 
     Ok(CompletedPurchase {
@@ -1850,6 +2012,8 @@ async fn reconstruct_completed_purchase(
         total,
         movement_ids,
         payment_movement_ids,
+        payment_id,
+        payment_doc_number,
         credit_applied,
         completed_at,
         cost_changes,
@@ -1951,7 +2115,7 @@ pub async fn complete_with_idempotency(
     let supplier_prev =
         upsert_product_supplier_costs(&mut tx, supplier_id, purchase_id, completed_at, &items)
             .await?;
-    let (payment_movement_ids, credit_applied) = post_purchase_ledger_entry(
+    let posted = post_purchase_ledger_entry(
         &mut tx,
         supplier_lock.as_ref(),
         purchase_id,
@@ -1963,6 +2127,47 @@ pub async fn complete_with_idempotency(
     )
     .await?;
 
+    let (payment_id, payment_doc_number) = if !charges.is_empty() {
+        let journal_entry_id = posted.journal_entry_id.ok_or_else(|| {
+            RepoError::Database(sqlx::Error::Protocol(format!(
+                "completed purchase {purchase_id} posted tenders without a journal entry"
+            )))
+        })?;
+        let tenders = charges
+            .iter()
+            .zip(posted.payment_movement_ids.iter())
+            .map(|(charge, &journal_line_id)| NewPaymentTender {
+                payment_method_id: charge.payment_method_id,
+                wallet_id: charge.wallet_id,
+                amount: charge.amount,
+                journal_line_id,
+                reference_number: charge.reference_number.clone(),
+                note: charge.note.clone(),
+            })
+            .collect();
+        let recorded = insert_operational_payment(
+            &mut tx,
+            NewOperationalPayment {
+                kind: OperationalPaymentKind::PurchasePayment,
+                journal_entry_id,
+                customer_id: None,
+                supplier_id: Some(supplier_id),
+                sale_id: None,
+                purchase_id: Some(purchase_id),
+                credit_note_id: None,
+                purchase_return_id: None,
+                note: None,
+                created_by: actor,
+                tenders,
+            },
+        )
+        .await
+        .map_err(map_operational_payment_error)?;
+        (Some(recorded.id), Some(recorded.doc_number))
+    } else {
+        (None, None)
+    };
+
     tx.commit().await?;
 
     let cost_changes = detect_cost_changes(snapshots, &supplier_prev);
@@ -1972,8 +2177,10 @@ pub async fn complete_with_idempotency(
         doc_number,
         total,
         movement_ids,
-        payment_movement_ids,
-        credit_applied,
+        payment_movement_ids: posted.payment_movement_ids,
+        payment_id,
+        payment_doc_number,
+        credit_applied: posted.credit_applied,
         completed_at,
         cost_changes,
     })
