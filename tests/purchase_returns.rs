@@ -2149,7 +2149,7 @@ async fn purchase_return_wallet_refund_records_operational_payment_and_preserves
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "account: {account}");
+    assert_eq!(status, StatusCode::OK, "supplier account status");
     let refund_entries: Vec<&Value> = account["entries"]
         .as_array()
         .unwrap()
