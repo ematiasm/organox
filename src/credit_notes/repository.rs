@@ -165,10 +165,23 @@ async fn remaining_tenders(
     sale_id: Uuid,
     customer_id: Option<Uuid>,
 ) -> Result<Vec<RefundableTender>, RepoError> {
-    let note_ids: Vec<Uuid> =
-        sqlx::query_scalar!("SELECT id FROM credit_notes WHERE sale_id = $1", sale_id)
-            .fetch_all(&mut *conn)
-            .await?;
+    let note_ids: Vec<Uuid> = sqlx::query_scalar!(
+        r#"
+        SELECT cn.id
+        FROM credit_notes cn
+        WHERE cn.sale_id = $1
+          AND NOT EXISTS (
+              SELECT 1
+              FROM journal_entries je
+              JOIN journal_entries rev ON rev.reverses_entry_id = je.id
+              WHERE je.credit_note_id = cn.id
+                AND je.entry_type = 'credit_note'
+          )
+        "#,
+        sale_id
+    )
+    .fetch_all(&mut *conn)
+    .await?;
 
     if customer_id.is_some() {
         let charge_line_id: Option<Uuid> = sqlx::query_scalar!(
@@ -757,6 +770,79 @@ async fn load_notes_in(
         .collect())
 }
 
+/// Load a single credit note by id inside an existing transaction, reusing the
+/// same projection as `for_sale` so reversal responses match `GET` byte for byte.
+pub(super) async fn load_note_by_id_in(
+    conn: &mut sqlx::PgConnection,
+    credit_note_id: Uuid,
+) -> Result<Option<CreditNoteDetail>, RepoError> {
+    let row = sqlx::query!(
+        r#"
+        SELECT cn.id,
+               cn.doc_number,
+               cn.sale_id,
+               cn.surplus_mode AS "surplus_mode: CreditNoteSurplusMode",
+               cn.reason,
+               cn.total,
+               p.id AS "payment_id?",
+               p.doc_number AS "payment_doc_number?",
+               (rev.id IS NOT NULL) AS "is_reversed!",
+               rev.id AS "reversal_entry_id?",
+               rev.posted_at AS "reversed_at?",
+               rev.note AS "reversal_reason?",
+               cn.created_by,
+               cn.created_at AS "created_at!",
+               u.id AS "operator_id?",
+               u.display_name AS "operator_display_name?"
+        FROM credit_notes cn
+        LEFT JOIN payments p ON p.credit_note_id = cn.id
+        LEFT JOIN journal_entries cn_je
+          ON cn_je.credit_note_id = cn.id
+         AND cn_je.entry_type = 'credit_note'
+        LEFT JOIN journal_entries rev ON rev.reverses_entry_id = cn_je.id
+        LEFT JOIN users u ON u.id = cn.created_by
+        WHERE cn.id = $1
+        "#,
+        credit_note_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    let note = StoredNote {
+        id: row.id,
+        doc_number: row.doc_number,
+        sale_id: row.sale_id,
+        surplus_mode: row.surplus_mode,
+        reason: row.reason,
+        total: row.total,
+        payment_id: row.payment_id,
+        payment_doc_number: row.payment_doc_number,
+        is_reversed: row.is_reversed,
+        reversal_entry_id: row.reversal_entry_id,
+        reversed_at: row.reversed_at,
+        reversal_reason: row.reversal_reason,
+        created_by: row.created_by,
+        created_at: row.created_at,
+        operator: crate::auth::ActorRef::from_optional(row.operator_id, row.operator_display_name),
+    };
+
+    let note_ids = [note.id];
+    let mut items = item_rows(&mut *conn, &note_ids).await?;
+    let mut refunds = refund_rows(&mut *conn, &note_ids).await?;
+    let mut effects = account_effects(&mut *conn, &note_ids).await?;
+
+    Ok(Some(attach_children(
+        note,
+        &mut items,
+        &mut refunds,
+        &mut effects,
+    )))
+}
+
 async fn load_notes(
     pool: &PgPool,
     sale_id: Uuid,
@@ -819,16 +905,24 @@ async fn lock_completed_sale(
     })
 }
 
-/// What the sale's earlier notes already refunded, read under the sale lock
-/// this transaction holds.
+/// What the sale's earlier non-reversed notes already refunded, read under the
+/// sale lock this transaction holds.
 async fn refunded_so_far(
     conn: &mut sqlx::PgConnection,
     sale_id: Uuid,
 ) -> Result<Decimal, RepoError> {
     let refunded = sqlx::query!(
         r#"
-        SELECT COALESCE(SUM(total), 0) AS "already_refunded!: Decimal"
-        FROM credit_notes WHERE sale_id = $1
+        SELECT COALESCE(SUM(cn.total), 0) AS "already_refunded!: Decimal"
+        FROM credit_notes cn
+        WHERE cn.sale_id = $1
+          AND NOT EXISTS (
+              SELECT 1
+              FROM journal_entries je
+              JOIN journal_entries rev ON rev.reverses_entry_id = je.id
+              WHERE je.credit_note_id = cn.id
+                AND je.entry_type = 'credit_note'
+          )
         "#,
         sale_id
     )
@@ -1317,8 +1411,15 @@ async fn apply_settlement(
 /// the second one see the first one's note, while staying compatible with
 /// PostgreSQL's `FOR KEY SHARE` FK checks from concurrent receipt allocations.
 ///
-/// The products are NOT locked: a return adds stock, so it can never leave the
-/// catalog negative and needs no availability check.
+/// Products are locked `FOR SHARE` in `product_id ASC` order before acquiring
+/// the customer advisory lock inside `plan_settlement`. The `BEFORE INSERT`
+/// trigger `product_quantities_are_valid()` on `credit_note_items` and
+/// `stock_movements` acquires `FOR SHARE OF p` on every inserted line; taking
+/// those shared locks up front in `product_id ASC` order keeps `create` on the
+/// exact global lock hierarchy (`document -> products -> party ledger account`)
+/// without blocking concurrent `credit_notes::create` calls, preventing AB-BA
+/// deadlocks (`40P01`) against concurrent `credit_notes::reversals` and
+/// `sales::complete` on the same customer and product.
 pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCreditNote, RepoError> {
     let mut tx = pool.begin().await?;
 
@@ -1353,6 +1454,20 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
 
     let (total, accepted) = validate_lines(&creditable, new.lines)?;
     ensure_refund_within_sale(sale_total, already_refunded, total)?;
+
+    // Lock 2: affected products `FOR SHARE` in deterministic `product_id ASC`
+    // order before acquiring the customer advisory lock inside `plan_settlement`.
+    let mut product_ids: Vec<Uuid> = accepted.iter().map(|(sold, _)| sold.product_id).collect();
+    product_ids.sort_unstable();
+    product_ids.dedup();
+    for product_id in product_ids {
+        sqlx::query_scalar!(
+            "SELECT id FROM products WHERE id = $1 FOR SHARE",
+            product_id
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+    }
 
     // Plan financial settlement under the customer lock (when total > 0 and a
     // customer is linked) BEFORE inserting the note, items, or stock movements.

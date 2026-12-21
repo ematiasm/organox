@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id FROM credit_notes WHERE sale_id = $1",
+  "query": "SELECT id FROM sales WHERE id = $1 FOR NO KEY UPDATE",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "credit_notes",
+            "table": "sales",
             "name": "id"
           }
         }
@@ -24,5 +24,5 @@
       false
     ]
   },
-  "hash": "4dfa1d2ae468598bd9c9006d0e0efea0ec29dec5ddc5cfa3689542888535fdb4"
+  "hash": "fc451694e85920b0fb9a1e4f4d72fc692559d71d855940ec3714629c68d70df2"
 }

@@ -34,6 +34,7 @@ mod purchases;
 mod ratelimit;
 mod receipts;
 mod reversal_reads;
+mod reversals_credit_notes;
 mod reversals_ledger;
 mod reversals_payments;
 mod sales;

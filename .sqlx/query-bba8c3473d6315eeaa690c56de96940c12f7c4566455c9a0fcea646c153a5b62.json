@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT cn.id\n        FROM credit_notes cn\n        WHERE cn.sale_id = $1\n          AND NOT EXISTS (\n              SELECT 1\n              FROM journal_entries je\n              JOIN journal_entries rev ON rev.reverses_entry_id = je.id\n              WHERE je.credit_note_id = cn.id\n                AND je.entry_type = 'credit_note'\n          )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "credit_notes",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "bba8c3473d6315eeaa690c56de96940c12f7c4566455c9a0fcea646c153a5b62"
+}

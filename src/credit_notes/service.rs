@@ -13,9 +13,13 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 use super::model::{
-    CreatedCreditNote, CreditNoteSurplusMode, MAX_IDEMPOTENCY_KEY_LEN, MAX_REASON_LEN, ReturnLine,
+    CreatedCreditNote, CreditNoteDetail, CreditNoteSurplusMode, MAX_IDEMPOTENCY_KEY_LEN,
+    MAX_REASON_LEN, ReturnLine,
 };
 use super::repository::{self, NewCreditNote, RepoError, SaleCreditSummary};
+use super::reversals::{self, CreditNoteReversalError};
+use crate::accounts::{IdempotencyKeyError, normalize_idempotency_key};
+use crate::ledger::normalize_reversal_reason;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CreditNotesError {
@@ -96,6 +100,67 @@ pub enum CreditNotesError {
 
     #[error("the customer account is busy, retry")]
     CustomerBusy,
+
+    #[error("credit note not found")]
+    CreditNoteNotFound,
+
+    #[error("zero-total credit notes have no ledger entry to reverse")]
+    ZeroTotalNoLedgerEntry,
+
+    #[error("the sale, product, or customer account is busy, retry")]
+    ReversalBusy,
+
+    #[error("this credit note has already been reversed")]
+    AlreadyReversed,
+
+    #[error("this idempotency key was already used with a different reversal payload")]
+    IdempotencyConflict,
+
+    #[error(
+        "cannot reverse credit note because its credit has an active credit refund; reverse the credit refund first"
+    )]
+    DownstreamCreditRefundActive,
+
+    #[error("insufficient stock for {product_name}: available {available}, requested {required}")]
+    InsufficientStock {
+        product_name: String,
+        available: Decimal,
+        required: Decimal,
+    },
+
+    #[error("{0}")]
+    Validation(String),
+}
+
+impl From<CreditNoteReversalError> for CreditNotesError {
+    fn from(err: CreditNoteReversalError) -> Self {
+        match err {
+            CreditNoteReversalError::NotFound => Self::CreditNoteNotFound,
+            CreditNoteReversalError::ZeroTotalNoLedgerEntry => Self::ZeroTotalNoLedgerEntry,
+            CreditNoteReversalError::Busy => Self::ReversalBusy,
+            CreditNoteReversalError::AlreadyReversed => Self::AlreadyReversed,
+            CreditNoteReversalError::IdempotencyConflict => Self::IdempotencyConflict,
+            CreditNoteReversalError::DownstreamCreditRefundActive => {
+                Self::DownstreamCreditRefundActive
+            }
+            CreditNoteReversalError::InsufficientStock {
+                product_name,
+                available,
+                required,
+            } => Self::InsufficientStock {
+                product_name,
+                available,
+                required,
+            },
+            CreditNoteReversalError::Internal(repo) => map_repo_error(repo),
+        }
+    }
+}
+
+pub struct ReverseCreditNoteInput {
+    pub reason: String,
+    pub idempotency_key: Option<String>,
+    pub actor_id: Uuid,
 }
 
 fn map_repo_error(err: RepoError) -> CreditNotesError {
@@ -255,4 +320,30 @@ pub async fn create_with_options(
     )
     .await
     .map_err(map_repo_error)
+}
+
+/// Reverse a credit note via an auditable contra-entry and matching
+/// `credit_note_reversal` stock movements after validating the operator reason
+/// and optional idempotency key.
+pub async fn reverse(
+    pool: &PgPool,
+    credit_note_id: Uuid,
+    input: ReverseCreditNoteInput,
+) -> Result<CreditNoteDetail, CreditNotesError> {
+    let reason = normalize_reversal_reason(&input.reason)
+        .map_err(|err| CreditNotesError::Validation(err.to_string()))?;
+    let idempotency_key =
+        normalize_idempotency_key(input.idempotency_key.as_deref()).map_err(|err| match err {
+            IdempotencyKeyError::Missing => CreditNotesError::IdempotencyKeyMissing,
+            IdempotencyKeyError::TooLong => CreditNotesError::IdempotencyKeyTooLong,
+        })?;
+
+    Ok(reversals::reverse_credit_note(
+        pool,
+        credit_note_id,
+        &reason,
+        idempotency_key,
+        input.actor_id,
+    )
+    .await?)
 }

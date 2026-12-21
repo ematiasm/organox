@@ -323,8 +323,9 @@ refunds, statements, and aging are documented in `docs/customer-accounts.md`.
 movements and balanced journal entry. Allowing an `UPDATE` on a closed sale
 would make the stock ledger and the accounting stop matching, with no trace.
 
-Credit notes are implemented; see `docs/credit-notes.md` for the rules, the
-routes and the refund ledger.
+Credit notes — including auditable contra-entry reversals of mistaken credit
+notes (`POST /api/v1/credit-notes/{id}/reverse`) — are implemented; see
+`docs/credit-notes.md` for the rules, the routes, and the refund ledger.
 
 ## What is missing
 

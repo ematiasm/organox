@@ -86,11 +86,15 @@ Why:
    Errors are RFC 7807 documents: a client matches the status and shows the
    `detail`, never a machine code. A rejected note writes nothing: no note, no
    stock movement, no ledger entry. The create transaction locks the sale row
-   (`FOR NO KEY UPDATE`) and, for a positive-total note on a registered
-   customer's sale, takes the customer's `ledger_account_id` advisory lock
-   through `src/customer_accounts/repository/writes.rs::lock_customer`; it does
-   not lock products, because a return adds stock. Under those locks it re-checks
-   what is left to return and the total already refunded, and commits once.
+   (`FOR NO KEY UPDATE`), locks the affected products `FOR SHARE` in
+   `product_id ASC` order (matching the `product_quantities_are_valid` trigger
+   up front so concurrent returns, sales, and reversals follow the global
+   `document -> products -> party ledger account` hierarchy without AB-BA
+   deadlocks), and, for a positive-total note on a registered customer's sale,
+   takes the customer's `ledger_account_id` advisory lock through
+   `src/customer_accounts/repository/writes.rs::lock_customer`. Under those
+   locks it re-checks what is left to return and the total already refunded,
+   and commits once.
 
 The sale's own total, lines and status stay untouched throughout. The note is
 the evidence of what came back and where the money went.
@@ -149,15 +153,73 @@ enforces these rules and answers `409`/`422`; the schema is the backstop. The
 money ceiling remains `credit_notes_total_ceiling_check`
 (`migrations/0001_init.sql:2714-2717`).
 
+## Contra-entry reversals (`POST /api/v1/credit-notes/{id}/reverse`)
+
+An issued credit note is append-only and never deleted or edited. When a credit
+note was issued in error, either an `owner` or a `manager` (`AuthUser`) can
+reverse it via `POST /api/v1/credit-notes/{id}/reverse` with
+`{ reason, idempotency_key? }`:
+
+- **Validation (`422`)**: `reason` is required, trimmed, and bounded to `1..=500`
+  characters (`crate::ledger::normalize_reversal_reason`). Optional
+  `idempotency_key` is trimmed and bounded to `1..=100` characters.
+- **Zero-total policy (`409`)**: a zero-total credit note posts no
+  `journal_entries` row and therefore has no ledger entry to reverse; requests
+  targeting it return `409 Conflict` (`zero-total credit notes have no ledger
+  entry to reverse`).
+- **Global lock order (`SET LOCAL lock_timeout = '5s'`, SQLSTATE `55P03` -> `409`)**:
+  1. Parent `sales` row `FOR NO KEY UPDATE`.
+  2. Affected `products` rows `FOR NO KEY UPDATE` in deterministic
+     `product_id ASC` order (from the credit note's `stock_movements` where
+     `reason = 'return'`; serializes stock outflows while remaining compatible
+     with PostgreSQL `FOR KEY SHARE` FK checks from concurrent
+     `credit_notes::create`).
+  3. Customer AR `ledger_account_id` advisory lock (`ledger::lock_account`) when
+     the parent sale belongs to a registered customer.
+  4. Target `journal_entries` row `FOR UPDATE` inside `ledger::post_reversal`.
+- **Scoped idempotency (`200` / `409`)**: checked before `already_reversed`,
+  downstream refund, and stock availability guards using
+  `(idempotency_scope = cn_entry_id, entry_type = 'reversal', idempotency_key)`
+  and a canonical SHA-256 hash of `(cn_entry_id, reason)`. Repeating the exact
+  same key and reason returns `200 OK` with the reversed `CreditNoteResponse`
+  even if stock has since dropped to zero. Reusing a key with a different reason
+  returns `409 Conflict`. Reversing an already-reversed credit note without a
+  matching idempotency key returns `409 Conflict`.
+- **Safety guards (`409`)**:
+  - **Downstream credit refund guard**: if unapplied customer credit granted by
+    this credit note was refunded via `POST /api/v1/customers/{id}/credit-refunds`
+    and that `credit_refund` entry is still active, reversal is rejected until
+    the credit refund is reversed first (`POST /api/v1/payments/{id}/reverse`).
+  - **Stock availability guard**: reversing a credit note subtracts the returned
+    units back out of inventory (`MovementReason::CreditNoteReversal`, sign `-1`).
+    Quantities are aggregated per `product_id`; if any affected product has
+    `available < required`, the request is rejected with `409 Conflict`
+    (`InsufficientStock`) and mutates neither stock nor the ledger.
+- **Atomic writes**: inside the same transaction, `ledger::post_reversal` posts
+  one 1:1 mirrored `entry_type = 'reversal'` journal entry (`reverses_entry_id =
+  cn_entry_id`, `note = reason`), reversing sales revenue, customer AR, and any
+  `credit_note_refund` wallet `cash_leg` lines (visible as `reversal_in` on
+  `GET /api/v1/wallets/{id}/movements`), and inserts one `stock_movements` row
+  with `reason = 'credit_note_reversal'`, `credit_note_id = cn.id`, and
+  `note = reason` mirroring every original `return` movement.
+- **Freed return ceilings**: both read projections (`for_sale`,
+  `creditable_lines`, `remaining_tenders`) and write-side ceilings
+  (`refunded_so_far`, `creditable_lines`, `remaining_tenders`, and the DB
+  triggers `credit_notes_fit_sale_total` / `credit_note_items_fit_sale_line`)
+  exclude reversed credit notes, so freed quantities, amounts, and wallet tender
+  refund capacities can be re-credited on a new credit note.
+
 ## API
 
 | Method | Route | What it does |
 |---|---|---|
 | POST | `/api/v1/sales/{id}/credit-notes` | Creates the note from `{reason?, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}` (`reason` may be omitted, `null` or blank); `201` → `CreditNoteResponse`, or `200` with the same document when the key was already used |
 | GET | `/api/v1/sales/{id}/credit-notes` | `200` → `SaleCreditNotesResponse`: sale status/customer, totals, `sale_outstanding`, `wallet_refundable_capacity`, returnable lines, and every note already issued in a `REPEATABLE READ, READ ONLY` snapshot |
+| POST | `/api/v1/credit-notes/{id}/reverse` | Reverses a credit note via a contra journal entry and `credit_note_reversal` stock movements from `{reason, idempotency_key?}`; `200` → `CreditNoteResponse` (reversed or idempotent replay), `404` missing, `409` zero-total / already reversed / idempotency conflict / active downstream credit refund / insufficient stock / busy lock, `422` invalid reason or key |
 
-Both routes require a session. Decimals are strings in both directions; money
-has exactly two decimals and quantities drop trailing zeros.
+All routes require a session (`owner` or `manager`). Decimals are strings in
+both directions; money has exactly two decimals and quantities drop trailing
+zeros.
 
 `idempotency_key` is optional. The server trims it; a blank key or one longer
 than 100 characters is `422`. A key is unique per sale: resending a create with
@@ -176,10 +238,13 @@ the first response was lost or the two requests arrive at the same time.
   `null` for debt-only, `customer_credit`, zero-total, or legacy notes),
   `payment_doc_number` (`payments.doc_number` when an operational payment was
   recorded, preserved on idempotent replays without consuming
-  `payments_doc_number_seq`; `null` otherwise), `operator`
-  (`{ id, display_name } | null` — `ActorRef` of the issuing user, populated on
-  both fresh `201` responses and `GET`/`200` replays, preserved even if the user
-  is later deactivated), `created_at`.
+  `payments_doc_number_seq`; `null` otherwise), `is_reversed` (boolean),
+  `reversal_entry_id` (`journal_entries.id` of the contra-entry reversal, or
+  `null` when active), `reversed_at` (reversal timestamp, or `null` when
+  active), `reversal_reason` (reversal note, or `null` when active or omitted),
+  `operator` (`{ id, display_name } | null` — `ActorRef` of the issuing user,
+  populated on both fresh `201` responses and `GET`/`200` replays, preserved
+  even if the user is later deactivated), `created_at`.
 - `items[]`: `product_id`, `product_name`, `product_sku` (`null` when the sale
   line had no SKU), `unit_code`, `quantity`, `unit_price`, `subtotal`.
 - `refunds[]`: `wallet_id`, `wallet_name`, `payment_method_id`,

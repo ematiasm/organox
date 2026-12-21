@@ -892,6 +892,90 @@
         }
       }
     },
+    "/api/v1/credit-notes/{id}/reverse": {
+      "post": {
+        "tags": [
+          "credit_notes"
+        ],
+        "summary": "Reverse a credit note via an auditable contra-entry and matching\n`credit_note_reversal` stock movements.",
+        "description": "Reverses the credit note's revenue, customer AR, and any wallet refund\njournal lines atomically while deducting the returned inventory back out of\nstock. Accessible to both `owner` and `manager` roles. Rejects zero-total\ncredit notes (no journal entry), double reversals, active downstream credit\nrefunds, and insufficient stock with `409 Conflict`.",
+        "operationId": "credit_notes_reverse_credit_note",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Credit note ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReverseCreditNoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Credit note reversed (or idempotent replay)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreditNoteResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Credit note not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Zero-total credit note with no ledger entry, already reversed, idempotency conflict, active downstream credit refund, insufficient stock, or busy sale/product/customer account",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Blank or oversized reason or invalid idempotency key",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/customers": {
       "get": {
         "tags": [
@@ -11316,6 +11400,29 @@
           },
           "unit_cost": {
             "type": "string"
+          }
+        }
+      },
+      "ReverseCreditNoteRequest": {
+        "type": "object",
+        "description": "Request payload for reversing a credit note via an auditable contra-entry.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional retry key (trimmed, 1..=100 characters). Re-sending the same\nkey with the same reason returns `200 OK` with the reversed credit note\ninstead of failing with `409 Conflict`.",
+            "maxLength": 100
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why this credit note is being reversed. Required, non-blank after\ntrimming, at most 500 characters.",
+            "maxLength": 500,
+            "minLength": 1
           }
         }
       },
