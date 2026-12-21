@@ -17,7 +17,9 @@
                 "adjustment",
                 "loss",
                 "return",
-                "purchase_return"
+                "purchase_return",
+                "credit_note_reversal",
+                "purchase_return_reversal"
               ]
             }
           }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            m.id,\n            m.reason AS \"reason: MovementReason\",\n            m.quantity,\n            CASE m.reason\n                WHEN 'purchase'        THEN m.quantity\n                WHEN 'return'          THEN m.quantity\n                WHEN 'adjustment'      THEN m.quantity\n                WHEN 'sale'            THEN -m.quantity\n                WHEN 'purchase_return' THEN -m.quantity\n                WHEN 'loss'            THEN -m.quantity\n            END AS \"signed_quantity!\",\n            m.unit_cost,\n            m.note,\n            m.created_by,\n            u.id AS \"operator_id?\",\n            u.display_name AS \"operator_display_name?\",\n            m.created_at\n        FROM stock_movements m\n        LEFT JOIN users u ON u.id = m.created_by\n        WHERE m.product_id = $1\n        ORDER BY m.created_at DESC, m.id DESC\n        LIMIT $2\n        ",
+  "query": "\n        SELECT\n            m.id,\n            m.reason AS \"reason: MovementReason\",\n            m.quantity,\n            CASE m.reason\n                WHEN 'purchase'                 THEN m.quantity\n                WHEN 'return'                   THEN m.quantity\n                WHEN 'purchase_return_reversal' THEN m.quantity\n                WHEN 'adjustment'               THEN m.quantity\n                WHEN 'sale'                     THEN -m.quantity\n                WHEN 'purchase_return'          THEN -m.quantity\n                WHEN 'credit_note_reversal'     THEN -m.quantity\n                WHEN 'loss'                     THEN -m.quantity\n            END AS \"signed_quantity!\",\n            m.unit_cost,\n            m.note,\n            m.created_by,\n            u.id AS \"operator_id?\",\n            u.display_name AS \"operator_display_name?\",\n            m.created_at\n        FROM stock_movements m\n        LEFT JOIN users u ON u.id = m.created_by\n        WHERE m.product_id = $1\n        ORDER BY m.created_at DESC, m.id DESC\n        LIMIT $2\n        ",
   "describe": {
     "columns": [
       {
@@ -27,7 +27,9 @@
                 "adjustment",
                 "loss",
                 "return",
-                "purchase_return"
+                "purchase_return",
+                "credit_note_reversal",
+                "purchase_return_reversal"
               ]
             }
           }
@@ -142,5 +144,5 @@
       false
     ]
   },
-  "hash": "3053f360216bb7c0e5085442d753cab34660db583388658bf0fa089c2a23c37e"
+  "hash": "0cd588d935fdefd0c42d98de2ce852d2e13d6811a1f30cf6fb1b77534ae30e04"
 }

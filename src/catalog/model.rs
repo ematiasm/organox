@@ -71,6 +71,12 @@ pub enum MovementReason {
     /// Goods sent back to a supplier against a completed purchase. They leave
     /// stock with the frozen unit cost from the purchase line.
     PurchaseReturn,
+    /// Goods leaving stock again because a previously issued credit note was
+    /// reversed.
+    CreditNoteReversal,
+    /// Goods rejoining stock because a previously issued purchase return was
+    /// reversed.
+    PurchaseReturnReversal,
     Adjustment,
     Loss,
 }
@@ -82,6 +88,8 @@ impl MovementReason {
             MovementReason::Sale => "sale",
             MovementReason::Return => "return",
             MovementReason::PurchaseReturn => "purchase_return",
+            MovementReason::CreditNoteReversal => "credit_note_reversal",
+            MovementReason::PurchaseReturnReversal => "purchase_return_reversal",
             MovementReason::Adjustment => "adjustment",
             MovementReason::Loss => "loss",
         }
@@ -93,8 +101,14 @@ impl MovementReason {
     /// stock because someone forgot the `-`.
     pub fn sign(self) -> i8 {
         match self {
-            MovementReason::Purchase | MovementReason::Return | MovementReason::Adjustment => 1,
-            MovementReason::Sale | MovementReason::PurchaseReturn | MovementReason::Loss => -1,
+            MovementReason::Purchase
+            | MovementReason::Return
+            | MovementReason::PurchaseReturnReversal
+            | MovementReason::Adjustment => 1,
+            MovementReason::Sale
+            | MovementReason::PurchaseReturn
+            | MovementReason::CreditNoteReversal
+            | MovementReason::Loss => -1,
         }
     }
 
@@ -105,16 +119,20 @@ impl MovementReason {
 
     /// Reasons an operator may record directly through `record_movement`.
     ///
-    /// `Return` and `PurchaseReturn` are written exclusively by credit notes
-    /// and purchase returns so stock inflows/outflows stay tied to their
-    /// source documents.
+    /// `Return`, `PurchaseReturn`, `CreditNoteReversal`, and
+    /// `PurchaseReturnReversal` are written exclusively by credit notes,
+    /// purchase returns, and their contra-entry reversals so stock inflows and
+    /// outflows stay tied to their source documents.
     pub fn is_manual(self) -> bool {
         match self {
             MovementReason::Purchase
             | MovementReason::Sale
             | MovementReason::Adjustment
             | MovementReason::Loss => true,
-            MovementReason::Return | MovementReason::PurchaseReturn => false,
+            MovementReason::Return
+            | MovementReason::PurchaseReturn
+            | MovementReason::CreditNoteReversal
+            | MovementReason::PurchaseReturnReversal => false,
         }
     }
 }
@@ -134,10 +152,12 @@ impl FromStr for MovementReason {
             "sale" | "venta" => Ok(MovementReason::Sale),
             "return" => Ok(MovementReason::Return),
             "purchase_return" => Ok(MovementReason::PurchaseReturn),
+            "credit_note_reversal" => Ok(MovementReason::CreditNoteReversal),
+            "purchase_return_reversal" => Ok(MovementReason::PurchaseReturnReversal),
             "adjustment" | "ajuste" => Ok(MovementReason::Adjustment),
             "loss" | "perdida" | "p\u{e9}rdida" => Ok(MovementReason::Loss),
             other => Err(format!(
-                "unknown reason: {other:?} (valid: purchase, sale, return, purchase_return, adjustment, loss)"
+                "unknown reason: {other:?} (valid: purchase, sale, return, purchase_return, credit_note_reversal, purchase_return_reversal, adjustment, loss)"
             )),
         }
     }
@@ -438,9 +458,11 @@ mod tests {
     fn entry_reasons_add_and_exit_reasons_subtract() {
         assert_eq!(MovementReason::Purchase.sign(), 1);
         assert_eq!(MovementReason::Return.sign(), 1);
+        assert_eq!(MovementReason::PurchaseReturnReversal.sign(), 1);
         assert_eq!(MovementReason::Adjustment.sign(), 1);
         assert_eq!(MovementReason::Sale.sign(), -1);
         assert_eq!(MovementReason::PurchaseReturn.sign(), -1);
+        assert_eq!(MovementReason::CreditNoteReversal.sign(), -1);
         assert_eq!(MovementReason::Loss.sign(), -1);
     }
 
@@ -452,6 +474,8 @@ mod tests {
         assert!(MovementReason::Loss.is_manual());
         assert!(!MovementReason::Return.is_manual());
         assert!(!MovementReason::PurchaseReturn.is_manual());
+        assert!(!MovementReason::CreditNoteReversal.is_manual());
+        assert!(!MovementReason::PurchaseReturnReversal.is_manual());
     }
 
     #[test]
@@ -463,9 +487,17 @@ mod tests {
             MovementReason::PurchaseReturn.signed_effect(qty),
             dec!(-3.5)
         );
+        assert_eq!(
+            MovementReason::CreditNoteReversal.signed_effect(qty),
+            dec!(-3.5)
+        );
         assert_eq!(MovementReason::Purchase.signed_effect(qty), dec!(3.5));
         // Returned goods add stock: the return is the correction of a sale.
         assert_eq!(MovementReason::Return.signed_effect(qty), dec!(3.5));
+        assert_eq!(
+            MovementReason::PurchaseReturnReversal.signed_effect(qty),
+            dec!(3.5)
+        );
     }
 
     #[test]
@@ -487,6 +519,18 @@ mod tests {
         assert_eq!(
             MovementReason::Return.as_str().parse::<MovementReason>(),
             Ok(MovementReason::Return)
+        );
+        assert_eq!(
+            MovementReason::CreditNoteReversal
+                .as_str()
+                .parse::<MovementReason>(),
+            Ok(MovementReason::CreditNoteReversal)
+        );
+        assert_eq!(
+            MovementReason::PurchaseReturnReversal
+                .as_str()
+                .parse::<MovementReason>(),
+            Ok(MovementReason::PurchaseReturnReversal)
         );
         assert_eq!(
             MovementReason::from_str("p\u{e9}rdida").unwrap(),

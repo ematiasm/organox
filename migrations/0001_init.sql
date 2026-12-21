@@ -37,7 +37,9 @@ CREATE TYPE public.movement_reason AS ENUM (
     'adjustment',
     'loss',
     'return',
-    'purchase_return'
+    'purchase_return',
+    'credit_note_reversal',
+    'purchase_return_reversal'
 );
 
 --
@@ -942,8 +944,8 @@ CREATE TABLE public.stock_movements (
     CONSTRAINT stock_movements_source_matches_reason CHECK (
         (reason = 'sale' AND purchase_id IS NULL AND credit_note_id IS NULL AND purchase_return_id IS NULL)
         OR (reason = 'purchase' AND sale_id IS NULL AND credit_note_id IS NULL AND purchase_return_id IS NULL)
-        OR (reason = 'return' AND credit_note_id IS NOT NULL)
-        OR (reason = 'purchase_return' AND purchase_return_id IS NOT NULL)
+        OR (reason IN ('return', 'credit_note_reversal') AND credit_note_id IS NOT NULL AND sale_id IS NULL AND purchase_id IS NULL AND purchase_return_id IS NULL)
+        OR (reason IN ('purchase_return', 'purchase_return_reversal') AND purchase_return_id IS NOT NULL AND sale_id IS NULL AND purchase_id IS NULL AND credit_note_id IS NULL)
         OR (reason IN ('adjustment', 'loss') AND num_nonnulls(sale_id, purchase_id, credit_note_id, purchase_return_id) = 0)
     )
 );
@@ -2302,7 +2304,11 @@ CREATE INDEX journal_entries_posted_at_seq_idx
 
 CREATE UNIQUE INDEX journal_lines_one_ar_ap_per_cash_leg
     ON public.journal_lines (counterpart_line_id)
-    WHERE counterpart_line_id IS NOT NULL;
+    WHERE counterpart_line_id IS NOT NULL AND line_kind <> 'reversal_leg';
+
+CREATE UNIQUE INDEX journal_lines_one_reversal_per_line
+    ON public.journal_lines (counterpart_line_id)
+    WHERE counterpart_line_id IS NOT NULL AND line_kind = 'reversal_leg';
 
 CREATE INDEX journal_lines_account_entry_idx
     ON public.journal_lines (account_id, entry_id, line_no);
@@ -2426,22 +2432,68 @@ LEFT JOIN LATERAL (
                 ELSE jl.credit - jl.debit
             END
         ) AS balance,
-        SUM(CASE WHEN jl.line_kind = 'charge' THEN jl.debit + jl.credit ELSE 0 END) AS charged,
-        SUM(CASE WHEN jl.line_kind IN ('payment', 'return_credit') THEN jl.debit + jl.credit ELSE 0 END) AS credited
+        SUM(
+            CASE
+                WHEN jl.line_kind = 'charge'
+                 AND NOT EXISTS (
+                     SELECT 1
+                     FROM public.journal_entries rev
+                     WHERE rev.reverses_entry_id = jl.entry_id
+                 )
+                THEN jl.debit + jl.credit
+                ELSE 0
+            END
+        ) AS charged,
+        SUM(
+            CASE
+                WHEN jl.line_kind IN ('payment', 'return_credit')
+                 AND NOT EXISTS (
+                     SELECT 1
+                     FROM public.journal_entries rev
+                     WHERE rev.reverses_entry_id = jl.entry_id
+                 )
+                THEN jl.debit + jl.credit
+                ELSE 0
+            END
+        ) AS credited
     FROM public.journal_lines jl
     WHERE jl.account_id = la.id
 ) l ON TRUE
 LEFT JOIN LATERAL (
     SELECT SUM(a.amount) AS allocated_to_charges
     FROM public.ledger_allocations a
-    JOIN public.journal_lines jl ON jl.id = a.target_line_id
-    WHERE jl.account_id = la.id AND jl.line_kind = 'charge'
+    JOIN public.journal_lines src ON src.id = a.source_line_id
+    JOIN public.journal_lines tgt ON tgt.id = a.target_line_id
+    WHERE tgt.account_id = la.id
+      AND tgt.line_kind = 'charge'
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.journal_entries rev
+          WHERE rev.reverses_entry_id = src.entry_id
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.journal_entries rev
+          WHERE rev.reverses_entry_id = tgt.entry_id
+      )
 ) t ON TRUE
 LEFT JOIN LATERAL (
     SELECT SUM(a.amount) AS allocated_from_sources
     FROM public.ledger_allocations a
-    JOIN public.journal_lines jl ON jl.id = a.source_line_id
-    WHERE jl.account_id = la.id AND jl.line_kind IN ('payment', 'return_credit')
+    JOIN public.journal_lines src ON src.id = a.source_line_id
+    JOIN public.journal_lines tgt ON tgt.id = a.target_line_id
+    WHERE src.account_id = la.id
+      AND src.line_kind IN ('payment', 'return_credit')
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.journal_entries rev
+          WHERE rev.reverses_entry_id = src.entry_id
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.journal_entries rev
+          WHERE rev.reverses_entry_id = tgt.entry_id
+      )
 ) s ON TRUE
 WHERE la.kind IN ('customer_ar', 'supplier_ap');
 
@@ -2697,16 +2749,41 @@ BEGIN
 END;
 $$;
 
+CREATE FUNCTION public.journal_entries_validate_before_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    v_target_entry_type public.journal_entry_type;
+BEGIN
+    IF NEW.entry_type = 'reversal' AND NEW.reverses_entry_id IS NOT NULL THEN
+        SELECT entry_type
+        INTO v_target_entry_type
+        FROM public.journal_entries
+        WHERE id = NEW.reverses_entry_id;
+
+        IF FOUND AND v_target_entry_type = 'reversal' THEN
+            RAISE EXCEPTION 'reversal entry % cannot reverse another reversal entry %',
+                NEW.id, NEW.reverses_entry_id;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
 CREATE FUNCTION public.journal_lines_validate_before_insert() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 DECLARE
     v_entry_type public.journal_entry_type;
+    v_reverses_entry_id uuid;
     v_acct_kind public.ledger_account_kind;
     v_cp record;
+    v_cp_entry_id uuid;
     v_pm_wallet_account_id uuid;
 BEGIN
-    SELECT entry_type INTO v_entry_type
+    SELECT entry_type, reverses_entry_id
+    INTO v_entry_type, v_reverses_entry_id
     FROM public.journal_entries
     WHERE id = NEW.entry_id;
 
@@ -2717,6 +2794,17 @@ BEGIN
     IF v_entry_type = 'reversal' THEN
         IF NEW.line_kind <> 'reversal_leg' THEN
             RAISE EXCEPTION 'reversal journal entries must use line_kind = reversal_leg';
+        END IF;
+        IF NEW.counterpart_line_id IS NOT NULL THEN
+            SELECT jl.entry_id
+            INTO v_cp_entry_id
+            FROM public.journal_lines jl
+            WHERE jl.id = NEW.counterpart_line_id;
+
+            IF v_cp_entry_id IS DISTINCT FROM v_reverses_entry_id THEN
+                RAISE EXCEPTION 'reversal_leg counterpart_line_id must belong to reversed journal entry %',
+                    v_reverses_entry_id;
+            END IF;
         END IF;
         RETURN NEW;
     END IF;
@@ -2949,6 +3037,20 @@ BEGIN
             RAISE EXCEPTION 'return_refund allocation must be funded by the return_credit line of the same journal entry';
         END IF;
     END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM public.journal_entries rev
+        WHERE rev.reverses_entry_id = v_src.entry_id
+    ) THEN
+        RAISE EXCEPTION 'allocation source journal entry % is reversed', v_src.entry_id;
+    END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM public.journal_entries rev
+        WHERE rev.reverses_entry_id = v_tgt.entry_id
+    ) THEN
+        RAISE EXCEPTION 'allocation target journal entry % is reversed', v_tgt.entry_id;
+    END IF;
 
     RETURN NEW;
 END;
@@ -2965,8 +3067,15 @@ DECLARE
 BEGIN
     SELECT (debit + credit) INTO v_src_cap
     FROM public.journal_lines WHERE id = NEW.source_line_id;
-    SELECT COALESCE(SUM(amount), 0) INTO v_src_used
-    FROM public.ledger_allocations WHERE source_line_id = NEW.source_line_id;
+    SELECT COALESCE(SUM(a.amount), 0) INTO v_src_used
+    FROM public.ledger_allocations a
+    JOIN public.journal_lines tgt ON tgt.id = a.target_line_id
+    WHERE a.source_line_id = NEW.source_line_id
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.journal_entries rev
+          WHERE rev.reverses_entry_id = tgt.entry_id
+      );
 
     IF v_src_used > v_src_cap THEN
         RAISE EXCEPTION 'allocations from source line % (%) exceed line amount (%)', NEW.source_line_id, v_src_used, v_src_cap;
@@ -2974,8 +3083,15 @@ BEGIN
 
     SELECT (debit + credit) INTO v_tgt_cap
     FROM public.journal_lines WHERE id = NEW.target_line_id;
-    SELECT COALESCE(SUM(amount), 0) INTO v_tgt_used
-    FROM public.ledger_allocations WHERE target_line_id = NEW.target_line_id;
+    SELECT COALESCE(SUM(a.amount), 0) INTO v_tgt_used
+    FROM public.ledger_allocations a
+    JOIN public.journal_lines src ON src.id = a.source_line_id
+    WHERE a.target_line_id = NEW.target_line_id
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.journal_entries rev
+          WHERE rev.reverses_entry_id = src.entry_id
+      );
 
     IF v_tgt_used > v_tgt_cap THEN
         RAISE EXCEPTION 'allocations to target line % (%) exceed line amount (%)', NEW.target_line_id, v_tgt_used, v_tgt_cap;
@@ -3025,8 +3141,15 @@ BEGIN
         RAISE EXCEPTION 'credit note % requires a completed sale', NEW.id;
     END IF;
 
-    SELECT COALESCE(SUM(total), 0) INTO v_notes_total
-    FROM public.credit_notes WHERE sale_id = NEW.sale_id;
+    SELECT COALESCE(SUM(cn.total), 0) INTO v_notes_total
+    FROM public.credit_notes cn
+    WHERE cn.sale_id = NEW.sale_id
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.journal_entries je
+          JOIN public.journal_entries rev ON rev.reverses_entry_id = je.id
+          WHERE je.credit_note_id = cn.id
+      );
 
     IF v_notes_total > v_sale_total THEN
         RAISE EXCEPTION 'credit notes total (%) exceeds sale % total (%)', v_notes_total, NEW.sale_id, v_sale_total;
@@ -3051,8 +3174,15 @@ BEGIN
         RAISE EXCEPTION 'purchase return % requires a completed purchase', NEW.id;
     END IF;
 
-    SELECT COALESCE(SUM(total), 0) INTO v_returns_total
-    FROM public.purchase_returns WHERE purchase_id = NEW.purchase_id;
+    SELECT COALESCE(SUM(pr.total), 0) INTO v_returns_total
+    FROM public.purchase_returns pr
+    WHERE pr.purchase_id = NEW.purchase_id
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.journal_entries je
+          JOIN public.journal_entries rev ON rev.reverses_entry_id = je.id
+          WHERE je.purchase_return_id = pr.id
+      );
 
     IF v_returns_total > v_purchase_total THEN
         RAISE EXCEPTION 'purchase returns total (%) exceeds purchase % total (%)', v_returns_total, NEW.purchase_id, v_purchase_total;
@@ -3088,7 +3218,13 @@ BEGIN
     SELECT COALESCE(SUM(cni.quantity), 0)
     INTO v_total_quantity
     FROM public.credit_note_items cni
-    WHERE cni.sale_item_id = NEW.sale_item_id;
+    WHERE cni.sale_item_id = NEW.sale_item_id
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.journal_entries je
+          JOIN public.journal_entries rev ON rev.reverses_entry_id = je.id
+          WHERE je.credit_note_id = cni.credit_note_id
+      );
 
     IF v_total_quantity > v_sale_quantity THEN
         RAISE EXCEPTION 'credit note items quantity (%) exceeds sale item % quantity (%)',
@@ -3125,7 +3261,13 @@ BEGIN
     SELECT COALESCE(SUM(pri.quantity), 0)
     INTO v_total_quantity
     FROM public.purchase_return_items pri
-    WHERE pri.purchase_item_id = NEW.purchase_item_id;
+    WHERE pri.purchase_item_id = NEW.purchase_item_id
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.journal_entries je
+          JOIN public.journal_entries rev ON rev.reverses_entry_id = je.id
+          WHERE je.purchase_return_id = pri.purchase_return_id
+      );
 
     IF v_total_quantity > v_purchase_quantity THEN
         RAISE EXCEPTION 'purchase return items quantity (%) exceeds purchase item % quantity (%)',
@@ -3163,6 +3305,10 @@ CREATE TRIGGER customers_ledger_account_kind_check
 CREATE TRIGGER suppliers_ledger_account_kind_check
     BEFORE INSERT OR UPDATE ON public.suppliers
     FOR EACH ROW EXECUTE FUNCTION public.entity_ledger_account_matches_kind('supplier_ap');
+
+CREATE TRIGGER journal_entries_validate_trigger
+    BEFORE INSERT ON public.journal_entries
+    FOR EACH ROW EXECUTE FUNCTION public.journal_entries_validate_before_insert();
 
 CREATE TRIGGER journal_lines_validate_trigger
     BEFORE INSERT ON public.journal_lines
@@ -3534,7 +3680,7 @@ CREATE CONSTRAINT TRIGGER payment_tenders_consistency_check
 -- Name: TYPE movement_reason; Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON TYPE public.movement_reason IS 'Why stock moved, and in which direction: purchase and return add; sale, purchase_return and loss subtract; adjustment is either direction, for correcting an inventory count.';
+COMMENT ON TYPE public.movement_reason IS 'Why stock moved, and in which direction: purchase, return, and purchase_return_reversal add; sale, purchase_return, credit_note_reversal, and loss subtract; adjustment is either direction, for correcting an inventory count.';
 
 --
 

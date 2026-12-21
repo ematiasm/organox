@@ -6,10 +6,12 @@ use uuid::Uuid;
 
 use super::model::{
     AccountLock, IdempotentEntry, JournalEntrySource, JournalEntryType, JournalLineKind,
-    LedgerAccountKind, NewAllocation, NewJournalEntry, PartyBalance, PostedEntry, PostingSide,
-    TrialBalanceAccountRow, TrialBalanceReport,
+    LedgerAccountKind, NewAllocation, NewJournalEntry, NewJournalLine, NewReversal, PartyBalance,
+    PostedEntry, PostingSide, ReversalError, ReversalOutcome, TrialBalanceAccountRow,
+    TrialBalanceReport,
 };
 use crate::accounts::UnappliedEntry;
+use crate::error::AppError;
 
 /// Domain tag mixed into the advisory lock key so ledger account locks never
 /// collide with unrelated advisory lock namespaces.
@@ -124,6 +126,207 @@ pub async fn post_entry(
         seq: header.seq,
         posted_at: header.posted_at,
     })
+}
+
+fn violated_constraint(err: &sqlx::Error) -> Option<&str> {
+    match err {
+        sqlx::Error::Database(db) => db.constraint(),
+        _ => None,
+    }
+}
+
+/// Post a 1:1 mirrored contra-entry reversal for an existing journal entry.
+///
+/// Locks the target `journal_entries` row `FOR UPDATE`, supports scoped
+/// idempotent retries with payload hash verification, rejects missing targets,
+/// reversal-of-reversal attempts, and double reversals, and posts mirrored
+/// `reversal_leg` lines with swapped debit/credit preserving `account_id`,
+/// `payment_method_id`, and `counterpart_line_id = Some(original_line.id)`.
+pub async fn post_reversal(
+    conn: &mut PgConnection,
+    reversal: NewReversal<'_>,
+) -> Result<ReversalOutcome, ReversalError> {
+    let target = sqlx::query!(
+        r#"
+        SELECT entry_type AS "entry_type: JournalEntryType"
+        FROM journal_entries
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+        reversal.reverses_entry_id,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    let Some(target) = target else {
+        return Err(ReversalError::TargetNotFound(reversal.reverses_entry_id));
+    };
+
+    let (idem_scope, idem_key, idem_hash) = match (
+        reversal.idempotency_scope,
+        reversal
+            .idempotency_key
+            .map(str::trim)
+            .filter(|key| !key.is_empty()),
+    ) {
+        (Some(scope), Some(key)) => (Some(scope), Some(key), reversal.idempotency_hash),
+        _ => (None, None, None),
+    };
+
+    if let (Some(scope), Some(key)) = (idem_scope, idem_key) {
+        let existing = sqlx::query!(
+            r#"
+            SELECT id,
+                   seq,
+                   posted_at,
+                   entry_type AS "entry_type: JournalEntryType",
+                   reverses_entry_id,
+                   idempotency_hash
+            FROM journal_entries
+            WHERE idempotency_scope = $1
+              AND idempotency_key = $2
+            "#,
+            scope,
+            key,
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
+
+        if let Some(existing) = existing {
+            if existing.entry_type == JournalEntryType::Reversal
+                && existing.reverses_entry_id == Some(reversal.reverses_entry_id)
+                && existing.idempotency_hash.as_deref() == idem_hash
+            {
+                return Ok(ReversalOutcome {
+                    entry: PostedEntry {
+                        id: existing.id,
+                        seq: existing.seq,
+                        posted_at: existing.posted_at,
+                    },
+                    replayed: true,
+                });
+            }
+            return Err(ReversalError::IdempotencyConflict);
+        }
+    }
+
+    if target.entry_type == JournalEntryType::Reversal {
+        return Err(ReversalError::TargetIsReversal(reversal.reverses_entry_id));
+    }
+
+    let already_reversed = sqlx::query_scalar!(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM journal_entries
+            WHERE reverses_entry_id = $1
+        ) AS "exists!"
+        "#,
+        reversal.reverses_entry_id,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+
+    if already_reversed {
+        return Err(ReversalError::AlreadyReversed(reversal.reverses_entry_id));
+    }
+
+    let orig_lines = sqlx::query!(
+        r#"
+        SELECT id, account_id, debit, credit, payment_method_id
+        FROM journal_lines
+        WHERE entry_id = $1
+        ORDER BY line_no ASC
+        "#,
+        reversal.reverses_entry_id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let lines: Vec<NewJournalLine> = orig_lines
+        .into_iter()
+        .map(|orig| NewJournalLine {
+            id: Uuid::now_v7(),
+            account_id: orig.account_id,
+            line_kind: JournalLineKind::ReversalLeg,
+            debit: orig.credit,
+            credit: orig.debit,
+            payment_method_id: orig.payment_method_id,
+            counterpart_line_id: Some(orig.id),
+        })
+        .collect();
+
+    let trimmed_note = reversal.note.map(str::trim).filter(|s| !s.is_empty());
+
+    let posted = post_entry(
+        &mut *conn,
+        NewJournalEntry {
+            id: Uuid::now_v7(),
+            entry_type: JournalEntryType::Reversal,
+            source: JournalEntrySource::None,
+            reverses_entry_id: Some(reversal.reverses_entry_id),
+            idempotency_scope: idem_scope,
+            idempotency_key: idem_key,
+            idempotency_hash: idem_hash,
+            note: trimmed_note,
+            created_by: reversal.created_by,
+            lines,
+        },
+    )
+    .await
+    .map_err(|err| match violated_constraint(&err) {
+        Some("journal_entries_reverses_entry_id_key") => {
+            ReversalError::AlreadyReversed(reversal.reverses_entry_id)
+        }
+        Some("journal_entries_idempotency_uniq") => ReversalError::IdempotencyConflict,
+        _ => ReversalError::Database(err),
+    })?;
+
+    Ok(ReversalOutcome {
+        entry: posted,
+        replayed: false,
+    })
+}
+
+/// Returns `true` when any active (non-reversed) `credit_refund` journal entry
+/// allocates from a credit source line belonging to `entry_id`.
+pub async fn has_active_downstream_credit_refund<'e, E>(
+    executor: E,
+    entry_id: Uuid,
+) -> Result<bool, AppError>
+where
+    E: PgExecutor<'e>,
+{
+    let active = sqlx::query_scalar!(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM ledger_allocations a
+            JOIN journal_lines src ON src.id = a.source_line_id
+            JOIN journal_lines tgt ON tgt.id = a.target_line_id
+            WHERE src.entry_id = $1
+              AND tgt.line_kind = 'credit_refund'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM journal_entries rev
+                  WHERE rev.reverses_entry_id = tgt.entry_id
+              )
+        ) AS "exists!"
+        "#,
+        entry_id,
+    )
+    .fetch_one(executor)
+    .await
+    .map_err(|err| {
+        tracing::error!(
+            error = %err,
+            entry_id = %entry_id,
+            "failed to check downstream credit refunds"
+        );
+        AppError::Internal("could not verify downstream credit refunds".into())
+    })?;
+
+    Ok(active)
 }
 
 /// Insert one or more append-only allocations linking credit source lines to
@@ -275,12 +478,23 @@ pub async fn unapplied_credit_sources(
         JOIN journal_entries je ON je.id = jl.entry_id
         LEFT JOIN journal_lines cp ON cp.id = jl.counterpart_line_id
         LEFT JOIN LATERAL (
-            SELECT SUM(amount) AS used
-            FROM ledger_allocations
-            WHERE source_line_id = jl.id
+            SELECT SUM(la.amount) AS used
+            FROM ledger_allocations la
+            JOIN journal_lines tgt ON tgt.id = la.target_line_id
+            WHERE la.source_line_id = jl.id
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM journal_entries rev
+                  WHERE rev.reverses_entry_id = tgt.entry_id
+              )
         ) a ON TRUE
         WHERE jl.account_id = $1
           AND jl.line_kind IN ('payment', 'return_credit')
+          AND NOT EXISTS (
+              SELECT 1
+              FROM journal_entries rev
+              WHERE rev.reverses_entry_id = je.id
+          )
           AND (jl.debit + jl.credit) - COALESCE(a.used, 0) > 0
         ORDER BY
             CASE
@@ -323,13 +537,24 @@ where
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id
         LEFT JOIN LATERAL (
-            SELECT SUM(amount) AS allocated
-            FROM ledger_allocations
-            WHERE target_line_id = jl.id
+            SELECT SUM(la.amount) AS allocated
+            FROM ledger_allocations la
+            JOIN journal_lines src ON src.id = la.source_line_id
+            WHERE la.target_line_id = jl.id
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM journal_entries rev
+                  WHERE rev.reverses_entry_id = src.entry_id
+              )
         ) a ON TRUE
         WHERE jl.account_id = $1
           AND jl.line_kind = 'charge'
           AND je.sale_id = $2
+          AND NOT EXISTS (
+              SELECT 1
+              FROM journal_entries rev
+              WHERE rev.reverses_entry_id = je.id
+          )
         "#,
         account_id,
         sale_id,
@@ -358,13 +583,24 @@ where
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id
         LEFT JOIN LATERAL (
-            SELECT SUM(amount) AS allocated
-            FROM ledger_allocations
-            WHERE target_line_id = jl.id
+            SELECT SUM(la.amount) AS allocated
+            FROM ledger_allocations la
+            JOIN journal_lines src ON src.id = la.source_line_id
+            WHERE la.target_line_id = jl.id
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM journal_entries rev
+                  WHERE rev.reverses_entry_id = src.entry_id
+              )
         ) a ON TRUE
         WHERE jl.account_id = $1
           AND jl.line_kind = 'charge'
           AND je.purchase_id = $2
+          AND NOT EXISTS (
+              SELECT 1
+              FROM journal_entries rev
+              WHERE rev.reverses_entry_id = je.id
+          )
         "#,
         account_id,
         purchase_id,
@@ -425,12 +661,23 @@ where
                        MIN(jl.line_no) AS first_line_no
                 FROM ledger_allocations a
                 JOIN journal_lines jl ON jl.id = a.source_line_id
+                JOIN journal_lines tgt ON tgt.id = a.target_line_id
                 JOIN journal_entries je ON je.id = jl.entry_id
                 JOIN journal_lines cp ON cp.id = jl.counterpart_line_id
                 JOIN wallets w ON w.ledger_account_id = cp.account_id
                 WHERE a.target_line_id = $1
                   AND jl.line_kind = 'payment'
                   AND cp.payment_method_id IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM journal_entries rev
+                      WHERE rev.reverses_entry_id = je.id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM journal_entries rev
+                      WHERE rev.reverses_entry_id = tgt.entry_id
+                  )
                 GROUP BY w.id, w.ledger_account_id, cp.payment_method_id
             ),
             refunded_by_tender AS (
@@ -443,6 +690,11 @@ where
                 WHERE jl.line_kind = 'cash_leg'
                   AND je.credit_note_id = ANY($2::uuid[])
                   AND jl.payment_method_id IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM journal_entries rev
+                      WHERE rev.reverses_entry_id = je.id
+                  )
                 GROUP BY w.id, jl.payment_method_id
             )
             SELECT p.wallet_id AS "wallet_id!: Uuid",
@@ -487,12 +739,23 @@ where
                        MIN(jl.line_no) AS first_line_no
                 FROM ledger_allocations a
                 JOIN journal_lines jl ON jl.id = a.source_line_id
+                JOIN journal_lines tgt ON tgt.id = a.target_line_id
                 JOIN journal_entries je ON je.id = jl.entry_id
                 JOIN journal_lines cp ON cp.id = jl.counterpart_line_id
                 JOIN wallets w ON w.ledger_account_id = cp.account_id
                 WHERE a.target_line_id = $1
                   AND jl.line_kind = 'payment'
                   AND cp.payment_method_id IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM journal_entries rev
+                      WHERE rev.reverses_entry_id = je.id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM journal_entries rev
+                      WHERE rev.reverses_entry_id = tgt.entry_id
+                  )
                 GROUP BY w.id, w.ledger_account_id, cp.payment_method_id
             ),
             refunded_by_tender AS (
@@ -505,6 +768,11 @@ where
                 WHERE jl.line_kind = 'cash_leg'
                   AND je.purchase_return_id = ANY($2::uuid[])
                   AND jl.payment_method_id IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM journal_entries rev
+                      WHERE rev.reverses_entry_id = je.id
+                  )
                 GROUP BY w.id, jl.payment_method_id
             )
             SELECT p.wallet_id AS "wallet_id!: Uuid",
@@ -569,6 +837,11 @@ where
               AND je.sale_id = $1
               AND jl.line_kind = 'cash_leg'
               AND jl.payment_method_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM journal_entries rev
+                  WHERE rev.reverses_entry_id = je.id
+              )
             GROUP BY w.id, w.ledger_account_id, jl.payment_method_id
         ),
         refunded_by_tender AS (
@@ -581,6 +854,11 @@ where
             WHERE jl.line_kind = 'cash_leg'
               AND je.credit_note_id = ANY($2::uuid[])
               AND jl.payment_method_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM journal_entries rev
+                  WHERE rev.reverses_entry_id = je.id
+              )
             GROUP BY w.id, jl.payment_method_id
         )
         SELECT p.wallet_id AS "wallet_id!: Uuid",

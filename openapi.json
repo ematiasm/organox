@@ -8637,6 +8637,8 @@
           "sale",
           "return",
           "purchase_return",
+          "credit_note_reversal",
+          "purchase_return_reversal",
           "adjustment",
           "loss"
         ]

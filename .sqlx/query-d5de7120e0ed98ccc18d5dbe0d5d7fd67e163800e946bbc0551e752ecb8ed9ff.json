@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT EXISTS (\n            SELECT 1\n            FROM ledger_allocations a\n            JOIN journal_lines src ON src.id = a.source_line_id\n            JOIN journal_lines tgt ON tgt.id = a.target_line_id\n            WHERE src.entry_id = $1\n              AND tgt.line_kind = 'credit_refund'\n              AND NOT EXISTS (\n                  SELECT 1\n                  FROM journal_entries rev\n                  WHERE rev.reverses_entry_id = tgt.entry_id\n              )\n        ) AS \"exists!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d5de7120e0ed98ccc18d5dbe0d5d7fd67e163800e946bbc0551e752ecb8ed9ff"
+}

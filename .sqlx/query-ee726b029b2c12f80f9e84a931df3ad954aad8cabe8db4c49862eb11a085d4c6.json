@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT entry_type AS \"entry_type: JournalEntryType\"\n        FROM journal_entries\n        WHERE id = $1\n        FOR UPDATE\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entry_type: JournalEntryType",
+        "type_info": {
+          "Custom": {
+            "name": "journal_entry_type",
+            "kind": {
+              "Enum": [
+                "sale_completion",
+                "purchase_completion",
+                "receipt",
+                "payment",
+                "credit_note",
+                "purchase_return",
+                "credit_refund",
+                "expense",
+                "wallet_adjustment",
+                "reversal"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "entry_type"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ee726b029b2c12f80f9e84a931df3ad954aad8cabe8db4c49862eb11a085d4c6"
+}
