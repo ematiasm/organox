@@ -32,6 +32,8 @@ pub enum SupplierAccountEntryKind {
     ReturnRefund,
     /// Advance credit refunded back by the supplier into a wallet.
     CreditRefund,
+    /// A contra-entry reversal offsetting an earlier AP posting line.
+    Reversal,
 }
 
 impl SupplierAccountEntryKind {
@@ -42,16 +44,20 @@ impl SupplierAccountEntryKind {
             SupplierAccountEntryKind::PurchaseReturn => "purchase_return",
             SupplierAccountEntryKind::ReturnRefund => "return_refund",
             SupplierAccountEntryKind::CreditRefund => "credit_refund",
+            SupplierAccountEntryKind::Reversal => "reversal",
         }
     }
 
     /// Direction this kind moves the balance (positive grows what we owe).
+    /// Returns `0` for [`Self::Reversal`], whose sign depends on the reversed
+    /// posting line's side.
     pub fn sign(self) -> i8 {
         match self {
             SupplierAccountEntryKind::PurchaseCharge
             | SupplierAccountEntryKind::ReturnRefund
             | SupplierAccountEntryKind::CreditRefund => 1,
             SupplierAccountEntryKind::Payment | SupplierAccountEntryKind::PurchaseReturn => -1,
+            SupplierAccountEntryKind::Reversal => 0,
         }
     }
 
@@ -64,6 +70,7 @@ impl SupplierAccountEntryKind {
             JournalLineKind::ReturnCredit => SupplierAccountEntryKind::PurchaseReturn,
             JournalLineKind::ReturnRefund => SupplierAccountEntryKind::ReturnRefund,
             JournalLineKind::CreditRefund => SupplierAccountEntryKind::CreditRefund,
+            JournalLineKind::ReversalLeg => SupplierAccountEntryKind::Reversal,
             other => unreachable!("non-AP journal line kind on supplier_ap account: {other:?}"),
         }
     }
@@ -85,8 +92,9 @@ impl FromStr for SupplierAccountEntryKind {
             "purchase_return" => Ok(SupplierAccountEntryKind::PurchaseReturn),
             "return_refund" => Ok(SupplierAccountEntryKind::ReturnRefund),
             "credit_refund" => Ok(SupplierAccountEntryKind::CreditRefund),
+            "reversal" => Ok(SupplierAccountEntryKind::Reversal),
             other => Err(format!(
-                "unknown kind: {other:?} (valid: purchase_charge, payment, purchase_return, return_refund, credit_refund)"
+                "unknown kind: {other:?} (valid: purchase_charge, payment, purchase_return, return_refund, credit_refund, reversal)"
             )),
         }
     }
@@ -106,17 +114,23 @@ pub struct SupplierAccountEntry {
     pub purchase_id: Option<Uuid>,
     pub purchase_return_id: Option<Uuid>,
     /// Sequential document number of the originating purchase (`purchase_charge`),
-    /// purchase return (`purchase_return`, `return_refund`), or operational
-    /// payment (`payment`, `credit_refund`); `None` for legacy baseline entries
-    /// lacking a `payments` header.
+    /// purchase return (`purchase_return`, `return_refund`), operational
+    /// payment (`payment`, `credit_refund`), or reversed document (`reversal`);
+    /// `None` for legacy baseline entries lacking a `payments` header.
     pub doc_number: Option<i64>,
     /// Unified operational payment header id (`payments.id`) for cash-paired
-    /// lines (`payment`, `return_refund`, `credit_refund`), when recorded.
+    /// lines (`payment`, `return_refund`, `credit_refund`) or reversals of
+    /// cash-paired lines, when recorded.
     pub operational_payment_id: Option<Uuid>,
     /// Optional external tender reference (check, transfer, or card voucher).
     pub reference_number: Option<String>,
     pub wallet_movement_id: Option<Uuid>,
     pub note: Option<String>,
+    /// Whether this entry's journal entry has been reversed by a contra-entry.
+    pub is_reversed: bool,
+    /// Journal entry id offset by this contra-entry reversal, or `None` for
+    /// original posting lines.
+    pub reverses_entry_id: Option<Uuid>,
     pub created_by: Uuid,
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
@@ -183,6 +197,10 @@ pub struct SupplierPaymentLogItem {
     pub allocations: Vec<SupplierPaymentLogAllocation>,
     pub reference_number: Option<String>,
     pub note: Option<String>,
+    pub is_reversed: bool,
+    pub reversal_entry_id: Option<Uuid>,
+    pub reversed_at: Option<DateTime<Utc>>,
+    pub reversal_reason: Option<String>,
     pub created_by: Uuid,
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
@@ -230,6 +248,11 @@ mod tests {
         assert_eq!(SupplierAccountEntryKind::CreditRefund.sign(), 1);
         assert_eq!(SupplierAccountEntryKind::Payment.sign(), -1);
         assert_eq!(SupplierAccountEntryKind::PurchaseReturn.sign(), -1);
+        assert_eq!(SupplierAccountEntryKind::Reversal.sign(), 0);
+        assert_eq!(
+            SupplierAccountEntryKind::from_line_kind(JournalLineKind::ReversalLeg),
+            SupplierAccountEntryKind::Reversal
+        );
     }
 
     #[test]
@@ -240,6 +263,7 @@ mod tests {
             SupplierAccountEntryKind::PurchaseReturn,
             SupplierAccountEntryKind::ReturnRefund,
             SupplierAccountEntryKind::CreditRefund,
+            SupplierAccountEntryKind::Reversal,
         ] {
             assert_eq!(kind.as_str().parse::<SupplierAccountEntryKind>(), Ok(kind));
         }

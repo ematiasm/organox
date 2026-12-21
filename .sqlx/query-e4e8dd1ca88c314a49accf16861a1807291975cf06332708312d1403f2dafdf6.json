@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id,\n            p.doc_number,\n            p.kind,\n            p.direction,\n            p.total,\n            p.journal_entry_id,\n            p.customer_id,\n            c.name AS \"customer_name?\",\n            p.supplier_id,\n            sup.name AS \"supplier_name?\",\n            p.sale_id,\n            s.doc_number AS \"sale_doc_number?\",\n            p.purchase_id,\n            pur.doc_number AS \"purchase_doc_number?\",\n            p.credit_note_id,\n            cn.doc_number AS \"credit_note_doc_number?\",\n            p.purchase_return_id,\n            pr.doc_number AS \"purchase_return_doc_number?\",\n            p.note,\n            u.id AS \"operator_id?\",\n            u.display_name AS \"operator_display_name?\",\n            p.created_at\n        FROM payments p\n        LEFT JOIN customers c ON c.id = p.customer_id\n        LEFT JOIN suppliers sup ON sup.id = p.supplier_id\n        LEFT JOIN sales s ON s.id = p.sale_id\n        LEFT JOIN purchases pur ON pur.id = p.purchase_id\n        LEFT JOIN credit_notes cn ON cn.id = p.credit_note_id\n        LEFT JOIN purchase_returns pr ON pr.id = p.purchase_return_id\n        LEFT JOIN users u ON u.id = p.created_by\n        WHERE p.id = $1\n        ",
+  "query": "\n        SELECT\n            p.id,\n            p.doc_number,\n            p.kind,\n            p.direction,\n            p.total,\n            p.journal_entry_id,\n            p.customer_id,\n            c.name AS \"customer_name?\",\n            p.supplier_id,\n            sup.name AS \"supplier_name?\",\n            p.sale_id,\n            s.doc_number AS \"sale_doc_number?\",\n            p.purchase_id,\n            pur.doc_number AS \"purchase_doc_number?\",\n            p.credit_note_id,\n            cn.doc_number AS \"credit_note_doc_number?\",\n            p.purchase_return_id,\n            pr.doc_number AS \"purchase_return_doc_number?\",\n            p.note,\n            (rev.id IS NOT NULL) AS \"is_reversed!\",\n            rev.id AS \"reversal_entry_id?\",\n            rev.posted_at AS \"reversed_at?\",\n            rev.note AS \"reversal_reason?\",\n            u.id AS \"operator_id?\",\n            u.display_name AS \"operator_display_name?\",\n            p.created_at\n        FROM payments p\n        LEFT JOIN journal_entries rev ON rev.reverses_entry_id = p.journal_entry_id\n        LEFT JOIN customers c ON c.id = p.customer_id\n        LEFT JOIN suppliers sup ON sup.id = p.supplier_id\n        LEFT JOIN sales s ON s.id = p.sale_id\n        LEFT JOIN purchases pur ON pur.id = p.purchase_id\n        LEFT JOIN credit_notes cn ON cn.id = p.credit_note_id\n        LEFT JOIN purchase_returns pr ON pr.id = p.purchase_return_id\n        LEFT JOIN users u ON u.id = p.created_by\n        WHERE p.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -214,6 +214,45 @@
       },
       {
         "ordinal": 19,
+        "name": "is_reversed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 20,
+        "name": "reversal_entry_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "reversed_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "posted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 22,
+        "name": "reversal_reason?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 23,
         "name": "operator_id?",
         "type_info": "Uuid",
         "origin": {
@@ -224,7 +263,7 @@
         }
       },
       {
-        "ordinal": 20,
+        "ordinal": 24,
         "name": "operator_display_name?",
         "type_info": "Text",
         "origin": {
@@ -235,7 +274,7 @@
         }
       },
       {
-        "ordinal": 21,
+        "ordinal": 25,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -271,10 +310,14 @@
       true,
       true,
       true,
+      null,
+      true,
+      true,
+      true,
       true,
       true,
       false
     ]
   },
-  "hash": "6ef4e380ea693a69e5f214c4303abd3a8a14c4e1a8d3a914df1dacae13e1bdf1"
+  "hash": "e4e8dd1ca88c314a49accf16861a1807291975cf06332708312d1403f2dafdf6"
 }

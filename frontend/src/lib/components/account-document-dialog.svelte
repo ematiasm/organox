@@ -185,6 +185,17 @@
 						}),
 						docNumber: formatDocNumber('payment', e.doc_number)
 					};
+				case 'reversal':
+					return {
+						title: t('account.document.reversalTitle'),
+						subtitle: t('account.document.reversalSubtitle', {
+							when: formatDateTime(e.created_at)
+						}),
+						docNumber: formatDocNumber(
+							e.credit_note_id ? 'credit_note' : 'payment',
+							e.doc_number
+						)
+					};
 			}
 		} else {
 			const e = current.entry;
@@ -242,6 +253,17 @@
 							when: formatDateTime(e.created_at)
 						}),
 						docNumber: formatDocNumber('payment', e.doc_number)
+					};
+				case 'reversal':
+					return {
+						title: t('account.document.reversalTitle'),
+						subtitle: t('account.document.reversalSubtitle', {
+							when: formatDateTime(e.created_at)
+						}),
+						docNumber: formatDocNumber(
+							e.purchase_return_id ? 'purchase_return' : 'payment',
+							e.doc_number
+						)
 					};
 			}
 		}

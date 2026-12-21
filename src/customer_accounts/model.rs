@@ -25,6 +25,8 @@ pub enum CustomerAccountEntryKind {
     ReturnRefund,
     /// Money handed back against unapplied customer credit.
     CreditRefund,
+    /// A contra-entry reversal offsetting an earlier AR posting line.
+    Reversal,
 }
 
 impl CustomerAccountEntryKind {
@@ -36,6 +38,7 @@ impl CustomerAccountEntryKind {
             JournalLineKind::ReturnCredit => Self::CreditNote,
             JournalLineKind::ReturnRefund => Self::ReturnRefund,
             JournalLineKind::CreditRefund => Self::CreditRefund,
+            JournalLineKind::ReversalLeg => Self::Reversal,
             other => panic!("unexpected journal_line_kind on customer_ar account: {other:?}"),
         }
     }
@@ -47,14 +50,18 @@ impl CustomerAccountEntryKind {
             Self::CreditNote => "credit_note",
             Self::ReturnRefund => "return_refund",
             Self::CreditRefund => "credit_refund",
+            Self::Reversal => "reversal",
         }
     }
 
     /// Direction this kind moves the customer balance (debit normal side).
+    /// Returns `0` for [`Self::Reversal`], whose sign depends on the reversed
+    /// posting line's side.
     pub fn sign(self) -> i8 {
         match self {
             Self::SaleCharge | Self::ReturnRefund | Self::CreditRefund => 1,
             Self::Receipt | Self::CreditNote => -1,
+            Self::Reversal => 0,
         }
     }
 }
@@ -75,8 +82,9 @@ impl FromStr for CustomerAccountEntryKind {
             "credit_note" => Ok(Self::CreditNote),
             "return_refund" => Ok(Self::ReturnRefund),
             "credit_refund" => Ok(Self::CreditRefund),
+            "reversal" => Ok(Self::Reversal),
             other => Err(format!(
-                "unknown kind: {other:?} (valid: sale_charge, receipt, credit_note, return_refund, credit_refund)"
+                "unknown kind: {other:?} (valid: sale_charge, receipt, credit_note, return_refund, credit_refund, reversal)"
             )),
         }
     }
@@ -96,17 +104,23 @@ pub struct CustomerAccountEntry {
     pub sale_id: Option<Uuid>,
     pub credit_note_id: Option<Uuid>,
     /// Sequential document number of the originating sale (`sale_charge`),
-    /// credit note (`credit_note`, `return_refund`), or operational payment
-    /// (`receipt`, `credit_refund`); `None` for legacy baseline entries lacking
-    /// a `payments` header.
+    /// credit note (`credit_note`, `return_refund`), operational payment
+    /// (`receipt`, `credit_refund`), or reversed document (`reversal`); `None`
+    /// for legacy baseline entries lacking a `payments` header.
     pub doc_number: Option<i64>,
     /// Unified operational payment header id (`payments.id`) for cash-paired
-    /// lines (`receipt`, `return_refund`, `credit_refund`), when recorded.
+    /// lines (`receipt`, `return_refund`, `credit_refund`) or reversals of
+    /// cash-paired lines, when recorded.
     pub operational_payment_id: Option<Uuid>,
     /// Optional external tender reference (check, transfer, or card voucher).
     pub reference_number: Option<String>,
     pub wallet_movement_id: Option<Uuid>,
     pub note: Option<String>,
+    /// Whether this entry's journal entry has been reversed by a contra-entry.
+    pub is_reversed: bool,
+    /// Journal entry id offset by this contra-entry reversal, or `None` for
+    /// original posting lines.
+    pub reverses_entry_id: Option<Uuid>,
     pub created_by: Uuid,
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
@@ -166,6 +180,10 @@ pub struct ReceiptLogItem {
     pub allocations: Vec<ReceiptLogAllocation>,
     pub reference_number: Option<String>,
     pub note: Option<String>,
+    pub is_reversed: bool,
+    pub reversal_entry_id: Option<Uuid>,
+    pub reversed_at: Option<DateTime<Utc>>,
+    pub reversal_reason: Option<String>,
     pub created_by: Uuid,
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,

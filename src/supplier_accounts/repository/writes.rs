@@ -221,12 +221,23 @@ async fn open_charge_lines(
         JOIN journal_entries je ON je.id = jl.entry_id
         JOIN purchases p ON p.id = je.purchase_id
         LEFT JOIN LATERAL (
-            SELECT SUM(amount) AS used
-            FROM ledger_allocations
-            WHERE target_line_id = jl.id
+            SELECT SUM(la.amount) AS used
+            FROM ledger_allocations la
+            JOIN journal_lines src ON src.id = la.source_line_id
+            WHERE la.target_line_id = jl.id
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM journal_entries rev
+                  WHERE rev.reverses_entry_id = src.entry_id
+              )
         ) a ON TRUE
         WHERE jl.account_id = $1
           AND jl.line_kind = 'charge'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM journal_entries rev
+              WHERE rev.reverses_entry_id = je.id
+          )
           AND jl.credit - COALESCE(a.used, 0) > 0
         ORDER BY p.completed_at ASC, je.purchase_id ASC
         "#,

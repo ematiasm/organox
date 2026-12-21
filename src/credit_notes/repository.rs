@@ -225,6 +225,13 @@ where
                    SELECT SUM(cni.quantity)
                    FROM credit_note_items cni
                    WHERE cni.sale_item_id = si.id
+                     AND NOT EXISTS (
+                         SELECT 1
+                         FROM journal_entries je
+                         JOIN journal_entries rev ON rev.reverses_entry_id = je.id
+                         WHERE je.credit_note_id = cni.credit_note_id
+                           AND je.entry_type = 'credit_note'
+                     )
                ), 0) AS "credited_quantity!: Decimal"
         FROM sale_items si
         JOIN products p ON p.id = si.product_id
@@ -330,7 +337,11 @@ pub async fn for_sale(
     });
 
     let notes = load_notes_in(&mut tx, sale_id, None).await?;
-    let refunded_total = notes.iter().map(|note| note.note.total).sum::<Decimal>();
+    let refunded_total = notes
+        .iter()
+        .filter(|note| !note.note.is_reversed)
+        .map(|note| note.note.total)
+        .sum::<Decimal>();
     let refundable_total = (sale_total - refunded_total).max(Decimal::ZERO);
 
     let sale_outstanding = customer_accounts::outstanding_for_sale_in(&mut tx, sale_id)
@@ -374,6 +385,10 @@ struct StoredNote {
     total: Decimal,
     payment_id: Option<Uuid>,
     payment_doc_number: Option<i64>,
+    is_reversed: bool,
+    reversal_entry_id: Option<Uuid>,
+    reversed_at: Option<DateTime<Utc>>,
+    reversal_reason: Option<String>,
     created_by: Uuid,
     created_at: DateTime<Utc>,
     operator: Option<crate::auth::ActorRef>,
@@ -403,12 +418,20 @@ where
                    cn.total,
                    p.id AS "payment_id?",
                    p.doc_number AS "payment_doc_number?",
+                   (rev.id IS NOT NULL) AS "is_reversed!",
+                   rev.id AS "reversal_entry_id?",
+                   rev.posted_at AS "reversed_at?",
+                   rev.note AS "reversal_reason?",
                    cn.created_by,
                    cn.created_at AS "created_at!",
                    u.id AS "operator_id?",
                    u.display_name AS "operator_display_name?"
             FROM credit_notes cn
             LEFT JOIN payments p ON p.credit_note_id = cn.id
+            LEFT JOIN journal_entries cn_je
+              ON cn_je.credit_note_id = cn.id
+             AND cn_je.entry_type = 'credit_note'
+            LEFT JOIN journal_entries rev ON rev.reverses_entry_id = cn_je.id
             LEFT JOIN users u ON u.id = cn.created_by
             WHERE cn.sale_id = $1 AND cn.idempotency_key = $2
             ORDER BY cn.created_at, cn.id
@@ -428,6 +451,10 @@ where
             total: row.total,
             payment_id: row.payment_id,
             payment_doc_number: row.payment_doc_number,
+            is_reversed: row.is_reversed,
+            reversal_entry_id: row.reversal_entry_id,
+            reversed_at: row.reversed_at,
+            reversal_reason: row.reversal_reason,
             created_by: row.created_by,
             created_at: row.created_at,
             operator: crate::auth::ActorRef::from_optional(
@@ -447,12 +474,20 @@ where
                    cn.total,
                    p.id AS "payment_id?",
                    p.doc_number AS "payment_doc_number?",
+                   (rev.id IS NOT NULL) AS "is_reversed!",
+                   rev.id AS "reversal_entry_id?",
+                   rev.posted_at AS "reversed_at?",
+                   rev.note AS "reversal_reason?",
                    cn.created_by,
                    cn.created_at AS "created_at!",
                    u.id AS "operator_id?",
                    u.display_name AS "operator_display_name?"
             FROM credit_notes cn
             LEFT JOIN payments p ON p.credit_note_id = cn.id
+            LEFT JOIN journal_entries cn_je
+              ON cn_je.credit_note_id = cn.id
+             AND cn_je.entry_type = 'credit_note'
+            LEFT JOIN journal_entries rev ON rev.reverses_entry_id = cn_je.id
             LEFT JOIN users u ON u.id = cn.created_by
             WHERE cn.sale_id = $1
             ORDER BY cn.created_at, cn.id
@@ -471,6 +506,10 @@ where
             total: row.total,
             payment_id: row.payment_id,
             payment_doc_number: row.payment_doc_number,
+            is_reversed: row.is_reversed,
+            reversal_entry_id: row.reversal_entry_id,
+            reversed_at: row.reversed_at,
+            reversal_reason: row.reversal_reason,
             created_by: row.created_by,
             created_at: row.created_at,
             operator: crate::auth::ActorRef::from_optional(
@@ -674,6 +713,10 @@ fn attach_children(
             total: note.total,
             payment_id: note.payment_id,
             payment_doc_number: note.payment_doc_number,
+            is_reversed: note.is_reversed,
+            reversal_entry_id: note.reversal_entry_id,
+            reversed_at: note.reversed_at,
+            reversal_reason: note.reversal_reason,
             created_by: note.created_by,
             created_at: note.created_at,
             operator: note.operator,
@@ -1397,6 +1440,10 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
                 total,
                 payment_id,
                 payment_doc_number,
+                is_reversed: false,
+                reversal_entry_id: None,
+                reversed_at: None,
+                reversal_reason: None,
                 created_by: new.created_by,
                 created_at,
                 operator,

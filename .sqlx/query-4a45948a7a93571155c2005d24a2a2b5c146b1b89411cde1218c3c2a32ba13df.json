@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COALESCE(\n            (\n                SELECT (jl.credit - COALESCE(alloc.used, 0))::numeric(14, 2)\n                FROM journal_lines jl\n                JOIN journal_entries je ON je.id = jl.entry_id\n                LEFT JOIN LATERAL (\n                    SELECT SUM(a.amount) AS used\n                    FROM ledger_allocations a\n                    JOIN journal_lines src ON src.id = a.source_line_id\n                    WHERE a.target_line_id = jl.id\n                      AND NOT EXISTS (\n                          SELECT 1\n                          FROM journal_entries rev\n                          WHERE rev.reverses_entry_id = src.entry_id\n                      )\n                ) alloc ON TRUE\n                WHERE jl.line_kind = 'charge'\n                  AND je.purchase_id = $1\n                  AND jl.credit > 0\n                  AND NOT EXISTS (\n                      SELECT 1\n                      FROM journal_entries rev\n                      WHERE rev.reverses_entry_id = je.id\n                  )\n            ),\n            0\n        )::numeric(14, 2) AS \"outstanding!: Decimal\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "outstanding!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "4a45948a7a93571155c2005d24a2a2b5c146b1b89411cde1218c3c2a32ba13df"
+}

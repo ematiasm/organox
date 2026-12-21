@@ -33,6 +33,7 @@ mod purchase_returns;
 mod purchases;
 mod ratelimit;
 mod receipts;
+mod reversal_reads;
 mod reversals_ledger;
 mod sales;
 mod schema_baseline;

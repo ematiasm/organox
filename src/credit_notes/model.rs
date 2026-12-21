@@ -61,6 +61,14 @@ pub struct CreditNote {
     /// Sequential operational payment document number (`payments.doc_number`),
     /// or `None` when no operational payment header was recorded.
     pub payment_doc_number: Option<i64>,
+    /// Whether this credit note's journal entry has been reversed by a contra-entry.
+    pub is_reversed: bool,
+    /// Journal entry id of the contra-entry reversal, or `None` when active.
+    pub reversal_entry_id: Option<Uuid>,
+    /// Timestamp when the contra-entry reversal was posted, or `None` when active.
+    pub reversed_at: Option<DateTime<Utc>>,
+    /// Reason recorded on the contra-entry reversal, or `None` when active or omitted.
+    pub reversal_reason: Option<String>,
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,
     /// Public operator attribution for the user who issued the credit note.

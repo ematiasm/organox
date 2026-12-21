@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT pr.id,\n                   pr.doc_number,\n                   pr.purchase_id,\n                   pr.total,\n                   pr.surplus_mode AS \"surplus_mode: SurplusMode\",\n                   pr.reason,\n                   p.id AS \"payment_id?\",\n                   p.doc_number AS \"payment_doc_number?\",\n                   pr.created_by,\n                   pr.created_at AS \"created_at!\",\n                   u.id AS \"operator_id?\",\n                   u.display_name AS \"operator_display_name?\"\n            FROM purchase_returns pr\n            LEFT JOIN payments p ON p.purchase_return_id = pr.id\n            LEFT JOIN users u ON u.id = pr.created_by\n            WHERE pr.purchase_id = $1\n            ORDER BY pr.created_at, pr.id\n            ",
+  "query": "\n            SELECT pr.id,\n                   pr.doc_number,\n                   pr.purchase_id,\n                   pr.total,\n                   pr.surplus_mode AS \"surplus_mode: SurplusMode\",\n                   pr.reason,\n                   p.id AS \"payment_id?\",\n                   p.doc_number AS \"payment_doc_number?\",\n                   (rev.id IS NOT NULL) AS \"is_reversed!\",\n                   rev.id AS \"reversal_entry_id?\",\n                   rev.posted_at AS \"reversed_at?\",\n                   rev.note AS \"reversal_reason?\",\n                   pr.created_by,\n                   pr.created_at AS \"created_at!\",\n                   u.id AS \"operator_id?\",\n                   u.display_name AS \"operator_display_name?\"\n            FROM purchase_returns pr\n            LEFT JOIN payments p ON p.purchase_return_id = pr.id\n            LEFT JOIN journal_entries pr_je\n              ON pr_je.purchase_return_id = pr.id\n             AND pr_je.entry_type = 'purchase_return'\n            LEFT JOIN journal_entries rev ON rev.reverses_entry_id = pr_je.id\n            LEFT JOIN users u ON u.id = pr.created_by\n            WHERE pr.purchase_id = $1 AND pr.idempotency_key = $2\n            ORDER BY pr.created_at, pr.id\n            ",
   "describe": {
     "columns": [
       {
@@ -103,6 +103,45 @@
       },
       {
         "ordinal": 8,
+        "name": "is_reversed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "reversal_entry_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "reversed_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "posted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "reversal_reason?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
         "name": "created_by",
         "type_info": "Uuid",
         "origin": {
@@ -113,7 +152,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 13,
         "name": "created_at!",
         "type_info": "Timestamptz",
         "origin": {
@@ -124,7 +163,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 14,
         "name": "operator_id?",
         "type_info": "Uuid",
         "origin": {
@@ -135,7 +174,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 15,
         "name": "operator_display_name?",
         "type_info": "Text",
         "origin": {
@@ -148,7 +187,8 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Uuid",
+        "Text"
       ]
     },
     "nullable": [
@@ -160,11 +200,15 @@
       true,
       false,
       false,
+      null,
+      false,
+      false,
+      true,
       false,
       false,
       false,
       false
     ]
   },
-  "hash": "2584a78d59746d4c1cb0decf85ce786da965f9866353c6374f4bd8e172595ef3"
+  "hash": "874be6126930b2f0c5fca12247ed1ae1c4c3c87a50bb9aefa0825ead1cccdefa"
 }

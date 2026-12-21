@@ -1,15 +1,15 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT pi.id AS purchase_item_id,\n               pi.product_id,\n               pi.product_name AS \"product_name!\",\n               pi.sku AS \"product_sku?\",\n               pi.quantity,\n               pi.unit_cost,\n               pi.unit_code AS \"unit_code!\",\n               u.allows_fractional AS \"unit_allows_fractional!\",\n               COALESCE((\n                   SELECT SUM(pri.quantity)\n                   FROM purchase_return_items pri\n                   WHERE pri.purchase_item_id = pi.id\n               ), 0) AS \"returned_quantity!: Decimal\"\n        FROM purchase_items pi\n        JOIN products p ON p.id = pi.product_id\n        JOIN product_units u ON u.id = p.unit_id\n        WHERE pi.purchase_id = $1\n        ORDER BY pi.created_at, pi.id\n        ",
+  "query": "\n        SELECT si.id AS sale_item_id,\n               si.product_id,\n               si.product_name AS \"product_name!\",\n               si.sku AS \"product_sku?\",\n               si.quantity,\n               si.unit_price,\n               si.unit_code AS \"unit_code!\",\n               u.allows_fractional AS \"unit_allows_fractional!\",\n               COALESCE((\n                   SELECT SUM(cni.quantity)\n                   FROM credit_note_items cni\n                   WHERE cni.sale_item_id = si.id\n                     AND NOT EXISTS (\n                         SELECT 1\n                         FROM journal_entries je\n                         JOIN journal_entries rev ON rev.reverses_entry_id = je.id\n                         WHERE je.credit_note_id = cni.credit_note_id\n                           AND je.entry_type = 'credit_note'\n                     )\n               ), 0) AS \"credited_quantity!: Decimal\"\n        FROM sale_items si\n        JOIN products p ON p.id = si.product_id\n        JOIN product_units u ON u.id = p.unit_id\n        WHERE si.sale_id = $1\n        ORDER BY si.created_at, si.id\n        ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "purchase_item_id",
+        "name": "sale_item_id",
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "purchase_items",
+            "table": "sale_items",
             "name": "id"
           }
         }
@@ -20,7 +20,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "purchase_items",
+            "table": "sale_items",
             "name": "product_id"
           }
         }
@@ -31,7 +31,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "purchase_items",
+            "table": "sale_items",
             "name": "product_name"
           }
         }
@@ -42,7 +42,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "purchase_items",
+            "table": "sale_items",
             "name": "sku"
           }
         }
@@ -53,19 +53,19 @@
         "type_info": "Numeric",
         "origin": {
           "Table": {
-            "table": "purchase_items",
+            "table": "sale_items",
             "name": "quantity"
           }
         }
       },
       {
         "ordinal": 5,
-        "name": "unit_cost",
+        "name": "unit_price",
         "type_info": "Numeric",
         "origin": {
           "Table": {
-            "table": "purchase_items",
-            "name": "unit_cost"
+            "table": "sale_items",
+            "name": "unit_price"
           }
         }
       },
@@ -75,7 +75,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "purchase_items",
+            "table": "sale_items",
             "name": "unit_code"
           }
         }
@@ -93,7 +93,7 @@
       },
       {
         "ordinal": 8,
-        "name": "returned_quantity!: Decimal",
+        "name": "credited_quantity!: Decimal",
         "type_info": "Numeric",
         "origin": "Expression"
       }
@@ -115,5 +115,5 @@
       null
     ]
   },
-  "hash": "8ef3fa626b6bec19783525a07f024e9b24866569f2c41e385d22ef25d70c6364"
+  "hash": "96c3a9ada299317eeb9d772c51e533bc803691d1c00b367233920719aabace88"
 }

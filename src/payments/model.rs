@@ -47,6 +47,10 @@ pub enum WalletMovementKind {
     Expense,
     AdjustmentIn,
     AdjustmentOut,
+    /// Contra-entry reversal returning money into a wallet.
+    ReversalIn,
+    /// Contra-entry reversal removing money from a wallet.
+    ReversalOut,
 }
 
 impl WalletMovementKind {
@@ -66,8 +70,8 @@ impl WalletMovementKind {
             (JournalEntryType::Expense, _) => Self::Expense,
             (JournalEntryType::WalletAdjustment, true) => Self::AdjustmentIn,
             (JournalEntryType::WalletAdjustment, false) => Self::AdjustmentOut,
-            (JournalEntryType::Reversal, true) => Self::AdjustmentIn,
-            (JournalEntryType::Reversal, false) => Self::AdjustmentOut,
+            (JournalEntryType::Reversal, true) => Self::ReversalIn,
+            (JournalEntryType::Reversal, false) => Self::ReversalOut,
         }
     }
 
@@ -84,6 +88,8 @@ impl WalletMovementKind {
             WalletMovementKind::Expense => "expense",
             WalletMovementKind::AdjustmentIn => "adjustment_in",
             WalletMovementKind::AdjustmentOut => "adjustment_out",
+            WalletMovementKind::ReversalIn => "reversal_in",
+            WalletMovementKind::ReversalOut => "reversal_out",
         }
     }
 
@@ -97,13 +103,15 @@ impl WalletMovementKind {
             | WalletMovementKind::AccountPayment
             | WalletMovementKind::PurchaseRefund
             | WalletMovementKind::SupplierAccountRefund
-            | WalletMovementKind::AdjustmentIn => 1,
+            | WalletMovementKind::AdjustmentIn
+            | WalletMovementKind::ReversalIn => 1,
             WalletMovementKind::SaleRefund
             | WalletMovementKind::AccountPaymentRefund
             | WalletMovementKind::PurchasePayment
             | WalletMovementKind::SupplierAccountPayment
             | WalletMovementKind::Expense
-            | WalletMovementKind::AdjustmentOut => -1,
+            | WalletMovementKind::AdjustmentOut
+            | WalletMovementKind::ReversalOut => -1,
         }
     }
 
@@ -148,6 +156,9 @@ impl WalletMovementKind {
             WalletMovementKind::SupplierAccountRefund => Some(
                 "a supplier account refund is recorded by refunding supplier credit, not by hand",
             ),
+            WalletMovementKind::ReversalIn | WalletMovementKind::ReversalOut => Some(
+                "a reversal movement is recorded by reversing a document or payment, not by hand",
+            ),
             WalletMovementKind::Expense
             | WalletMovementKind::AdjustmentIn
             | WalletMovementKind::AdjustmentOut => None,
@@ -177,8 +188,10 @@ impl FromStr for WalletMovementKind {
             "expense" | "gasto" => Ok(WalletMovementKind::Expense),
             "adjustment_in" | "ajuste_entrada" => Ok(WalletMovementKind::AdjustmentIn),
             "adjustment_out" | "ajuste_salida" => Ok(WalletMovementKind::AdjustmentOut),
+            "reversal_in" => Ok(WalletMovementKind::ReversalIn),
+            "reversal_out" => Ok(WalletMovementKind::ReversalOut),
             other => Err(format!(
-                "unknown kind: {other:?} (valid: sale_payment, sale_refund, account_payment, account_payment_refund, purchase_payment, purchase_refund, supplier_account_payment, supplier_account_refund, expense, adjustment_in, adjustment_out)"
+                "unknown kind: {other:?} (valid: sale_payment, sale_refund, account_payment, account_payment_refund, purchase_payment, purchase_refund, supplier_account_payment, supplier_account_refund, expense, adjustment_in, adjustment_out, reversal_in, reversal_out)"
             )),
         }
     }
@@ -275,6 +288,10 @@ mod tests {
             WalletMovementKind::SupplierAccountRefund.signed_effect(dec!(100.00)),
             dec!(100.00)
         );
+        assert_eq!(
+            WalletMovementKind::ReversalIn.signed_effect(dec!(100.00)),
+            dec!(100.00)
+        );
     }
 
     #[test]
@@ -303,6 +320,10 @@ mod tests {
             WalletMovementKind::AdjustmentOut.signed_effect(dec!(100.00)),
             dec!(-100.00)
         );
+        assert_eq!(
+            WalletMovementKind::ReversalOut.signed_effect(dec!(100.00)),
+            dec!(-100.00)
+        );
     }
 
     #[test]
@@ -315,6 +336,8 @@ mod tests {
         assert!(!WalletMovementKind::PurchaseRefund.is_manual());
         assert!(!WalletMovementKind::SupplierAccountPayment.is_manual());
         assert!(!WalletMovementKind::SupplierAccountRefund.is_manual());
+        assert!(!WalletMovementKind::ReversalIn.is_manual());
+        assert!(!WalletMovementKind::ReversalOut.is_manual());
         assert!(WalletMovementKind::Expense.is_manual());
         assert!(WalletMovementKind::AdjustmentIn.is_manual());
         assert!(WalletMovementKind::AdjustmentOut.is_manual());
@@ -365,6 +388,18 @@ mod tests {
                     "a supplier account refund is recorded by refunding supplier credit, not by hand",
                 ),
             ),
+            (
+                WalletMovementKind::ReversalIn,
+                Some(
+                    "a reversal movement is recorded by reversing a document or payment, not by hand",
+                ),
+            ),
+            (
+                WalletMovementKind::ReversalOut,
+                Some(
+                    "a reversal movement is recorded by reversing a document or payment, not by hand",
+                ),
+            ),
             (WalletMovementKind::Expense, None),
             (WalletMovementKind::AdjustmentIn, None),
             (WalletMovementKind::AdjustmentOut, None),
@@ -392,8 +427,19 @@ mod tests {
             WalletMovementKind::Expense,
             WalletMovementKind::AdjustmentIn,
             WalletMovementKind::AdjustmentOut,
+            WalletMovementKind::ReversalIn,
+            WalletMovementKind::ReversalOut,
         ] {
             assert_eq!(kind.as_str().parse::<WalletMovementKind>(), Ok(kind));
         }
+
+        assert_eq!(
+            WalletMovementKind::from_journal(crate::ledger::JournalEntryType::Reversal, true),
+            WalletMovementKind::ReversalIn
+        );
+        assert_eq!(
+            WalletMovementKind::from_journal(crate::ledger::JournalEntryType::Reversal, false),
+            WalletMovementKind::ReversalOut
+        );
     }
 }
