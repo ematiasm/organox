@@ -53,6 +53,7 @@ deterministic `(journal_entries.seq ASC, journal_lines.line_no ASC)` order:
 | `purchase_return` | `return_credit` | `−` (`debit`) | full total of a purchase return | `journal_entries.purchase_return_id = purchase_return_id`; opposite `purchases_leg` |
 | `return_refund` | `return_refund` | `+` (`credit`) | paid return surplus refunded into a wallet | `journal_entries.purchase_return_id = purchase_return_id`; `counterpart_line_id` → wallet `cash_leg` (1:1) |
 | `credit_refund` | `credit_refund` | `+` (`credit`) | available advance credit refunded back by the supplier | `counterpart_line_id` → wallet `cash_leg` (1:1) |
+| `reversal` | `reversal_leg` | `±` (`Cr - Dr`) | auditable contra-entry offsetting a reversed supplier payment, credit refund, or purchase return | `journal_entries.reverses_entry_id` → reversed entry; `counterpart_line_id` → reversed AP line |
 
 `journal_entries.created_by` enforces `REFERENCES public.users(id) ON DELETE
 RESTRICT` (`migrations/0001_init.sql:1403`), matching every operational and
@@ -213,6 +214,18 @@ enforced as a spending ceiling.
   otherwise). Accepts optional `reference_number` (trimmed; blank normalizes to
   `null`; >120 chars returns `400`) and supports the same `idempotency_key`
   contract (`201`/`200`/`409`).
+- **Standalone payment reversals (`POST /api/v1/payments/{id}/reverse`)**:
+  reverses a `supplier_payment` or `supplier_credit_refund` (authorized for
+  both `owner` and `manager`) under the supplier's `ledger_account_id` advisory
+  lock by posting a 1:1 mirrored contra-entry (`entry_type = 'reversal'`).
+  Allocations touching reversed entries are ignored by `ledger_party_balances`,
+  open-item queries, and allocation bounds: reversing a supplier payment
+  reopens the allocated purchase charges and emits `reversal_in` on the wallet;
+  reversing a supplier credit refund restores `available_credit` and emits
+  `reversal_out`. Reversing a supplier payment is blocked with `409 Conflict`
+  while an active `credit_refund` consumes its credit or while an active
+  purchase return's wallet refund relies on its tender. See `docs/payments.md`
+  for full validation, idempotency, and guard rules.
 - **Deactivation guard (`POST /api/v1/suppliers/{id}/deactivate`,
   `PATCH /api/v1/suppliers/{id}` with `is_active: false`)**: acquires the
   supplier's `ledger_account_id` advisory lock, checks the account position, and
@@ -228,9 +241,11 @@ enforced as a spending ceiling.
   `purchase_returns.doc_number` for `purchase_return` and `return_refund`,
   `payments.doc_number` via `LEFT JOIN` for `payment` and `credit_refund`,
   `null` for legacy baseline entries lacking a `payments` header),
-  `operational_payment_id` (for cash-paired lines), and `reference_number`
-  (via `LEFT JOIN payment_tenders`), and `outstanding_purchases` (`doc_number`,
-  `charged`, `cancelled`, `allocated`, `outstanding`) come from one consistent
+  `operational_payment_id` (for cash-paired lines and their reversals),
+  `reference_number` (via `LEFT JOIN payment_tenders`), reversal metadata
+  (`is_reversed`, `reverses_entry_id`), and `outstanding_purchases`
+  (`doc_number`, `charged`, `cancelled`, `allocated`, `outstanding`, ignoring
+  allocations from reversed entries) come from one consistent
   snapshot with zero write locks. Entries paginate with `?limit=` (default 100,
   `1..=500`) and `?offset=` (default 0), ordered deterministically by
   `(seq ASC, line_no ASC)` for `oldest_first` (default) or
@@ -240,9 +255,11 @@ enforced as a spending ceiling.
 - **`GET /api/v1/suppliers/{id}/payments`**: drawer-payment log
   (`entry_type = 'payment'`), newest first (`?limit=`, default 50, `1..=200`,
   cursor `?before_id=`), joining the paired wallet `cash_leg` line, `LEFT JOIN`
-  on `payments` and `payment_tenders` (`operational_payment_id`, `doc_number`,
-  `reference_number`), and batch-loading `ledger_allocations` (each carrying
-  `purchase_doc_number`) inside a `REPEATABLE READ, READ ONLY` transaction.
+  on `payments`, `payment_tenders`, and `journal_entries` reversals
+  (`operational_payment_id`, `doc_number`, `reference_number`, `is_reversed`,
+  `reversal_entry_id`, `reversed_at`, `reversal_reason`), and batch-loading
+  `ledger_allocations` (each carrying `purchase_doc_number`) inside a
+  `REPEATABLE READ, READ ONLY` transaction.
 - **`GET /api/v1/suppliers/{id}/payments/{payment_id}`**: single payment by
   `journal_lines.id` (`404` if unknown, another supplier, or another line kind);
   resolves any AP `payment` line, including an upfront purchase payment, with

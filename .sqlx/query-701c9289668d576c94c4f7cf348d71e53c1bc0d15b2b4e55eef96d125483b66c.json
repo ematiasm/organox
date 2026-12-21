@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                WITH affected_tenders AS (\n                    SELECT DISTINCT\n                        tgt.id AS charge_line_id,\n                        tgt_je.purchase_id,\n                        cp.account_id AS wallet_account_id,\n                        cp.payment_method_id\n                    FROM ledger_allocations a\n                    JOIN journal_lines src ON src.id = a.source_line_id\n                    JOIN journal_lines cp ON cp.id = src.counterpart_line_id\n                    JOIN journal_lines tgt ON tgt.id = a.target_line_id\n                    JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id\n                    WHERE src.entry_id = $1\n                      AND src.line_kind = 'payment'\n                      AND tgt.line_kind = 'charge'\n                      AND tgt_je.purchase_id IS NOT NULL\n                      AND cp.payment_method_id IS NOT NULL\n                      AND NOT EXISTS (\n                          SELECT 1\n                          FROM journal_entries rev\n                          WHERE rev.reverses_entry_id = tgt_je.id\n                      )\n                )\n                SELECT EXISTS (\n                    SELECT 1\n                    FROM affected_tenders at\n                    WHERE COALESCE((\n                        SELECT SUM(jl.debit + jl.credit)\n                        FROM purchase_returns pr\n                        JOIN journal_entries pr_je\n                          ON pr_je.purchase_return_id = pr.id\n                         AND pr_je.entry_type = 'purchase_return'\n                        JOIN journal_lines jl ON jl.entry_id = pr_je.id\n                        WHERE pr.purchase_id = at.purchase_id\n                          AND jl.line_kind = 'cash_leg'\n                          AND jl.account_id = at.wallet_account_id\n                          AND jl.payment_method_id = at.payment_method_id\n                          AND NOT EXISTS (\n                              SELECT 1\n                              FROM journal_entries rev\n                              WHERE rev.reverses_entry_id = pr_je.id\n                          )\n                    ), 0) > COALESCE((\n                        SELECT SUM(a2.amount)\n                        FROM ledger_allocations a2\n                        JOIN journal_lines src2 ON src2.id = a2.source_line_id\n                        JOIN journal_lines cp2 ON cp2.id = src2.counterpart_line_id\n                        WHERE a2.target_line_id = at.charge_line_id\n                          AND src2.line_kind = 'payment'\n                          AND src2.entry_id <> $1\n                          AND cp2.account_id = at.wallet_account_id\n                          AND cp2.payment_method_id = at.payment_method_id\n                          AND NOT EXISTS (\n                              SELECT 1\n                              FROM journal_entries rev\n                              WHERE rev.reverses_entry_id = src2.entry_id\n                          )\n                    ), 0)\n                ) AS \"exists!\"\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "701c9289668d576c94c4f7cf348d71e53c1bc0d15b2b4e55eef96d125483b66c"
+}

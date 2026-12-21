@@ -130,6 +130,7 @@ pub struct Problem {
         crate::credit_notes::handlers::sale_credit_notes,
         crate::payments::handlers::list_payments,
         crate::payments::handlers::get_payment,
+        crate::payments::handlers::reverse_payment,
         crate::payments::handlers::list_wallets,
         crate::payments::handlers::create_wallet,
         crate::payments::handlers::get_wallet,
@@ -257,6 +258,7 @@ pub struct Problem {
         crate::payments::handlers::OperationalPaymentListItemResponse,
         crate::payments::handlers::OperationalPaymentDetailResponse,
         crate::payments::handlers::OperationalPaymentTenderResponse,
+        crate::payments::handlers::ReversePaymentRequest,
         crate::payments::operational::OperationalPaymentKind,
         crate::payments::operational::PaymentDirection,
         crate::payments::handlers::WalletResponse,
@@ -451,6 +453,7 @@ mod tests {
             "/api/v1/purchases/{id}/returns",
             "/api/v1/payments",
             "/api/v1/payments/{id}",
+            "/api/v1/payments/{id}/reverse",
         ] {
             assert!(
                 paths.contains_key(expected),

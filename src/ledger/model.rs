@@ -3,6 +3,7 @@
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::{Uuid, uuid};
 
 /// Seeded system control account: sales revenue (normal side: credit).
@@ -293,4 +294,97 @@ pub struct TrialBalanceReport {
     pub total_credit: Decimal,
     pub is_balanced: bool,
     pub accounts: Vec<TrialBalanceAccountRow>,
+}
+
+/// Longest accepted reversal reason, in characters after trimming.
+pub const MAX_REVERSAL_REASON_LEN: usize = crate::text::MAX_NOTE_LEN;
+
+/// Validation error for an operator-supplied contra-entry reversal reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ReversalReasonError {
+    #[error("a reversal reason is required")]
+    Missing,
+
+    #[error("the reversal reason must be at most {MAX_REVERSAL_REASON_LEN} characters")]
+    TooLong,
+}
+
+/// Trim and validate a required reversal reason.
+///
+/// Blank or whitespace-only values are rejected; values longer than
+/// [`MAX_REVERSAL_REASON_LEN`] trimmed characters are rejected.
+pub fn normalize_reversal_reason(raw: &str) -> Result<String, ReversalReasonError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ReversalReasonError::Missing);
+    }
+    if trimmed.chars().count() > MAX_REVERSAL_REASON_LEN {
+        return Err(ReversalReasonError::TooLong);
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Canonical SHA-256 fingerprint for a contra-entry reversal request, stored
+/// alongside `idempotency_key` so retries with a different reason or target
+/// entry are rejected with `409 Conflict` instead of silently replayed.
+pub fn reversal_idempotency_hash(reverses_entry_id: Uuid, reason: &str) -> String {
+    let canonical = serde_json::json!({
+        "reason": reason.trim(),
+        "reverses_entry_id": reverses_entry_id.to_string(),
+    })
+    .to_string();
+    let digest = Sha256::digest(canonical.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reversal_reason_is_required_trimmed_and_length_capped() {
+        assert_eq!(
+            normalize_reversal_reason(""),
+            Err(ReversalReasonError::Missing)
+        );
+        assert_eq!(
+            normalize_reversal_reason("   \t\n "),
+            Err(ReversalReasonError::Missing)
+        );
+        assert_eq!(
+            normalize_reversal_reason("  Duplicate receipt  "),
+            Ok("Duplicate receipt".to_string())
+        );
+
+        let exact = "ñ".repeat(MAX_REVERSAL_REASON_LEN);
+        let padded = format!("  {exact}  ");
+        assert_eq!(normalize_reversal_reason(&padded), Ok(exact));
+
+        let too_long = "ñ".repeat(MAX_REVERSAL_REASON_LEN + 1);
+        assert_eq!(
+            normalize_reversal_reason(&too_long),
+            Err(ReversalReasonError::TooLong)
+        );
+    }
+
+    #[test]
+    fn reversal_idempotency_hash_is_deterministic_and_sensitive_to_reason_and_target() {
+        let entry_a = uuid!("01900000-0000-7000-8000-000000000001");
+        let entry_b = uuid!("01900000-0000-7000-8000-000000000002");
+
+        let h1 = reversal_idempotency_hash(entry_a, "Wrong amount");
+        let h2 = reversal_idempotency_hash(entry_a, "  Wrong amount  ");
+        let h3 = reversal_idempotency_hash(entry_a, "Different reason");
+        let h4 = reversal_idempotency_hash(entry_b, "Wrong amount");
+
+        assert_eq!(h1.len(), 64);
+        assert_eq!(h1, h2);
+        assert_ne!(h1, h3);
+        assert_ne!(h1, h4);
+    }
 }

@@ -12,6 +12,9 @@ use super::operational_reads::{
     self, OperationalPaymentDetail, OperationalPaymentsFilter, OperationalPaymentsPage,
 };
 use super::repository::{self, RepoError};
+use super::reversals::{self, PaymentReversalError};
+use crate::accounts::{IdempotencyKeyError, MAX_IDEMPOTENCY_KEY_LEN, normalize_idempotency_key};
+use crate::ledger::normalize_reversal_reason;
 use crate::money::MAX_AMOUNT;
 
 /// Long enough for "Cuenta corriente Banco Nación", short enough that it still
@@ -36,6 +39,28 @@ pub enum PaymentsError {
     #[error("the name is already in use")]
     NameTaken,
 
+    #[error("the counterparty account is busy, retry")]
+    AccountBusy,
+
+    #[error("{0}")]
+    PaymentNotReversible(&'static str),
+
+    #[error("this payment has already been reversed")]
+    AlreadyReversed,
+
+    #[error("this idempotency key was already used with a different reversal payload")]
+    IdempotencyConflict,
+
+    #[error(
+        "cannot reverse payment because its credit has an active credit refund; reverse the credit refund first"
+    )]
+    DownstreamCreditRefundActive,
+
+    #[error(
+        "cannot reverse payment because its tender funded an active return refund; reverse the return first"
+    )]
+    ActiveReturnRefundConflict,
+
     #[error("{0}")]
     Validation(String),
 
@@ -55,6 +80,27 @@ impl From<RepoError> for PaymentsError {
             RepoError::InvalidPaymentData(_) | RepoError::Database(_) => {
                 PaymentsError::Internal(err)
             }
+        }
+    }
+}
+
+impl From<PaymentReversalError> for PaymentsError {
+    fn from(err: PaymentReversalError) -> Self {
+        match err {
+            PaymentReversalError::PaymentNotFound => PaymentsError::PaymentNotFound,
+            PaymentReversalError::PaymentNotReversible(msg) => {
+                PaymentsError::PaymentNotReversible(msg)
+            }
+            PaymentReversalError::AccountBusy => PaymentsError::AccountBusy,
+            PaymentReversalError::AlreadyReversed => PaymentsError::AlreadyReversed,
+            PaymentReversalError::IdempotencyConflict => PaymentsError::IdempotencyConflict,
+            PaymentReversalError::DownstreamCreditRefundActive => {
+                PaymentsError::DownstreamCreditRefundActive
+            }
+            PaymentReversalError::ActiveReturnRefundConflict => {
+                PaymentsError::ActiveReturnRefundConflict
+            }
+            PaymentReversalError::Internal(repo) => PaymentsError::Internal(repo),
         }
     }
 }
@@ -83,6 +129,12 @@ pub struct ManualMovementInput {
     pub kind: WalletMovementKind,
     pub amount: Decimal,
     pub note: Option<String>,
+    pub actor_id: Uuid,
+}
+
+pub struct ReversePaymentInput {
+    pub reason: String,
+    pub idempotency_key: Option<String>,
     pub actor_id: Uuid,
 }
 
@@ -209,6 +261,32 @@ pub async fn get_operational_payment(
     operational_reads::get_operational_payment(pool, id)
         .await?
         .ok_or(PaymentsError::PaymentNotFound)
+}
+
+/// Reverse a standalone operational account payment via an auditable
+/// contra-entry after validating the operator reason and optional idempotency
+/// key.
+pub async fn reverse_operational_payment(
+    pool: &sqlx::PgPool,
+    id: Uuid,
+    input: ReversePaymentInput,
+) -> Result<OperationalPaymentDetail, PaymentsError> {
+    let reason = normalize_reversal_reason(&input.reason)
+        .map_err(|err| PaymentsError::Validation(err.to_string()))?;
+    let idempotency_key =
+        normalize_idempotency_key(input.idempotency_key.as_deref()).map_err(|err| match err {
+            IdempotencyKeyError::Missing => {
+                PaymentsError::Validation("an idempotency key cannot be blank".to_string())
+            }
+            IdempotencyKeyError::TooLong => PaymentsError::Validation(format!(
+                "the idempotency key exceeds {MAX_IDEMPOTENCY_KEY_LEN} characters"
+            )),
+        })?;
+
+    Ok(
+        reversals::reverse_operational_payment(pool, id, &reason, idempotency_key, input.actor_id)
+            .await?,
+    )
 }
 
 /// Record money moving by hand: an expense, or an adjustment for a mistake.

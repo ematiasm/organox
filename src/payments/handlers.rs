@@ -9,7 +9,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, patch};
+use axum::routing::{get, patch, post};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -30,13 +30,14 @@ use crate::payments::operational_reads::{
 };
 use crate::payments::service::{
     self, CreateMethodInput, CreateWalletInput, ManualMovementInput, PaymentsError,
-    UpdateMethodInput, UpdateWalletInput,
+    ReversePaymentInput, UpdateMethodInput, UpdateWalletInput,
 };
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/payments", get(list_payments))
         .route("/payments/{id}", get(get_payment))
+        .route("/payments/{id}/reverse", post(reverse_payment))
         .route("/wallets", get(list_wallets).post(create_wallet))
         .route("/wallets/{id}", get(get_wallet).patch(update_wallet))
         .route(
@@ -317,6 +318,21 @@ pub struct ManualMovementRequest {
     pub note: Option<String>,
 }
 
+/// Request payload for reversing a standalone operational account payment via
+/// an auditable contra-entry.
+#[derive(Deserialize, ToSchema)]
+pub struct ReversePaymentRequest {
+    /// Why this payment is being reversed. Required, non-blank after trimming,
+    /// at most 500 characters.
+    #[schema(min_length = 1, max_length = 500)]
+    pub reason: String,
+    /// Optional retry key (trimmed, 1..=100 characters). Re-sending the same
+    /// key with the same reason returns `200 OK` with the reversed payment
+    /// instead of failing with `409 Conflict`.
+    #[schema(max_length = 100)]
+    pub idempotency_key: Option<String>,
+}
+
 // --- Handlers -----------------------------------------------------------
 
 /// List unified operational payments, newest first, with optional filters.
@@ -389,6 +405,51 @@ async fn get_payment(
     AppPath(id): AppPath<Uuid>,
 ) -> Result<Json<OperationalPaymentDetailResponse>, AppError> {
     let payment = service::get_operational_payment(&state.pool, id).await?;
+    Ok(Json(to_operational_payment_detail_response(payment)))
+}
+
+/// Reverse a standalone operational account payment via an auditable contra-entry.
+///
+/// Allowed only for standalone counterparty payments (`customer_receipt`,
+/// `customer_credit_refund`, `supplier_payment`, `supplier_credit_refund`).
+/// Document-coupled payments (`sale_payment`, `purchase_payment`,
+/// `credit_note_refund`, `purchase_return_refund`) are rejected with
+/// `409 Conflict`.
+#[utoipa::path(
+    post,
+    operation_id = "payments_reverse_payment",
+    path = "/api/v1/payments/{id}/reverse",
+    tag = "payments",
+    params(("id" = Uuid, Path, description = "Operational payment id")),
+    request_body = ReversePaymentRequest,
+    responses(
+        (status = 200, description = "Operational payment reversed (or idempotent replay)", body = OperationalPaymentDetailResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Operational payment not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Payment kind is document-coupled, already reversed, idempotency conflict, counterparty account busy, active downstream credit refund, or active return tender refund conflict", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Blank or oversized reason or invalid idempotency key", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn reverse_payment(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<ReversePaymentRequest>,
+) -> Result<Json<OperationalPaymentDetailResponse>, AppError> {
+    let payment = service::reverse_operational_payment(
+        &state.pool,
+        id,
+        ReversePaymentInput {
+            reason: body.reason,
+            idempotency_key: body.idempotency_key,
+            actor_id: user.id(),
+        },
+    )
+    .await?;
     Ok(Json(to_operational_payment_detail_response(payment)))
 }
 
@@ -828,6 +889,12 @@ impl From<PaymentsError> for AppError {
             PaymentsError::NameTaken => {
                 AppError::Conflict("the name is already in use".to_string())
             }
+            PaymentsError::AccountBusy
+            | PaymentsError::PaymentNotReversible(_)
+            | PaymentsError::AlreadyReversed
+            | PaymentsError::IdempotencyConflict
+            | PaymentsError::DownstreamCreditRefundActive
+            | PaymentsError::ActiveReturnRefundConflict => AppError::Conflict(err.to_string()),
             PaymentsError::Internal(repo) => AppError::Internal(repo.to_string()),
         }
     }

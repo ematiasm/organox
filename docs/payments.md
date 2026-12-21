@@ -68,8 +68,8 @@ recorded because it happened, not because the wallet holds enough.
 ## Amounts are positive; debit vs credit decides direction
 
 Every `journal_lines` row has `debit >= 0`, `credit >= 0`, and strictly one side
-positive (`(debit > 0) <> (credit > 0)`). The HTTP API continues to project the
-11 `WalletMovementKind` values:
+positive (`(debit > 0) <> (credit > 0)`). The HTTP API projects 13
+`WalletMovementKind` values:
 
 | kind | direction | journal entry type | who writes it |
 |---|---|---|---|
@@ -81,12 +81,11 @@ positive (`(debit > 0) <> (credit > 0)`). The HTTP API continues to project the
 | `purchase_refund` | inflow (Dr wallet) | `purchase_return` | returning a purchase with `wallet_refund` surplus (`POST /purchases/{id}/returns`) |
 | `supplier_account_payment` | outflow (Cr wallet) | `payment` | paying down a supplier account (`POST /suppliers/{id}/payments`) |
 | `supplier_account_refund` | inflow (Dr wallet) | `credit_refund` | receiving refunded advance credit from a supplier (`POST /suppliers/{id}/credit-refunds`) |
+| `reversal_in` | inflow (Dr wallet) | `reversal` | contra-entry reversal offsetting an earlier wallet outflow, never by hand |
+| `reversal_out` | outflow (Cr wallet) | `reversal` | contra-entry reversal offsetting an earlier wallet inflow, never by hand |
 | `expense` | outflow (Cr wallet) | `expense` | the operator, from the wallet (`Dr operating_expenses / Cr wallet`) |
 | `adjustment_in` | inflow (Dr wallet) | `wallet_adjustment` | the operator, correcting a mistake (`Dr wallet / Cr manual_adjustments`) |
 | `adjustment_out` | outflow (Cr wallet) | `wallet_adjustment` | the operator, correcting a mistake (`Dr manual_adjustments / Cr wallet`) |
-
-A `reversal` entry hitting a wallet account also projects as `adjustment_in`
-(debit) or `adjustment_out` (credit).
 
 ## Double-entry coupling replaces cross-table attribution checks
 
@@ -168,27 +167,64 @@ zero-cash/100%-on-account documents never create a `payments` row.
   - `limit` (default 50, clamped to 1..=200) and `offset` (default 0, clamped >= 0)
 - **`GET /api/v1/payments/{id}`** returns the full payment header
   (`journal_entry_id`, counterparty, linked document ID and `doc_number`,
-  `operator`) plus its ordered `tenders[]` (`line_no ASC`).
-- **`GET /api/v1/wallets/{id}/movements`** left-joins `payment_tenders` and
-  `payments` onto `journal_lines.id`, exposing optional `payment_id`,
-  `payment_doc_number`, and `reference_number` on operational movements while
-  returning `null` for manual movements (`expense`, `wallet_adjustment`) and
-  legacy baseline rows lacking a `payments` header.
+  reversal metadata `is_reversed`, `reversal_entry_id`, `reversed_at`,
+  `reversal_reason`, `operator`) plus its ordered `tenders[]` (`line_no ASC`).
+  List items (`GET /api/v1/payments`) expose the same reversal metadata fields.
+- **`POST /api/v1/payments/{id}/reverse`** posts an auditable 1:1 mirrored
+  contra-entry (`entry_type = 'reversal'`, `reverses_entry_id =
+  payment.journal_entry_id`) and returns `200 OK` with the updated
+  `OperationalPaymentDetailResponse`.
+  - **Roles**: both `owner` and `manager` (`401` without a session).
+  - **Request body** (`ReversePaymentRequest`): required non-blank `reason`
+    (trimmed, 1..=500 chars; `422` if blank or oversized) and optional
+    `idempotency_key` (trimmed, 1..=100 chars; `422` if blank or oversized).
+  - **Allowed kinds**: standalone counterparty payments only
+    (`customer_receipt`, `customer_credit_refund`, `supplier_payment`,
+    `supplier_credit_refund`). Document-coupled kinds are rejected with `409
+    Conflict` (`sale_payment` / `purchase_payment` must be corrected via credit
+    notes / purchase returns; `credit_note_refund` / `purchase_return_refund`
+    must be reversed via their parent credit note / purchase return).
+  - **Concurrency & idempotency**: acquires the counterparty AR/AP account
+    advisory lock (`SET LOCAL lock_timeout = '5s'`, returning `409` if busy)
+    before checking idempotency, safety guards, and locking the target journal
+    entry `FOR UPDATE`. Re-sending the same `idempotency_key` and `reason`
+    returns `200 OK` with the already-reversed payment without creating a
+    duplicate entry; reusing the key with a different `reason`, or reversing an
+    already-reversed payment without a matching key, returns `409 Conflict`.
+  - **Accounting & safety guards** (for `customer_receipt` and
+    `supplier_payment`):
+    - Rejects with `409 Conflict` if any active (non-reversed) `credit_refund`
+      entry allocated credit from this payment (reverse the credit refund
+      first).
+    - Rejects with `409 Conflict` if excluding this payment would leave active
+      allocated paid tenders on any affected sale or purchase below active
+      return wallet refunds on the same `(wallet, payment_method)` tender
+      (reverse the return first).
+  - **Wallet balance policy**: matches OrganoX's ledger-wide rule — wallet
+    balances may go negative, so no wallet-balance floor is imposed on
+    reversals.
+- **`GET /api/v1/wallets/{id}/movements`** left-joins `payment_tenders`,
+  `payments`, and `reverses_entry_id` onto `journal_lines.id`, exposing
+  distinct `reversal_in` / `reversal_out` movement kinds alongside optional
+  `payment_id`, `payment_doc_number`, and `reference_number` on operational and
+  reversal movements while returning `null` for manual movements (`expense`,
+  `wallet_adjustment`) and legacy baseline rows lacking a `payments` header.
 
-Authorization matches all operational read routes: any authenticated session
+Authorization matches all operational routes: any authenticated session
 (`owner` or `manager`) is permitted; unauthenticated requests receive `401`.
 
 ## API
 
 | Method | Route | What it does |
 |---|---|---|
-| GET | `/api/v1/payments` | Paginated operational payments list, newest first, with `kind`, `direction`, `wallet_id`, `payment_method_id`, `customer_id`, `supplier_id`, `from`, `to`, `q`, `limit`, `offset` filters |
-| GET | `/api/v1/payments/{id}` | Full operational payment detail with `journal_entry_id`, linked document summary, `operator`, and ordered `tenders[]` |
+| GET | `/api/v1/payments` | Paginated operational payments list, newest first, with `kind`, `direction`, `wallet_id`, `payment_method_id`, `customer_id`, `supplier_id`, `from`, `to`, `q`, `limit`, `offset` filters and reversal metadata |
+| GET | `/api/v1/payments/{id}` | Full operational payment detail with `journal_entry_id`, linked document summary, reversal metadata, `operator`, and ordered `tenders[]` |
+| POST | `/api/v1/payments/{id}/reverse` | Reverse a standalone operational payment (`customer_receipt`, `customer_credit_refund`, `supplier_payment`, `supplier_credit_refund`) via a contra-entry (`200` reversed/replay, `404` missing, `409` document-coupled / already reversed / idempotency conflict / active downstream refund or return conflict / busy account, `422` invalid reason or key) |
 | GET | `/api/v1/wallets` | Wallets with their derived balance |
 | POST | `/api/v1/wallets` | Create a wallet (and its `wallet` ledger account) |
 | GET | `/api/v1/wallets/{id}` | One wallet with its derived balance |
 | PATCH | `/api/v1/wallets/{id}` | Rename or (de)activate |
-| GET | `/api/v1/wallets/{id}/movements?limit=&before_id=` | Recent wallet movements, newest first (`limit` 1..=200, default 50); ordered by `(seq DESC, line_no DESC)` with `operator: ActorRef \| null` and optional `payment_id`, `payment_doc_number`, `reference_number` |
+| GET | `/api/v1/wallets/{id}/movements?limit=&before_id=` | Recent wallet movements, newest first (`limit` 1..=200, default 50); ordered by `(seq DESC, line_no DESC)` with `reversal_in`/`reversal_out` kinds, `operator: ActorRef \| null`, and optional `payment_id`, `payment_doc_number`, `reference_number` |
 | POST | `/api/v1/wallets/{id}/movements` | Record a manual `expense`, `adjustment_in`, or `adjustment_out` |
 | GET | `/api/v1/payment-methods?include_inactive=` | Methods with their target wallet and active state |
 | POST | `/api/v1/payment-methods` | Create a method |

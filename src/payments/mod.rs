@@ -9,6 +9,7 @@ pub mod model;
 pub mod operational;
 pub mod operational_reads;
 pub mod repository;
+pub mod reversals;
 pub mod service;
 
 pub use operational::{

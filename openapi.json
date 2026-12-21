@@ -2071,6 +2071,90 @@
         }
       }
     },
+    "/api/v1/payments/{id}/reverse": {
+      "post": {
+        "tags": [
+          "payments"
+        ],
+        "summary": "Reverse a standalone operational account payment via an auditable contra-entry.",
+        "description": "Allowed only for standalone counterparty payments (`customer_receipt`,\n`customer_credit_refund`, `supplier_payment`, `supplier_credit_refund`).\nDocument-coupled payments (`sale_payment`, `purchase_payment`,\n`credit_note_refund`, `purchase_return_refund`) are rejected with\n`409 Conflict`.",
+        "operationId": "payments_reverse_payment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Operational payment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReversePaymentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Operational payment reversed (or idempotent replay)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationalPaymentDetailResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Operational payment not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Payment kind is document-coupled, already reversed, idempotency conflict, counterparty account busy, active downstream credit refund, or active return tender refund conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Blank or oversized reason or invalid idempotency key",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/product-groups": {
       "get": {
         "tags": [
@@ -11232,6 +11316,29 @@
           },
           "unit_cost": {
             "type": "string"
+          }
+        }
+      },
+      "ReversePaymentRequest": {
+        "type": "object",
+        "description": "Request payload for reversing a standalone operational account payment via\nan auditable contra-entry.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional retry key (trimmed, 1..=100 characters). Re-sending the same\nkey with the same reason returns `200 OK` with the reversed payment\ninstead of failing with `409 Conflict`.",
+            "maxLength": 100
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why this payment is being reversed. Required, non-blank after trimming,\nat most 500 characters.",
+            "maxLength": 500,
+            "minLength": 1
           }
         }
       },
