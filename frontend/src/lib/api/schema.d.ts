@@ -265,6 +265,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/credit-notes/{id}/reverse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reverse a credit note via an auditable contra-entry and matching
+         *     `credit_note_reversal` stock movements.
+         * @description Reverses the credit note's revenue, customer AR, and any wallet refund
+         *     journal lines atomically while deducting the returned inventory back out of
+         *     stock. Accessible to both `owner` and `manager` roles. Rejects zero-total
+         *     credit notes (no journal entry), double reversals, active downstream credit
+         *     refunds, and insufficient stock with `409 Conflict`.
+         */
+        post: operations["credit_notes_reverse_credit_note"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/customers": {
         parameters: {
             query?: never;
@@ -3748,6 +3773,20 @@ export interface components {
             unit_code: string;
             unit_cost: string;
         };
+        /** @description Request payload for reversing a credit note via an auditable contra-entry. */
+        ReverseCreditNoteRequest: {
+            /**
+             * @description Optional retry key (trimmed, 1..=100 characters). Re-sending the same
+             *     key with the same reason returns `200 OK` with the reversed credit note
+             *     instead of failing with `409 Conflict`.
+             */
+            idempotency_key?: string | null;
+            /**
+             * @description Why this credit note is being reversed. Required, non-blank after
+             *     trimming, at most 500 characters.
+             */
+            reason: string;
+        };
         /**
          * @description Request payload for reversing a standalone operational account payment via
          *     an auditable contra-entry.
@@ -5469,6 +5508,69 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    credit_notes_reverse_credit_note: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Credit note ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReverseCreditNoteRequest"];
+            };
+        };
+        responses: {
+            /** @description Credit note reversed (or idempotent replay) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreditNoteResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credit note not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Zero-total credit note with no ledger entry, already reversed, idempotency conflict, active downstream credit refund, insufficient stock, or busy sale/product/customer account */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Blank or oversized reason or invalid idempotency key */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -9,7 +9,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -19,16 +19,18 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::credit_notes::model::{CreditNoteDetail, CreditNoteSurplusMode, ReturnLine};
-use crate::credit_notes::service::{self, CreditNotesError};
+use crate::credit_notes::service::{self, CreditNotesError, ReverseCreditNoteInput};
 use crate::error::AppError;
 use crate::extract::{AppJson, AppPath};
 use crate::sales::model::SaleStatus;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/sales/{id}/credit-notes",
-        get(sale_credit_notes).post(create_credit_note),
-    )
+    Router::new()
+        .route(
+            "/sales/{id}/credit-notes",
+            get(sale_credit_notes).post(create_credit_note),
+        )
+        .route("/credit-notes/{id}/reverse", post(reverse_credit_note))
 }
 
 // --- DTOs ---------------------------------------------------------------
@@ -57,6 +59,20 @@ pub struct CreateCreditNoteRequest {
     pub surplus_mode: CreditNoteSurplusMode,
     /// Optional retry key. A repeated create with the same key and sale
     /// returns the first note instead of issuing another one.
+    #[schema(max_length = 100)]
+    pub idempotency_key: Option<String>,
+}
+
+/// Request payload for reversing a credit note via an auditable contra-entry.
+#[derive(Deserialize, ToSchema)]
+pub struct ReverseCreditNoteRequest {
+    /// Why this credit note is being reversed. Required, non-blank after
+    /// trimming, at most 500 characters.
+    #[schema(min_length = 1, max_length = 500)]
+    pub reason: String,
+    /// Optional retry key (trimmed, 1..=100 characters). Re-sending the same
+    /// key with the same reason returns `200 OK` with the reversed credit note
+    /// instead of failing with `409 Conflict`.
     #[schema(max_length = 100)]
     pub idempotency_key: Option<String>,
 }
@@ -300,6 +316,53 @@ async fn sale_credit_notes(
     }))
 }
 
+/// Reverse a credit note via an auditable contra-entry and matching
+/// `credit_note_reversal` stock movements.
+///
+/// Reverses the credit note's revenue, customer AR, and any wallet refund
+/// journal lines atomically while deducting the returned inventory back out of
+/// stock. Accessible to both `owner` and `manager` roles. Rejects zero-total
+/// credit notes (no journal entry), double reversals, active downstream credit
+/// refunds, and insufficient stock with `409 Conflict`.
+#[utoipa::path(
+    post,
+    operation_id = "credit_notes_reverse_credit_note",
+    path = "/api/v1/credit-notes/{id}/reverse",
+    tag = "credit_notes",
+    params(("id" = Uuid, Path, description = "Credit note ID")),
+    request_body = ReverseCreditNoteRequest,
+    responses(
+        (status = 200, description = "Credit note reversed (or idempotent replay)", body = CreditNoteResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Credit note not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Zero-total credit note with no ledger entry, already reversed, idempotency conflict, active downstream credit refund, insufficient stock, or busy sale/product/customer account",
+         body = crate::openapi::Problem, content_type = "application/problem+json"),
+        (status = 422, description = "Blank or oversized reason or invalid idempotency key",
+         body = crate::openapi::Problem, content_type = "application/problem+json"),
+    )
+)]
+async fn reverse_credit_note(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(credit_note_id): AppPath<Uuid>,
+    AppJson(body): AppJson<ReverseCreditNoteRequest>,
+) -> Result<Json<CreditNoteResponse>, AppError> {
+    let detail = service::reverse(
+        &state.pool,
+        credit_note_id,
+        ReverseCreditNoteInput {
+            reason: body.reason,
+            idempotency_key: body.idempotency_key,
+            actor_id: user.id(),
+        },
+    )
+    .await?;
+
+    Ok(Json(to_response(detail)))
+}
+
 // --- Mapping ------------------------------------------------------------
 
 use crate::money::{format_money, format_quantity};
@@ -355,7 +418,9 @@ fn to_response(detail: CreditNoteDetail) -> CreditNoteResponse {
 impl From<CreditNotesError> for AppError {
     fn from(err: CreditNotesError) -> Self {
         match err {
-            CreditNotesError::SaleNotFound => AppError::NotFound,
+            CreditNotesError::SaleNotFound | CreditNotesError::CreditNoteNotFound => {
+                AppError::NotFound
+            }
             CreditNotesError::SaleNotCreditable => AppError::Conflict(err.to_string()),
             CreditNotesError::ExceedsReturnable {
                 product_name,
@@ -365,6 +430,15 @@ impl From<CreditNotesError> for AppError {
                 "cannot return {} of {product_name}: only {} left to return",
                 format_quantity(requested),
                 format_quantity(available)
+            )),
+            CreditNotesError::InsufficientStock {
+                product_name,
+                available,
+                required,
+            } => AppError::Conflict(format!(
+                "insufficient stock for {product_name}: available {}, requested {}",
+                format_quantity(available),
+                format_quantity(required)
             )),
             CreditNotesError::Empty
             | CreditNotesError::QuantityNotPositive
@@ -378,9 +452,15 @@ impl From<CreditNotesError> for AppError {
             | CreditNotesError::IdempotencyKeyTooLong
             | CreditNotesError::ProductNotInSale
             | CreditNotesError::CustomerRequiredForCredit => AppError::Validation(err.to_string()),
+            CreditNotesError::Validation(detail) => AppError::Validation(detail),
             CreditNotesError::RefundExceedsSale { .. }
             | CreditNotesError::InsufficientWalletRefundCapacity { .. }
-            | CreditNotesError::CustomerBusy => AppError::Conflict(err.to_string()),
+            | CreditNotesError::CustomerBusy
+            | CreditNotesError::ZeroTotalNoLedgerEntry
+            | CreditNotesError::ReversalBusy
+            | CreditNotesError::AlreadyReversed
+            | CreditNotesError::IdempotencyConflict
+            | CreditNotesError::DownstreamCreditRefundActive => AppError::Conflict(err.to_string()),
             CreditNotesError::QuantityRuleConflict => {
                 AppError::Conflict(crate::error::QUANTITY_RULE_CONFLICT_MESSAGE.into())
             }

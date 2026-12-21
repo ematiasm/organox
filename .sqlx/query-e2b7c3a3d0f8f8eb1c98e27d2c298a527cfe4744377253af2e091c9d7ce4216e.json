@@ -1,0 +1,39 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                INSERT INTO stock_movements\n                    (id, product_id, reason, quantity, note, created_by,\n                     sale_id, purchase_id, credit_note_id, purchase_return_id)\n                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        {
+          "Custom": {
+            "name": "movement_reason",
+            "kind": {
+              "Enum": [
+                "purchase",
+                "sale",
+                "adjustment",
+                "loss",
+                "return",
+                "purchase_return",
+                "credit_note_reversal",
+                "purchase_return_reversal"
+              ]
+            }
+          }
+        },
+        "Numeric",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e2b7c3a3d0f8f8eb1c98e27d2c298a527cfe4744377253af2e091c9d7ce4216e"
+}
