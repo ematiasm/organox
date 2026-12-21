@@ -3500,6 +3500,90 @@
         }
       }
     },
+    "/api/v1/purchase-returns/{id}/reverse": {
+      "post": {
+        "tags": [
+          "purchase_returns"
+        ],
+        "summary": "Reverse a purchase return via an auditable contra-entry and matching\n`purchase_return_reversal` stock movements.",
+        "description": "Reverses the purchase return's purchases-cost, supplier AP, and any wallet\nrefund journal lines atomically while restoring the returned inventory back\ninto stock. Accessible to both `owner` and `manager` roles. Rejects\nzero-total purchase returns (no journal entry), double reversals, and active\ndownstream credit refunds with `409 Conflict`.",
+        "operationId": "purchase_returns_reverse_purchase_return",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Purchase return ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReversePurchaseReturnRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Purchase return reversed (or idempotent replay)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurchaseReturnResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Purchase return not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Zero-total purchase return with no ledger entry, already reversed, idempotency conflict, active downstream credit refund, or busy purchase/product/supplier account",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Blank or oversized reason or invalid idempotency key",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/purchases": {
       "get": {
         "tags": [
@@ -11444,6 +11528,29 @@
           "reason": {
             "type": "string",
             "description": "Why this payment is being reversed. Required, non-blank after trimming,\nat most 500 characters.",
+            "maxLength": 500,
+            "minLength": 1
+          }
+        }
+      },
+      "ReversePurchaseReturnRequest": {
+        "type": "object",
+        "description": "Request payload for reversing a purchase return via an auditable contra-entry.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional retry key (trimmed, 1..=100 characters). Re-sending the same\nkey with the same reason returns `200 OK` with the reversed purchase\nreturn instead of failing with `409 Conflict`.",
+            "maxLength": 100
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why this purchase return is being reversed. Required, non-blank after\ntrimming, at most 500 characters.",
             "maxLength": 500,
             "minLength": 1
           }

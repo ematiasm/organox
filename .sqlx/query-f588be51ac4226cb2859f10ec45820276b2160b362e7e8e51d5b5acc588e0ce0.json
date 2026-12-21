@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT pr.id\n        FROM purchase_returns pr\n        WHERE pr.purchase_id = $1\n          AND NOT EXISTS (\n              SELECT 1\n              FROM journal_entries je\n              JOIN journal_entries rev ON rev.reverses_entry_id = je.id\n              WHERE je.purchase_return_id = pr.id\n                AND je.entry_type = 'purchase_return'\n          )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchase_returns",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f588be51ac4226cb2859f10ec45820276b2160b362e7e8e51d5b5acc588e0ce0"
+}

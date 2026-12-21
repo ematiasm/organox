@@ -37,6 +37,7 @@ mod reversal_reads;
 mod reversals_credit_notes;
 mod reversals_ledger;
 mod reversals_payments;
+mod reversals_purchase_returns;
 mod sales;
 mod schema_baseline;
 mod security;

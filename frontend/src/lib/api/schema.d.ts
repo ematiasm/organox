@@ -929,6 +929,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/purchase-returns/{id}/reverse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reverse a purchase return via an auditable contra-entry and matching
+         *     `purchase_return_reversal` stock movements.
+         * @description Reverses the purchase return's purchases-cost, supplier AP, and any wallet
+         *     refund journal lines atomically while restoring the returned inventory back
+         *     into stock. Accessible to both `owner` and `manager` roles. Rejects
+         *     zero-total purchase returns (no journal entry), double reversals, and active
+         *     downstream credit refunds with `409 Conflict`.
+         */
+        post: operations["purchase_returns_reverse_purchase_return"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/purchases": {
         parameters: {
             query?: never;
@@ -3801,6 +3826,20 @@ export interface components {
             /**
              * @description Why this payment is being reversed. Required, non-blank after trimming,
              *     at most 500 characters.
+             */
+            reason: string;
+        };
+        /** @description Request payload for reversing a purchase return via an auditable contra-entry. */
+        ReversePurchaseReturnRequest: {
+            /**
+             * @description Optional retry key (trimmed, 1..=100 characters). Re-sending the same
+             *     key with the same reason returns `200 OK` with the reversed purchase
+             *     return instead of failing with `409 Conflict`.
+             */
+            idempotency_key?: string | null;
+            /**
+             * @description Why this purchase return is being reversed. Required, non-blank after
+             *     trimming, at most 500 characters.
              */
             reason: string;
         };
@@ -7402,6 +7441,69 @@ export interface operations {
             };
             /** @description Product not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchase_returns_reverse_purchase_return: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Purchase return ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReversePurchaseReturnRequest"];
+            };
+        };
+        responses: {
+            /** @description Purchase return reversed (or idempotent replay) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PurchaseReturnResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase return not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Zero-total purchase return with no ledger entry, already reversed, idempotency conflict, active downstream credit refund, or busy purchase/product/supplier account */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Blank or oversized reason or invalid idempotency key */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

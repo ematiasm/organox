@@ -6,9 +6,13 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 use super::model::{
-    CreatedPurchaseReturn, MAX_IDEMPOTENCY_KEY_LEN, MAX_REASON_LEN, ReturnLine, SurplusMode,
+    CreatedPurchaseReturn, MAX_IDEMPOTENCY_KEY_LEN, MAX_REASON_LEN, PurchaseReturnDetail,
+    ReturnLine, SurplusMode,
 };
 use super::repository::{self, NewPurchaseReturn, PurchaseReturnsSummary, RepoError};
+use super::reversals::{self, PurchaseReturnReversalError};
+use crate::accounts::{IdempotencyKeyError, normalize_idempotency_key};
+use crate::ledger::normalize_reversal_reason;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PurchaseReturnsError {
@@ -96,8 +100,53 @@ pub enum PurchaseReturnsError {
     #[error("the supplier account is busy, retry")]
     SupplierBusy,
 
+    #[error("purchase return not found")]
+    PurchaseReturnNotFound,
+
+    #[error("zero-total purchase returns have no ledger entry to reverse")]
+    ZeroTotalNoLedgerEntry,
+
+    #[error("the purchase, product, or supplier account is busy, retry")]
+    ReversalBusy,
+
+    #[error("this purchase return has already been reversed")]
+    AlreadyReversed,
+
+    #[error("this idempotency key was already used with a different reversal payload")]
+    IdempotencyConflict,
+
+    #[error(
+        "cannot reverse purchase return because its credit has an active credit refund; reverse the credit refund first"
+    )]
+    DownstreamCreditRefundActive,
+
+    #[error("{0}")]
+    Validation(String),
+
     #[error("internal purchase-return error")]
     Internal(#[from] RepoError),
+}
+
+impl From<PurchaseReturnReversalError> for PurchaseReturnsError {
+    fn from(err: PurchaseReturnReversalError) -> Self {
+        match err {
+            PurchaseReturnReversalError::NotFound => Self::PurchaseReturnNotFound,
+            PurchaseReturnReversalError::ZeroTotalNoLedgerEntry => Self::ZeroTotalNoLedgerEntry,
+            PurchaseReturnReversalError::Busy => Self::ReversalBusy,
+            PurchaseReturnReversalError::AlreadyReversed => Self::AlreadyReversed,
+            PurchaseReturnReversalError::IdempotencyConflict => Self::IdempotencyConflict,
+            PurchaseReturnReversalError::DownstreamCreditRefundActive => {
+                Self::DownstreamCreditRefundActive
+            }
+            PurchaseReturnReversalError::Internal(repo) => map_repo_error(repo),
+        }
+    }
+}
+
+pub struct ReversePurchaseReturnInput {
+    pub reason: String,
+    pub idempotency_key: Option<String>,
+    pub actor_id: Uuid,
 }
 
 fn map_repo_error(err: RepoError) -> PurchaseReturnsError {
@@ -228,4 +277,30 @@ pub async fn create(
     )
     .await
     .map_err(map_repo_error)
+}
+
+/// Reverse a purchase return via an auditable contra-entry and matching
+/// `purchase_return_reversal` stock movements after validating the operator
+/// reason and optional idempotency key.
+pub async fn reverse(
+    pool: &PgPool,
+    purchase_return_id: Uuid,
+    input: ReversePurchaseReturnInput,
+) -> Result<PurchaseReturnDetail, PurchaseReturnsError> {
+    let reason = normalize_reversal_reason(&input.reason)
+        .map_err(|err| PurchaseReturnsError::Validation(err.to_string()))?;
+    let idempotency_key =
+        normalize_idempotency_key(input.idempotency_key.as_deref()).map_err(|err| match err {
+            IdempotencyKeyError::Missing => PurchaseReturnsError::IdempotencyKeyMissing,
+            IdempotencyKeyError::TooLong => PurchaseReturnsError::IdempotencyKeyTooLong,
+        })?;
+
+    Ok(reversals::reverse_purchase_return(
+        pool,
+        purchase_return_id,
+        &reason,
+        idempotency_key,
+        input.actor_id,
+    )
+    .await?)
 }

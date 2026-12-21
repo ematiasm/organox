@@ -165,6 +165,65 @@ enforces these rules and answers `409`/`422`; the schema is the backstop. The
 money ceiling remains `purchase_returns_total_ceiling_check`
 (`migrations/0001_init.sql:2789-2792`).
 
+## Contra-entry reversals (`POST /api/v1/purchase-returns/{id}/reverse`)
+
+An issued purchase return is append-only and never deleted or edited. When a
+purchase return was issued in error, either an `owner` or a `manager`
+(`AuthUser`) can reverse it via `POST /api/v1/purchase-returns/{id}/reverse`
+with `{ reason, idempotency_key? }`:
+
+- **Validation (`422`)**: `reason` is required, trimmed, and bounded to
+  `1..=500` characters (`crate::ledger::normalize_reversal_reason`). Optional
+  `idempotency_key` is trimmed and bounded to `1..=100` characters.
+- **Zero-total policy (`409`)**: a zero-total purchase return posts no
+  `journal_entries` row and therefore has no ledger entry to reverse; requests
+  targeting it return `409 Conflict` (`zero-total purchase returns have no
+  ledger entry to reverse`).
+- **Global lock order (`SET LOCAL lock_timeout = '5s'`, SQLSTATE `55P03` -> `409`)**:
+  1. Parent `purchases` row `FOR NO KEY UPDATE`.
+  2. Affected `products` rows `FOR NO KEY UPDATE` in deterministic
+     `product_id ASC` order (deduplicated from the purchase return's
+     `stock_movements` where `reason = 'purchase_return'`; subsumes `FOR SHARE`
+     from `product_quantities_are_valid()` and `FOR KEY SHARE` FK RI checks
+     without lock upgrades, matching `purchase_returns::create`'s
+     `purchases -> products (product_id ASC) -> supplier advisory lock`
+     hierarchy with zero AB-BA deadlock cycle).
+  3. Supplier AP `ledger_account_id` advisory lock (`ledger::lock_account`).
+  4. Target `journal_entries` row `FOR UPDATE` inside `ledger::post_reversal`.
+- **Scoped idempotency (`200` / `409`)**: checked before `already_reversed` and
+  the downstream credit refund guard using
+  `(idempotency_scope = pr_entry_id, entry_type = 'reversal', idempotency_key)`
+  and a canonical SHA-256 hash of `(pr_entry_id, reason)`. Repeating the exact
+  same key and reason returns `200 OK` with the reversed
+  `PurchaseReturnResponse`. Reusing a key with a different reason returns
+  `409 Conflict`. Reversing an already-reversed purchase return without a
+  matching idempotency key returns `409 Conflict`.
+- **Safety guards (`409`) & stock restoration**:
+  - **Downstream credit refund guard**: if unapplied supplier credit granted by
+    this purchase return was refunded via
+    `POST /api/v1/suppliers/{id}/credit-refunds` and that `credit_refund` entry
+    is still active, reversal is rejected until the credit refund is reversed
+    first (`POST /api/v1/payments/{id}/reverse`).
+  - **Stock restoration (no shortfall guard)**: reversing a purchase return
+    restores the returned units back into inventory
+    (`MovementReason::PurchaseReturnReversal`, sign `+1`), so stock never
+    decreases and reversal succeeds even when current product stock is `0`.
+- **Atomic writes**: inside the same transaction, `ledger::post_reversal` posts
+  one 1:1 mirrored `entry_type = 'reversal'` journal entry
+  (`reverses_entry_id = pr_entry_id`, `note = reason`), reversing purchases
+  cost, supplier AP, and any `purchase_return_refund` wallet `cash_leg` lines
+  (visible as `reversal_out` on `GET /api/v1/wallets/{id}/movements`), and
+  inserts one `stock_movements` row with `reason = 'purchase_return_reversal'`,
+  `purchase_return_id = pr.id`, preserved `unit_cost`, and `note = reason`
+  mirroring every original `purchase_return` movement.
+- **Freed return ceilings**: both read projections (`for_purchase`,
+  `returnable_lines`, `remaining_tenders`) and write-side ceilings
+  (`returned_so_far`, `returnable_lines`, `remaining_tenders`, and the DB
+  triggers `purchase_returns_fit_purchase_total` /
+  `purchase_return_items_fit_purchase_line`) exclude reversed purchase returns,
+  so freed quantities, amounts, and wallet tender refund capacities can be
+  re-returned on a new purchase return.
+
 ## API
 
 All routes require an authenticated session (`401` without a cookie) and use
@@ -173,8 +232,9 @@ directions.
 
 | Method | Route | What it does |
 |---|---|---|
-| GET | `/api/v1/purchases/{id}/returns` | `200` `PurchaseReturnsSummaryResponse`: `purchase_doc_number` (`null` while draft), frozen `supplier_tax_id`, purchase totals, `purchase_outstanding`, `wallet_refundable_capacity`, returnable lines (each with `product_name`, `product_sku`, `unit_code` snapshots from the completed purchase), and issued returns (each carrying sequential `doc_number`, `payment_id` and `payment_doc_number` when a wallet-refund operational payment was recorded or `null` otherwise, and `operator: { id, display_name } \| null` `ActorRef`, preserved even if the issuing user is later deactivated) in a `REPEATABLE READ, READ ONLY` snapshot (`404` unknown purchase) |
-| POST | `/api/v1/purchases/{id}/returns` | Creates a return from `{reason?, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}` (`reason` may be omitted, `null` or blank, at most 500 characters, and is `null` in the response when none was given); `201` fresh / `200` replay `PurchaseReturnResponse` (including sequential `doc_number` assigned from `purchase_returns_doc_number_seq`, `payment_id` and `payment_doc_number` when wallet refunds were posted — preserved on replays without advancing either sequence — `operator: { id, display_name } \| null`, and frozen `product_name`, `product_sku`, `unit_code` on each item) |
+| GET | `/api/v1/purchases/{id}/returns` | `200` `PurchaseReturnsSummaryResponse`: `purchase_doc_number` (`null` while draft), frozen `supplier_tax_id`, purchase totals, `purchase_outstanding`, `wallet_refundable_capacity`, returnable lines (each with `product_name`, `product_sku`, `unit_code` snapshots from the completed purchase), and issued returns (each carrying sequential `doc_number`, `payment_id` and `payment_doc_number` when a wallet-refund operational payment was recorded or `null` otherwise, reversal metadata `is_reversed`, `reversal_entry_id`, `reversed_at`, `reversal_reason`, and `operator: { id, display_name } \| null` `ActorRef`, preserved even if the issuing user is later deactivated) in a `REPEATABLE READ, READ ONLY` snapshot (`404` unknown purchase) |
+| POST | `/api/v1/purchases/{id}/returns` | Creates a return from `{reason?, items: [{product_id, quantity}], surplus_mode?, idempotency_key?}` (`reason` may be omitted, `null` or blank, at most 500 characters, and is `null` in the response when none was given); `201` fresh / `200` replay `PurchaseReturnResponse` (including sequential `doc_number` assigned from `purchase_returns_doc_number_seq`, `payment_id` and `payment_doc_number` when wallet refunds were posted — preserved on replays without advancing either sequence — reversal metadata `is_reversed`, `reversal_entry_id`, `reversed_at`, `reversal_reason`, `operator: { id, display_name } \| null`, and frozen `product_name`, `product_sku`, `unit_code` on each item) |
+| POST | `/api/v1/purchase-returns/{id}/reverse` | Reverses a purchase return via a contra journal entry and `purchase_return_reversal` stock movements from `{reason, idempotency_key?}`; `200` `PurchaseReturnResponse` (reversed or idempotent replay, with `is_reversed = true`, `reversal_entry_id`, `reversed_at`, `reversal_reason`), `404` missing, `409` zero-total / already reversed / idempotency conflict / active downstream credit refund / busy lock, `422` invalid reason or key |
 
 ## UI
 

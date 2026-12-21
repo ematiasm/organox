@@ -413,7 +413,8 @@ All routes require a session (`401` without a cookie). Errors use
 - **Orphan drafts**: old abandoned drafts are not cleaned up automatically.
 
 See `docs/purchase-returns.md` for returning merchandise against a completed
-purchase.
+purchase — including auditable contra-entry reversals of mistaken purchase
+returns (`POST /api/v1/purchase-returns/{id}/reverse`).
 
 ## Lifecycle
 
