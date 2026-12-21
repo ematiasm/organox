@@ -1,0 +1,285 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            p.id,\n            p.doc_number,\n            p.kind,\n            p.direction,\n            p.total,\n            p.customer_id,\n            c.name AS \"customer_name?\",\n            p.supplier_id,\n            sup.name AS \"supplier_name?\",\n            p.sale_id,\n            s.doc_number AS \"sale_doc_number?\",\n            p.purchase_id,\n            pur.doc_number AS \"purchase_doc_number?\",\n            p.credit_note_id,\n            cn.doc_number AS \"credit_note_doc_number?\",\n            p.purchase_return_id,\n            pr.doc_number AS \"purchase_return_doc_number?\",\n            p.note,\n            u.id AS \"operator_id?\",\n            u.display_name AS \"operator_display_name?\",\n            p.created_at,\n            COUNT(*) OVER () AS \"row_total!\"\n        FROM payments p\n        LEFT JOIN customers c ON c.id = p.customer_id\n        LEFT JOIN suppliers sup ON sup.id = p.supplier_id\n        LEFT JOIN sales s ON s.id = p.sale_id\n        LEFT JOIN purchases pur ON pur.id = p.purchase_id\n        LEFT JOIN credit_notes cn ON cn.id = p.credit_note_id\n        LEFT JOIN purchase_returns pr ON pr.id = p.purchase_return_id\n        LEFT JOIN users u ON u.id = p.created_by\n        WHERE ($1::text IS NULL OR p.kind = $1)\n          AND ($2::text IS NULL OR p.direction = $2)\n          AND (\n              $3::uuid IS NULL\n              OR EXISTS (\n                  SELECT 1\n                  FROM payment_tenders pt_w\n                  WHERE pt_w.payment_id = p.id\n                    AND pt_w.wallet_id = $3\n              )\n          )\n          AND (\n              $4::uuid IS NULL\n              OR EXISTS (\n                  SELECT 1\n                  FROM payment_tenders pt_m\n                  WHERE pt_m.payment_id = p.id\n                    AND pt_m.payment_method_id = $4\n              )\n          )\n          AND ($5::uuid IS NULL OR p.customer_id = $5)\n          AND ($6::uuid IS NULL OR p.supplier_id = $6)\n          AND ($7::timestamptz IS NULL OR p.created_at >= $7)\n          AND ($8::timestamptz IS NULL OR p.created_at <= $8)\n          AND (\n              $9::text IS NULL\n              OR CAST(p.doc_number AS TEXT) ILIKE $9::text ESCAPE E'\\\\'\n              OR ('PAY-' || CAST(p.doc_number AS TEXT)) ILIKE $9::text ESCAPE E'\\\\'\n              OR ('PAG-' || CAST(p.doc_number AS TEXT)) ILIKE $9::text ESCAPE E'\\\\'\n              OR p.note ILIKE $9::text ESCAPE E'\\\\'\n              OR c.name ILIKE $9::text ESCAPE E'\\\\'\n              OR sup.name ILIKE $9::text ESCAPE E'\\\\'\n              OR EXISTS (\n                  SELECT 1\n                  FROM payment_tenders pt_q\n                  WHERE pt_q.payment_id = p.id\n                    AND (\n                        pt_q.reference_number ILIKE $9::text ESCAPE E'\\\\'\n                        OR pt_q.note ILIKE $9::text ESCAPE E'\\\\'\n                    )\n              )\n          )\n        ORDER BY p.created_at DESC, p.id DESC\n        LIMIT $10 OFFSET $11\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "doc_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "direction",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "direction"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "total",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "total"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "customer_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "customer_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "customer_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "customers",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "supplier_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "supplier_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "supplier_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "suppliers",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "sale_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "sale_id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "sale_doc_number?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sales",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "purchase_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "purchase_id"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "purchase_doc_number?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "credit_note_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "credit_note_id"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "credit_note_doc_number?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "credit_notes",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "purchase_return_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "purchase_return_id"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "purchase_return_doc_number?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "purchase_returns",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "operator_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "operator_display_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "row_total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Timestamptz",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "ad7cceb869126ebb1e61e68d12f85c6723998e998dde068adb68d28442cd4df3"
+}

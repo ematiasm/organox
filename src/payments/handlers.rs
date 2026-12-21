@@ -23,6 +23,11 @@ use crate::extract::{AppJson, AppPath, AppQuery};
 use crate::payments::model::{
     PaymentMethod, WalletMovement, WalletMovementKind, WalletWithBalance,
 };
+use crate::payments::operational::{OperationalPaymentKind, PaymentDirection};
+use crate::payments::operational_reads::{
+    OperationalPaymentDetail, OperationalPaymentListItem, OperationalPaymentTender,
+    OperationalPaymentsFilter,
+};
 use crate::payments::service::{
     self, CreateMethodInput, CreateWalletInput, ManualMovementInput, PaymentsError,
     UpdateMethodInput, UpdateWalletInput,
@@ -30,6 +35,8 @@ use crate::payments::service::{
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/payments", get(list_payments))
+        .route("/payments/{id}", get(get_payment))
         .route("/wallets", get(list_wallets).post(create_wallet))
         .route("/wallets/{id}", get(get_wallet).patch(update_wallet))
         .route(
@@ -93,10 +100,135 @@ pub struct WalletMovementResponse {
     /// `supplier_account_payment`, or `supplier_account_refund`:
     /// which payment method was used.
     pub payment_method_id: Option<Uuid>,
+    /// Unified operational payment header id (`payments.id`) when this movement
+    /// belongs to an operational payment; `null` for manual movements and
+    /// legacy baseline rows lacking a `payments` header.
+    pub payment_id: Option<Uuid>,
+    /// Sequential operational payment document number (`payments.doc_number`),
+    /// or `null` when no operational payment header is linked.
+    pub payment_doc_number: Option<i64>,
+    /// Optional external payment reference recorded on the linked tender, or
+    /// `null` when absent.
+    pub reference_number: Option<String>,
     pub note: Option<String>,
     /// Public operator attribution for the user who recorded the movement.
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
+}
+
+/// Query filters and pagination for `GET /api/v1/payments`.
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListOperationalPaymentsQuery {
+    /// Filter by operational payment kind.
+    pub kind: Option<OperationalPaymentKind>,
+    /// Filter by cash direction (`inflow` or `outflow`).
+    pub direction: Option<PaymentDirection>,
+    /// Filter payments having at least one tender targeting this wallet.
+    pub wallet_id: Option<Uuid>,
+    /// Filter payments having at least one tender using this payment method.
+    pub payment_method_id: Option<Uuid>,
+    /// Filter by customer counterparty.
+    pub customer_id: Option<Uuid>,
+    /// Filter by supplier counterparty.
+    pub supplier_id: Option<Uuid>,
+    /// Inclusive lower bound on `created_at` (RFC 3339 timestamp).
+    pub from: Option<DateTime<Utc>>,
+    /// Inclusive upper bound on `created_at` (RFC 3339 timestamp).
+    pub to: Option<DateTime<Utc>>,
+    /// Case-insensitive substring search across payment `doc_number` (raw or
+    /// `PAY-`/`PAG-` prefixed), tender `reference_number`, tender/payment `note`,
+    /// customer name, and supplier name.
+    pub q: Option<String>,
+    /// Maximum number of payments to return (default 50, clamped to 1..=200).
+    pub limit: Option<i64>,
+    /// Payments to skip from the newest (default 0, clamped >= 0).
+    pub offset: Option<i64>,
+}
+
+/// One tender leg inside an operational payment detail response.
+#[derive(Serialize, ToSchema)]
+pub struct OperationalPaymentTenderResponse {
+    pub id: Uuid,
+    pub line_no: i16,
+    pub payment_method_id: Uuid,
+    pub payment_method_name: String,
+    pub wallet_id: Uuid,
+    pub wallet_name: String,
+    #[schema(value_type = String, example = "150.00")]
+    pub amount: String,
+    pub reference_number: Option<String>,
+    pub note: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Summary item returned by `GET /api/v1/payments`.
+#[derive(Serialize, ToSchema)]
+pub struct OperationalPaymentListItemResponse {
+    pub id: Uuid,
+    pub doc_number: i64,
+    pub kind: OperationalPaymentKind,
+    pub direction: PaymentDirection,
+    #[schema(value_type = String, example = "150.00")]
+    pub total: String,
+    pub customer_id: Option<Uuid>,
+    pub customer_name: Option<String>,
+    pub supplier_id: Option<Uuid>,
+    pub supplier_name: Option<String>,
+    pub sale_id: Option<Uuid>,
+    pub sale_doc_number: Option<i64>,
+    pub purchase_id: Option<Uuid>,
+    pub purchase_doc_number: Option<i64>,
+    pub credit_note_id: Option<Uuid>,
+    pub credit_note_doc_number: Option<i64>,
+    pub purchase_return_id: Option<Uuid>,
+    pub purchase_return_doc_number: Option<i64>,
+    pub tenders_count: i64,
+    pub payment_method_names: Vec<String>,
+    pub wallet_names: Vec<String>,
+    pub reference_numbers: Vec<String>,
+    pub note: Option<String>,
+    /// Public operator attribution for the user who recorded the payment.
+    pub operator: Option<crate::auth::ActorRef>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Paginated list of operational payments.
+#[derive(Serialize, ToSchema)]
+pub struct OperationalPaymentsPageResponse {
+    pub items: Vec<OperationalPaymentListItemResponse>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+/// Full operational payment detail returned by `GET /api/v1/payments/{id}`.
+#[derive(Serialize, ToSchema)]
+pub struct OperationalPaymentDetailResponse {
+    pub id: Uuid,
+    pub doc_number: i64,
+    pub kind: OperationalPaymentKind,
+    pub direction: PaymentDirection,
+    #[schema(value_type = String, example = "150.00")]
+    pub total: String,
+    pub journal_entry_id: Uuid,
+    pub customer_id: Option<Uuid>,
+    pub customer_name: Option<String>,
+    pub supplier_id: Option<Uuid>,
+    pub supplier_name: Option<String>,
+    pub sale_id: Option<Uuid>,
+    pub sale_doc_number: Option<i64>,
+    pub purchase_id: Option<Uuid>,
+    pub purchase_doc_number: Option<i64>,
+    pub credit_note_id: Option<Uuid>,
+    pub credit_note_doc_number: Option<i64>,
+    pub purchase_return_id: Option<Uuid>,
+    pub purchase_return_doc_number: Option<i64>,
+    pub note: Option<String>,
+    /// Public operator attribution for the user who recorded the payment.
+    pub operator: Option<crate::auth::ActorRef>,
+    pub created_at: DateTime<Utc>,
+    pub tenders: Vec<OperationalPaymentTenderResponse>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -169,6 +301,79 @@ pub struct ManualMovementRequest {
 }
 
 // --- Handlers -----------------------------------------------------------
+
+/// List unified operational payments, newest first, with optional filters.
+#[utoipa::path(
+    get,
+    operation_id = "payments_list_payments",
+    path = "/api/v1/payments",
+    tag = "payments",
+    params(ListOperationalPaymentsQuery),
+    responses(
+        (status = 200, description = "Operational payments page", body = OperationalPaymentsPageResponse),
+        (status = 400, description = "Malformed query parameter", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn list_payments(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppQuery(query): AppQuery<ListOperationalPaymentsQuery>,
+) -> Result<Json<OperationalPaymentsPageResponse>, AppError> {
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let offset = query.offset.unwrap_or(0).max(0);
+    let filter = OperationalPaymentsFilter {
+        kind: query.kind,
+        direction: query.direction,
+        wallet_id: query.wallet_id,
+        payment_method_id: query.payment_method_id,
+        customer_id: query.customer_id,
+        supplier_id: query.supplier_id,
+        from: query.from,
+        to: query.to,
+        q: query.q,
+        limit,
+        offset,
+    };
+
+    let page = service::list_operational_payments(&state.pool, &filter).await?;
+    Ok(Json(OperationalPaymentsPageResponse {
+        items: page
+            .items
+            .into_iter()
+            .map(to_operational_payment_list_item_response)
+            .collect(),
+        total: page.total,
+        limit: page.limit,
+        offset: page.offset,
+    }))
+}
+
+/// Inspect one operational payment with its full ordered tender breakdown.
+#[utoipa::path(
+    get,
+    operation_id = "payments_get_payment",
+    path = "/api/v1/payments/{id}",
+    tag = "payments",
+    params(("id" = Uuid, Path, description = "Operational payment id")),
+    responses(
+        (status = 200, description = "Operational payment detail", body = OperationalPaymentDetailResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Operational payment not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_payment(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+) -> Result<Json<OperationalPaymentDetailResponse>, AppError> {
+    let payment = service::get_operational_payment(&state.pool, id).await?;
+    Ok(Json(to_operational_payment_detail_response(payment)))
+}
 
 /// List wallets with their calculated balance.
 #[utoipa::path(
@@ -494,9 +699,93 @@ fn to_movement_response(row: WalletMovement) -> WalletMovementResponse {
         sale_id: row.sale_id,
         purchase_id: row.purchase_id,
         payment_method_id: row.payment_method_id,
+        payment_id: row.payment_id,
+        payment_doc_number: row.payment_doc_number,
+        reference_number: row.reference_number,
         note: row.note,
         operator: row.operator,
         created_at: row.created_at,
+    }
+}
+
+fn to_operational_payment_tender_response(
+    tender: OperationalPaymentTender,
+) -> OperationalPaymentTenderResponse {
+    OperationalPaymentTenderResponse {
+        id: tender.id,
+        line_no: tender.line_no,
+        payment_method_id: tender.payment_method_id,
+        payment_method_name: tender.payment_method_name,
+        wallet_id: tender.wallet_id,
+        wallet_name: tender.wallet_name,
+        amount: format_money(tender.amount),
+        reference_number: tender.reference_number,
+        note: tender.note,
+        created_at: tender.created_at,
+    }
+}
+
+fn to_operational_payment_list_item_response(
+    item: OperationalPaymentListItem,
+) -> OperationalPaymentListItemResponse {
+    OperationalPaymentListItemResponse {
+        id: item.id,
+        doc_number: item.doc_number,
+        kind: item.kind,
+        direction: item.direction,
+        total: format_money(item.total),
+        customer_id: item.customer_id,
+        customer_name: item.customer_name,
+        supplier_id: item.supplier_id,
+        supplier_name: item.supplier_name,
+        sale_id: item.sale_id,
+        sale_doc_number: item.sale_doc_number,
+        purchase_id: item.purchase_id,
+        purchase_doc_number: item.purchase_doc_number,
+        credit_note_id: item.credit_note_id,
+        credit_note_doc_number: item.credit_note_doc_number,
+        purchase_return_id: item.purchase_return_id,
+        purchase_return_doc_number: item.purchase_return_doc_number,
+        tenders_count: item.tenders_count,
+        payment_method_names: item.payment_method_names,
+        wallet_names: item.wallet_names,
+        reference_numbers: item.reference_numbers,
+        note: item.note,
+        operator: item.operator,
+        created_at: item.created_at,
+    }
+}
+
+fn to_operational_payment_detail_response(
+    payment: OperationalPaymentDetail,
+) -> OperationalPaymentDetailResponse {
+    OperationalPaymentDetailResponse {
+        id: payment.id,
+        doc_number: payment.doc_number,
+        kind: payment.kind,
+        direction: payment.direction,
+        total: format_money(payment.total),
+        journal_entry_id: payment.journal_entry_id,
+        customer_id: payment.customer_id,
+        customer_name: payment.customer_name,
+        supplier_id: payment.supplier_id,
+        supplier_name: payment.supplier_name,
+        sale_id: payment.sale_id,
+        sale_doc_number: payment.sale_doc_number,
+        purchase_id: payment.purchase_id,
+        purchase_doc_number: payment.purchase_doc_number,
+        credit_note_id: payment.credit_note_id,
+        credit_note_doc_number: payment.credit_note_doc_number,
+        purchase_return_id: payment.purchase_return_id,
+        purchase_return_doc_number: payment.purchase_return_doc_number,
+        note: payment.note,
+        operator: payment.operator,
+        created_at: payment.created_at,
+        tenders: payment
+            .tenders
+            .into_iter()
+            .map(to_operational_payment_tender_response)
+            .collect(),
     }
 }
 
@@ -507,7 +796,9 @@ impl From<PaymentsError> for AppError {
         match err {
             PaymentsError::Validation(detail) => AppError::Validation(detail),
             PaymentsError::WalletInactive => AppError::Validation(err.to_string()),
-            PaymentsError::WalletNotFound | PaymentsError::MethodNotFound => AppError::NotFound,
+            PaymentsError::WalletNotFound
+            | PaymentsError::MethodNotFound
+            | PaymentsError::PaymentNotFound => AppError::NotFound,
             PaymentsError::NameTaken => {
                 AppError::Conflict("the name is already in use".to_string())
             }

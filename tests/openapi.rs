@@ -412,6 +412,8 @@ fn user_identity_and_actor_ref_schemas_are_documented() {
         "PurchaseReturnResponse",
         "MovementResponse",
         "WalletMovementResponse",
+        "OperationalPaymentListItemResponse",
+        "OperationalPaymentDetailResponse",
         "AccountStatementEntryResponse",
         "ReceiptLogResponse",
         "SupplierAccountStatementEntryResponse",
@@ -848,4 +850,105 @@ fn operational_payments_returns_schemas_are_documented() {
             "{schema_name}.payment_doc_number must be nullable integer: {raw}"
         );
     }
+}
+
+#[test]
+fn operational_payments_read_api_and_wallet_movements_are_documented() {
+    let spec = spec_json();
+    let paths = spec["paths"].as_object().expect("paths object");
+
+    for path in ["/api/v1/payments", "/api/v1/payments/{id}"] {
+        let entry = paths
+            .get(path)
+            .unwrap_or_else(|| panic!("missing documented path {path}"));
+        assert!(entry.get("get").is_some(), "missing GET on {path}");
+    }
+
+    let schemas = &spec["components"]["schemas"];
+
+    assert_eq!(
+        schemas["PaymentDirection"]["enum"],
+        json!(["inflow", "outflow"])
+    );
+    assert_eq!(
+        schemas["OperationalPaymentKind"]["enum"],
+        json!([
+            "sale_payment",
+            "purchase_payment",
+            "customer_receipt",
+            "supplier_payment",
+            "credit_note_refund",
+            "purchase_return_refund",
+            "customer_credit_refund",
+            "supplier_credit_refund"
+        ])
+    );
+
+    for (schema_name, field) in [
+        ("OperationalPaymentListItemResponse", "total"),
+        ("OperationalPaymentDetailResponse", "total"),
+        ("OperationalPaymentTenderResponse", "amount"),
+    ] {
+        let raw = serde_json::to_string(&schemas[schema_name]["properties"][field])
+            .unwrap_or_else(|_| panic!("{schema_name}.{field} missing"));
+        assert!(
+            raw.contains("\"string\"")
+                && !raw.contains("\"number\"")
+                && !raw.contains("\"object\""),
+            "{schema_name}.{field} must be string: {raw}"
+        );
+    }
+
+    for field in [
+        "id",
+        "doc_number",
+        "kind",
+        "direction",
+        "total",
+        "tenders_count",
+        "payment_method_names",
+        "wallet_names",
+        "reference_numbers",
+        "operator",
+        "created_at",
+    ] {
+        assert!(
+            schemas["OperationalPaymentListItemResponse"]["properties"]
+                .get(field)
+                .is_some(),
+            "OperationalPaymentListItemResponse.{field} missing"
+        );
+    }
+
+    for field in ["items", "total", "limit", "offset"] {
+        assert!(
+            schemas["OperationalPaymentsPageResponse"]["properties"]
+                .get(field)
+                .is_some(),
+            "OperationalPaymentsPageResponse.{field} missing"
+        );
+    }
+
+    for field in ["journal_entry_id", "tenders"] {
+        assert!(
+            schemas["OperationalPaymentDetailResponse"]["properties"]
+                .get(field)
+                .is_some(),
+            "OperationalPaymentDetailResponse.{field} missing"
+        );
+    }
+
+    // WalletMovementResponse carries optional operational payment enrichment.
+    let wm_props = &schemas["WalletMovementResponse"]["properties"];
+    for field in ["payment_id", "payment_doc_number", "reference_number"] {
+        assert!(
+            wm_props.get(field).is_some(),
+            "WalletMovementResponse.{field} missing"
+        );
+    }
+    let wm_doc_raw = serde_json::to_string(&wm_props["payment_doc_number"]).unwrap();
+    assert!(
+        wm_doc_raw.contains("\"integer\"") && wm_doc_raw.contains("\"null\""),
+        "WalletMovementResponse.payment_doc_number must be nullable integer: {wm_doc_raw}"
+    );
 }

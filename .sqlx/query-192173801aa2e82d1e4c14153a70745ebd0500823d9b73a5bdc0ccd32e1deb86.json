@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT jl.id,\n                       je.id AS journal_entry_id,\n                       je.seq,\n                       je.entry_type AS \"entry_type: JournalEntryType\",\n                       jl.debit,\n                       jl.credit,\n                       CASE\n                           WHEN je.sale_id IS NOT NULL THEN je.sale_id\n                           WHEN je.credit_note_id IS NOT NULL THEN cn.sale_id\n                           ELSE NULL\n                       END AS sale_id,\n                       CASE\n                           WHEN je.purchase_id IS NOT NULL THEN je.purchase_id\n                           WHEN je.purchase_return_id IS NOT NULL THEN pr.purchase_id\n                           ELSE NULL\n                       END AS purchase_id,\n                       jl.payment_method_id,\n                       je.note,\n                       je.created_by,\n                       u.id AS \"operator_id?\",\n                       u.display_name AS \"operator_display_name?\",\n                       je.posted_at\n                FROM journal_lines jl\n                JOIN journal_entries je ON je.id = jl.entry_id\n                LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id\n                LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id\n                LEFT JOIN users u ON u.id = je.created_by\n                WHERE jl.account_id = $1\n                  AND (je.seq, jl.line_no) < ($2, $3)\n                ORDER BY je.seq DESC, jl.line_no DESC\n                LIMIT $4\n                ",
+  "query": "\n                SELECT jl.id,\n                       je.id AS journal_entry_id,\n                       je.seq,\n                       je.entry_type AS \"entry_type: JournalEntryType\",\n                       jl.debit,\n                       jl.credit,\n                       CASE\n                           WHEN je.sale_id IS NOT NULL THEN je.sale_id\n                           WHEN je.credit_note_id IS NOT NULL THEN cn.sale_id\n                           ELSE NULL\n                       END AS sale_id,\n                       CASE\n                           WHEN je.purchase_id IS NOT NULL THEN je.purchase_id\n                           WHEN je.purchase_return_id IS NOT NULL THEN pr.purchase_id\n                           ELSE NULL\n                       END AS purchase_id,\n                       jl.payment_method_id,\n                       p.id AS \"payment_id?\",\n                       p.doc_number AS \"payment_doc_number?\",\n                       pt.reference_number AS \"reference_number?\",\n                       je.note,\n                       je.created_by,\n                       u.id AS \"operator_id?\",\n                       u.display_name AS \"operator_display_name?\",\n                       je.posted_at\n                FROM journal_lines jl\n                JOIN journal_entries je ON je.id = jl.entry_id\n                LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.id\n                LEFT JOIN payments p ON p.id = pt.payment_id\n                LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id\n                LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id\n                LEFT JOIN users u ON u.id = je.created_by\n                WHERE jl.account_id = $1\n                  AND (je.seq, jl.line_no) < ($2, $3)\n                ORDER BY je.seq DESC, jl.line_no DESC\n                LIMIT $4\n                ",
   "describe": {
     "columns": [
       {
@@ -112,6 +112,39 @@
       },
       {
         "ordinal": 9,
+        "name": "payment_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "payment_doc_number?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "payments",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "reference_number?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "payment_tenders",
+            "name": "reference_number"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
         "name": "note",
         "type_info": "Text",
         "origin": {
@@ -122,7 +155,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 13,
         "name": "created_by",
         "type_info": "Uuid",
         "origin": {
@@ -133,7 +166,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 14,
         "name": "operator_id?",
         "type_info": "Uuid",
         "origin": {
@@ -144,7 +177,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 15,
         "name": "operator_display_name?",
         "type_info": "Text",
         "origin": {
@@ -155,7 +188,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 16,
         "name": "posted_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -184,6 +217,9 @@
       null,
       null,
       true,
+      false,
+      false,
+      true,
       true,
       false,
       false,
@@ -191,5 +227,5 @@
       false
     ]
   },
-  "hash": "f7eb6aff2ea4355cd3243e545661389a35725a650ec03c198d0d23d4485f9606"
+  "hash": "192173801aa2e82d1e4c14153a70745ebd0500823d9b73a5bdc0ccd32e1deb86"
 }

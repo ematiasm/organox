@@ -497,6 +497,40 @@ export interface paths {
         patch: operations["payments_update_payment_method"];
         trace?: never;
     };
+    "/api/v1/payments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List unified operational payments, newest first, with optional filters. */
+        get: operations["payments_list_payments"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/payments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect one operational payment with its full ordered tender breakdown. */
+        get: operations["payments_get_payment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/product-groups": {
         parameters: {
             query?: never;
@@ -2585,6 +2619,122 @@ export interface components {
             signed_quantity: string;
             unit_cost?: string | null;
         };
+        /** @description Full operational payment detail returned by `GET /api/v1/payments/{id}`. */
+        OperationalPaymentDetailResponse: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int64 */
+            credit_note_doc_number?: number | null;
+            /** Format: uuid */
+            credit_note_id?: string | null;
+            /** Format: uuid */
+            customer_id?: string | null;
+            customer_name?: string | null;
+            direction: components["schemas"]["PaymentDirection"];
+            /** Format: int64 */
+            doc_number: number;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            journal_entry_id: string;
+            kind: components["schemas"]["OperationalPaymentKind"];
+            note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
+            /** Format: int64 */
+            purchase_doc_number?: number | null;
+            /** Format: uuid */
+            purchase_id?: string | null;
+            /** Format: int64 */
+            purchase_return_doc_number?: number | null;
+            /** Format: uuid */
+            purchase_return_id?: string | null;
+            /** Format: int64 */
+            sale_doc_number?: number | null;
+            /** Format: uuid */
+            sale_id?: string | null;
+            /** Format: uuid */
+            supplier_id?: string | null;
+            supplier_name?: string | null;
+            tenders: components["schemas"]["OperationalPaymentTenderResponse"][];
+            /** @example 150.00 */
+            total: string;
+        };
+        /**
+         * @description Operational business event represented by a row in `payments`.
+         * @enum {string}
+         */
+        OperationalPaymentKind: "sale_payment" | "purchase_payment" | "customer_receipt" | "supplier_payment" | "credit_note_refund" | "purchase_return_refund" | "customer_credit_refund" | "supplier_credit_refund";
+        /** @description Summary item returned by `GET /api/v1/payments`. */
+        OperationalPaymentListItemResponse: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int64 */
+            credit_note_doc_number?: number | null;
+            /** Format: uuid */
+            credit_note_id?: string | null;
+            /** Format: uuid */
+            customer_id?: string | null;
+            customer_name?: string | null;
+            direction: components["schemas"]["PaymentDirection"];
+            /** Format: int64 */
+            doc_number: number;
+            /** Format: uuid */
+            id: string;
+            kind: components["schemas"]["OperationalPaymentKind"];
+            note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
+            payment_method_names: string[];
+            /** Format: int64 */
+            purchase_doc_number?: number | null;
+            /** Format: uuid */
+            purchase_id?: string | null;
+            /** Format: int64 */
+            purchase_return_doc_number?: number | null;
+            /** Format: uuid */
+            purchase_return_id?: string | null;
+            reference_numbers: string[];
+            /** Format: int64 */
+            sale_doc_number?: number | null;
+            /** Format: uuid */
+            sale_id?: string | null;
+            /** Format: uuid */
+            supplier_id?: string | null;
+            supplier_name?: string | null;
+            /** Format: int64 */
+            tenders_count: number;
+            /** @example 150.00 */
+            total: string;
+            wallet_names: string[];
+        };
+        /** @description One tender leg inside an operational payment detail response. */
+        OperationalPaymentTenderResponse: {
+            /** @example 150.00 */
+            amount: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            line_no: number;
+            note?: string | null;
+            /** Format: uuid */
+            payment_method_id: string;
+            payment_method_name: string;
+            reference_number?: string | null;
+            /** Format: uuid */
+            wallet_id: string;
+            wallet_name: string;
+        };
+        /** @description Paginated list of operational payments. */
+        OperationalPaymentsPageResponse: {
+            items: components["schemas"]["OperationalPaymentListItemResponse"][];
+            /** Format: int64 */
+            limit: number;
+            /** Format: int64 */
+            offset: number;
+            /** Format: int64 */
+            total: number;
+        };
         /**
          * @description One completed purchase that still has an open payable on the supplier's
          *     account.
@@ -2691,6 +2841,11 @@ export interface components {
             /** @example 175.00 */
             total_outstanding: string;
         };
+        /**
+         * @description Cash direction of an operational payment from the business's perspective.
+         * @enum {string}
+         */
+        PaymentDirection: "inflow" | "outflow";
         PaymentMethodResponse: {
             /** Format: date-time */
             created_at: string;
@@ -4412,6 +4567,19 @@ export interface components {
             note?: string | null;
             operator?: components["schemas"]["ActorRef"] | null;
             /**
+             * Format: int64
+             * @description Sequential operational payment document number (`payments.doc_number`),
+             *     or `null` when no operational payment header is linked.
+             */
+            payment_doc_number?: number | null;
+            /**
+             * Format: uuid
+             * @description Unified operational payment header id (`payments.id`) when this movement
+             *     belongs to an operational payment; `null` for manual movements and
+             *     legacy baseline rows lacking a `payments` header.
+             */
+            payment_id?: string | null;
+            /**
              * Format: uuid
              * @description Set for `sale_payment`, `sale_refund`, `account_payment`,
              *     `account_payment_refund`, `purchase_payment`, `purchase_refund`,
@@ -4425,6 +4593,11 @@ export interface components {
              *     money paid out or came back for.
              */
             purchase_id?: string | null;
+            /**
+             * @description Optional external payment reference recorded on the linked tender, or
+             *     `null` when absent.
+             */
+            reference_number?: string | null;
             /**
              * Format: uuid
              * @description Set only for a `sale_payment` or `sale_refund`: which sale moved this money.
@@ -5881,6 +6054,112 @@ export interface operations {
             };
             /** @description Invalid input */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payments_list_payments: {
+        parameters: {
+            query?: {
+                /** @description Filter by operational payment kind. */
+                kind?: components["schemas"]["OperationalPaymentKind"];
+                /** @description Filter by cash direction (`inflow` or `outflow`). */
+                direction?: components["schemas"]["PaymentDirection"];
+                /** @description Filter payments having at least one tender targeting this wallet. */
+                wallet_id?: string;
+                /** @description Filter payments having at least one tender using this payment method. */
+                payment_method_id?: string;
+                /** @description Filter by customer counterparty. */
+                customer_id?: string;
+                /** @description Filter by supplier counterparty. */
+                supplier_id?: string;
+                /** @description Inclusive lower bound on `created_at` (RFC 3339 timestamp). */
+                from?: string;
+                /** @description Inclusive upper bound on `created_at` (RFC 3339 timestamp). */
+                to?: string;
+                /**
+                 * @description Case-insensitive substring search across payment `doc_number` (raw or
+                 *     `PAY-`/`PAG-` prefixed), tender `reference_number`, tender/payment `note`,
+                 *     customer name, and supplier name.
+                 */
+                q?: string;
+                /** @description Maximum number of payments to return (default 50, clamped to 1..=200). */
+                limit?: number;
+                /** @description Payments to skip from the newest (default 0, clamped >= 0). */
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Operational payments page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationalPaymentsPageResponse"];
+                };
+            };
+            /** @description Malformed query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payments_get_payment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Operational payment id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Operational payment detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationalPaymentDetailResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Operational payment not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

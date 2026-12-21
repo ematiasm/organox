@@ -143,15 +143,52 @@ or `purchase_returns` document and one balanced journal entry:
   - `customer_credit` / `supplier_credit`: leaves the unallocated remainder of
     `return_credit` as usable credit on the party's sub-ledger account.
 
+## Operational payments read API
+
+Every operational cash event (`sale_payment`, `purchase_payment`,
+`customer_receipt`, `supplier_payment`, `credit_note_refund`,
+`purchase_return_refund`, `customer_credit_refund`, `supplier_credit_refund`)
+persists a unified header in `payments` (with its sequential `doc_number`
+formatted as `PAY-`/`PAG-`) and one row per cash tender in `payment_tenders`.
+Manual wallet movements (`expense`, `adjustment_in`, `adjustment_out`) and
+zero-cash/100%-on-account documents never create a `payments` row.
+
+- **`GET /api/v1/payments`** returns a paginated list (`items`, `total`,
+  `limit`, `offset`) ordered newest first (`created_at DESC, id DESC`). It
+  supports optional filters:
+  - `kind`: one of the 8 `OperationalPaymentKind` values
+  - `direction`: `inflow` or `outflow`
+  - `wallet_id`: payments with at least one tender targeting this wallet
+  - `payment_method_id`: payments with at least one tender using this method
+  - `customer_id` / `supplier_id`: counterparty filter
+  - `from` / `to`: inclusive RFC 3339 timestamp bounds on `created_at`
+  - `q`: case-insensitive substring search (with SQL `LIKE` escaping) across
+    `doc_number` (raw or `PAY-`/`PAG-` prefixed), tender `reference_number`,
+    tender or payment `note`, customer name, and supplier name
+  - `limit` (default 50, clamped to 1..=200) and `offset` (default 0, clamped >= 0)
+- **`GET /api/v1/payments/{id}`** returns the full payment header
+  (`journal_entry_id`, counterparty, linked document ID and `doc_number`,
+  `operator`) plus its ordered `tenders[]` (`line_no ASC`).
+- **`GET /api/v1/wallets/{id}/movements`** left-joins `payment_tenders` and
+  `payments` onto `journal_lines.id`, exposing optional `payment_id`,
+  `payment_doc_number`, and `reference_number` on operational movements while
+  returning `null` for manual movements (`expense`, `wallet_adjustment`) and
+  legacy baseline rows lacking a `payments` header.
+
+Authorization matches all operational read routes: any authenticated session
+(`owner` or `manager`) is permitted; unauthenticated requests receive `401`.
+
 ## API
 
 | Method | Route | What it does |
 |---|---|---|
+| GET | `/api/v1/payments` | Paginated operational payments list, newest first, with `kind`, `direction`, `wallet_id`, `payment_method_id`, `customer_id`, `supplier_id`, `from`, `to`, `q`, `limit`, `offset` filters |
+| GET | `/api/v1/payments/{id}` | Full operational payment detail with `journal_entry_id`, linked document summary, `operator`, and ordered `tenders[]` |
 | GET | `/api/v1/wallets` | Wallets with their derived balance |
 | POST | `/api/v1/wallets` | Create a wallet (and its `wallet` ledger account) |
 | GET | `/api/v1/wallets/{id}` | One wallet with its derived balance |
 | PATCH | `/api/v1/wallets/{id}` | Rename or (de)activate |
-| GET | `/api/v1/wallets/{id}/movements?limit=&before_id=` | Recent wallet movements, newest first (`limit` 1..=200, default 50); ordered by `(seq DESC, line_no DESC)` with `operator: ActorRef \| null` |
+| GET | `/api/v1/wallets/{id}/movements?limit=&before_id=` | Recent wallet movements, newest first (`limit` 1..=200, default 50); ordered by `(seq DESC, line_no DESC)` with `operator: ActorRef \| null` and optional `payment_id`, `payment_doc_number`, `reference_number` |
 | POST | `/api/v1/wallets/{id}/movements` | Record a manual `expense`, `adjustment_in`, or `adjustment_out` |
 | GET | `/api/v1/payment-methods?include_inactive=` | Methods with their target wallet and active state |
 | POST | `/api/v1/payment-methods` | Create a method |
