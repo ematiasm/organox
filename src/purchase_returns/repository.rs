@@ -166,6 +166,10 @@ struct StoredReturn {
     reason: Option<String>,
     payment_id: Option<Uuid>,
     payment_doc_number: Option<i64>,
+    is_reversed: bool,
+    reversal_entry_id: Option<Uuid>,
+    reversed_at: Option<DateTime<Utc>>,
+    reversal_reason: Option<String>,
     created_by: Uuid,
     created_at: DateTime<Utc>,
     operator: Option<crate::auth::ActorRef>,
@@ -213,6 +217,13 @@ where
                    SELECT SUM(pri.quantity)
                    FROM purchase_return_items pri
                    WHERE pri.purchase_item_id = pi.id
+                     AND NOT EXISTS (
+                         SELECT 1
+                         FROM journal_entries je
+                         JOIN journal_entries rev ON rev.reverses_entry_id = je.id
+                         WHERE je.purchase_return_id = pri.purchase_return_id
+                           AND je.entry_type = 'purchase_return'
+                     )
                ), 0) AS "returned_quantity!: Decimal"
         FROM purchase_items pi
         JOIN products p ON p.id = pi.product_id
@@ -301,12 +312,20 @@ where
                    pr.reason,
                    p.id AS "payment_id?",
                    p.doc_number AS "payment_doc_number?",
+                   (rev.id IS NOT NULL) AS "is_reversed!",
+                   rev.id AS "reversal_entry_id?",
+                   rev.posted_at AS "reversed_at?",
+                   rev.note AS "reversal_reason?",
                    pr.created_by,
                    pr.created_at AS "created_at!",
                    u.id AS "operator_id?",
                    u.display_name AS "operator_display_name?"
             FROM purchase_returns pr
             LEFT JOIN payments p ON p.purchase_return_id = pr.id
+            LEFT JOIN journal_entries pr_je
+              ON pr_je.purchase_return_id = pr.id
+             AND pr_je.entry_type = 'purchase_return'
+            LEFT JOIN journal_entries rev ON rev.reverses_entry_id = pr_je.id
             LEFT JOIN users u ON u.id = pr.created_by
             WHERE pr.purchase_id = $1 AND pr.idempotency_key = $2
             ORDER BY pr.created_at, pr.id
@@ -326,6 +345,10 @@ where
             reason: row.reason,
             payment_id: row.payment_id,
             payment_doc_number: row.payment_doc_number,
+            is_reversed: row.is_reversed,
+            reversal_entry_id: row.reversal_entry_id,
+            reversed_at: row.reversed_at,
+            reversal_reason: row.reversal_reason,
             created_by: row.created_by,
             created_at: row.created_at,
             operator: crate::auth::ActorRef::from_optional(
@@ -345,12 +368,20 @@ where
                    pr.reason,
                    p.id AS "payment_id?",
                    p.doc_number AS "payment_doc_number?",
+                   (rev.id IS NOT NULL) AS "is_reversed!",
+                   rev.id AS "reversal_entry_id?",
+                   rev.posted_at AS "reversed_at?",
+                   rev.note AS "reversal_reason?",
                    pr.created_by,
                    pr.created_at AS "created_at!",
                    u.id AS "operator_id?",
                    u.display_name AS "operator_display_name?"
             FROM purchase_returns pr
             LEFT JOIN payments p ON p.purchase_return_id = pr.id
+            LEFT JOIN journal_entries pr_je
+              ON pr_je.purchase_return_id = pr.id
+             AND pr_je.entry_type = 'purchase_return'
+            LEFT JOIN journal_entries rev ON rev.reverses_entry_id = pr_je.id
             LEFT JOIN users u ON u.id = pr.created_by
             WHERE pr.purchase_id = $1
             ORDER BY pr.created_at, pr.id
@@ -369,6 +400,10 @@ where
             reason: row.reason,
             payment_id: row.payment_id,
             payment_doc_number: row.payment_doc_number,
+            is_reversed: row.is_reversed,
+            reversal_entry_id: row.reversal_entry_id,
+            reversed_at: row.reversed_at,
+            reversal_reason: row.reversal_reason,
             created_by: row.created_by,
             created_at: row.created_at,
             operator: crate::auth::ActorRef::from_optional(
@@ -571,6 +606,10 @@ fn attach_children(
             reason: ret.reason,
             payment_id: ret.payment_id,
             payment_doc_number: ret.payment_doc_number,
+            is_reversed: ret.is_reversed,
+            reversal_entry_id: ret.reversal_entry_id,
+            reversed_at: ret.reversed_at,
+            reversal_reason: ret.reversal_reason,
             created_by: ret.created_by,
             created_at: ret.created_at,
             operator: ret.operator,
@@ -658,7 +697,11 @@ pub async fn for_purchase(
     });
 
     let returns = load_returns_in(&mut tx, purchase_id, None).await?;
-    let returned_total = returns.iter().map(|r| r.ret.total).sum::<Decimal>();
+    let returned_total = returns
+        .iter()
+        .filter(|r| !r.ret.is_reversed)
+        .map(|r| r.ret.total)
+        .sum::<Decimal>();
     let returnable_total = (purchase_total - returned_total).max(Decimal::ZERO);
 
     let purchase_outstanding = supplier_accounts::outstanding_for_purchase_in(&mut tx, purchase_id)
@@ -1363,6 +1406,10 @@ pub async fn create(
                 reason: new.reason.map(str::to_string),
                 payment_id,
                 payment_doc_number,
+                is_reversed: false,
+                reversal_entry_id: None,
+                reversed_at: None,
+                reversal_reason: None,
                 created_by: new.created_by,
                 created_at,
                 operator,

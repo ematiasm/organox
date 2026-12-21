@@ -188,6 +188,14 @@ pub struct OperationalPaymentListItemResponse {
     pub wallet_names: Vec<String>,
     pub reference_numbers: Vec<String>,
     pub note: Option<String>,
+    /// Whether the underlying journal entry has been reversed by a contra-entry.
+    pub is_reversed: bool,
+    /// Journal entry id of the contra-entry reversal, or `null` when active.
+    pub reversal_entry_id: Option<Uuid>,
+    /// Timestamp when the contra-entry reversal was posted, or `null` when active.
+    pub reversed_at: Option<DateTime<Utc>>,
+    /// Reason recorded on the contra-entry reversal, or `null` when active or omitted.
+    pub reversal_reason: Option<String>,
     /// Public operator attribution for the user who recorded the payment.
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
@@ -225,6 +233,14 @@ pub struct OperationalPaymentDetailResponse {
     pub purchase_return_id: Option<Uuid>,
     pub purchase_return_doc_number: Option<i64>,
     pub note: Option<String>,
+    /// Whether the underlying journal entry has been reversed by a contra-entry.
+    pub is_reversed: bool,
+    /// Journal entry id of the contra-entry reversal, or `null` when active.
+    pub reversal_entry_id: Option<Uuid>,
+    /// Timestamp when the contra-entry reversal was posted, or `null` when active.
+    pub reversed_at: Option<DateTime<Utc>>,
+    /// Reason recorded on the contra-entry reversal, or `null` when active or omitted.
+    pub reversal_reason: Option<String>,
     /// Public operator attribution for the user who recorded the payment.
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
@@ -289,10 +305,11 @@ pub struct ManualMovementRequest {
     /// `expense`, `adjustment_in` or `adjustment_out`. The system-owned kinds
     /// `sale_payment`, `sale_refund`, `account_payment`,
     /// `account_payment_refund`, `purchase_payment`, `purchase_refund`,
-    /// `supplier_account_payment` and `supplier_account_refund` are rejected:
-    /// that money is recorded by charging or returning a sale, collecting or
-    /// refunding a customer's account, completing a purchase, recording a
-    /// purchase return, or paying or refunding a supplier's account — never by
+    /// `supplier_account_payment`, `supplier_account_refund`, `reversal_in`,
+    /// and `reversal_out` are rejected: that money is recorded by charging or
+    /// returning a sale, collecting or refunding a customer's account,
+    /// completing a purchase, recording a purchase return, paying or refunding
+    /// a supplier's account, or reversing a document or payment — never by
     /// hand.
     pub kind: WalletMovementKind,
     #[schema(value_type = String, example = "1200.00")]
@@ -517,12 +534,13 @@ async fn list_wallet_movements(
 
 /// Record money leaving or entering a wallet by hand.
 ///
-/// All eight system-owned kinds — `sale_payment`, `sale_refund`,
+/// All ten system-owned kinds — `sale_payment`, `sale_refund`,
 /// `account_payment`, `account_payment_refund`, `purchase_payment`,
-/// `purchase_refund`, `supplier_account_payment` and
-/// `supplier_account_refund` — are rejected with 422: money that belongs to
-/// a sale, a purchase, a return or an account enters or leaves the ledger
-/// only through the flow that also writes its counterpart, never by hand.
+/// `purchase_refund`, `supplier_account_payment`, `supplier_account_refund`,
+/// `reversal_in`, and `reversal_out` — are rejected with 422: money that
+/// belongs to a sale, a purchase, a return, an account, or a contra-entry
+/// reversal enters or leaves the ledger only through the flow that also writes
+/// its counterpart, never by hand.
 #[utoipa::path(
     post,
     operation_id = "payments_record_manual_movement",
@@ -751,6 +769,10 @@ fn to_operational_payment_list_item_response(
         wallet_names: item.wallet_names,
         reference_numbers: item.reference_numbers,
         note: item.note,
+        is_reversed: item.is_reversed,
+        reversal_entry_id: item.reversal_entry_id,
+        reversed_at: item.reversed_at,
+        reversal_reason: item.reversal_reason,
         operator: item.operator,
         created_at: item.created_at,
     }
@@ -779,6 +801,10 @@ fn to_operational_payment_detail_response(
         purchase_return_id: payment.purchase_return_id,
         purchase_return_doc_number: payment.purchase_return_doc_number,
         note: payment.note,
+        is_reversed: payment.is_reversed,
+        reversal_entry_id: payment.reversal_entry_id,
+        reversed_at: payment.reversed_at,
+        reversal_reason: payment.reversal_reason,
         operator: payment.operator,
         created_at: payment.created_at,
         tenders: payment

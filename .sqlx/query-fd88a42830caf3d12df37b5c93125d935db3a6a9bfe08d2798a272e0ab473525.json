@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT jl.id,\n                   je.id AS journal_entry_id,\n                   je.seq,\n                   je.entry_type AS \"entry_type: JournalEntryType\",\n                   jl.debit,\n                   jl.credit,\n                   CASE\n                       WHEN je.sale_id IS NOT NULL THEN je.sale_id\n                       WHEN je.credit_note_id IS NOT NULL THEN cn.sale_id\n                       ELSE NULL\n                   END AS sale_id,\n                   CASE\n                       WHEN je.purchase_id IS NOT NULL THEN je.purchase_id\n                       WHEN je.purchase_return_id IS NOT NULL THEN pr.purchase_id\n                       ELSE NULL\n                   END AS purchase_id,\n                   jl.payment_method_id,\n                   p.id AS \"payment_id?\",\n                   p.doc_number AS \"payment_doc_number?\",\n                   pt.reference_number AS \"reference_number?\",\n                   je.note,\n                   je.created_by,\n                   u.id AS \"operator_id?\",\n                   u.display_name AS \"operator_display_name?\",\n                   je.posted_at\n            FROM journal_lines jl\n            JOIN journal_entries je ON je.id = jl.entry_id\n            LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.id\n            LEFT JOIN payments p ON p.id = pt.payment_id\n            LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id\n            LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id\n            LEFT JOIN users u ON u.id = je.created_by\n            WHERE jl.account_id = $1\n            ORDER BY je.seq DESC, jl.line_no DESC\n            LIMIT $2\n            ",
+  "query": "\n            SELECT jl.id,\n                   je.id AS journal_entry_id,\n                   je.seq,\n                   je.entry_type AS \"entry_type: JournalEntryType\",\n                   jl.debit,\n                   jl.credit,\n                   CASE\n                       WHEN COALESCE(je.sale_id, rev_orig_je.sale_id) IS NOT NULL\n                           THEN COALESCE(je.sale_id, rev_orig_je.sale_id)\n                       WHEN COALESCE(je.credit_note_id, rev_orig_je.credit_note_id) IS NOT NULL\n                           THEN cn.sale_id\n                       ELSE NULL\n                   END AS sale_id,\n                   CASE\n                       WHEN COALESCE(je.purchase_id, rev_orig_je.purchase_id) IS NOT NULL\n                           THEN COALESCE(je.purchase_id, rev_orig_je.purchase_id)\n                       WHEN COALESCE(je.purchase_return_id, rev_orig_je.purchase_return_id) IS NOT NULL\n                           THEN pr.purchase_id\n                       ELSE NULL\n                   END AS purchase_id,\n                   jl.payment_method_id,\n                   COALESCE(p.id, p_rev.id) AS \"payment_id?\",\n                   COALESCE(p.doc_number, p_rev.doc_number) AS \"payment_doc_number?\",\n                   pt.reference_number AS \"reference_number?\",\n                   je.note,\n                   je.created_by,\n                   u.id AS \"operator_id?\",\n                   u.display_name AS \"operator_display_name?\",\n                   je.posted_at\n            FROM journal_lines jl\n            JOIN journal_entries je ON je.id = jl.entry_id\n            LEFT JOIN journal_entries rev_orig_je ON rev_orig_je.id = je.reverses_entry_id\n            LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.id\n            LEFT JOIN payments p ON p.id = pt.payment_id\n            LEFT JOIN payments p_rev ON p_rev.journal_entry_id = je.reverses_entry_id\n            LEFT JOIN credit_notes cn ON cn.id = COALESCE(je.credit_note_id, rev_orig_je.credit_note_id)\n            LEFT JOIN purchase_returns pr ON pr.id = COALESCE(je.purchase_return_id, rev_orig_je.purchase_return_id)\n            LEFT JOIN users u ON u.id = je.created_by\n            WHERE jl.account_id = $1\n            ORDER BY je.seq DESC, jl.line_no DESC\n            LIMIT $2\n            ",
   "describe": {
     "columns": [
       {
@@ -114,23 +114,13 @@
         "ordinal": 9,
         "name": "payment_id?",
         "type_info": "Uuid",
-        "origin": {
-          "Table": {
-            "table": "payments",
-            "name": "id"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 10,
         "name": "payment_doc_number?",
         "type_info": "Int8",
-        "origin": {
-          "Table": {
-            "table": "payments",
-            "name": "doc_number"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 11,
@@ -215,8 +205,8 @@
       null,
       null,
       true,
-      false,
-      false,
+      null,
+      null,
       true,
       true,
       false,
@@ -225,5 +215,5 @@
       false
     ]
   },
-  "hash": "13a1d668bf2b947fff8732626555680f6f079128576e1c640dd738766c43db88"
+  "hash": "fd88a42830caf3d12df37b5c93125d935db3a6a9bfe08d2798a272e0ab473525"
 }

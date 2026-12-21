@@ -267,14 +267,16 @@ export const es = {
 			receipt: 'Cobro',
 			creditNote: 'Nota de crédito',
 			returnRefund: 'Reembolso por devolución',
-			creditRefund: 'Devolución de crédito'
+			creditRefund: 'Devolución de crédito',
+			reversal: 'Reversión'
 		},
 		supplierEntry: {
 			purchaseCharge: 'Compra',
 			payment: 'Pago',
 			purchaseReturn: 'Devolución de compra',
 			returnRefund: 'Reembolso por devolución',
-			creditRefund: 'Devolución de crédito'
+			creditRefund: 'Devolución de crédito',
+			reversal: 'Reversión'
 		},
 		walletMovementKind: {
 			salePayment: 'Pago de venta',
@@ -287,7 +289,9 @@ export const es = {
 			supplierCreditRefund: 'Devolución de crédito de proveedor',
 			expense: 'Gasto',
 			adjustmentIn: 'Ajuste de entrada',
-			adjustmentOut: 'Ajuste de salida'
+			adjustmentOut: 'Ajuste de salida',
+			reversalIn: 'Reversión de entrada',
+			reversalOut: 'Reversión de salida'
 		},
 		operationalPaymentKind: {
 			salePayment: 'Pago de venta',
@@ -1252,6 +1256,8 @@ export const es = {
 			purchaseReturnSubtitle: 'Devolución al proveedor · {when}',
 			paymentTitle: 'Pago',
 			paymentSubtitle: 'Pago al proveedor · {when}',
+			reversalTitle: 'Reversión',
+			reversalSubtitle: 'Asiento de reversión · {when}',
 			saleTotal: 'Total de la venta',
 			purchaseTotal: 'Total de la compra',
 			chargedOnAccount: 'Cargado a cuenta',

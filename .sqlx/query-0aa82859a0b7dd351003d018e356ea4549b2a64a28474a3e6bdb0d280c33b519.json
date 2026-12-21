@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT jl.id AS charge_line_id,\n               je.sale_id AS \"sale_id!: Uuid\",\n               (jl.debit - COALESCE(a.used, 0))::numeric(14, 2) AS \"outstanding!: Decimal\"\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        JOIN sales s ON s.id = je.sale_id\n        LEFT JOIN LATERAL (\n            SELECT SUM(la.amount) AS used\n            FROM ledger_allocations la\n            JOIN journal_lines src ON src.id = la.source_line_id\n            WHERE la.target_line_id = jl.id\n              AND NOT EXISTS (\n                  SELECT 1\n                  FROM journal_entries rev\n                  WHERE rev.reverses_entry_id = src.entry_id\n              )\n        ) a ON TRUE\n        WHERE jl.account_id = $1\n          AND jl.line_kind = 'charge'\n          AND NOT EXISTS (\n              SELECT 1\n              FROM journal_entries rev\n              WHERE rev.reverses_entry_id = je.id\n          )\n          AND jl.debit - COALESCE(a.used, 0) > 0\n        ORDER BY s.completed_at ASC, je.sale_id ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "charge_line_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sale_id!: Uuid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "sale_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "outstanding!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "0aa82859a0b7dd351003d018e356ea4549b2a64a28474a3e6bdb0d280c33b519"
+}

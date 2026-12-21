@@ -107,6 +107,14 @@ pub struct PurchaseReturnResponse {
     /// Sequential operational payment document number (`payments.doc_number`);
     /// `null` when no operational payment header was recorded.
     pub payment_doc_number: Option<i64>,
+    /// Whether this purchase return's journal entry has been reversed by a contra-entry.
+    pub is_reversed: bool,
+    /// Journal entry id of the contra-entry reversal, or `null` when active.
+    pub reversal_entry_id: Option<Uuid>,
+    /// Timestamp when the contra-entry reversal was posted, or `null` when active.
+    pub reversed_at: Option<DateTime<Utc>>,
+    /// Reason recorded on the contra-entry reversal, or `null` when active or omitted.
+    pub reversal_reason: Option<String>,
     pub created_at: DateTime<Utc>,
     /// Public operator attribution for the user who registered the return.
     pub operator: Option<crate::auth::ActorRef>,
@@ -317,6 +325,10 @@ fn to_response(detail: PurchaseReturnDetail) -> PurchaseReturnResponse {
             .collect(),
         payment_id: detail.ret.payment_id,
         payment_doc_number: detail.ret.payment_doc_number,
+        is_reversed: detail.ret.is_reversed,
+        reversal_entry_id: detail.ret.reversal_entry_id,
+        reversed_at: detail.ret.reversed_at,
+        reversal_reason: detail.ret.reversal_reason,
         created_at: detail.ret.created_at,
         operator: detail.ret.operator,
     }

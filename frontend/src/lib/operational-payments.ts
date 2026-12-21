@@ -155,6 +155,7 @@ export function customerStatementDocKind(kind: AccountEntryKind): DocNumberKind 
 			return 'credit_note';
 		case 'receipt':
 		case 'credit_refund':
+		case 'reversal':
 			return 'payment';
 	}
 }
@@ -169,6 +170,7 @@ export function supplierStatementDocKind(kind: SupplierAccountEntryKind): DocNum
 			return 'purchase_return';
 		case 'payment':
 		case 'credit_refund':
+		case 'reversal':
 			return 'payment';
 	}
 }

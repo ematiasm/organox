@@ -70,6 +70,10 @@ pub struct OperationalPaymentListItem {
     pub wallet_names: Vec<String>,
     pub reference_numbers: Vec<String>,
     pub note: Option<String>,
+    pub is_reversed: bool,
+    pub reversal_entry_id: Option<Uuid>,
+    pub reversed_at: Option<DateTime<Utc>>,
+    pub reversal_reason: Option<String>,
     pub operator: Option<ActorRef>,
     pub created_at: DateTime<Utc>,
 }
@@ -96,6 +100,10 @@ pub struct OperationalPaymentDetail {
     pub purchase_return_id: Option<Uuid>,
     pub purchase_return_doc_number: Option<i64>,
     pub note: Option<String>,
+    pub is_reversed: bool,
+    pub reversal_entry_id: Option<Uuid>,
+    pub reversed_at: Option<DateTime<Utc>>,
+    pub reversal_reason: Option<String>,
     pub operator: Option<ActorRef>,
     pub created_at: DateTime<Utc>,
     pub tenders: Vec<OperationalPaymentTender>,
@@ -278,11 +286,16 @@ pub async fn list_operational_payments(
             p.purchase_return_id,
             pr.doc_number AS "purchase_return_doc_number?",
             p.note,
+            (rev.id IS NOT NULL) AS "is_reversed!",
+            rev.id AS "reversal_entry_id?",
+            rev.posted_at AS "reversed_at?",
+            rev.note AS "reversal_reason?",
             u.id AS "operator_id?",
             u.display_name AS "operator_display_name?",
             p.created_at,
             COUNT(*) OVER () AS "row_total!"
         FROM payments p
+        LEFT JOIN journal_entries rev ON rev.reverses_entry_id = p.journal_entry_id
         LEFT JOIN customers c ON c.id = p.customer_id
         LEFT JOIN suppliers sup ON sup.id = p.supplier_id
         LEFT JOIN sales s ON s.id = p.sale_id
@@ -406,6 +419,10 @@ pub async fn list_operational_payments(
             wallet_names,
             reference_numbers,
             note: row.note,
+            is_reversed: row.is_reversed,
+            reversal_entry_id: row.reversal_entry_id,
+            reversed_at: row.reversed_at,
+            reversal_reason: row.reversal_reason,
             operator: ActorRef::from_optional(row.operator_id, row.operator_display_name),
             created_at: row.created_at,
         });
@@ -447,10 +464,15 @@ pub async fn get_operational_payment(
             p.purchase_return_id,
             pr.doc_number AS "purchase_return_doc_number?",
             p.note,
+            (rev.id IS NOT NULL) AS "is_reversed!",
+            rev.id AS "reversal_entry_id?",
+            rev.posted_at AS "reversed_at?",
+            rev.note AS "reversal_reason?",
             u.id AS "operator_id?",
             u.display_name AS "operator_display_name?",
             p.created_at
         FROM payments p
+        LEFT JOIN journal_entries rev ON rev.reverses_entry_id = p.journal_entry_id
         LEFT JOIN customers c ON c.id = p.customer_id
         LEFT JOIN suppliers sup ON sup.id = p.supplier_id
         LEFT JOIN sales s ON s.id = p.sale_id
@@ -492,6 +514,10 @@ pub async fn get_operational_payment(
         purchase_return_id: row.purchase_return_id,
         purchase_return_doc_number: row.purchase_return_doc_number,
         note: row.note,
+        is_reversed: row.is_reversed,
+        reversal_entry_id: row.reversal_entry_id,
+        reversed_at: row.reversed_at,
+        reversal_reason: row.reversal_reason,
         operator: ActorRef::from_optional(row.operator_id, row.operator_display_name),
         created_at: row.created_at,
         tenders,

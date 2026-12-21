@@ -268,14 +268,16 @@ export const en = {
 			receipt: 'Receipt',
 			creditNote: 'Credit note',
 			returnRefund: 'Return refund',
-			creditRefund: 'Credit refund'
+			creditRefund: 'Credit refund',
+			reversal: 'Reversal'
 		},
 		supplierEntry: {
 			purchaseCharge: 'Purchase',
 			payment: 'Payment',
 			purchaseReturn: 'Purchase return',
 			returnRefund: 'Return refund',
-			creditRefund: 'Credit refund'
+			creditRefund: 'Credit refund',
+			reversal: 'Reversal'
 		},
 		walletMovementKind: {
 			salePayment: 'Sale payment',
@@ -288,7 +290,9 @@ export const en = {
 			supplierCreditRefund: 'Supplier credit refund',
 			expense: 'Expense',
 			adjustmentIn: 'Adjustment in',
-			adjustmentOut: 'Adjustment out'
+			adjustmentOut: 'Adjustment out',
+			reversalIn: 'Reversal in',
+			reversalOut: 'Reversal out'
 		},
 		operationalPaymentKind: {
 			salePayment: 'Sale payment',
@@ -1244,6 +1248,8 @@ export const en = {
 			purchaseReturnSubtitle: 'Supplier return · {when}',
 			paymentTitle: 'Payment',
 			paymentSubtitle: 'Payment to supplier · {when}',
+			reversalTitle: 'Reversal',
+			reversalSubtitle: 'Contra-entry reversal · {when}',
 			saleTotal: 'Sale total',
 			purchaseTotal: 'Purchase total',
 			chargedOnAccount: 'Charged on account',

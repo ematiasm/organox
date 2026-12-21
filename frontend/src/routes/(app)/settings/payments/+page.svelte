@@ -48,6 +48,8 @@
 		| 'purchase_refund'
 		| 'supplier_account_payment'
 		| 'supplier_account_refund'
+		| 'reversal_in'
+		| 'reversal_out'
 	>;
 	const MANUAL_KINDS: { value: ManualKind; labelKey: MessagesKey }[] = [
 		{ value: 'expense', labelKey: 'enums.walletMovementKind.expense' },
@@ -67,7 +69,9 @@
 		supplier_account_refund: 'enums.walletMovementKind.supplierCreditRefund',
 		expense: 'enums.walletMovementKind.expense',
 		adjustment_in: 'enums.walletMovementKind.adjustmentIn',
-		adjustment_out: 'enums.walletMovementKind.adjustmentOut'
+		adjustment_out: 'enums.walletMovementKind.adjustmentOut',
+		reversal_in: 'enums.walletMovementKind.reversalIn',
+		reversal_out: 'enums.walletMovementKind.reversalOut'
 	};
 	// The endpoint caps at 200; 50 is the same recent-history window the product
 	// drawer shows. A full page is disclosed as possibly incomplete.

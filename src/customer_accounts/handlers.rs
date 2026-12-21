@@ -210,17 +210,23 @@ pub struct AccountStatementEntryResponse {
     pub sale_id: Option<Uuid>,
     pub credit_note_id: Option<Uuid>,
     /// Sequential document number of the originating sale (`sale_charge`),
-    /// credit note (`credit_note`, `return_refund`), or operational payment
-    /// (`receipt`, `credit_refund`); `null` for legacy baseline entries lacking
-    /// a `payments` header.
+    /// credit note (`credit_note`, `return_refund`), operational payment
+    /// (`receipt`, `credit_refund`), or reversed document (`reversal`); `null`
+    /// for legacy baseline entries lacking a `payments` header.
     pub doc_number: Option<i64>,
     /// Unified operational payment header id (`payments.id`) for cash-paired
-    /// lines (`receipt`, `return_refund`, `credit_refund`), when recorded.
+    /// lines (`receipt`, `return_refund`, `credit_refund`) or reversals of
+    /// cash-paired lines, when recorded.
     pub operational_payment_id: Option<Uuid>,
     /// Optional external payment reference recorded on the paired tender.
     pub reference_number: Option<String>,
     pub wallet_movement_id: Option<Uuid>,
     pub note: Option<String>,
+    /// Whether this entry's journal entry has been reversed by a contra-entry.
+    pub is_reversed: bool,
+    /// Journal entry id offset by this contra-entry reversal, or `null` for
+    /// original posting lines.
+    pub reverses_entry_id: Option<Uuid>,
     /// Public operator attribution for the user who recorded the entry.
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
@@ -304,6 +310,14 @@ pub struct ReceiptLogResponse {
     /// Optional external payment reference recorded on the tender.
     pub reference_number: Option<String>,
     pub note: Option<String>,
+    /// Whether this receipt's journal entry has been reversed by a contra-entry.
+    pub is_reversed: bool,
+    /// Journal entry id of the contra-entry reversal, or `null` when active.
+    pub reversal_entry_id: Option<Uuid>,
+    /// Timestamp when the contra-entry reversal was posted, or `null` when active.
+    pub reversed_at: Option<DateTime<Utc>>,
+    /// Reason recorded on the contra-entry reversal, or `null` when active or omitted.
+    pub reversal_reason: Option<String>,
     /// Public operator attribution for the user who recorded the entry.
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
@@ -683,6 +697,8 @@ fn to_statement_entry(item: AccountStatementEntry) -> AccountStatementEntryRespo
         reference_number: item.entry.reference_number,
         wallet_movement_id: item.entry.wallet_movement_id,
         note: item.entry.note,
+        is_reversed: item.entry.is_reversed,
+        reverses_entry_id: item.entry.reverses_entry_id,
         operator: item.entry.operator,
         created_at: item.entry.created_at,
     }
@@ -743,6 +759,10 @@ fn to_receipt_log(item: ReceiptLogItem) -> ReceiptLogResponse {
             .collect(),
         reference_number: item.reference_number,
         note: item.note,
+        is_reversed: item.is_reversed,
+        reversal_entry_id: item.reversal_entry_id,
+        reversed_at: item.reversed_at,
+        reversal_reason: item.reversal_reason,
         operator: item.operator,
         created_at: item.created_at,
     }

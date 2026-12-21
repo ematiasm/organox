@@ -1675,12 +1675,13 @@ export interface paths {
         put?: never;
         /**
          * Record money leaving or entering a wallet by hand.
-         * @description All eight system-owned kinds — `sale_payment`, `sale_refund`,
+         * @description All ten system-owned kinds — `sale_payment`, `sale_refund`,
          *     `account_payment`, `account_payment_refund`, `purchase_payment`,
-         *     `purchase_refund`, `supplier_account_payment` and
-         *     `supplier_account_refund` — are rejected with 422: money that belongs to
-         *     a sale, a purchase, a return or an account enters or leaves the ledger
-         *     only through the flow that also writes its counterpart, never by hand.
+         *     `purchase_refund`, `supplier_account_payment`, `supplier_account_refund`,
+         *     `reversal_in`, and `reversal_out` — are rejected with 422: money that
+         *     belongs to a sale, a purchase, a return, an account, or a contra-entry
+         *     reversal enters or leaves the ledger only through the flow that also writes
+         *     its counterpart, never by hand.
          */
         post: operations["payments_record_manual_movement"];
         delete?: never;
@@ -1710,13 +1711,15 @@ export interface components {
             /**
              * Format: int64
              * @description Sequential document number of the originating sale (`sale_charge`),
-             *     credit note (`credit_note`, `return_refund`), or operational payment
-             *     (`receipt`, `credit_refund`); `null` for legacy baseline entries lacking
-             *     a `payments` header.
+             *     credit note (`credit_note`, `return_refund`), operational payment
+             *     (`receipt`, `credit_refund`), or reversed document (`reversal`); `null`
+             *     for legacy baseline entries lacking a `payments` header.
              */
             doc_number?: number | null;
             /** Format: uuid */
             id: string;
+            /** @description Whether this entry's journal entry has been reversed by a contra-entry. */
+            is_reversed: boolean;
             /** Format: uuid */
             journal_entry_id: string;
             kind: components["schemas"]["CustomerAccountEntryKind"];
@@ -1724,12 +1727,19 @@ export interface components {
             /**
              * Format: uuid
              * @description Unified operational payment header id (`payments.id`) for cash-paired
-             *     lines (`receipt`, `return_refund`, `credit_refund`), when recorded.
+             *     lines (`receipt`, `return_refund`, `credit_refund`) or reversals of
+             *     cash-paired lines, when recorded.
              */
             operational_payment_id?: string | null;
             operator?: components["schemas"]["ActorRef"] | null;
             /** @description Optional external payment reference recorded on the paired tender. */
             reference_number?: string | null;
+            /**
+             * Format: uuid
+             * @description Journal entry id offset by this contra-entry reversal, or `null` for
+             *     original posting lines.
+             */
+            reverses_entry_id?: string | null;
             /**
              * @description Customer's running balance immediately after this entry.
              * @example 150.00
@@ -2364,6 +2374,8 @@ export interface components {
             doc_number: number;
             /** Format: uuid */
             id: string;
+            /** @description Whether this credit note's journal entry has been reversed by a contra-entry. */
+            is_reversed: boolean;
             items: components["schemas"]["CreditNoteItemResponse"][];
             operator?: components["schemas"]["ActorRef"] | null;
             /**
@@ -2381,6 +2393,18 @@ export interface components {
             /** @description The operator's reason for the return, or `null` when none was given. */
             reason?: string | null;
             refunds: components["schemas"]["CreditNoteRefundResponse"][];
+            /**
+             * Format: uuid
+             * @description Journal entry id of the contra-entry reversal, or `null` when active.
+             */
+            reversal_entry_id?: string | null;
+            /** @description Reason recorded on the contra-entry reversal, or `null` when active or omitted. */
+            reversal_reason?: string | null;
+            /**
+             * Format: date-time
+             * @description Timestamp when the contra-entry reversal was posted, or `null` when active.
+             */
+            reversed_at?: string | null;
             /**
              * Format: uuid
              * @description The sale being corrected. The sale itself never changes.
@@ -2459,7 +2483,7 @@ export interface components {
          * @description Why a customer's AR sub-ledger moved.
          * @enum {string}
          */
-        CustomerAccountEntryKind: "sale_charge" | "receipt" | "credit_note" | "return_refund" | "credit_refund";
+        CustomerAccountEntryKind: "sale_charge" | "receipt" | "credit_note" | "return_refund" | "credit_refund" | "reversal";
         /**
          * @description Complete account statement for one customer: entries in the requested
          *     order with a running balance, current position, and every sale with debt.
@@ -2589,10 +2613,11 @@ export interface components {
              * @description `expense`, `adjustment_in` or `adjustment_out`. The system-owned kinds
              *     `sale_payment`, `sale_refund`, `account_payment`,
              *     `account_payment_refund`, `purchase_payment`, `purchase_refund`,
-             *     `supplier_account_payment` and `supplier_account_refund` are rejected:
-             *     that money is recorded by charging or returning a sale, collecting or
-             *     refunding a customer's account, completing a purchase, recording a
-             *     purchase return, or paying or refunding a supplier's account — never by
+             *     `supplier_account_payment`, `supplier_account_refund`, `reversal_in`,
+             *     and `reversal_out` are rejected: that money is recorded by charging or
+             *     returning a sale, collecting or refunding a customer's account,
+             *     completing a purchase, recording a purchase return, paying or refunding
+             *     a supplier's account, or reversing a document or payment — never by
              *     hand.
              */
             kind: components["schemas"]["WalletMovementKind"];
@@ -2635,6 +2660,8 @@ export interface components {
             doc_number: number;
             /** Format: uuid */
             id: string;
+            /** @description Whether the underlying journal entry has been reversed by a contra-entry. */
+            is_reversed: boolean;
             /** Format: uuid */
             journal_entry_id: string;
             kind: components["schemas"]["OperationalPaymentKind"];
@@ -2648,6 +2675,18 @@ export interface components {
             purchase_return_doc_number?: number | null;
             /** Format: uuid */
             purchase_return_id?: string | null;
+            /**
+             * Format: uuid
+             * @description Journal entry id of the contra-entry reversal, or `null` when active.
+             */
+            reversal_entry_id?: string | null;
+            /** @description Reason recorded on the contra-entry reversal, or `null` when active or omitted. */
+            reversal_reason?: string | null;
+            /**
+             * Format: date-time
+             * @description Timestamp when the contra-entry reversal was posted, or `null` when active.
+             */
+            reversed_at?: string | null;
             /** Format: int64 */
             sale_doc_number?: number | null;
             /** Format: uuid */
@@ -2680,6 +2719,8 @@ export interface components {
             doc_number: number;
             /** Format: uuid */
             id: string;
+            /** @description Whether the underlying journal entry has been reversed by a contra-entry. */
+            is_reversed: boolean;
             kind: components["schemas"]["OperationalPaymentKind"];
             note?: string | null;
             operator?: components["schemas"]["ActorRef"] | null;
@@ -2693,6 +2734,18 @@ export interface components {
             /** Format: uuid */
             purchase_return_id?: string | null;
             reference_numbers: string[];
+            /**
+             * Format: uuid
+             * @description Journal entry id of the contra-entry reversal, or `null` when active.
+             */
+            reversal_entry_id?: string | null;
+            /** @description Reason recorded on the contra-entry reversal, or `null` when active or omitted. */
+            reversal_reason?: string | null;
+            /**
+             * Format: date-time
+             * @description Timestamp when the contra-entry reversal was posted, or `null` when active.
+             */
+            reversed_at?: string | null;
             /** Format: int64 */
             sale_doc_number?: number | null;
             /** Format: uuid */
@@ -3353,6 +3406,8 @@ export interface components {
             doc_number: number;
             /** Format: uuid */
             id: string;
+            /** @description Whether this purchase return's journal entry has been reversed by a contra-entry. */
+            is_reversed: boolean;
             items: components["schemas"]["PurchaseReturnItemResponse"][];
             operator?: components["schemas"]["ActorRef"] | null;
             /**
@@ -3372,6 +3427,18 @@ export interface components {
             /** @description The operator's reason for the return, or `null` when none was given. */
             reason?: string | null;
             refunds: components["schemas"]["PurchaseReturnRefundResponse"][];
+            /**
+             * Format: uuid
+             * @description Journal entry id of the contra-entry reversal, or `null` when active.
+             */
+            reversal_entry_id?: string | null;
+            /** @description Reason recorded on the contra-entry reversal, or `null` when active or omitted. */
+            reversal_reason?: string | null;
+            /**
+             * Format: date-time
+             * @description Timestamp when the contra-entry reversal was posted, or `null` when active.
+             */
+            reversed_at?: string | null;
             surplus_mode: components["schemas"]["SurplusMode"];
             /** @description Server-calculated total from the returned quantities and frozen unit costs. */
             total: string;
@@ -3458,6 +3525,8 @@ export interface components {
              *     or `null` for legacy baseline entries.
              */
             doc_number?: number | null;
+            /** @description Whether this receipt's journal entry has been reversed by a contra-entry. */
+            is_reversed: boolean;
             note?: string | null;
             /**
              * Format: uuid
@@ -3472,6 +3541,18 @@ export interface components {
             receipt_id: string;
             /** @description Optional external payment reference recorded on the tender. */
             reference_number?: string | null;
+            /**
+             * Format: uuid
+             * @description Journal entry id of the contra-entry reversal, or `null` when active.
+             */
+            reversal_entry_id?: string | null;
+            /** @description Reason recorded on the contra-entry reversal, or `null` when active or omitted. */
+            reversal_reason?: string | null;
+            /**
+             * Format: date-time
+             * @description Timestamp when the contra-entry reversal was posted, or `null` when active.
+             */
+            reversed_at?: string | null;
             /** Format: uuid */
             wallet_id: string;
             /** Format: uuid */
@@ -3977,7 +4058,7 @@ export interface components {
          * @description Why the supplier's account moved.
          * @enum {string}
          */
-        SupplierAccountEntryKind: "purchase_charge" | "payment" | "purchase_return" | "return_refund" | "credit_refund";
+        SupplierAccountEntryKind: "purchase_charge" | "payment" | "purchase_return" | "return_refund" | "credit_refund" | "reversal";
         /**
          * @description Complete account statement for one supplier: entries in the requested
          *     order with a running balance, current position, and every purchase with
@@ -4033,13 +4114,15 @@ export interface components {
             /**
              * Format: int64
              * @description Sequential document number of the originating purchase (`purchase_charge`),
-             *     purchase return (`purchase_return`, `return_refund`), or operational
-             *     payment (`payment`, `credit_refund`); `null` for legacy baseline entries
-             *     lacking a `payments` header.
+             *     purchase return (`purchase_return`, `return_refund`), operational
+             *     payment (`payment`, `credit_refund`), or reversed document (`reversal`);
+             *     `null` for legacy baseline entries lacking a `payments` header.
              */
             doc_number?: number | null;
             /** Format: uuid */
             id: string;
+            /** @description Whether this entry's journal entry has been reversed by a contra-entry. */
+            is_reversed: boolean;
             /** Format: uuid */
             journal_entry_id: string;
             kind: components["schemas"]["SupplierAccountEntryKind"];
@@ -4047,7 +4130,8 @@ export interface components {
             /**
              * Format: uuid
              * @description Unified operational payment header id (`payments.id`) for cash-paired
-             *     lines (`payment`, `return_refund`, `credit_refund`), when recorded.
+             *     lines (`payment`, `return_refund`, `credit_refund`) or reversals of
+             *     cash-paired lines, when recorded.
              */
             operational_payment_id?: string | null;
             operator?: components["schemas"]["ActorRef"] | null;
@@ -4057,6 +4141,12 @@ export interface components {
             purchase_return_id?: string | null;
             /** @description Optional external payment reference recorded on the paired tender. */
             reference_number?: string | null;
+            /**
+             * Format: uuid
+             * @description Journal entry id offset by this contra-entry reversal, or `null` for
+             *     original posting lines.
+             */
+            reverses_entry_id?: string | null;
             /**
              * @description Supplier's running balance immediately after this entry.
              * @example 150.00
@@ -4178,6 +4268,8 @@ export interface components {
              *     or `null` for legacy baseline entries.
              */
             doc_number?: number | null;
+            /** @description Whether this payment's journal entry has been reversed by a contra-entry. */
+            is_reversed: boolean;
             note?: string | null;
             /**
              * Format: uuid
@@ -4192,6 +4284,18 @@ export interface components {
             payment_method_id?: string | null;
             /** @description Optional external payment reference recorded on the tender. */
             reference_number?: string | null;
+            /**
+             * Format: uuid
+             * @description Journal entry id of the contra-entry reversal, or `null` when active.
+             */
+            reversal_entry_id?: string | null;
+            /** @description Reason recorded on the contra-entry reversal, or `null` when active or omitted. */
+            reversal_reason?: string | null;
+            /**
+             * Format: date-time
+             * @description Timestamp when the contra-entry reversal was posted, or `null` when active.
+             */
+            reversed_at?: string | null;
             /** Format: uuid */
             wallet_id: string;
             /** Format: uuid */
@@ -4555,7 +4659,7 @@ export interface components {
          *     plus debit/credit direction on the wallet's `cash_leg` line).
          * @enum {string}
          */
-        WalletMovementKind: "sale_payment" | "sale_refund" | "account_payment" | "account_payment_refund" | "purchase_payment" | "purchase_refund" | "supplier_account_payment" | "supplier_account_refund" | "expense" | "adjustment_in" | "adjustment_out";
+        WalletMovementKind: "sale_payment" | "sale_refund" | "account_payment" | "account_payment_refund" | "purchase_payment" | "purchase_refund" | "supplier_account_payment" | "supplier_account_refund" | "expense" | "adjustment_in" | "adjustment_out" | "reversal_in" | "reversal_out";
         WalletMovementResponse: {
             /** @description Always positive; the kind carries the sign. */
             amount: string;

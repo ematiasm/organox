@@ -117,9 +117,19 @@ pub async fn outstanding_by_purchase_in(
             FROM ledger_allocations a
             JOIN journal_lines src ON src.id = a.source_line_id
             WHERE a.target_line_id = jl.id
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM journal_entries rev
+                  WHERE rev.reverses_entry_id = src.entry_id
+              )
         ) alloc ON TRUE
         WHERE jl.account_id = $1
           AND jl.line_kind = 'charge'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM journal_entries rev
+              WHERE rev.reverses_entry_id = je.id
+          )
           AND jl.credit - COALESCE(alloc.cancelled, 0) - COALESCE(alloc.allocated, 0) > 0
         ORDER BY p.completed_at ASC, je.purchase_id ASC
         "#,
@@ -187,24 +197,40 @@ pub async fn list_entries_in(
                    jl.line_kind AS "line_kind: JournalLineKind",
                    (jl.credit - jl.debit)::numeric(14, 2) AS "amount!: Decimal",
                    CASE
-                       WHEN je.purchase_id IS NOT NULL THEN je.purchase_id
-                       WHEN je.purchase_return_id IS NOT NULL THEN pr.purchase_id
+                       WHEN COALESCE(je.purchase_id, rev_orig_je.purchase_id) IS NOT NULL
+                           THEN COALESCE(je.purchase_id, rev_orig_je.purchase_id)
+                       WHEN COALESCE(je.purchase_return_id, rev_orig_je.purchase_return_id) IS NOT NULL
+                           THEN pr.purchase_id
                        ELSE NULL
                    END AS purchase_id,
-                   je.purchase_return_id,
+                   COALESCE(je.purchase_return_id, rev_orig_je.purchase_return_id) AS purchase_return_id,
                    CASE
                        WHEN jl.line_kind = 'charge' THEN p.doc_number
                        WHEN jl.line_kind IN ('return_credit', 'return_refund') THEN pr.doc_number
                        WHEN jl.line_kind IN ('payment', 'credit_refund') THEN pay.doc_number
+                       WHEN jl.line_kind = 'reversal_leg' THEN
+                           CASE
+                               WHEN rev_orig_jl.line_kind = 'charge' THEN p.doc_number
+                               WHEN rev_orig_jl.line_kind IN ('return_credit', 'return_refund') THEN pr.doc_number
+                               WHEN rev_orig_jl.line_kind IN ('payment', 'credit_refund') THEN pay.doc_number
+                               ELSE NULL
+                           END
                        ELSE NULL
                    END AS doc_number,
                    CASE
                        WHEN jl.line_kind IN ('payment', 'return_refund', 'credit_refund') THEN pay.id
+                       WHEN jl.line_kind = 'reversal_leg'
+                        AND rev_orig_jl.line_kind IN ('payment', 'return_refund', 'credit_refund') THEN pay.id
                        ELSE NULL
                    END AS operational_payment_id,
                    pt.reference_number AS "reference_number?",
-                   jl.counterpart_line_id AS wallet_movement_id,
+                   CASE
+                       WHEN jl.line_kind = 'reversal_leg' THEN NULL
+                       ELSE jl.counterpart_line_id
+                   END AS wallet_movement_id,
                    je.note,
+                   (rev.id IS NOT NULL) AS "is_reversed!",
+                   je.reverses_entry_id,
                    je.created_by,
                    u.id AS "operator_id?",
                    u.display_name AS "operator_display_name?",
@@ -216,10 +242,17 @@ pub async fn list_entries_in(
                    COUNT(*) OVER () AS "entries_total!"
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
-            LEFT JOIN purchases p ON p.id = je.purchase_id
-            LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id
-            LEFT JOIN payments pay ON pay.journal_entry_id = je.id
-            LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.counterpart_line_id
+            LEFT JOIN journal_entries rev ON rev.reverses_entry_id = je.id
+            LEFT JOIN journal_entries rev_orig_je ON rev_orig_je.id = je.reverses_entry_id
+            LEFT JOIN journal_lines rev_orig_jl
+              ON rev_orig_jl.id = jl.counterpart_line_id
+             AND jl.line_kind = 'reversal_leg'
+            LEFT JOIN purchases p ON p.id = COALESCE(je.purchase_id, rev_orig_je.purchase_id)
+            LEFT JOIN purchase_returns pr ON pr.id = COALESCE(je.purchase_return_id, rev_orig_je.purchase_return_id)
+            LEFT JOIN payments pay ON pay.journal_entry_id = COALESCE(je.reverses_entry_id, je.id)
+            LEFT JOIN payment_tenders pt
+              ON pt.journal_line_id = jl.counterpart_line_id
+             AND jl.line_kind <> 'reversal_leg'
             LEFT JOIN users u ON u.id = je.created_by
             WHERE jl.account_id = $1
             ORDER BY je.seq ASC, jl.line_no ASC
@@ -248,6 +281,8 @@ pub async fn list_entries_in(
                 reference_number: row.reference_number,
                 wallet_movement_id: row.wallet_movement_id,
                 note: row.note,
+                is_reversed: row.is_reversed,
+                reverses_entry_id: row.reverses_entry_id,
                 created_by: row.created_by,
                 operator: crate::auth::ActorRef::from_optional(
                     row.operator_id,
@@ -269,24 +304,40 @@ pub async fn list_entries_in(
                    jl.line_kind AS "line_kind: JournalLineKind",
                    (jl.credit - jl.debit)::numeric(14, 2) AS "amount!: Decimal",
                    CASE
-                       WHEN je.purchase_id IS NOT NULL THEN je.purchase_id
-                       WHEN je.purchase_return_id IS NOT NULL THEN pr.purchase_id
+                       WHEN COALESCE(je.purchase_id, rev_orig_je.purchase_id) IS NOT NULL
+                           THEN COALESCE(je.purchase_id, rev_orig_je.purchase_id)
+                       WHEN COALESCE(je.purchase_return_id, rev_orig_je.purchase_return_id) IS NOT NULL
+                           THEN pr.purchase_id
                        ELSE NULL
                    END AS purchase_id,
-                   je.purchase_return_id,
+                   COALESCE(je.purchase_return_id, rev_orig_je.purchase_return_id) AS purchase_return_id,
                    CASE
                        WHEN jl.line_kind = 'charge' THEN p.doc_number
                        WHEN jl.line_kind IN ('return_credit', 'return_refund') THEN pr.doc_number
                        WHEN jl.line_kind IN ('payment', 'credit_refund') THEN pay.doc_number
+                       WHEN jl.line_kind = 'reversal_leg' THEN
+                           CASE
+                               WHEN rev_orig_jl.line_kind = 'charge' THEN p.doc_number
+                               WHEN rev_orig_jl.line_kind IN ('return_credit', 'return_refund') THEN pr.doc_number
+                               WHEN rev_orig_jl.line_kind IN ('payment', 'credit_refund') THEN pay.doc_number
+                               ELSE NULL
+                           END
                        ELSE NULL
                    END AS doc_number,
                    CASE
                        WHEN jl.line_kind IN ('payment', 'return_refund', 'credit_refund') THEN pay.id
+                       WHEN jl.line_kind = 'reversal_leg'
+                        AND rev_orig_jl.line_kind IN ('payment', 'return_refund', 'credit_refund') THEN pay.id
                        ELSE NULL
                    END AS operational_payment_id,
                    pt.reference_number AS "reference_number?",
-                   jl.counterpart_line_id AS wallet_movement_id,
+                   CASE
+                       WHEN jl.line_kind = 'reversal_leg' THEN NULL
+                       ELSE jl.counterpart_line_id
+                   END AS wallet_movement_id,
                    je.note,
+                   (rev.id IS NOT NULL) AS "is_reversed!",
+                   je.reverses_entry_id,
                    je.created_by,
                    u.id AS "operator_id?",
                    u.display_name AS "operator_display_name?",
@@ -298,10 +349,17 @@ pub async fn list_entries_in(
                    COUNT(*) OVER () AS "entries_total!"
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
-            LEFT JOIN purchases p ON p.id = je.purchase_id
-            LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id
-            LEFT JOIN payments pay ON pay.journal_entry_id = je.id
-            LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.counterpart_line_id
+            LEFT JOIN journal_entries rev ON rev.reverses_entry_id = je.id
+            LEFT JOIN journal_entries rev_orig_je ON rev_orig_je.id = je.reverses_entry_id
+            LEFT JOIN journal_lines rev_orig_jl
+              ON rev_orig_jl.id = jl.counterpart_line_id
+             AND jl.line_kind = 'reversal_leg'
+            LEFT JOIN purchases p ON p.id = COALESCE(je.purchase_id, rev_orig_je.purchase_id)
+            LEFT JOIN purchase_returns pr ON pr.id = COALESCE(je.purchase_return_id, rev_orig_je.purchase_return_id)
+            LEFT JOIN payments pay ON pay.journal_entry_id = COALESCE(je.reverses_entry_id, je.id)
+            LEFT JOIN payment_tenders pt
+              ON pt.journal_line_id = jl.counterpart_line_id
+             AND jl.line_kind <> 'reversal_leg'
             LEFT JOIN users u ON u.id = je.created_by
             WHERE jl.account_id = $1
             ORDER BY je.seq DESC, jl.line_no DESC
@@ -330,6 +388,8 @@ pub async fn list_entries_in(
                 reference_number: row.reference_number,
                 wallet_movement_id: row.wallet_movement_id,
                 note: row.note,
+                is_reversed: row.is_reversed,
+                reverses_entry_id: row.reverses_entry_id,
                 created_by: row.created_by,
                 operator: crate::auth::ActorRef::from_optional(
                     row.operator_id,
@@ -389,6 +449,10 @@ pub async fn list_payments_in(
         amount: Decimal,
         reference_number: Option<String>,
         note: Option<String>,
+        is_reversed: bool,
+        reversal_entry_id: Option<Uuid>,
+        reversed_at: Option<DateTime<Utc>>,
+        reversal_reason: Option<String>,
         created_by: Uuid,
         operator: Option<crate::auth::ActorRef>,
         created_at: DateTime<Utc>,
@@ -406,6 +470,10 @@ pub async fn list_payments_in(
                    jl.debit::numeric(14, 2) AS "amount!: Decimal",
                    pt.reference_number AS "reference_number?",
                    je.note,
+                   (rev.id IS NOT NULL) AS "is_reversed!",
+                   rev.id AS "reversal_entry_id?",
+                   rev.posted_at AS "reversed_at?",
+                   rev.note AS "reversal_reason?",
                    je.created_by,
                    u.id AS "operator_id?",
                    u.display_name AS "operator_display_name?",
@@ -414,6 +482,7 @@ pub async fn list_payments_in(
             JOIN journal_entries je ON je.id = jl.entry_id
             JOIN journal_lines cp ON cp.id = jl.counterpart_line_id
             JOIN wallets w ON w.ledger_account_id = cp.account_id
+            LEFT JOIN journal_entries rev ON rev.reverses_entry_id = je.id
             LEFT JOIN payments p ON p.journal_entry_id = je.id
             LEFT JOIN payment_tenders pt ON pt.journal_line_id = cp.id
             LEFT JOIN users u ON u.id = je.created_by
@@ -439,6 +508,10 @@ pub async fn list_payments_in(
             amount: row.amount,
             reference_number: row.reference_number,
             note: row.note,
+            is_reversed: row.is_reversed,
+            reversal_entry_id: row.reversal_entry_id,
+            reversed_at: row.reversed_at,
+            reversal_reason: row.reversal_reason,
             created_by: row.created_by,
             operator: crate::auth::ActorRef::from_optional(
                 row.operator_id,
@@ -479,6 +552,10 @@ pub async fn list_payments_in(
                        jl.debit::numeric(14, 2) AS "amount!: Decimal",
                        pt.reference_number AS "reference_number?",
                        je.note,
+                       (rev.id IS NOT NULL) AS "is_reversed!",
+                       rev.id AS "reversal_entry_id?",
+                       rev.posted_at AS "reversed_at?",
+                       rev.note AS "reversal_reason?",
                        je.created_by,
                        u.id AS "operator_id?",
                        u.display_name AS "operator_display_name?",
@@ -487,6 +564,7 @@ pub async fn list_payments_in(
                 JOIN journal_entries je ON je.id = jl.entry_id
                 JOIN journal_lines cp ON cp.id = jl.counterpart_line_id
                 JOIN wallets w ON w.ledger_account_id = cp.account_id
+                LEFT JOIN journal_entries rev ON rev.reverses_entry_id = je.id
                 LEFT JOIN payments p ON p.journal_entry_id = je.id
                 LEFT JOIN payment_tenders pt ON pt.journal_line_id = cp.id
                 LEFT JOIN users u ON u.id = je.created_by
@@ -515,6 +593,10 @@ pub async fn list_payments_in(
                 amount: row.amount,
                 reference_number: row.reference_number,
                 note: row.note,
+                is_reversed: row.is_reversed,
+                reversal_entry_id: row.reversal_entry_id,
+                reversed_at: row.reversed_at,
+                reversal_reason: row.reversal_reason,
                 created_by: row.created_by,
                 operator: crate::auth::ActorRef::from_optional(
                     row.operator_id,
@@ -581,6 +663,10 @@ pub async fn list_payments_in(
                 allocations,
                 reference_number: row.reference_number,
                 note: row.note,
+                is_reversed: row.is_reversed,
+                reversal_entry_id: row.reversal_entry_id,
+                reversed_at: row.reversed_at,
+                reversal_reason: row.reversal_reason,
                 created_by: row.created_by,
                 operator: row.operator,
                 created_at: row.created_at,
@@ -610,6 +696,10 @@ pub async fn find_payment_in(
                jl.debit::numeric(14, 2) AS "amount!: Decimal",
                pt.reference_number AS "reference_number?",
                je.note,
+               (rev.id IS NOT NULL) AS "is_reversed!",
+               rev.id AS "reversal_entry_id?",
+               rev.posted_at AS "reversed_at?",
+               rev.note AS "reversal_reason?",
                je.created_by,
                u.id AS "operator_id?",
                u.display_name AS "operator_display_name?",
@@ -618,6 +708,7 @@ pub async fn find_payment_in(
         JOIN journal_entries je ON je.id = jl.entry_id
         JOIN journal_lines cp ON cp.id = jl.counterpart_line_id
         JOIN wallets w ON w.ledger_account_id = cp.account_id
+        LEFT JOIN journal_entries rev ON rev.reverses_entry_id = je.id
         LEFT JOIN payments p ON p.journal_entry_id = je.id
         LEFT JOIN payment_tenders pt ON pt.journal_line_id = cp.id
         LEFT JOIN users u ON u.id = je.created_by
@@ -674,6 +765,10 @@ pub async fn find_payment_in(
         allocations,
         reference_number: row.reference_number,
         note: row.note,
+        is_reversed: row.is_reversed,
+        reversal_entry_id: row.reversal_entry_id,
+        reversed_at: row.reversed_at,
+        reversal_reason: row.reversal_reason,
         created_by: row.created_by,
         operator: crate::auth::ActorRef::from_optional(row.operator_id, row.operator_display_name),
         created_at: row.posted_at,
@@ -723,9 +818,20 @@ async fn payables_page(
             LEFT JOIN LATERAL (
                 SELECT SUM(a.amount) AS used
                 FROM ledger_allocations a
+                JOIN journal_lines src ON src.id = a.source_line_id
                 WHERE a.target_line_id = jl.id
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM journal_entries rev
+                      WHERE rev.reverses_entry_id = src.entry_id
+                  )
             ) alloc ON TRUE
             WHERE jl.line_kind = 'charge'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM journal_entries rev
+                  WHERE rev.reverses_entry_id = je.id
+              )
               AND jl.credit - COALESCE(alloc.used, 0) > 0
         ),
         aging_by_account AS (
@@ -826,14 +932,28 @@ pub async fn outstanding_for_purchase_in(
         r#"
         SELECT COALESCE(
             (
-                SELECT (jl.credit - COALESCE(SUM(a.amount), 0))::numeric(14, 2)
+                SELECT (jl.credit - COALESCE(alloc.used, 0))::numeric(14, 2)
                 FROM journal_lines jl
                 JOIN journal_entries je ON je.id = jl.entry_id
-                LEFT JOIN ledger_allocations a ON a.target_line_id = jl.id
+                LEFT JOIN LATERAL (
+                    SELECT SUM(a.amount) AS used
+                    FROM ledger_allocations a
+                    JOIN journal_lines src ON src.id = a.source_line_id
+                    WHERE a.target_line_id = jl.id
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM journal_entries rev
+                          WHERE rev.reverses_entry_id = src.entry_id
+                      )
+                ) alloc ON TRUE
                 WHERE jl.line_kind = 'charge'
                   AND je.purchase_id = $1
                   AND jl.credit > 0
-                GROUP BY jl.id, jl.credit
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM journal_entries rev
+                      WHERE rev.reverses_entry_id = je.id
+                  )
             ),
             0
         )::numeric(14, 2) AS "outstanding!: Decimal"

@@ -33,7 +33,8 @@ export const CUSTOMER_ENTRY_LABEL = {
 	receipt: 'enums.customerEntry.receipt',
 	credit_note: 'enums.customerEntry.creditNote',
 	return_refund: 'enums.customerEntry.returnRefund',
-	credit_refund: 'enums.customerEntry.creditRefund'
+	credit_refund: 'enums.customerEntry.creditRefund',
+	reversal: 'enums.customerEntry.reversal'
 } as const satisfies Record<string, MessagesKey>;
 
 /** Ledger badges for the supplier account statement entry kinds. */
@@ -42,7 +43,8 @@ export const SUPPLIER_ENTRY_LABEL = {
 	payment: 'enums.supplierEntry.payment',
 	purchase_return: 'enums.supplierEntry.purchaseReturn',
 	return_refund: 'enums.supplierEntry.returnRefund',
-	credit_refund: 'enums.supplierEntry.creditRefund'
+	credit_refund: 'enums.supplierEntry.creditRefund',
+	reversal: 'enums.supplierEntry.reversal'
 } as const satisfies Record<string, MessagesKey>;
 
 /** Operational payment event kinds shown in `/operations/payments`. */

@@ -455,18 +455,22 @@ pub async fn list_movements(
                    jl.debit,
                    jl.credit,
                    CASE
-                       WHEN je.sale_id IS NOT NULL THEN je.sale_id
-                       WHEN je.credit_note_id IS NOT NULL THEN cn.sale_id
+                       WHEN COALESCE(je.sale_id, rev_orig_je.sale_id) IS NOT NULL
+                           THEN COALESCE(je.sale_id, rev_orig_je.sale_id)
+                       WHEN COALESCE(je.credit_note_id, rev_orig_je.credit_note_id) IS NOT NULL
+                           THEN cn.sale_id
                        ELSE NULL
                    END AS sale_id,
                    CASE
-                       WHEN je.purchase_id IS NOT NULL THEN je.purchase_id
-                       WHEN je.purchase_return_id IS NOT NULL THEN pr.purchase_id
+                       WHEN COALESCE(je.purchase_id, rev_orig_je.purchase_id) IS NOT NULL
+                           THEN COALESCE(je.purchase_id, rev_orig_je.purchase_id)
+                       WHEN COALESCE(je.purchase_return_id, rev_orig_je.purchase_return_id) IS NOT NULL
+                           THEN pr.purchase_id
                        ELSE NULL
                    END AS purchase_id,
                    jl.payment_method_id,
-                   p.id AS "payment_id?",
-                   p.doc_number AS "payment_doc_number?",
+                   COALESCE(p.id, p_rev.id) AS "payment_id?",
+                   COALESCE(p.doc_number, p_rev.doc_number) AS "payment_doc_number?",
                    pt.reference_number AS "reference_number?",
                    je.note,
                    je.created_by,
@@ -475,10 +479,12 @@ pub async fn list_movements(
                    je.posted_at
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
+            LEFT JOIN journal_entries rev_orig_je ON rev_orig_je.id = je.reverses_entry_id
             LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.id
             LEFT JOIN payments p ON p.id = pt.payment_id
-            LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id
-            LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id
+            LEFT JOIN payments p_rev ON p_rev.journal_entry_id = je.reverses_entry_id
+            LEFT JOIN credit_notes cn ON cn.id = COALESCE(je.credit_note_id, rev_orig_je.credit_note_id)
+            LEFT JOIN purchase_returns pr ON pr.id = COALESCE(je.purchase_return_id, rev_orig_je.purchase_return_id)
             LEFT JOIN users u ON u.id = je.created_by
             WHERE jl.account_id = $1
             ORDER BY je.seq DESC, jl.line_no DESC
@@ -543,18 +549,22 @@ pub async fn list_movements(
                        jl.debit,
                        jl.credit,
                        CASE
-                           WHEN je.sale_id IS NOT NULL THEN je.sale_id
-                           WHEN je.credit_note_id IS NOT NULL THEN cn.sale_id
+                           WHEN COALESCE(je.sale_id, rev_orig_je.sale_id) IS NOT NULL
+                               THEN COALESCE(je.sale_id, rev_orig_je.sale_id)
+                           WHEN COALESCE(je.credit_note_id, rev_orig_je.credit_note_id) IS NOT NULL
+                               THEN cn.sale_id
                            ELSE NULL
                        END AS sale_id,
                        CASE
-                           WHEN je.purchase_id IS NOT NULL THEN je.purchase_id
-                           WHEN je.purchase_return_id IS NOT NULL THEN pr.purchase_id
+                           WHEN COALESCE(je.purchase_id, rev_orig_je.purchase_id) IS NOT NULL
+                               THEN COALESCE(je.purchase_id, rev_orig_je.purchase_id)
+                           WHEN COALESCE(je.purchase_return_id, rev_orig_je.purchase_return_id) IS NOT NULL
+                               THEN pr.purchase_id
                            ELSE NULL
                        END AS purchase_id,
                        jl.payment_method_id,
-                       p.id AS "payment_id?",
-                       p.doc_number AS "payment_doc_number?",
+                       COALESCE(p.id, p_rev.id) AS "payment_id?",
+                       COALESCE(p.doc_number, p_rev.doc_number) AS "payment_doc_number?",
                        pt.reference_number AS "reference_number?",
                        je.note,
                        je.created_by,
@@ -563,10 +573,12 @@ pub async fn list_movements(
                        je.posted_at
                 FROM journal_lines jl
                 JOIN journal_entries je ON je.id = jl.entry_id
+                LEFT JOIN journal_entries rev_orig_je ON rev_orig_je.id = je.reverses_entry_id
                 LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.id
                 LEFT JOIN payments p ON p.id = pt.payment_id
-                LEFT JOIN credit_notes cn ON cn.id = je.credit_note_id
-                LEFT JOIN purchase_returns pr ON pr.id = je.purchase_return_id
+                LEFT JOIN payments p_rev ON p_rev.journal_entry_id = je.reverses_entry_id
+                LEFT JOIN credit_notes cn ON cn.id = COALESCE(je.credit_note_id, rev_orig_je.credit_note_id)
+                LEFT JOIN purchase_returns pr ON pr.id = COALESCE(je.purchase_return_id, rev_orig_je.purchase_return_id)
                 LEFT JOIN users u ON u.id = je.created_by
                 WHERE jl.account_id = $1
                   AND (je.seq, jl.line_no) < ($2, $3)

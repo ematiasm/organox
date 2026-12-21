@@ -874,6 +874,8 @@ async fn every_kind_is_counted_with_its_own_sign(pool: PgPool) {
         (WalletMovementKind::Expense, dec!(-10.00)),
         (WalletMovementKind::AdjustmentIn, dec!(10.00)),
         (WalletMovementKind::AdjustmentOut, dec!(-10.00)),
+        (WalletMovementKind::ReversalIn, dec!(10.00)),
+        (WalletMovementKind::ReversalOut, dec!(-10.00)),
     ];
     for (kind, expected) in all_kinds {
         match kind {
@@ -887,7 +889,9 @@ async fn every_kind_is_counted_with_its_own_sign(pool: PgPool) {
             | WalletMovementKind::SupplierAccountRefund
             | WalletMovementKind::Expense
             | WalletMovementKind::AdjustmentIn
-            | WalletMovementKind::AdjustmentOut => {}
+            | WalletMovementKind::AdjustmentOut
+            | WalletMovementKind::ReversalIn
+            | WalletMovementKind::ReversalOut => {}
         }
         assert_eq!(kind.signed_effect(dec!(10.00)), expected);
     }
