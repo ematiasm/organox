@@ -1097,7 +1097,7 @@ async fn req_expect(
     expected: StatusCode,
 ) -> Value {
     let (status, payload) = call(pool, cookie, method, uri, body).await;
-    assert_eq!(status, expected, "{method} {uri} -> {payload}");
+    assert_eq!(status, expected, "{method} {uri} -> unexpected status");
     payload
 }
 
