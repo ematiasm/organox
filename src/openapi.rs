@@ -167,6 +167,7 @@ pub struct Problem {
         crate::purchases::handlers::cancel_purchase,
         crate::purchase_returns::handlers::create_purchase_return,
         crate::purchase_returns::handlers::purchase_returns,
+        crate::purchase_returns::handlers::reverse_purchase_return,
         crate::ledger::handlers::get_trial_balance,
     ),
     components(schemas(
@@ -319,6 +320,7 @@ pub struct Problem {
         crate::purchases::handlers::CompletePurchaseRequest,
         crate::purchases::model::PurchaseStatus,
         crate::purchase_returns::handlers::CreatePurchaseReturnRequest,
+        crate::purchase_returns::handlers::ReversePurchaseReturnRequest,
         crate::purchase_returns::handlers::PurchaseReturnLineRequest,
         crate::purchase_returns::handlers::PurchaseReturnItemResponse,
         crate::purchase_returns::handlers::PurchaseReturnRefundResponse,
@@ -453,6 +455,7 @@ mod tests {
             "/api/v1/purchases/{id}/complete",
             "/api/v1/purchases/{id}/cancel",
             "/api/v1/purchases/{id}/returns",
+            "/api/v1/purchase-returns/{id}/reverse",
             "/api/v1/payments",
             "/api/v1/payments/{id}",
             "/api/v1/payments/{id}/reverse",

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id FROM purchase_returns WHERE purchase_id = $1",
+  "query": "SELECT id FROM purchases WHERE id = $1 FOR NO KEY UPDATE",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "purchase_returns",
+            "table": "purchases",
             "name": "id"
           }
         }
@@ -24,5 +24,5 @@
       false
     ]
   },
-  "hash": "3c1f8962ce5724243cf48e60eb6d231b90ff34676ab7fa28ba2a64b1a856a6e2"
+  "hash": "f75cc0c85aaeaff634aea01f090623a5a9684e9ab46d80d1f1d29ae3a164e393"
 }

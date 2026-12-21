@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT pr.purchase_id,\n               s.ledger_account_id AS \"supplier_account_id?\",\n               pr_je.id AS \"journal_entry_id?\"\n        FROM purchase_returns pr\n        JOIN purchases p ON p.id = pr.purchase_id\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        LEFT JOIN journal_entries pr_je\n          ON pr_je.purchase_return_id = pr.id\n         AND pr_je.entry_type = 'purchase_return'\n        WHERE pr.id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "purchase_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchase_returns",
+            "name": "purchase_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "supplier_account_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "suppliers",
+            "name": "ledger_account_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "journal_entry_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_entries",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "6a0e3660d4a0d92abcc88e497eda96840c18e12df2a2c4aa38d64fdfd6d38353"
+}

@@ -4,7 +4,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -16,14 +16,21 @@ use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::extract::{AppJson, AppPath};
 use crate::purchase_returns::model::{PurchaseReturnDetail, ReturnLine, SurplusMode};
-use crate::purchase_returns::service::{self, CreatePurchaseReturnInput, PurchaseReturnsError};
+use crate::purchase_returns::service::{
+    self, CreatePurchaseReturnInput, PurchaseReturnsError, ReversePurchaseReturnInput,
+};
 use crate::purchases::model::PurchaseStatus;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/purchases/{id}/returns",
-        get(purchase_returns).post(create_purchase_return),
-    )
+    Router::new()
+        .route(
+            "/purchases/{id}/returns",
+            get(purchase_returns).post(create_purchase_return),
+        )
+        .route(
+            "/purchase-returns/{id}/reverse",
+            post(reverse_purchase_return),
+        )
 }
 
 // --- DTOs ---------------------------------------------------------------
@@ -55,6 +62,20 @@ pub struct CreatePurchaseReturnRequest {
     /// Optional retry key unique per purchase. Repeating a request with the
     /// same key returns the original return with `200` instead of writing a
     /// duplicate.
+    #[schema(max_length = 100)]
+    pub idempotency_key: Option<String>,
+}
+
+/// Request payload for reversing a purchase return via an auditable contra-entry.
+#[derive(Deserialize, ToSchema)]
+pub struct ReversePurchaseReturnRequest {
+    /// Why this purchase return is being reversed. Required, non-blank after
+    /// trimming, at most 500 characters.
+    #[schema(min_length = 1, max_length = 500)]
+    pub reason: String,
+    /// Optional retry key (trimmed, 1..=100 characters). Re-sending the same
+    /// key with the same reason returns `200 OK` with the reversed purchase
+    /// return instead of failing with `409 Conflict`.
     #[schema(max_length = 100)]
     pub idempotency_key: Option<String>,
 }
@@ -282,6 +303,53 @@ async fn purchase_returns(
     }))
 }
 
+/// Reverse a purchase return via an auditable contra-entry and matching
+/// `purchase_return_reversal` stock movements.
+///
+/// Reverses the purchase return's purchases-cost, supplier AP, and any wallet
+/// refund journal lines atomically while restoring the returned inventory back
+/// into stock. Accessible to both `owner` and `manager` roles. Rejects
+/// zero-total purchase returns (no journal entry), double reversals, and active
+/// downstream credit refunds with `409 Conflict`.
+#[utoipa::path(
+    post,
+    operation_id = "purchase_returns_reverse_purchase_return",
+    path = "/api/v1/purchase-returns/{id}/reverse",
+    tag = "purchase_returns",
+    params(("id" = Uuid, Path, description = "Purchase return ID")),
+    request_body = ReversePurchaseReturnRequest,
+    responses(
+        (status = 200, description = "Purchase return reversed (or idempotent replay)", body = PurchaseReturnResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Purchase return not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Zero-total purchase return with no ledger entry, already reversed, idempotency conflict, active downstream credit refund, or busy purchase/product/supplier account",
+         body = crate::openapi::Problem, content_type = "application/problem+json"),
+        (status = 422, description = "Blank or oversized reason or invalid idempotency key",
+         body = crate::openapi::Problem, content_type = "application/problem+json"),
+    )
+)]
+async fn reverse_purchase_return(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(purchase_return_id): AppPath<Uuid>,
+    AppJson(body): AppJson<ReversePurchaseReturnRequest>,
+) -> Result<Json<PurchaseReturnResponse>, AppError> {
+    let detail = service::reverse(
+        &state.pool,
+        purchase_return_id,
+        ReversePurchaseReturnInput {
+            reason: body.reason,
+            idempotency_key: body.idempotency_key,
+            actor_id: user.id(),
+        },
+    )
+    .await?;
+
+    Ok(Json(to_response(detail)))
+}
+
 // --- Mapping ------------------------------------------------------------
 
 use crate::money::{format_money, format_quantity};
@@ -337,12 +405,20 @@ fn to_response(detail: PurchaseReturnDetail) -> PurchaseReturnResponse {
 impl From<PurchaseReturnsError> for AppError {
     fn from(err: PurchaseReturnsError) -> Self {
         match err {
-            PurchaseReturnsError::PurchaseNotFound => AppError::NotFound,
+            PurchaseReturnsError::PurchaseNotFound
+            | PurchaseReturnsError::PurchaseReturnNotFound => AppError::NotFound,
             PurchaseReturnsError::PurchaseNotReturnable
             | PurchaseReturnsError::ReturnExceedsPurchase { .. }
             | PurchaseReturnsError::InsufficientWalletRefundCapacity { .. }
             | PurchaseReturnsError::SupplierInactive
-            | PurchaseReturnsError::SupplierBusy => AppError::Conflict(err.to_string()),
+            | PurchaseReturnsError::SupplierBusy
+            | PurchaseReturnsError::ZeroTotalNoLedgerEntry
+            | PurchaseReturnsError::ReversalBusy
+            | PurchaseReturnsError::AlreadyReversed
+            | PurchaseReturnsError::IdempotencyConflict
+            | PurchaseReturnsError::DownstreamCreditRefundActive => {
+                AppError::Conflict(err.to_string())
+            }
             PurchaseReturnsError::ExceedsReturnable {
                 product_name,
                 available,
@@ -372,6 +448,7 @@ impl From<PurchaseReturnsError> for AppError {
             | PurchaseReturnsError::IdempotencyKeyMissing
             | PurchaseReturnsError::IdempotencyKeyTooLong
             | PurchaseReturnsError::ProductNotInPurchase => AppError::Validation(err.to_string()),
+            PurchaseReturnsError::Validation(detail) => AppError::Validation(detail),
             PurchaseReturnsError::QuantityRuleConflict => {
                 AppError::Conflict(crate::error::QUANTITY_RULE_CONFLICT_MESSAGE.into())
             }

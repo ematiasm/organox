@@ -261,7 +261,18 @@ async fn remaining_tenders(
     purchase_id: Uuid,
 ) -> Result<Vec<RefundableTender>, RepoError> {
     let return_ids: Vec<Uuid> = sqlx::query_scalar!(
-        "SELECT id FROM purchase_returns WHERE purchase_id = $1",
+        r#"
+        SELECT pr.id
+        FROM purchase_returns pr
+        WHERE pr.purchase_id = $1
+          AND NOT EXISTS (
+              SELECT 1
+              FROM journal_entries je
+              JOIN journal_entries rev ON rev.reverses_entry_id = je.id
+              WHERE je.purchase_return_id = pr.id
+                AND je.entry_type = 'purchase_return'
+          )
+        "#,
         purchase_id
     )
     .fetch_all(&mut *conn)
@@ -638,6 +649,80 @@ async fn load_returns_in(
         .collect())
 }
 
+/// Load a single purchase return by id inside an existing transaction, reusing
+/// the same projection as `for_purchase` so reversal responses match `GET`
+/// byte for byte.
+pub(super) async fn load_return_by_id_in(
+    conn: &mut sqlx::PgConnection,
+    purchase_return_id: Uuid,
+) -> Result<Option<PurchaseReturnDetail>, RepoError> {
+    let row = sqlx::query!(
+        r#"
+        SELECT pr.id,
+               pr.doc_number,
+               pr.purchase_id,
+               pr.total,
+               pr.surplus_mode AS "surplus_mode: SurplusMode",
+               pr.reason,
+               p.id AS "payment_id?",
+               p.doc_number AS "payment_doc_number?",
+               (rev.id IS NOT NULL) AS "is_reversed!",
+               rev.id AS "reversal_entry_id?",
+               rev.posted_at AS "reversed_at?",
+               rev.note AS "reversal_reason?",
+               pr.created_by,
+               pr.created_at AS "created_at!",
+               u.id AS "operator_id?",
+               u.display_name AS "operator_display_name?"
+        FROM purchase_returns pr
+        LEFT JOIN payments p ON p.purchase_return_id = pr.id
+        LEFT JOIN journal_entries pr_je
+          ON pr_je.purchase_return_id = pr.id
+         AND pr_je.entry_type = 'purchase_return'
+        LEFT JOIN journal_entries rev ON rev.reverses_entry_id = pr_je.id
+        LEFT JOIN users u ON u.id = pr.created_by
+        WHERE pr.id = $1
+        "#,
+        purchase_return_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    let ret = StoredReturn {
+        id: row.id,
+        doc_number: row.doc_number,
+        purchase_id: row.purchase_id,
+        total: row.total,
+        surplus_mode: row.surplus_mode,
+        reason: row.reason,
+        payment_id: row.payment_id,
+        payment_doc_number: row.payment_doc_number,
+        is_reversed: row.is_reversed,
+        reversal_entry_id: row.reversal_entry_id,
+        reversed_at: row.reversed_at,
+        reversal_reason: row.reversal_reason,
+        created_by: row.created_by,
+        created_at: row.created_at,
+        operator: crate::auth::ActorRef::from_optional(row.operator_id, row.operator_display_name),
+    };
+
+    let return_ids = [ret.id];
+    let mut items = item_rows(&mut *conn, &return_ids).await?;
+    let mut refunds = refund_rows(&mut *conn, &return_ids).await?;
+    let mut effects = account_effects(&mut *conn, &return_ids).await?;
+
+    Ok(Some(attach_children(
+        ret,
+        &mut items,
+        &mut refunds,
+        &mut effects,
+    )))
+}
+
 async fn load_returns(
     pool: &PgPool,
     purchase_id: Uuid,
@@ -779,17 +864,24 @@ async fn lock_completed_purchase(
     })
 }
 
-/// What the purchase's earlier returns already handed back, read under the
-/// purchase lock this transaction holds.
+/// What the purchase's earlier non-reversed returns already handed back, read
+/// under the purchase lock this transaction holds.
 async fn returned_so_far(
     conn: &mut sqlx::PgConnection,
     purchase_id: Uuid,
 ) -> Result<Decimal, RepoError> {
     let returned = sqlx::query!(
         r#"
-        SELECT COALESCE(SUM(total), 0) AS "already_returned!: Decimal"
-        FROM purchase_returns
-        WHERE purchase_id = $1
+        SELECT COALESCE(SUM(pr.total), 0) AS "already_returned!: Decimal"
+        FROM purchase_returns pr
+        WHERE pr.purchase_id = $1
+          AND NOT EXISTS (
+              SELECT 1
+              FROM journal_entries je
+              JOIN journal_entries rev ON rev.reverses_entry_id = je.id
+              WHERE je.purchase_return_id = pr.id
+                AND je.entry_type = 'purchase_return'
+          )
         "#,
         purchase_id
     )
