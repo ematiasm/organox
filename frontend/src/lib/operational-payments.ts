@@ -62,6 +62,38 @@ export function buildTenderPayload(input: {
 	};
 }
 
+/** Standalone account payment kinds that may be reversed by contra-entry. */
+export const REVERSIBLE_OPERATIONAL_PAYMENT_KINDS = [
+	'customer_receipt',
+	'customer_credit_refund',
+	'supplier_payment',
+	'supplier_credit_refund'
+] as const satisfies readonly OperationalPaymentKind[];
+
+/** Whether an operational payment kind is a standalone account payment (not document-coupled). */
+export function isReversibleOperationalPaymentKind(kind: OperationalPaymentKind): boolean {
+	return (REVERSIBLE_OPERATIONAL_PAYMENT_KINDS as readonly string[]).includes(kind);
+}
+
+/** A payment can be reversed only while active and only for standalone account kinds. */
+export function canReverseOperationalPayment(payment: {
+	kind: OperationalPaymentKind;
+	is_reversed: boolean;
+}): boolean {
+	return !payment.is_reversed && isReversibleOperationalPaymentKind(payment.kind);
+}
+
+/** Backend bound for a reversal reason (trimmed, 1..=500 characters). */
+export const REVERSAL_REASON_MAX_LENGTH = 500;
+
+/** Trim a reversal reason; return null when blank or longer than the API allows. */
+export function normalizeReversalReason(raw: string | null | undefined): string | null {
+	if (typeof raw !== 'string') return null;
+	const trimmed = raw.trim();
+	if (trimmed.length === 0 || trimmed.length > REVERSAL_REASON_MAX_LENGTH) return null;
+	return trimmed;
+}
+
 /** Validate a URL query parameter against the known operational payment kinds. */
 export function parseOperationalPaymentKind(
 	raw: string | null | undefined
@@ -146,7 +178,10 @@ export function counterpartyFromPayment(payment: {
 }
 
 /** Map a customer account statement entry kind to its document-number prefix kind. */
-export function customerStatementDocKind(kind: AccountEntryKind): DocNumberKind {
+export function customerStatementDocKind(
+	kind: AccountEntryKind,
+	entry?: { credit_note_id?: string | null; sale_id?: string | null }
+): DocNumberKind {
 	switch (kind) {
 		case 'sale_charge':
 			return 'sale';
@@ -155,13 +190,19 @@ export function customerStatementDocKind(kind: AccountEntryKind): DocNumberKind 
 			return 'credit_note';
 		case 'receipt':
 		case 'credit_refund':
+			return 'payment';
 		case 'reversal':
+			if (entry?.credit_note_id) return 'credit_note';
+			if (entry?.sale_id) return 'sale';
 			return 'payment';
 	}
 }
 
 /** Map a supplier account statement entry kind to its document-number prefix kind. */
-export function supplierStatementDocKind(kind: SupplierAccountEntryKind): DocNumberKind {
+export function supplierStatementDocKind(
+	kind: SupplierAccountEntryKind,
+	entry?: { purchase_return_id?: string | null; purchase_id?: string | null }
+): DocNumberKind {
 	switch (kind) {
 		case 'purchase_charge':
 			return 'purchase';
@@ -170,7 +211,10 @@ export function supplierStatementDocKind(kind: SupplierAccountEntryKind): DocNum
 			return 'purchase_return';
 		case 'payment':
 		case 'credit_refund':
+			return 'payment';
 		case 'reversal':
+			if (entry?.purchase_return_id) return 'purchase_return';
+			if (entry?.purchase_id) return 'purchase';
 			return 'payment';
 	}
 }

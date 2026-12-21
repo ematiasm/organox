@@ -276,6 +276,14 @@ credit-note flow can refund it, so it stays on the sale until an operator
 writes it off by hand. A close-out flow that resolves the residue is
 explicitly future work.
 
+## UI
+
+- Credit-note views (`/operations/sales/{id}/credit-note`, the customer account
+  dialog, and account statements) show `is_reversed` / `reversal_reason`
+  metadata and, for active notes, a **Reverse** action with a mandatory reason
+  input that calls `POST /api/v1/credit-notes/{id}/reverse` and refreshes the
+  views. Reversed notes render a `Reversed` badge and hide the action.
+
 ## What is missing
 
 - **Fiscal numbering**: a note carries an internal sequential `doc_number`, not

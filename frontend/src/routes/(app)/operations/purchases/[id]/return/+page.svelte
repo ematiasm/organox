@@ -16,6 +16,7 @@
 		t,
 		tp
 	} from '$lib/i18n/index.svelte.ts';
+	import ReversalDialog from '$lib/components/reversal-dialog.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -46,6 +47,7 @@
 	let refreshNotice = $state<string | null>(null);
 	let busy = $state(false);
 	let created = $state<PurchaseReturn | null>(null);
+	let reverseTarget = $state<PurchaseReturn | null>(null);
 
 	// One idempotency key per intended return, kept across failures for
 	// identical retries and cleared whenever form inputs change or after POST.
@@ -130,6 +132,32 @@
 		}
 
 		return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+	}
+
+	function reversalFailure(err: unknown): string {
+		if (err instanceof ApiError) {
+			if (err.problem?.detail) return err.problem.detail;
+			if (err.status === 404) return t('reversal.notFound');
+			if (err.status === 409) return t('reversal.conflict');
+			return t('reversal.failed', { status: err.status });
+		}
+		return t('reversal.networkFailed');
+	}
+
+	async function confirmReverse(reason: string) {
+		const ret = reverseTarget;
+		if (!ret) return;
+		try {
+			await api.reversePurchaseReturn(ret.id, { reason });
+		} catch (e) {
+			throw new Error(reversalFailure(e));
+		}
+		reverseTarget = null;
+		try {
+			await invalidateAll();
+		} catch {
+			refreshNotice = t('reversal.refreshFailed');
+		}
 	}
 
 	async function submit(event: SubmitEvent) {
@@ -490,7 +518,14 @@
 						{#each summary.returns as ret (ret.id)}
 							<TableRow>
 								<TableCell class="whitespace-nowrap font-mono text-xs font-medium tabular-nums">
-									{formatDocNumber('purchase_return', ret.doc_number) ?? t('common.none')}
+									<div class="flex flex-wrap items-center gap-1.5">
+										<span>{formatDocNumber('purchase_return', ret.doc_number) ?? t('common.none')}</span>
+										{#if ret.is_reversed}
+											<Badge variant="destructive" class="font-sans text-[11px]">
+												{t('reversal.reversed')}
+											</Badge>
+										{/if}
+									</div>
 								</TableCell>
 								<TableCell class="text-muted-foreground">
 									{formatDateTime(ret.created_at)}
@@ -498,9 +533,20 @@
 								<TableCell class="text-muted-foreground">
 									{ret.operator?.display_name ?? t('common.none')}
 								</TableCell>
-								<TableCell class="whitespace-normal"
-									>{ret.reason ?? t('common.none')}</TableCell
-								>
+								<TableCell class="whitespace-normal">
+									<div>{ret.reason ?? t('common.none')}</div>
+									{#if ret.is_reversed}
+										<div class="mt-1 text-xs text-muted-foreground">
+											{t('reversal.reversedAt')}:
+											{ret.reversed_at ? formatDateTime(ret.reversed_at) : t('common.none')}
+										</div>
+										{#if ret.reversal_reason}
+											<div class="text-xs text-muted-foreground">
+												{t('reversal.reversalReason')}: {ret.reversal_reason}
+											</div>
+										{/if}
+									{/if}
+								</TableCell>
 								<TableCell class="text-right font-medium tabular-nums"
 									>{formatMoney(ret.total)}</TableCell
 								>
@@ -556,6 +602,17 @@
 											<li class="text-muted-foreground">{t('purchaseReturn.zeroCost')}</li>
 										{/if}
 									</ul>
+									{#if !ret.is_reversed}
+										<Button
+											type="button"
+											variant="destructive"
+											size="xs"
+											class="mt-2"
+											onclick={() => (reverseTarget = ret)}
+										>
+											{t('reversal.action')}
+										</Button>
+									{/if}
 								</TableCell>
 							</TableRow>
 						{/each}
@@ -565,3 +622,11 @@
 		{/if}
 	</section>
 {/if}
+
+<ReversalDialog
+	open={reverseTarget !== null}
+	title={t('reversal.purchaseReturnTitle')}
+	description={t('reversal.purchaseReturnDescription')}
+	onConfirm={confirmReverse}
+	onClose={() => (reverseTarget = null)}
+/>

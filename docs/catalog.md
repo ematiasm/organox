@@ -20,12 +20,14 @@ status: current
 
 ```sql
 SELECT SUM(CASE reason
-    WHEN 'purchase'        THEN quantity
-    WHEN 'return'          THEN quantity
-    WHEN 'adjustment'      THEN quantity
-    WHEN 'sale'            THEN -quantity
-    WHEN 'purchase_return' THEN -quantity
-    WHEN 'loss'            THEN -quantity
+    WHEN 'purchase'                THEN quantity
+    WHEN 'return'                  THEN quantity
+    WHEN 'adjustment'              THEN quantity
+    WHEN 'purchase_return_reversal' THEN quantity
+    WHEN 'sale'                    THEN -quantity
+    WHEN 'purchase_return'         THEN -quantity
+    WHEN 'credit_note_reversal'    THEN -quantity
+    WHEN 'loss'                    THEN -quantity
 END)
 FROM stock_movements WHERE product_id = $1;
 ```
@@ -70,8 +72,9 @@ foreign key: `sale_id`, `purchase_id`, `credit_note_id`, or
 btree index (`WHERE <column> IS NOT NULL`). Two CHECK constraints keep the link
 honest: `stock_movements_single_source` permits at most one non-null source,
 and `stock_movements_source_matches_reason` permits `sale_id` only on `sale`,
-`purchase_id` only on `purchase`, requires `credit_note_id` on `return`,
-requires `purchase_return_id` on `purchase_return`, and forbids every source on
+`purchase_id` only on `purchase`, requires `credit_note_id` on `return` and
+`credit_note_reversal`, requires `purchase_return_id` on `purchase_return`
+and `purchase_return_reversal`, and forbids every source on
 `adjustment` and `loss`. Manual movements recorded through
 `POST /api/v1/products/{id}/movements` leave all four columns `NULL`;
 completed sales, purchases, credit notes, and purchase returns populate their
@@ -87,9 +90,11 @@ place (`MovementReason::sign`):
 |---|---|---|
 | `purchase` | `+` | Purchase from a supplier |
 | `return` | `+` | Customer return (credit note) |
+| `purchase_return_reversal` | `+` | Reversal of a purchase return (restores stock) |
 | `adjustment` | `+` | Inventory correction |
 | `sale` | `−` | Sale to a customer |
 | `purchase_return` | `−` | Return of purchased goods to a supplier |
+| `credit_note_reversal` | `−` | Reversal of a credit note (removes goods) |
 | `loss` | `−` | Breakage, expiry, theft |
 
 `return` and `purchase_return` cannot be recorded through the manual

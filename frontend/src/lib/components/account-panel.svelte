@@ -106,6 +106,7 @@
 		reference_number?: string | null;
 		note?: string | null;
 		operator?: ActorRef | null;
+		is_reversed: boolean;
 	};
 
 	/** One ledger row in party-neutral shape, with its dialog target pre-built. */
@@ -125,6 +126,7 @@
 		/** Document reference rendered as `data-ref` (charge doc or reversing doc id). */
 		refId: string | null;
 		isCharge: boolean;
+		isReversed: boolean;
 		dialogTarget: AccountDocumentTarget;
 	};
 
@@ -238,7 +240,7 @@
 			const key = labelKey(CUSTOMER_ENTRY_LABEL, entry.kind);
 			return key ? t(key) : entry.kind;
 		},
-		docKind: (entry) => customerStatementDocKind(entry.kind),
+		docKind: (entry) => customerStatementDocKind(entry.kind, entry),
 		chargeDocId: (entry) => entry.sale_id ?? null,
 		nestedRefId: (entry) => entry.credit_note_id ?? null,
 		isCharge: (entry) => entry.kind === 'sale_charge',
@@ -257,7 +259,7 @@
 			const key = labelKey(SUPPLIER_ENTRY_LABEL, entry.kind);
 			return key ? t(key) : entry.kind;
 		},
-		docKind: (entry) => supplierStatementDocKind(entry.kind),
+		docKind: (entry) => supplierStatementDocKind(entry.kind, entry),
 		chargeDocId: (entry) => entry.purchase_id ?? null,
 		nestedRefId: (entry) => entry.purchase_return_id ?? null,
 		isCharge: (entry) => entry.kind === 'purchase_charge',
@@ -313,6 +315,7 @@
 						? entryAdapter.nestedRefId(entry)
 						: null,
 				isCharge: entryAdapter.isCharge(entry),
+				isReversed: entry.is_reversed,
 				dialogTarget: entryAdapter.dialogTarget(entityId, entry, rawOpenDoc)
 			};
 		}
@@ -1392,6 +1395,11 @@
 											{t('account.settled')}
 										</Badge>
 									{/if}
+									{#if item.entry.isReversed}
+										<Badge variant="destructive" class="text-[11px]">
+											{t('reversal.reversed')}
+										</Badge>
+									{/if}
 								</div>
 								<div class="text-xs text-muted-foreground tabular-nums">
 									{formatDateTime(item.entry.created_at)}
@@ -1425,6 +1433,11 @@
 										<span class="font-mono text-xs font-medium text-foreground tabular-nums">
 											{entryDocNumber}
 										</span>
+									{/if}
+									{#if item.entry.isReversed}
+										<Badge variant="destructive" class="text-[11px]">
+											{t('reversal.reversed')}
+										</Badge>
 									{/if}
 									<span class="text-xs text-muted-foreground">
 										{formatDateTime(item.entry.created_at)}{#if item.entry.operator} · {item.entry.operator.display_name}{/if}
@@ -1482,6 +1495,11 @@
 												{nestedDocNumber}
 											</span>
 										{/if}
+										{#if nested.isReversed}
+											<Badge variant="destructive" class="text-[10px]">
+												{t('reversal.reversed')}
+											</Badge>
+										{/if}
 										<span class="text-muted-foreground">{formatDateTime(nested.created_at)}</span>
 										{#if nested.operator}
 											<span class="text-muted-foreground">· {nested.operator.display_name}</span>
@@ -1536,4 +1554,10 @@
 	{/if}
 </section>
 
-<AccountDocumentDialog target={selectedDoc} onClose={() => (selectedDoc = null)} />
+<AccountDocumentDialog
+	target={selectedDoc}
+	onClose={() => (selectedDoc = null)}
+	onMutated={async () => {
+		await Promise.all([loadAccount(entityId), onMutated()]);
+	}}
+/>

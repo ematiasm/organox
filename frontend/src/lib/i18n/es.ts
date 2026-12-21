@@ -259,6 +259,8 @@ export const es = {
 			sale: 'Venta',
 			return: 'Devolución',
 			purchaseReturn: 'Devolución de compra',
+			creditNoteReversal: 'Reversión de nota de crédito',
+			purchaseReturnReversal: 'Reversión de devolución de compra',
 			adjustment: 'Ajuste',
 			loss: 'Pérdida'
 		},
@@ -307,6 +309,35 @@ export const es = {
 			inflow: 'Ingreso',
 			outflow: 'Egreso'
 		}
+	},
+	reversal: {
+		action: 'Revertir',
+		reversed: 'Reversado',
+		reason: 'Motivo de la reversión',
+		reasonPlaceholder: 'Explica por qué se revierte este documento',
+		notFound: 'No se encontró el documento a revertir.',
+		conflict: 'La reversión no se puede aplicar al estado actual del documento.',
+		reasonHint: 'Obligatorio, hasta {max} caracteres.',
+		confirm: 'Confirmar reversión',
+		working: 'Revirtiendo…',
+		failed: 'El servidor rechazó la reversión (HTTP {status}).',
+		networkFailed: 'No se pudo conectar con el servidor. Intenta de nuevo.',
+		reversedAt: 'Reversado el',
+		reversalReason: 'Motivo de la reversión',
+		entryId: 'Asiento de reversión',
+		reversesEntry: 'Revierte el asiento',
+		creditNoteTitle: 'Revertir nota de crédito',
+		purchaseReturnTitle: 'Revertir devolución de compra',
+		paymentTitle: 'Revertir pago',
+		creditNoteDescription:
+			'La nota de crédito se compensa con un asiento de reversión; se revierte cualquier reembolso a billetera y se descuenta del inventario el stock devuelto.',
+		purchaseReturnDescription:
+			'La devolución de compra se compensa con un asiento de reversión; se revierte cualquier reembolso a billetera y la mercancía devuelta vuelve al inventario.',
+		paymentDescription:
+			'El pago se compensa con un asiento de reversión que reabre los documentos saldados y revierte su movimiento de billetera.',
+		notice: 'Reversión registrada.',
+		refreshFailed:
+			'La reversión se registró, pero la pantalla no se pudo actualizar. Recarga la página para ver el estado actualizado.',
 	},
 	validation: {
 		decimal:

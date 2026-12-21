@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { goto, invalidateAll } from '$app/navigation';
 	import type { OperationalPaymentKind, PaymentDirection, Wallet } from '$lib/api/client';
 	import OperationalPaymentDrawer from '$lib/components/operational-payment-drawer.svelte';
 	import { Badge } from '$lib/components/ui/badge';
@@ -288,9 +288,20 @@
 						</TableCell>
 						<TableCell class="whitespace-nowrap text-muted-foreground">{when}</TableCell>
 						<TableCell>
-							<Badge variant="outline" class="text-xs">
-								{kindLabel(payment.kind)}
-							</Badge>
+							<div class="flex flex-wrap items-center gap-1.5">
+								<Badge variant="outline" class="text-xs">
+									{kindLabel(payment.kind)}
+								</Badge>
+								{#if payment.is_reversed}
+									<Badge
+										variant="destructive"
+										class="text-xs"
+										title={payment.reversal_reason ?? undefined}
+									>
+										{t('reversal.reversed')}
+									</Badge>
+								{/if}
+							</div>
 						</TableCell>
 						<TableCell>
 							<Badge
@@ -380,4 +391,8 @@
 	</div>
 {/if}
 
-<OperationalPaymentDrawer paymentId={selectedId} onClose={() => (selectedId = null)} />
+<OperationalPaymentDrawer
+	paymentId={selectedId}
+	onClose={() => (selectedId = null)}
+	onReversed={() => invalidateAll()}
+/>
