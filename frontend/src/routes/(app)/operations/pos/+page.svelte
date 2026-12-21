@@ -24,6 +24,11 @@
 		type PosRow,
 		type QuantityRejection
 	} from '$lib/pos.ts';
+	import {
+		PAYMENT_REFERENCE_MAX_LENGTH,
+		PAYMENT_TENDER_NOTE_MAX_LENGTH,
+		buildTenderPayload
+	} from '$lib/operational-payments';
 	import { currentAllowOutOfStockSales } from '$lib/settings.svelte.ts';
 	import * as Select from '$lib/components/ui/select';
 
@@ -47,6 +52,7 @@
 	let scanInput: HTMLInputElement | undefined = $state();
 	let completed = $state<{
 		docNumber: number;
+		paymentDocNumber: number | null;
 		total: string;
 		paid: string | null;
 		method: string | null;
@@ -56,6 +62,9 @@
 	} | null>(null);
 	// Nothing is preselected: a charge must name a method explicitly.
 	let paymentMethodId = $state('');
+	let paymentReference = $state('');
+	let paymentNote = $state('');
+	let showPaymentDetails = $state(false);
 
 	$effect(() => {
 		void [
@@ -65,6 +74,8 @@
 			sale.customer_id,
 			sale.due_date,
 			paymentMethodId,
+			paymentReference,
+			paymentNote,
 			onAccountInput,
 			dueDateInput
 		];
@@ -295,7 +306,14 @@
 				hasOnAccount && onAccountNormalized !== null ? onAccountNormalized : undefined;
 			const payments =
 				needsPaymentMethod && selectedMethod
-					? [{ payment_method_id: selectedMethod.id, amount: formatCents(toChargeCents) }]
+					? [
+							buildTenderPayload({
+								payment_method_id: selectedMethod.id,
+								amount: formatCents(toChargeCents),
+								reference_number: paymentReference,
+								note: paymentNote
+							})
+						]
 					: [];
 
 			const dueDateParam = dueDateOverrideForComplete(dueDateInput, sale.due_date);
@@ -321,6 +339,7 @@
 			const tillPayment = payments[0] ?? null;
 			completed = {
 				docNumber: done.doc_number,
+				paymentDocNumber: done.payment_doc_number ?? null,
 				total: done.total,
 				paid: tillPayment ? tillPayment.amount : null,
 				method: tillPayment ? (selectedMethod?.name ?? null) : null,
@@ -328,6 +347,9 @@
 				onAccount: onAccountParam ?? null,
 				creditApplied: creditAppliedCents > 0n ? done.credit_applied : null
 			};
+			paymentReference = '';
+			paymentNote = '';
+			showPaymentDetails = false;
 			error = null;
 		} catch (e) {
 			// The server checks the sum, the method and the credit limit. A 409/422's
@@ -448,10 +470,14 @@
 
 		{#if completed}
 			{@const completedDocNumber = formatDocNumber('sale', completed.docNumber)}
+			{@const completedPayDocNumber = formatDocNumber('payment', completed.paymentDocNumber)}
 			<div class="done" role="status">
 				<strong>{t('pos.charged')}</strong>
 				{#if completedDocNumber}
 					<code class="done-doc">{completedDocNumber}</code>
+				{/if}
+				{#if completedPayDocNumber}
+					<code class="done-doc">{completedPayDocNumber}</code>
 				{/if}
 				{t('pos.chargedTotal', { total: formatMoney(completed.total) })}
 				{#if completed.paid && completed.method && completed.destination}
@@ -814,6 +840,51 @@
 									})
 								: t('pos.paysInto', { wallet: selectedMethod.wallet_name })}
 						</p>
+						<div class="mt-2">
+							<button
+								type="button"
+								class="acct-chip"
+								disabled={busy}
+								aria-expanded={showPaymentDetails}
+								onclick={() => (showPaymentDetails = !showPaymentDetails)}
+							>
+								{showPaymentDetails
+									? t('pos.hidePaymentDetails')
+									: t('pos.paymentDetailsToggle')}
+							</button>
+							{#if showPaymentDetails}
+								<div class="mt-2 grid gap-2">
+									<div>
+										<label class="pm-label" for="payment-reference">
+											{t('pos.paymentReference')}
+										</label>
+										<input
+											id="payment-reference"
+											class="acct-input"
+											type="text"
+											maxlength={PAYMENT_REFERENCE_MAX_LENGTH}
+											placeholder={t('pos.paymentReferencePlaceholder')}
+											bind:value={paymentReference}
+											disabled={busy}
+										/>
+									</div>
+									<div>
+										<label class="pm-label" for="payment-note">
+											{t('pos.paymentNote')}
+										</label>
+										<input
+											id="payment-note"
+											class="acct-input"
+											type="text"
+											maxlength={PAYMENT_TENDER_NOTE_MAX_LENGTH}
+											placeholder={t('pos.paymentNotePlaceholder')}
+											bind:value={paymentNote}
+											disabled={busy}
+										/>
+									</div>
+								</div>
+							{/if}
+						</div>
 					{/if}
 				{/if}
 			</div>

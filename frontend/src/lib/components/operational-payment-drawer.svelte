@@ -1,0 +1,278 @@
+<script lang="ts">
+	import {
+		api,
+		ApiError,
+		type OperationalPaymentDetail,
+		type OperationalPaymentKind,
+		type PaymentDirection
+	} from '$lib/api/client';
+	import { Badge } from '$lib/components/ui/badge';
+	import { Button } from '$lib/components/ui/button';
+	import {
+		Sheet,
+		SheetContent,
+		SheetHeader,
+		SheetTitle
+	} from '$lib/components/ui/sheet';
+	import {
+		Table,
+		TableBody,
+		TableCell,
+		TableFooter,
+		TableHead,
+		TableHeader,
+		TableRow
+	} from '$lib/components/ui/table';
+	import {
+		OPERATIONAL_PAYMENT_KIND_LABEL,
+		PAYMENT_DIRECTION_LABEL,
+		labelKey
+	} from '$lib/i18n/enums.ts';
+	import {
+		formatDateTime,
+		formatDocNumber,
+		formatMoney,
+		t,
+		tp
+	} from '$lib/i18n/index.svelte.ts';
+	import { counterpartyFromPayment, linkedDocumentFromPayment } from '$lib/operational-payments';
+	import { cn } from '$lib/utils';
+
+	let {
+		paymentId,
+		onClose
+	}: {
+		paymentId: string | null;
+		onClose: () => void;
+	} = $props();
+
+	let loading = $state(false);
+	let loadError = $state<string | null>(null);
+	let detail = $state<OperationalPaymentDetail | null>(null);
+	let loadSeq = 0;
+
+	function kindLabel(kind: OperationalPaymentKind): string {
+		const key = labelKey(OPERATIONAL_PAYMENT_KIND_LABEL, kind);
+		return key ? t(key) : kind;
+	}
+
+	function directionLabel(direction: PaymentDirection): string {
+		const key = labelKey(PAYMENT_DIRECTION_LABEL, direction);
+		return key ? t(key) : direction;
+	}
+
+	async function loadPayment(id: string) {
+		const seq = ++loadSeq;
+		loading = true;
+		loadError = null;
+		detail = null;
+		try {
+			const loaded = await api.getOperationalPayment(id);
+			if (seq !== loadSeq) return;
+			detail = loaded;
+		} catch (error) {
+			if (seq !== loadSeq) return;
+			loadError =
+				error instanceof ApiError
+					? (error.problem?.detail ?? t('common.serverRejected', { status: error.status }))
+					: t('operationalPayments.drawerLoadFailed');
+		} finally {
+			if (seq === loadSeq) loading = false;
+		}
+	}
+
+	$effect(() => {
+		const id = paymentId;
+		if (!id) {
+			++loadSeq;
+			loading = false;
+			loadError = null;
+			detail = null;
+			return;
+		}
+		void loadPayment(id);
+	});
+</script>
+
+{#snippet metaPair(label: string, value: string, mono = false)}
+	<div class="grid min-w-0 gap-0.5">
+		<dt class="text-[0.68rem] leading-[1.35] tracking-[0.05em] text-muted-foreground uppercase">
+			{label}
+		</dt>
+		<dd
+			class={cn(
+				'text-[0.8125rem] leading-[1.35] font-medium tabular-nums [overflow-wrap:anywhere]',
+				mono && 'font-mono'
+			)}
+		>
+			{value}
+		</dd>
+	</div>
+{/snippet}
+
+<Sheet open={paymentId !== null} onOpenChange={(open) => !open && onClose()}>
+	<SheetContent
+		side="right"
+		class="gap-0 overflow-hidden p-0 sm:max-w-[580px]"
+		data-slot="operational-payment-drawer"
+	>
+		{#if loading && !detail}
+			<SheetHeader class="border-b border-border px-5 py-4 pr-12">
+				<SheetTitle class="text-base font-semibold">
+					{t('operationalPayments.drawerTitle')}
+				</SheetTitle>
+			</SheetHeader>
+			<div class="flex-1 px-5 py-10 text-center text-sm text-muted-foreground">
+				{t('operationalPayments.drawerLoading')}
+			</div>
+		{:else if loadError}
+			<SheetHeader class="border-b border-border px-5 py-4 pr-12">
+				<SheetTitle class="text-base font-semibold">
+					{t('operationalPayments.drawerTitle')}
+				</SheetTitle>
+			</SheetHeader>
+			<div class="flex-1 px-5 py-6">
+				<p class="text-sm text-destructive" role="alert">{loadError}</p>
+			</div>
+		{:else if detail}
+			{@const payDocNumber = formatDocNumber('payment', detail.doc_number)}
+			{@const linkedDoc = linkedDocumentFromPayment(detail)}
+			{@const linkedDocNumber = linkedDoc ? formatDocNumber(linkedDoc.kind, linkedDoc.docNumber) : null}
+			{@const party = counterpartyFromPayment(detail)}
+			<SheetHeader class="border-b border-border px-5 py-4 pr-12">
+				<div class="flex items-start justify-between gap-4">
+					<div class="flex min-w-0 flex-wrap items-center gap-2">
+						<SheetTitle class="text-base font-semibold">
+							{t('operationalPayments.drawerTitle')}
+						</SheetTitle>
+						{#if payDocNumber}
+							<Badge variant="secondary" class="font-mono text-xs tabular-nums">
+								{payDocNumber}
+							</Badge>
+						{/if}
+						<Badge variant="outline" class="text-xs">
+							{kindLabel(detail.kind)}
+						</Badge>
+						<Badge
+							variant="outline"
+							class={cn(
+								'text-xs',
+								detail.direction === 'inflow'
+									? 'border-primary/40 bg-primary/10 text-primary'
+									: 'border-destructive/40 bg-destructive/10 text-destructive'
+							)}
+						>
+							{directionLabel(detail.direction)}
+						</Badge>
+					</div>
+					<div class="flex-none text-right">
+						<div class="text-[0.68rem] tracking-[0.05em] text-muted-foreground uppercase">
+							{t('common.total')}
+						</div>
+						<div class="text-lg font-semibold tabular-nums">
+							{formatMoney(detail.total)}
+						</div>
+					</div>
+				</div>
+
+				<dl class="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+					{@render metaPair(t('common.when'), formatDateTime(detail.created_at))}
+					{@render metaPair(
+						t('operationalPayments.counterparty'),
+						party ? party.name : t('operationalPayments.walkIn')
+					)}
+					{@render metaPair(
+						t('common.operator'),
+						detail.operator?.display_name ?? t('common.none')
+					)}
+					{@render metaPair(
+						t('operationalPayments.linkedDocument'),
+						linkedDocNumber ?? t('common.none'),
+						Boolean(linkedDocNumber)
+					)}
+				</dl>
+				{#if detail.note}
+					<div class="mt-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
+						<span class="text-[11px] font-medium text-muted-foreground">{t('common.note')}:</span>
+						<span class="ml-1 text-foreground">{detail.note}</span>
+					</div>
+				{/if}
+			</SheetHeader>
+
+			<div class="grid flex-1 content-start overflow-y-auto px-5 py-4">
+				<section aria-labelledby="payment-detail-tenders-heading">
+					<div class="mb-2 flex items-baseline justify-between gap-3">
+						<h3 class="text-sm font-semibold" id="payment-detail-tenders-heading">
+							{t('operationalPayments.tenders')}
+						</h3>
+						<span class="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+							{tp('operationalPayments.tenderCount', detail.tenders.length)}
+						</span>
+					</div>
+
+					{#if detail.tenders.length === 0}
+						<p class="text-sm text-muted-foreground">{t('operationalPayments.noTenders')}</p>
+					{:else}
+						<div class="overflow-x-auto rounded-lg border border-border bg-background">
+							<Table>
+								<TableHeader>
+									<TableRow>
+										<TableHead>{t('operationalPayments.paymentMethod')}</TableHead>
+										<TableHead>{t('common.wallet')}</TableHead>
+										<TableHead>{t('operationalPayments.referenceNumber')}</TableHead>
+										<TableHead class="text-right">{t('operationalPayments.amount')}</TableHead>
+									</TableRow>
+								</TableHeader>
+								<TableBody>
+									{#each detail.tenders as tender (tender.id)}
+										<TableRow>
+											<TableCell class="whitespace-normal">
+												<div class="font-medium">{tender.payment_method_name}</div>
+												{#if tender.note}
+													<div class="mt-0.5 text-xs text-muted-foreground">
+														{tender.note}
+													</div>
+												{/if}
+											</TableCell>
+											<TableCell class="text-muted-foreground">{tender.wallet_name}</TableCell>
+											<TableCell class="font-mono text-xs text-muted-foreground">
+												{tender.reference_number ?? t('common.none')}
+											</TableCell>
+											<TableCell class="text-right font-semibold tabular-nums">
+												{formatMoney(tender.amount)}
+											</TableCell>
+										</TableRow>
+									{/each}
+								</TableBody>
+								<TableFooter class="border-t border-input bg-muted/55">
+									<TableRow class="hover:bg-transparent">
+										<TableHead
+											colspan={3}
+											class="h-auto py-[0.7rem] pr-1.5 text-right text-[0.8125rem] font-semibold whitespace-nowrap"
+										>
+											{t('common.total')}
+										</TableHead>
+										<TableCell
+											class="py-[0.7rem] pl-1.5 text-right text-lg font-bold tracking-[-0.01em] whitespace-nowrap tabular-nums"
+										>
+											{formatMoney(detail.total)}
+										</TableCell>
+									</TableRow>
+								</TableFooter>
+							</Table>
+						</div>
+					{/if}
+				</section>
+			</div>
+
+			<footer
+				class="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3.5"
+			>
+				<span class="text-xs text-muted-foreground">{t('operationalPayments.drawerHelper')}</span>
+				<Button type="button" size="sm" onclick={onClose}>
+					{t('operationalPayments.done')}
+				</Button>
+			</footer>
+		{/if}
+	</SheetContent>
+</Sheet>

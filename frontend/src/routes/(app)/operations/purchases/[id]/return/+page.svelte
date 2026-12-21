@@ -234,10 +234,16 @@
 
 	{#if created}
 		{@const createdDocNumber = formatDocNumber('purchase_return', created.doc_number)}
+		{@const createdPayDocNumber = formatDocNumber('payment', created.payment_doc_number)}
 		<div class="issued mb-6 rounded-lg border border-border p-4 text-sm" role="status">
 			<strong>{t('purchaseReturn.recorded')}</strong>
 			{#if createdDocNumber}
 				<span class="mx-1 font-mono font-semibold tabular-nums">{createdDocNumber}</span>
+			{/if}
+			{#if createdPayDocNumber}
+				<Badge variant="secondary" class="mr-1 font-mono text-xs tabular-nums">
+					{createdPayDocNumber}
+				</Badge>
 			{/if}
 			{t('purchaseReturn.totalLine', { total: formatMoney(created.total) })}
 			<ul class="mt-2 space-y-0.5 text-muted-foreground">
@@ -513,6 +519,15 @@
 									</ul>
 								</TableCell>
 								<TableCell class="whitespace-normal">
+									{@const retPayDocNumber = formatDocNumber('payment', ret.payment_doc_number)}
+									{#if retPayDocNumber}
+										<div class="mb-1 flex items-center gap-1 text-xs">
+											<span class="text-muted-foreground">{t('purchaseReturn.refundPayment')}:</span>
+											<Badge variant="secondary" class="font-mono text-[11px] tabular-nums">
+												{retPayDocNumber}
+											</Badge>
+										</div>
+									{/if}
 									<ul class="space-y-0.5 text-xs">
 										{#if Number(ret.debt_cancelled) > 0}
 											<li>

@@ -45,6 +45,24 @@ export const SUPPLIER_ENTRY_LABEL = {
 	credit_refund: 'enums.supplierEntry.creditRefund'
 } as const satisfies Record<string, MessagesKey>;
 
+/** Operational payment event kinds shown in `/operations/payments`. */
+export const OPERATIONAL_PAYMENT_KIND_LABEL = {
+	sale_payment: 'enums.operationalPaymentKind.salePayment',
+	purchase_payment: 'enums.operationalPaymentKind.purchasePayment',
+	customer_receipt: 'enums.operationalPaymentKind.customerReceipt',
+	supplier_payment: 'enums.operationalPaymentKind.supplierPayment',
+	credit_note_refund: 'enums.operationalPaymentKind.creditNoteRefund',
+	purchase_return_refund: 'enums.operationalPaymentKind.purchaseReturnRefund',
+	customer_credit_refund: 'enums.operationalPaymentKind.customerCreditRefund',
+	supplier_credit_refund: 'enums.operationalPaymentKind.supplierCreditRefund'
+} as const satisfies Record<string, MessagesKey>;
+
+/** Cash direction badges shown in `/operations/payments`. */
+export const PAYMENT_DIRECTION_LABEL = {
+	inflow: 'enums.paymentDirection.inflow',
+	outflow: 'enums.paymentDirection.outflow'
+} as const satisfies Record<string, MessagesKey>;
+
 /**
  * Active and inactive cover products, customers and suppliers with one pair:
  * all three are masculine nouns in Spanish, so no adjective inflects for gender.

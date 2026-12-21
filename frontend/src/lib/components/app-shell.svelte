@@ -24,6 +24,7 @@
 	import CartIcon from '@lucide/svelte/icons/shopping-cart';
 	import ReceiptIcon from '@lucide/svelte/icons/receipt';
 	import PackagePlusIcon from '@lucide/svelte/icons/package-plus';
+	import BanknoteIcon from '@lucide/svelte/icons/banknote';
 	import ListIcon from '@lucide/svelte/icons/list';
 	import ContactIcon from '@lucide/svelte/icons/contact';
 	import TruckIcon from '@lucide/svelte/icons/truck';
@@ -77,6 +78,12 @@
 					labelKey: 'nav.items.purchases',
 					icon: PackagePlusIcon,
 					current: (path) => path.startsWith('/operations/purchases')
+				},
+				{
+					href: '/operations/payments',
+					labelKey: 'nav.items.operationalPayments',
+					icon: BanknoteIcon,
+					current: (path) => path.startsWith('/operations/payments')
 				}
 			]
 		},

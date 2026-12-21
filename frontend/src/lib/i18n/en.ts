@@ -66,6 +66,9 @@ export const en = {
 		total: 'Total',
 		reason: 'Reason',
 		note: 'Note',
+		reference: 'Reference',
+		payment: 'Payment',
+		wallet: 'Wallet',
 		remove: 'Remove',
 		saveInline: 'Save',
 		includeInactive: 'Include deactivated',
@@ -105,6 +108,7 @@ export const en = {
 			sale: 'Sale',
 			sales: 'Sales',
 			purchases: 'Purchases',
+			operationalPayments: 'Payments',
 			products: 'Products',
 			customers: 'Customers',
 			suppliers: 'Suppliers',
@@ -285,6 +289,20 @@ export const en = {
 			expense: 'Expense',
 			adjustmentIn: 'Adjustment in',
 			adjustmentOut: 'Adjustment out'
+		},
+		operationalPaymentKind: {
+			salePayment: 'Sale payment',
+			purchasePayment: 'Purchase payment',
+			customerReceipt: 'Customer receipt',
+			supplierPayment: 'Supplier payment',
+			creditNoteRefund: 'Credit note refund',
+			purchaseReturnRefund: 'Purchase return refund',
+			customerCreditRefund: 'Customer credit refund',
+			supplierCreditRefund: 'Supplier credit refund'
+		},
+		paymentDirection: {
+			inflow: 'Inflow',
+			outflow: 'Outflow'
 		}
 	},
 	validation: {
@@ -594,6 +612,48 @@ export const en = {
 		methodUpdateFailed: 'Could not update the payment method.',
 		methodStatusFailed: 'Could not change the payment method status.'
 	},
+	operationalPayments: {
+		title: 'Payments',
+		description:
+			'Operational cash and bank inflows and outflows across sales, purchases, returns, and accounts.',
+		searchLabel: 'Search payments',
+		searchPlaceholder: 'Search number, reference, note, or party…',
+		kindFilter: 'Kind',
+		allKinds: 'All kinds',
+		directionFilter: 'Direction',
+		allDirections: 'All directions',
+		walletFilter: 'Wallet',
+		allWallets: 'All wallets',
+		clearFilters: 'Clear filters',
+		empty: 'No operational payments recorded yet.',
+		emptyFiltered: 'No payments match the active filters.',
+		emptyPage: 'No payments on page {page}.',
+		across: 'There are {total} across {pages}.',
+		total_one: '{count} payment',
+		total_other: '{count} payments',
+		pages_one: '{count} page',
+		pages_other: '{count} pages',
+		range_one: '{from}–{to} of {count} payment',
+		range_other: '{from}–{to} of {count} payments',
+		goToPage: 'Go to page {page}',
+		counterparty: 'Counterparty',
+		walkIn: 'Walk-in',
+		linkedDocument: 'Document',
+		methodsAndReferences: 'Methods & references',
+		openDetail: 'Open payment',
+		drawerTitle: 'Payment',
+		drawerLoading: 'Loading payment details…',
+		drawerLoadFailed: 'Could not load payment details.',
+		tenders: 'Tenders',
+		tenderCount_one: '{count} tender',
+		tenderCount_other: '{count} tenders',
+		noTenders: 'No tenders recorded.',
+		paymentMethod: 'Payment method',
+		referenceNumber: 'Reference',
+		amount: 'Amount',
+		drawerHelper: 'The list stays where it was behind this panel.',
+		done: 'Done'
+	},
 	salesSettings: {
 		title: 'Sales and stock',
 		description: 'Rules that apply to every sale in the store.',
@@ -711,7 +771,13 @@ export const en = {
 		searchFailed: 'Could not search the catalog.',
 		equivalents_one: '{count} equivalent',
 		equivalents_other: '{count} equivalents',
-		matched: 'Match'
+		matched: 'Match',
+		paymentDetailsToggle: 'Add reference or note',
+		hidePaymentDetails: 'Hide reference & note',
+		paymentReference: 'Payment reference (optional)',
+		paymentReferencePlaceholder: 'Transfer ID, card batch, check…',
+		paymentNote: 'Payment note (optional)',
+		paymentNotePlaceholder: 'Optional tender note'
 	},
 	pickers: {
 		chooseCustomer: 'Choose a customer',
@@ -762,7 +828,9 @@ export const en = {
 		drawerHelper: 'The list stays where it was behind this panel.',
 		done: 'Done',
 		statusCompleted: 'Charged',
-		statusDraft: 'Draft'
+		statusDraft: 'Draft',
+		paymentNumber: 'Payment',
+		paymentReference: 'Reference'
 	},
 	creditNote: {
 		title: 'Credit note',
@@ -823,7 +891,8 @@ export const en = {
 		rejected: 'The server rejected the return (HTTP {status}).',
 		issueFailed: 'Could not issue the credit note.',
 		refreshFailed:
-			'The credit note was issued, but the lists could not be refreshed. Reload the page to see the updated notes and returnable quantities.'
+			'The credit note was issued, but the lists could not be refreshed. Reload the page to see the updated notes and returnable quantities.',
+		refundPayment: 'Payment'
 	},
 	purchases: {
 		title: 'Purchases',
@@ -861,6 +930,13 @@ export const en = {
 		selectPaymentMethod: 'Select payment method…',
 		paymentMethod: 'Payment method',
 		paymentAmount: 'Payment amount',
+		payments: 'Payments',
+		noPayments: 'No payments.',
+		paymentWallet: 'Wallet',
+		paymentReference: 'Reference',
+		paymentReferencePlaceholder: 'Reference (optional)',
+		paymentNote: 'Payment note',
+		paymentNotePlaceholder: 'Tender note (optional)',
 		cashCovered: 'Cash covered',
 		coveredNow: 'Covered',
 		paymentProgress: '{paid} / {limit}',
@@ -1058,7 +1134,8 @@ export const en = {
 		rejected: 'The server rejected the return (HTTP {status}).',
 		issueFailed: 'Could not issue the purchase return.',
 		refreshFailed:
-			'The return was recorded, but the summary could not be refreshed. Reload the page to see the updated returnable quantities and history.'
+			'The return was recorded, but the summary could not be refreshed. Reload the page to see the updated returnable quantities and history.',
+		refundPayment: 'Payment'
 	},
 	account: {
 		availableCredit: 'Available credit',
@@ -1108,6 +1185,8 @@ export const en = {
 		refundRecorded: 'Credit refund recorded.',
 		refundFailed: 'Could not record the credit refund.',
 		refundRefreshFailed: 'Credit refund recorded, but the screen could not refresh.',
+		referenceNumber: 'Reference (optional)',
+		referencePlaceholder: 'Transfer ID, check, or voucher',
 		customer: {
 			negativeHint: 'In customer favor',
 			positiveHint: 'Customer owes',
@@ -1197,7 +1276,9 @@ export const en = {
 			creditGranted: 'Credit granted',
 			purchaseReturnMissing:
 				'Purchase return detail was not found in the purchase summary.',
-			entryId: 'Entry ID'
+			entryId: 'Entry ID',
+			referenceNumber: 'Reference',
+			paymentNumber: 'Payment'
 		}
 	},
 	reports: {

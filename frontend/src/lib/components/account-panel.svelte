@@ -31,6 +31,12 @@
 		type DocNumberKind
 	} from '$lib/i18n/index.svelte.ts';
 	import { formatIsoDate, isOverdueDate, todayInTimezone } from '$lib/dates';
+	import {
+		PAYMENT_REFERENCE_MAX_LENGTH,
+		customerStatementDocKind,
+		optionalTrimmed,
+		supplierStatementDocKind
+	} from '$lib/operational-payments';
 	import { currentTimezone } from '$lib/settings.svelte.ts';
 	import AccountDocumentDialog, {
 		type AccountDocumentTarget
@@ -67,12 +73,14 @@
 		heading: MessagesKey;
 		balance: string;
 		available_credit: string;
+		docNumber: number | null;
 	};
 
 	/** Balance position returned by every recording endpoint. */
 	type RecordedOutcome = {
 		balance: string;
 		available_credit: string;
+		doc_number?: number | null;
 	};
 
 	/** Open document (outstanding sale or purchase) in party-neutral shape. */
@@ -95,6 +103,7 @@
 		running_balance: string;
 		created_at: string;
 		doc_number?: number | null;
+		reference_number?: string | null;
 		note?: string | null;
 		operator?: ActorRef | null;
 	};
@@ -106,6 +115,7 @@
 		running_balance: string;
 		created_at: string;
 		note: string | null;
+		referenceNumber: string | null;
 		operator: ActorRef | null;
 		/** Badge or heading label (`Sale`, `Receipt`, `Credit note`, …). */
 		label: string;
@@ -141,6 +151,7 @@
 		payment_method_id: string;
 		amount: string;
 		allocations: { docId: string; amount: string }[];
+		reference_number: string | undefined;
 		note: string | undefined;
 		idempotency_key: string;
 	};
@@ -149,6 +160,7 @@
 	type RefundSubmitBody = {
 		payment_method_id: string;
 		amount: string;
+		reference_number: string | undefined;
 		note: string;
 		idempotency_key: string;
 	};
@@ -194,6 +206,7 @@
 			submit: MessagesKey;
 			methodId: string;
 			amountId: string;
+			referenceId: string;
 			noteId: string;
 			notePlaceholder: MessagesKey;
 			allocateHeading: MessagesKey;
@@ -207,6 +220,7 @@
 		refund: {
 			methodId: string;
 			amountId: string;
+			referenceId: string;
 			noteId: string;
 			notePlaceholder: MessagesKey;
 			/** Wallet flow arrow on the refund method select. */
@@ -224,18 +238,7 @@
 			const key = labelKey(CUSTOMER_ENTRY_LABEL, entry.kind);
 			return key ? t(key) : entry.kind;
 		},
-		docKind: (entry) => {
-			switch (entry.kind) {
-				case 'sale_charge':
-					return 'sale';
-				case 'credit_note':
-					return 'credit_note';
-				case 'receipt':
-					return 'payment';
-				default:
-					return null;
-			}
-		},
+		docKind: (entry) => customerStatementDocKind(entry.kind),
 		chargeDocId: (entry) => entry.sale_id ?? null,
 		nestedRefId: (entry) => entry.credit_note_id ?? null,
 		isCharge: (entry) => entry.kind === 'sale_charge',
@@ -254,18 +257,7 @@
 			const key = labelKey(SUPPLIER_ENTRY_LABEL, entry.kind);
 			return key ? t(key) : entry.kind;
 		},
-		docKind: (entry) => {
-			switch (entry.kind) {
-				case 'purchase_charge':
-					return 'purchase';
-				case 'purchase_return':
-					return 'purchase_return';
-				case 'payment':
-					return 'payment';
-				default:
-					return null;
-			}
-		},
+		docKind: (entry) => supplierStatementDocKind(entry.kind),
 		chargeDocId: (entry) => entry.purchase_id ?? null,
 		nestedRefId: (entry) => entry.purchase_return_id ?? null,
 		isCharge: (entry) => entry.kind === 'purchase_charge',
@@ -310,6 +302,7 @@
 				running_balance: entry.running_balance,
 				created_at: entry.created_at,
 				note: entry.note ?? null,
+				referenceNumber: entry.reference_number ?? null,
 				operator: entry.operator ?? null,
 				label: entryAdapter.label(entry),
 				docKind: entryAdapter.docKind(entry),
@@ -422,6 +415,7 @@
 			submit: 'account.customer.submit',
 			methodId: 'receipt-method',
 			amountId: 'receipt-amount',
+			referenceId: 'receipt-reference',
 			noteId: 'receipt-note',
 			notePlaceholder: 'account.customer.notePlaceholder',
 			allocateHeading: 'account.customer.allocateHeading',
@@ -434,6 +428,7 @@
 		refund: {
 			methodId: 'customer-refund-method',
 			amountId: 'customer-refund-amount',
+			referenceId: 'customer-refund-reference',
 			noteId: 'customer-refund-note',
 			notePlaceholder: 'account.customer.refundNotePlaceholder',
 			walletArrow: '←'
@@ -460,6 +455,7 @@
 					sale_id: allocation.docId,
 					amount: allocation.amount
 				})),
+				reference_number: body.reference_number,
 				note: body.note,
 				idempotency_key: body.idempotency_key
 			}),
@@ -481,6 +477,7 @@
 			submit: 'account.supplier.submit',
 			methodId: 'supplier-payment-method',
 			amountId: 'supplier-payment-amount',
+			referenceId: 'supplier-payment-reference',
 			noteId: 'supplier-payment-note',
 			notePlaceholder: 'account.supplier.notePlaceholder',
 			allocateHeading: 'account.supplier.allocateHeading',
@@ -493,6 +490,7 @@
 		refund: {
 			methodId: 'supplier-refund-method',
 			amountId: 'supplier-refund-amount',
+			referenceId: 'supplier-refund-reference',
 			noteId: 'supplier-refund-note',
 			notePlaceholder: 'account.supplier.refundNotePlaceholder',
 			walletArrow: '→'
@@ -519,6 +517,7 @@
 					purchase_id: allocation.docId,
 					amount: allocation.amount
 				})),
+				reference_number: body.reference_number,
 				note: body.note,
 				idempotency_key: body.idempotency_key
 			}),
@@ -542,6 +541,7 @@
 	// --- Primary form state (customer receipt / supplier payment) ---
 	let paymentMethodId = $state('');
 	let amount = $state('');
+	let referenceNumber = $state('');
 	let note = $state('');
 	let allocations = $state<Record<string, string>>({});
 	let manualAllocations = $state(false);
@@ -550,6 +550,7 @@
 	// --- Credit refund form state ---
 	let refundPaymentMethodId = $state('');
 	let refundAmount = $state('');
+	let refundReferenceNumber = $state('');
 	let refundNote = $state('');
 	let refundError = $state<string | null>(null);
 
@@ -562,12 +563,19 @@
 	let loadSeq = 0;
 
 	$effect(() => {
-		void [paymentMethodId, amount, note, manualAllocations, ...Object.entries(allocations)];
+		void [
+			paymentMethodId,
+			amount,
+			referenceNumber,
+			note,
+			manualAllocations,
+			...Object.entries(allocations)
+		];
 		idempotencyKey = null;
 	});
 
 	$effect(() => {
-		void [refundPaymentMethodId, refundAmount, refundNote];
+		void [refundPaymentMethodId, refundAmount, refundReferenceNumber, refundNote];
 		refundIdempotencyKey = null;
 	});
 
@@ -661,6 +669,7 @@
 
 	function resetPrimaryForm() {
 		amount = '';
+		referenceNumber = '';
 		note = '';
 		allocations = {};
 		manualAllocations = false;
@@ -670,6 +679,7 @@
 
 	function resetRefundForm() {
 		refundAmount = '';
+		refundReferenceNumber = '';
 		refundNote = '';
 		refundError = null;
 		refundIdempotencyKey = null;
@@ -813,6 +823,7 @@
 				payment_method_id: selectedMethod.id,
 				amount: normalizedAmount,
 				allocations: allocationList,
+				reference_number: optionalTrimmed(referenceNumber),
 				note: note.trim() || undefined,
 				idempotency_key: idempotencyKey
 			});
@@ -828,7 +839,8 @@
 		lastOutcome = {
 			heading: adapter.primary.successHeading,
 			balance: recorded.balance,
-			available_credit: recorded.available_credit
+			available_credit: recorded.available_credit,
+			docNumber: recorded.doc_number ?? null
 		};
 		resetPrimaryForm();
 		try {
@@ -861,6 +873,7 @@
 			recorded = await adapter.recordRefund(entityId, {
 				payment_method_id: selectedRefundMethod.id,
 				amount: normalizedAmount,
+				reference_number: optionalTrimmed(refundReferenceNumber),
 				note: refundNote.trim(),
 				idempotency_key: refundIdempotencyKey
 			});
@@ -876,7 +889,8 @@
 		lastOutcome = {
 			heading: 'account.refundRecorded',
 			balance: recorded.balance,
-			available_credit: recorded.available_credit
+			available_credit: recorded.available_credit,
+			docNumber: recorded.doc_number ?? null
 		};
 		resetRefundForm();
 		try {
@@ -936,11 +950,15 @@
 	{/if}
 
 	{#if lastOutcome}
+		{@const outcomePayDocNumber = formatDocNumber('payment', lastOutcome.docNumber)}
 		<div
 			class="rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-xs"
 			role="status"
 		>
 			<strong>{t(lastOutcome.heading)}</strong>
+			{#if outcomePayDocNumber}
+				<span class="mx-1 font-mono font-medium tabular-nums">{outcomePayDocNumber}</span>
+			{/if}
 			{t('common.balance')}: <span class="tabular-nums font-medium"
 				>{formatMoney(lastOutcome.balance)}</span
 			>
@@ -1012,16 +1030,30 @@
 				</div>
 			</div>
 
-			<div class="grid gap-1.5">
-				<Label for={adapter.primary.noteId}>{t('common.note')}</Label>
-				<Input
-					id={adapter.primary.noteId}
-					type="text"
-					placeholder={adapter.primary.notePlaceholder}
-					bind:value={note}
-					maxlength={240}
-					disabled={submitting}
-				/>
+			<div class="grid gap-3 sm:grid-cols-2">
+				<div class="grid gap-1.5">
+					<Label for={adapter.primary.referenceId}>{t('account.referenceNumber')}</Label>
+					<Input
+						id={adapter.primary.referenceId}
+						type="text"
+						placeholder={t('account.referencePlaceholder')}
+						bind:value={referenceNumber}
+						maxlength={PAYMENT_REFERENCE_MAX_LENGTH}
+						disabled={submitting}
+					/>
+				</div>
+
+				<div class="grid gap-1.5">
+					<Label for={adapter.primary.noteId}>{t('common.note')}</Label>
+					<Input
+						id={adapter.primary.noteId}
+						type="text"
+						placeholder={t(adapter.primary.notePlaceholder)}
+						bind:value={note}
+						maxlength={240}
+						disabled={submitting}
+					/>
+				</div>
 			</div>
 
 			{#if account && account.outstanding.length > 0}
@@ -1242,17 +1274,31 @@
 				</div>
 			</div>
 
-			<div class="grid gap-1.5">
-				<Label for={adapter.refund.noteId}>{t('common.note')}</Label>
-				<Input
-					id={adapter.refund.noteId}
-					type="text"
-					placeholder={adapter.refund.notePlaceholder}
-					bind:value={refundNote}
-					required
-					maxlength={240}
-					disabled={submitting}
-				/>
+			<div class="grid gap-3 sm:grid-cols-2">
+				<div class="grid gap-1.5">
+					<Label for={adapter.refund.referenceId}>{t('account.referenceNumber')}</Label>
+					<Input
+						id={adapter.refund.referenceId}
+						type="text"
+						placeholder={t('account.referencePlaceholder')}
+						bind:value={refundReferenceNumber}
+						maxlength={PAYMENT_REFERENCE_MAX_LENGTH}
+						disabled={submitting}
+					/>
+				</div>
+
+				<div class="grid gap-1.5">
+					<Label for={adapter.refund.noteId}>{t('common.note')}</Label>
+					<Input
+						id={adapter.refund.noteId}
+						type="text"
+						placeholder={t(adapter.refund.notePlaceholder)}
+						bind:value={refundNote}
+						required
+						maxlength={240}
+						disabled={submitting}
+					/>
+				</div>
 			</div>
 
 			{#if refundError}
@@ -1384,6 +1430,11 @@
 										{formatDateTime(item.entry.created_at)}{#if item.entry.operator} · {item.entry.operator.display_name}{/if}
 									</span>
 								</div>
+								{#if item.entry.referenceNumber}
+									<div class="font-mono text-xs text-muted-foreground">
+										{t('common.reference')}: {item.entry.referenceNumber}
+									</div>
+								{/if}
 								{#if item.entry.note}
 									<div class="text-xs text-muted-foreground">{item.entry.note}</div>
 								{/if}

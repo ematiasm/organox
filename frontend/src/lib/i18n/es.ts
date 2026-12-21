@@ -62,6 +62,9 @@ export const es = {
 		total: 'Total',
 		reason: 'Motivo',
 		note: 'Nota',
+		reference: 'Referencia',
+		payment: 'Pago',
+		wallet: 'Billetera',
 		remove: 'Quitar',
 		saveInline: 'Guardar',
 		includeInactive: 'Incluir desactivados',
@@ -101,6 +104,7 @@ export const es = {
 			sale: 'Venta',
 			sales: 'Ventas',
 			purchases: 'Compras',
+			operationalPayments: 'Pagos',
 			products: 'Productos',
 			customers: 'Clientes',
 			suppliers: 'Proveedores',
@@ -284,6 +288,20 @@ export const es = {
 			expense: 'Gasto',
 			adjustmentIn: 'Ajuste de entrada',
 			adjustmentOut: 'Ajuste de salida'
+		},
+		operationalPaymentKind: {
+			salePayment: 'Pago de venta',
+			purchasePayment: 'Pago de compra',
+			customerReceipt: 'Cobro a cliente',
+			supplierPayment: 'Pago a proveedor',
+			creditNoteRefund: 'Reembolso de nota de crédito',
+			purchaseReturnRefund: 'Reembolso de devolución de compra',
+			customerCreditRefund: 'Devolución de crédito a cliente',
+			supplierCreditRefund: 'Devolución de crédito de proveedor'
+		},
+		paymentDirection: {
+			inflow: 'Ingreso',
+			outflow: 'Egreso'
 		}
 	},
 	validation: {
@@ -597,6 +615,48 @@ export const es = {
 		methodUpdateFailed: 'No se pudo actualizar el método de pago.',
 		methodStatusFailed: 'No se pudo cambiar el estado del método de pago.'
 	},
+	operationalPayments: {
+		title: 'Pagos',
+		description:
+			'Ingresos y egresos operativos de caja y banco de ventas, compras, devoluciones y cuentas.',
+		searchLabel: 'Buscar pagos',
+		searchPlaceholder: 'Buscar número, referencia, nota o parte…',
+		kindFilter: 'Tipo',
+		allKinds: 'Todos los tipos',
+		directionFilter: 'Dirección',
+		allDirections: 'Todas las direcciones',
+		walletFilter: 'Billetera',
+		allWallets: 'Todas las billeteras',
+		clearFilters: 'Limpiar filtros',
+		empty: 'Todavía no se registraron pagos operativos.',
+		emptyFiltered: 'Ningún pago coincide con los filtros activos.',
+		emptyPage: 'No hay pagos en la página {page}.',
+		across: 'Hay {total} en {pages}.',
+		total_one: '{count} pago',
+		total_other: '{count} pagos',
+		pages_one: '{count} página',
+		pages_other: '{count} páginas',
+		range_one: '{from}–{to} de {count} pago',
+		range_other: '{from}–{to} de {count} pagos',
+		goToPage: 'Ir a la página {page}',
+		counterparty: 'Contraparte',
+		walkIn: 'Consumidor final',
+		linkedDocument: 'Documento',
+		methodsAndReferences: 'Medios y referencias',
+		openDetail: 'Abrir pago',
+		drawerTitle: 'Pago',
+		drawerLoading: 'Cargando detalle del pago…',
+		drawerLoadFailed: 'No se pudo cargar el detalle del pago.',
+		tenders: 'Medios de pago',
+		tenderCount_one: '{count} medio',
+		tenderCount_other: '{count} medios',
+		noTenders: 'Sin medios de pago registrados.',
+		paymentMethod: 'Método de pago',
+		referenceNumber: 'Referencia',
+		amount: 'Monto',
+		drawerHelper: 'La lista queda donde estaba, detrás de este panel.',
+		done: 'Listo'
+	},
 	salesSettings: {
 		title: 'Ventas y stock',
 		description: 'Reglas que se aplican a todas las ventas del negocio.',
@@ -714,7 +774,13 @@ export const es = {
 		searchFailed: 'No se pudo buscar en el catálogo.',
 		equivalents_one: '{count} equivalente',
 		equivalents_other: '{count} equivalentes',
-		matched: 'Coincide'
+		matched: 'Coincide',
+		paymentDetailsToggle: 'Agregar referencia o nota',
+		hidePaymentDetails: 'Ocultar referencia y nota',
+		paymentReference: 'Referencia de pago (opcional)',
+		paymentReferencePlaceholder: 'N.º de transferencia, lote, cheque…',
+		paymentNote: 'Nota del pago (opcional)',
+		paymentNotePlaceholder: 'Nota opcional del medio de pago'
 	},
 	pickers: {
 		chooseCustomer: 'Elige un cliente',
@@ -766,7 +832,9 @@ export const es = {
 		drawerHelper: 'La lista queda donde estaba, detrás de este panel.',
 		done: 'Listo',
 		statusCompleted: 'Cobrada',
-		statusDraft: 'Borrador'
+		statusDraft: 'Borrador',
+		paymentNumber: 'Pago',
+		paymentReference: 'Referencia'
 	},
 	creditNote: {
 		title: 'Nota de crédito',
@@ -828,7 +896,8 @@ export const es = {
 		rejected: 'El servidor rechazó la devolución (HTTP {status}).',
 		issueFailed: 'No se pudo emitir la nota de crédito.',
 		refreshFailed:
-			'La nota de crédito se emitió, pero no se pudieron actualizar las listas. Recarga la página para ver las notas y las cantidades devolvibles actualizadas.'
+			'La nota de crédito se emitió, pero no se pudieron actualizar las listas. Recarga la página para ver las notas y las cantidades devolvibles actualizadas.',
+		refundPayment: 'Pago'
 	},
 	purchases: {
 		title: 'Compras',
@@ -867,6 +936,13 @@ export const es = {
 		selectPaymentMethod: 'Elige un método de pago…',
 		paymentMethod: 'Método de pago',
 		paymentAmount: 'Monto del pago',
+		payments: 'Pagos',
+		noPayments: 'Sin pagos.',
+		paymentWallet: 'Billetera',
+		paymentReference: 'Referencia',
+		paymentReferencePlaceholder: 'Referencia (opcional)',
+		paymentNote: 'Nota del pago',
+		paymentNotePlaceholder: 'Nota del pago (opcional)',
 		cashCovered: 'Efectivo cubierto',
 		coveredNow: 'Cubierto',
 		paymentProgress: '{paid} / {limit}',
@@ -1066,7 +1142,8 @@ export const es = {
 		rejected: 'El servidor rechazó la devolución (HTTP {status}).',
 		issueFailed: 'No se pudo registrar la devolución de compra.',
 		refreshFailed:
-			'La devolución se registró, pero no se pudo actualizar el resumen. Recarga la página para ver las cantidades devolvibles y el historial actualizados.'
+			'La devolución se registró, pero no se pudo actualizar el resumen. Recarga la página para ver las cantidades devolvibles y el historial actualizados.',
+		refundPayment: 'Pago'
 	},
 	account: {
 		availableCredit: 'Crédito disponible',
@@ -1116,6 +1193,8 @@ export const es = {
 		refundFailed: 'No se pudo registrar la devolución de crédito.',
 		refundRefreshFailed:
 			'La devolución de crédito se registró, pero la pantalla no se pudo actualizar.',
+		referenceNumber: 'Referencia (opcional)',
+		referencePlaceholder: 'N.º de transferencia, cheque o comprobante',
 		customer: {
 			negativeHint: 'A favor del cliente',
 			positiveHint: 'El cliente debe',
@@ -1206,7 +1285,9 @@ export const es = {
 			creditGranted: 'Crédito otorgado',
 			purchaseReturnMissing:
 				'El detalle de la devolución de compra no está en el resumen de la compra.',
-			entryId: 'ID del asiento'
+			entryId: 'ID del asiento',
+			referenceNumber: 'Referencia',
+			paymentNumber: 'Pago'
 		}
 	},
 	reports: {

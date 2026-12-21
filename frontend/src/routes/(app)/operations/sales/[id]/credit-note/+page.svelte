@@ -236,10 +236,16 @@
 
 	{#if created}
 		{@const createdDocNumber = formatDocNumber('credit_note', created.doc_number)}
+		{@const createdPayDocNumber = formatDocNumber('payment', created.payment_doc_number)}
 		<div class="issued mb-6 rounded-lg border border-border p-4 text-sm" role="status">
 			<strong>{t('creditNote.issued')}</strong>
 			{#if createdDocNumber}
 				<span class="mx-1 font-mono font-semibold tabular-nums">{createdDocNumber}</span>
+			{/if}
+			{#if createdPayDocNumber}
+				<Badge variant="secondary" class="mr-1 font-mono text-xs tabular-nums">
+					{createdPayDocNumber}
+				</Badge>
 			{/if}
 			{t('creditNote.issuedTotal', {
 				total: formatMoney(created.total)
@@ -512,6 +518,15 @@
 									</ul>
 								</TableCell>
 								<TableCell class="whitespace-normal">
+									{@const notePayDocNumber = formatDocNumber('payment', note.payment_doc_number)}
+									{#if notePayDocNumber}
+										<div class="mb-1 flex items-center gap-1 text-xs">
+											<span class="text-muted-foreground">{t('creditNote.refundPayment')}:</span>
+											<Badge variant="secondary" class="font-mono text-[11px] tabular-nums">
+												{notePayDocNumber}
+											</Badge>
+										</div>
+									{/if}
 									<ul class="space-y-0.5 text-xs">
 										{#if Number(note.debt_cancelled) > 0}
 											<li>

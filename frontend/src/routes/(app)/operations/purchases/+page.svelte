@@ -43,6 +43,11 @@
 		normalizeExternalReference
 	} from '$lib/purchases-ledger';
 	import {
+		PAYMENT_REFERENCE_MAX_LENGTH,
+		PAYMENT_TENDER_NOTE_MAX_LENGTH,
+		buildTenderPayload
+	} from '$lib/operational-payments';
+	import {
 		currentLocale,
 		formatDateTime,
 		formatDocNumber,
@@ -116,9 +121,17 @@
 	let editUnitCost = $state('');
 
 	// Payment legs and on-account input for completion
-	type PaymentRow = { key: number; paymentMethodId: string; amount: string };
+	type PaymentRow = {
+		key: number;
+		paymentMethodId: string;
+		amount: string;
+		referenceNumber: string;
+		note: string;
+	};
 	let nextPaymentKey = 1;
-	let paymentRows = $state<PaymentRow[]>([{ key: 0, paymentMethodId: '', amount: '' }]);
+	let paymentRows = $state<PaymentRow[]>([
+		{ key: 0, paymentMethodId: '', amount: '', referenceNumber: '', note: '' }
+	]);
 	let onAccountInput = $state('');
 	let completionNote = $state('');
 	// One idempotency key per completion attempt: kept across retries of the same
@@ -136,7 +149,13 @@
 			draft.purchase_date,
 			draft.due_date,
 			draft.external_reference,
-			paymentRows.map((row) => [row.key, row.paymentMethodId, row.amount]),
+			paymentRows.map((row) => [
+				row.key,
+				row.paymentMethodId,
+				row.amount,
+				row.referenceNumber,
+				row.note
+			]),
 			onAccountInput,
 			completionNote,
 			purchaseDateInput,
@@ -692,7 +711,13 @@
 		const defaultAmount = remainingCents > 0n ? formatCents(remainingCents) : '';
 		paymentRows = [
 			...paymentRows,
-			{ key: nextPaymentKey++, paymentMethodId: '', amount: defaultAmount }
+			{
+				key: nextPaymentKey++,
+				paymentMethodId: '',
+				amount: defaultAmount,
+				referenceNumber: '',
+				note: ''
+			}
 		];
 	}
 
@@ -700,7 +725,15 @@
 		const nextRows = paymentRows.filter((row) => row.key !== key);
 		paymentRows =
 			nextRows.length === 0
-				? [{ key: nextPaymentKey++, paymentMethodId: '', amount: '' }]
+				? [
+						{
+							key: nextPaymentKey++,
+							paymentMethodId: '',
+							amount: '',
+							referenceNumber: '',
+							note: ''
+						}
+					]
 				: nextRows;
 		syncOnAccountFromPayments(paymentRows);
 	}
@@ -709,14 +742,26 @@
 		const target = formatCents(cashTargetCents);
 		const first = paymentRows[0];
 		if (!first) {
-			paymentRows = [{ key: nextPaymentKey++, paymentMethodId: '', amount: target }];
+			paymentRows = [
+				{ key: nextPaymentKey++, paymentMethodId: '', amount: target, referenceNumber: '', note: '' }
+			];
 		} else {
-			paymentRows = [{ key: first.key, paymentMethodId: first.paymentMethodId, amount: target }];
+			paymentRows = [
+				{
+					key: first.key,
+					paymentMethodId: first.paymentMethodId,
+					amount: target,
+					referenceNumber: first.referenceNumber,
+					note: first.note
+				}
+			];
 		}
 	}
 
 	function resetPaymentRows() {
-		paymentRows = [{ key: nextPaymentKey++, paymentMethodId: '', amount: '' }];
+		paymentRows = [
+			{ key: nextPaymentKey++, paymentMethodId: '', amount: '', referenceNumber: '', note: '' }
+		];
 	}
 
 	function setFullOnAccount() {
@@ -746,10 +791,14 @@
 					? []
 					: paymentRows
 							.filter((row) => row.paymentMethodId !== '' || row.amount.trim() !== '')
-							.map((row) => ({
-								payment_method_id: row.paymentMethodId,
-								amount: normalizeDecimalInput(row.amount, 2) ?? ''
-							}));
+							.map((row) =>
+								buildTenderPayload({
+									payment_method_id: row.paymentMethodId,
+									amount: normalizeDecimalInput(row.amount, 2) ?? '',
+									reference_number: row.referenceNumber,
+									note: row.note
+								})
+							);
 			const dateToSend = /^\d{4}-\d{2}-\d{2}$/.test(purchaseDateInput)
 				? purchaseDateInput
 				: undefined;
@@ -784,7 +833,7 @@
 			completionNote = '';
 			dueDateInput = '';
 			externalReferenceInput = '';
-			paymentRows = [{ key: nextPaymentKey++, paymentMethodId: '', amount: '' }];
+			resetPaymentRows();
 			editingProductId = null;
 			await invalidateAll();
 		} catch (err) {
@@ -811,7 +860,7 @@
 			completionNote = '';
 			dueDateInput = '';
 			externalReferenceInput = '';
-			paymentRows = [{ key: nextPaymentKey++, paymentMethodId: '', amount: '' }];
+			resetPaymentRows();
 			editingProductId = null;
 			await invalidateAll();
 		} catch (err) {
@@ -1163,6 +1212,10 @@
 		{#if completedBanner}
 			{@const pendingCostChanges = completedBanner.result.cost_changes ?? []}
 			{@const completedDocNumber = formatDocNumber('purchase', completedBanner.result.doc_number)}
+			{@const completedPayDocNumber = formatDocNumber(
+				'payment',
+				completedBanner.result.payment_doc_number
+			)}
 			<div
 				class="mb-4 rounded-xl border border-primary/40 bg-primary/5 px-4 py-3 text-sm"
 				role="status"
@@ -1173,6 +1226,11 @@
 							{#if completedDocNumber}
 								<Badge variant="outline" class="font-mono text-xs tabular-nums">
 									{completedDocNumber}
+								</Badge>
+							{/if}
+							{#if completedPayDocNumber}
+								<Badge variant="secondary" class="font-mono text-xs tabular-nums">
+									{completedPayDocNumber}
 								</Badge>
 							{/if}
 							<span>
@@ -1715,58 +1773,81 @@
 					{:else}
 						<div class="grid gap-2">
 							{#each paymentRows as row (row.key)}
-								<div class="pay-row">
-									<select
-										aria-label={t('purchases.paymentMethod')}
-										class="flex h-9 w-full min-w-0 rounded-md border border-input bg-background px-2.5 py-1 text-sm shadow-xs focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none dark:bg-input/30"
-										bind:value={row.paymentMethodId}
-										disabled={busy}
-									>
-										<option value="">{t('purchases.selectPaymentMethod')}</option>
-										{#each data.methods as m (m.id)}
-											<option value={m.id}>{m.name} ({m.wallet_name})</option>
-										{/each}
-									</select>
-
-									<Input
-										type="text"
-										inputmode="decimal"
-										aria-label={t('purchases.paymentAmount')}
-										placeholder="0.00"
-										value={row.amount}
-										oninput={(e) => onPaymentAmountInput(row.key, e.currentTarget.value)}
-										class="text-right tabular-nums"
-										disabled={busy}
-									/>
-
-									<div class="flex items-center gap-1">
-										<Button
-											type="button"
-											variant="outline"
-											size="xs"
-											class="h-9 px-2.5 whitespace-nowrap"
-											disabled={busy || totalCents === 0n}
-											aria-label={t('purchases.fillExactTotal', {
-												total: formatMoney(draft.total)
-											})}
-											title={t('purchases.fillExactTotal', {
-												total: formatMoney(draft.total)
-											})}
-											onclick={() => fillRowWithTotal(row.key)}
+								<div class="grid gap-1.5">
+									<div class="pay-row">
+										<select
+											aria-label={t('purchases.paymentMethod')}
+											class="flex h-9 w-full min-w-0 rounded-md border border-input bg-background px-2.5 py-1 text-sm shadow-xs focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none dark:bg-input/30"
+											bind:value={row.paymentMethodId}
+											disabled={busy}
 										>
-											{t('common.total')}
-										</Button>
-										{#if paymentRows.length > 1}
+											<option value="">{t('purchases.selectPaymentMethod')}</option>
+											{#each data.methods as m (m.id)}
+												<option value={m.id}>{m.name} ({m.wallet_name})</option>
+											{/each}
+										</select>
+
+										<Input
+											type="text"
+											inputmode="decimal"
+											aria-label={t('purchases.paymentAmount')}
+											placeholder="0.00"
+											value={row.amount}
+											oninput={(e) => onPaymentAmountInput(row.key, e.currentTarget.value)}
+											class="text-right tabular-nums"
+											disabled={busy}
+										/>
+
+										<div class="flex items-center gap-1">
 											<Button
 												type="button"
-												variant="ghost"
+												variant="outline"
 												size="xs"
-												class="h-9 px-2 text-destructive hover:bg-destructive/15 hover:text-destructive"
-												onclick={() => removePaymentRow(row.key)}
+												class="h-9 px-2.5 whitespace-nowrap"
+												disabled={busy || totalCents === 0n}
+												aria-label={t('purchases.fillExactTotal', {
+													total: formatMoney(draft.total)
+												})}
+												title={t('purchases.fillExactTotal', {
+													total: formatMoney(draft.total)
+												})}
+												onclick={() => fillRowWithTotal(row.key)}
 											>
-												{t('common.remove')}
+												{t('common.total')}
 											</Button>
-										{/if}
+											{#if paymentRows.length > 1}
+												<Button
+													type="button"
+													variant="ghost"
+													size="xs"
+													class="h-9 px-2 text-destructive hover:bg-destructive/15 hover:text-destructive"
+													onclick={() => removePaymentRow(row.key)}
+												>
+													{t('common.remove')}
+												</Button>
+											{/if}
+										</div>
+									</div>
+
+									<div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+										<Input
+											type="text"
+											aria-label={t('purchases.paymentReference')}
+											placeholder={t('purchases.paymentReferencePlaceholder')}
+											maxlength={PAYMENT_REFERENCE_MAX_LENGTH}
+											bind:value={row.referenceNumber}
+											class="h-8 text-xs"
+											disabled={busy}
+										/>
+										<Input
+											type="text"
+											aria-label={t('purchases.paymentNote')}
+											placeholder={t('purchases.paymentNotePlaceholder')}
+											maxlength={PAYMENT_TENDER_NOTE_MAX_LENGTH}
+											bind:value={row.note}
+											class="h-8 text-xs"
+											disabled={busy}
+										/>
 									</div>
 								</div>
 							{/each}
@@ -1845,6 +1926,7 @@
 	<SheetContent side="right" class="gap-0 overflow-hidden p-0 sm:max-w-[580px]">
 		{#if inspected}
 			{@const inspectedDocNumber = formatDocNumber('purchase', inspected.doc_number)}
+			{@const inspectedPayDocNumber = formatDocNumber('payment', inspected.payment_doc_number)}
 			{@const inspectedReturns = data.returnsByPurchaseId[inspected.id] ?? []}
 			<SheetHeader class="border-b border-border px-5 py-4 pr-16">
 				<div class="flex items-start justify-between gap-4">
@@ -1952,6 +2034,67 @@
 					{/if}
 				</section>
 
+				<!-- Payments -->
+				<section aria-labelledby="drawer-payments-heading">
+					<div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+						<h3 class="text-sm font-semibold" id="drawer-payments-heading">
+							{t('purchases.payments')}
+						</h3>
+						{#if inspectedPayDocNumber}
+							<Badge variant="secondary" class="font-mono text-xs tabular-nums">
+								{inspectedPayDocNumber}
+							</Badge>
+						{/if}
+					</div>
+					{#if inspected.payments.length === 0 && Number(inspected.on_account) === 0}
+						<p class="text-sm text-muted-foreground">{t('purchases.noPayments')}</p>
+					{:else}
+						<div class="overflow-x-auto rounded-lg border border-border">
+							<Table>
+								<TableHeader>
+									<TableRow>
+										<TableHead>{t('purchases.paymentMethod')}</TableHead>
+										<TableHead>{t('purchases.paymentWallet')}</TableHead>
+										<TableHead class="text-right">{t('purchases.paymentAmount')}</TableHead>
+									</TableRow>
+								</TableHeader>
+								<TableBody>
+									{#each inspected.payments as payment, index (index)}
+										<TableRow>
+											<TableCell class="whitespace-normal">
+												<div class="font-medium">{payment.payment_method_name}</div>
+												{#if payment.reference_number}
+													<div class="mt-0.5 font-mono text-xs text-muted-foreground">
+														{t('purchases.paymentReference')}: {payment.reference_number}
+													</div>
+												{/if}
+												{#if payment.note}
+													<div class="mt-0.5 text-xs text-muted-foreground">
+														{payment.note}
+													</div>
+												{/if}
+											</TableCell>
+											<TableCell class="text-muted-foreground">{payment.wallet_name}</TableCell>
+											<TableCell class="text-right font-semibold tabular-nums">
+												{formatMoney(payment.amount)}
+											</TableCell>
+										</TableRow>
+									{/each}
+									{#if Number(inspected.on_account) > 0}
+										<TableRow>
+											<TableCell class="font-medium">{t('purchases.onAccount')}</TableCell>
+											<TableCell class="text-muted-foreground">{t('common.none')}</TableCell>
+											<TableCell class="text-right font-semibold tabular-nums">
+												{formatMoney(inspected.on_account)}
+											</TableCell>
+										</TableRow>
+									{/if}
+								</TableBody>
+							</Table>
+						</div>
+					{/if}
+				</section>
+
 				<!-- Issued returns, nested like in the ledger and the supplier drawer -->
 				{#if inspectedReturns.length > 0}
 					<section aria-labelledby="drawer-returns-heading">
@@ -1963,6 +2106,10 @@
 								{@const returnDocNumber = formatDocNumber(
 									'purchase_return',
 									purchaseReturn.doc_number
+								)}
+								{@const returnPayDocNumber = formatDocNumber(
+									'payment',
+									purchaseReturn.payment_doc_number
 								)}
 								<button
 									type="button"
@@ -1987,6 +2134,11 @@
 												<span class="font-mono font-medium text-foreground tabular-nums">
 													{returnDocNumber}
 												</span>
+											{/if}
+											{#if returnPayDocNumber}
+												<Badge variant="secondary" class="font-mono text-[10px] tabular-nums">
+													{returnPayDocNumber}
+												</Badge>
 											{/if}
 											<span class="text-muted-foreground">
 												{formatDateTime(purchaseReturn.created_at)}
