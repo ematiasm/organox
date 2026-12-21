@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use crate::auth::ActorRef;
@@ -127,10 +127,13 @@ fn parse_kind_and_direction(
 
 /// Batch-load tender lines for a set of payment IDs, preserving `line_no ASC`
 /// order within each payment.
-async fn load_tenders_by_payment_ids(
-    pool: &PgPool,
+async fn load_tenders_by_payment_ids<'e, E>(
+    executor: E,
     payment_ids: &[Uuid],
-) -> Result<HashMap<Uuid, Vec<OperationalPaymentTender>>, RepoError> {
+) -> Result<HashMap<Uuid, Vec<OperationalPaymentTender>>, RepoError>
+where
+    E: PgExecutor<'e>,
+{
     if payment_ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -157,7 +160,7 @@ async fn load_tenders_by_payment_ids(
         "#,
         payment_ids
     )
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await?;
 
     let mut grouped: HashMap<Uuid, Vec<OperationalPaymentTender>> = HashMap::new();
@@ -436,12 +439,13 @@ pub async fn list_operational_payments(
     })
 }
 
-/// Fetch one operational payment with its full ordered tender lines, or `None`
-/// when no payment matches `id`.
-pub async fn get_operational_payment(
-    pool: &PgPool,
+async fn fetch_operational_payment_header<'e, E>(
+    executor: E,
     id: Uuid,
-) -> Result<Option<OperationalPaymentDetail>, RepoError> {
+) -> Result<Option<OperationalPaymentDetail>, RepoError>
+where
+    E: PgExecutor<'e>,
+{
     let Some(row) = sqlx::query!(
         r#"
         SELECT
@@ -484,15 +488,13 @@ pub async fn get_operational_payment(
         "#,
         id
     )
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?
     else {
         return Ok(None);
     };
 
     let (kind, direction) = parse_kind_and_direction(&row.kind, &row.direction)?;
-    let mut tenders_by_payment = load_tenders_by_payment_ids(pool, &[row.id]).await?;
-    let tenders = tenders_by_payment.remove(&row.id).unwrap_or_default();
 
     Ok(Some(OperationalPaymentDetail {
         id: row.id,
@@ -520,6 +522,36 @@ pub async fn get_operational_payment(
         reversal_reason: row.reversal_reason,
         operator: ActorRef::from_optional(row.operator_id, row.operator_display_name),
         created_at: row.created_at,
-        tenders,
+        tenders: Vec::new(),
     }))
+}
+
+/// Fetch one operational payment with its full ordered tender lines inside an
+/// existing transaction or connection, or `None` when no payment matches `id`.
+pub async fn get_operational_payment_in(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> Result<Option<OperationalPaymentDetail>, RepoError> {
+    let Some(mut detail) = fetch_operational_payment_header(&mut *conn, id).await? else {
+        return Ok(None);
+    };
+
+    let mut tenders_by_payment = load_tenders_by_payment_ids(&mut *conn, &[detail.id]).await?;
+    detail.tenders = tenders_by_payment.remove(&detail.id).unwrap_or_default();
+    Ok(Some(detail))
+}
+
+/// Fetch one operational payment with its full ordered tender lines, or `None`
+/// when no payment matches `id`.
+pub async fn get_operational_payment(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<Option<OperationalPaymentDetail>, RepoError> {
+    let Some(mut detail) = fetch_operational_payment_header(pool, id).await? else {
+        return Ok(None);
+    };
+
+    let mut tenders_by_payment = load_tenders_by_payment_ids(pool, &[detail.id]).await?;
+    detail.tenders = tenders_by_payment.remove(&detail.id).unwrap_or_default();
+    Ok(Some(detail))
 }

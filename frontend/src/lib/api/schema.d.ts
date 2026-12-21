@@ -531,6 +531,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/payments/{id}/reverse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reverse a standalone operational account payment via an auditable contra-entry.
+         * @description Allowed only for standalone counterparty payments (`customer_receipt`,
+         *     `customer_credit_refund`, `supplier_payment`, `supplier_credit_refund`).
+         *     Document-coupled payments (`sale_payment`, `purchase_payment`,
+         *     `credit_note_refund`, `purchase_return_refund`) are rejected with
+         *     `409 Conflict`.
+         */
+        post: operations["payments_reverse_payment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/product-groups": {
         parameters: {
             query?: never;
@@ -3724,6 +3748,23 @@ export interface components {
             unit_code: string;
             unit_cost: string;
         };
+        /**
+         * @description Request payload for reversing a standalone operational account payment via
+         *     an auditable contra-entry.
+         */
+        ReversePaymentRequest: {
+            /**
+             * @description Optional retry key (trimmed, 1..=100 characters). Re-sending the same
+             *     key with the same reason returns `200 OK` with the reversed payment
+             *     instead of failing with `409 Conflict`.
+             */
+            idempotency_key?: string | null;
+            /**
+             * @description Why this payment is being reversed. Required, non-blank after trimming,
+             *     at most 500 characters.
+             */
+            reason: string;
+        };
         /** @enum {string} */
         Role: "owner" | "manager";
         /**
@@ -6264,6 +6305,69 @@ export interface operations {
             };
             /** @description Operational payment not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payments_reverse_payment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Operational payment id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReversePaymentRequest"];
+            };
+        };
+        responses: {
+            /** @description Operational payment reversed (or idempotent replay) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationalPaymentDetailResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Operational payment not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Payment kind is document-coupled, already reversed, idempotency conflict, counterparty account busy, active downstream credit refund, or active return tender refund conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Blank or oversized reason or invalid idempotency key */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

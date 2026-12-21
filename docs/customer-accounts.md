@@ -55,6 +55,7 @@ on the customer's AR account are projected with signed effect `debit - credit`
 | `credit_note` | `return_credit` | `−` (`credit`) | full total of a credit note | `journal_entries.credit_note_id = credit_note_id`; opposite `revenue_leg` |
 | `return_refund` | `return_refund` | `+` (`debit`) | paid return surplus refunded out of a wallet | `journal_entries.credit_note_id = credit_note_id`; `counterpart_line_id` → wallet `cash_leg` (1:1) |
 | `credit_refund` | `credit_refund` | `+` (`debit`) | available advance credit handed back to the customer | `counterpart_line_id` → wallet `cash_leg` (1:1) |
+| `reversal` | `reversal_leg` | `±` (`Dr - Cr`) | auditable contra-entry offsetting a reversed receipt, credit refund, or credit note | `journal_entries.reverses_entry_id` → reversed entry; `counterpart_line_id` → reversed AR line |
 
 `journal_entries.created_by` enforces `REFERENCES public.users(id) ON DELETE
 RESTRICT` (`migrations/0001_init.sql:1403`), matching every operational and
@@ -244,6 +245,18 @@ Walk-in sales (no customer) post `Dr SalesRevenue / Cr Wallet` directly. See
   otherwise). Accepts optional `reference_number` (trimmed; blank normalizes to
   `null`; >120 chars returns `400`) and supports the same `idempotency_key`
   contract (`201`/`200`/`409`).
+- **Standalone payment reversals (`POST /api/v1/payments/{id}/reverse`)**:
+  reverses a `customer_receipt` or `customer_credit_refund` (authorized for
+  both `owner` and `manager`) under the customer's `ledger_account_id` advisory
+  lock by posting a 1:1 mirrored contra-entry (`entry_type = 'reversal'`).
+  Allocations touching reversed entries are ignored by `ledger_party_balances`,
+  open-item queries, and allocation bounds: reversing a receipt reopens the
+  allocated sale charges and emits `reversal_out` on the wallet; reversing a
+  credit refund restores `available_credit` and emits `reversal_in`. Reversing
+  a receipt is blocked with `409 Conflict` while an active `credit_refund`
+  consumes its credit or while an active credit note's wallet refund relies on
+  its tender. See `docs/payments.md` for full validation, idempotency, and
+  guard rules.
 - **Deactivation guard (`POST /api/v1/customers/{id}/deactivate`,
   `PATCH /api/v1/customers/{id}` with `is_active: false`)**: acquires the
   customer's `ledger_account_id` advisory lock, checks the account position, and
@@ -258,9 +271,12 @@ Walk-in sales (no customer) post `Dr SalesRevenue / Cr Wallet` directly. See
   `doc_number` (`sales.doc_number` for `sale_charge`, `credit_notes.doc_number`
   for `credit_note` and `return_refund`, `payments.doc_number` via `LEFT JOIN`
   for `receipt` and `credit_refund`, `null` for legacy baseline entries lacking
-  a `payments` header), `operational_payment_id` (for cash-paired lines), and
-  `reference_number` (via `LEFT JOIN payment_tenders`), and `outstanding_sales`
-  (`doc_number`, `charged`, `cancelled`, `allocated`, `outstanding`) come from
+  a `payments` header), `operational_payment_id` (for cash-paired lines and
+  their reversals),
+  `reference_number` (via `LEFT JOIN payment_tenders`), reversal metadata
+  (`is_reversed`, `reverses_entry_id`), and `outstanding_sales`
+  (`doc_number`, `charged`, `cancelled`, `allocated`, `outstanding`, ignoring
+  allocations from reversed entries) come from
   one consistent snapshot with zero write locks. Entries paginate with
   `?limit=` (default 100, `1..=500`) and `?offset=` (default 0), ordered
   deterministically by `(seq ASC, line_no ASC)` for `oldest_first` (default) or
@@ -270,9 +286,10 @@ Walk-in sales (no customer) post `Dr SalesRevenue / Cr Wallet` directly. See
 - **`GET /api/v1/customers/{id}/receipts`**: drawer-collection log
   (`entry_type = 'receipt'`), newest first (`?limit=`, default 50, `1..=200`,
   cursor `?before_id=`), joining the paired wallet `cash_leg` line, `LEFT JOIN`
-  on `payments` and `payment_tenders` (`operational_payment_id`, `doc_number`,
-  `reference_number`), and batch-loading `ledger_allocations` (each carrying
-  `sale_doc_number`).
+  on `payments`, `payment_tenders`, and `journal_entries` reversals
+  (`operational_payment_id`, `doc_number`, `reference_number`, `is_reversed`,
+  `reversal_entry_id`, `reversed_at`, `reversal_reason`), and batch-loading
+  `ledger_allocations` (each carrying `sale_doc_number`).
 - **`GET /api/v1/customers/{id}/receipts/{receipt_id}`**: single collection by
   `journal_lines.id` (`404` if unknown, another customer, or another line kind);
   resolves any AR `payment` line, including an upfront sale payment, with

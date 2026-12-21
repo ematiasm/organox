@@ -35,6 +35,7 @@ mod ratelimit;
 mod receipts;
 mod reversal_reads;
 mod reversals_ledger;
+mod reversals_payments;
 mod sales;
 mod schema_baseline;
 mod security;
