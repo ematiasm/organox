@@ -302,12 +302,14 @@ pub async fn list_products(
         LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(
                 CASE m.reason
-                    WHEN 'purchase'        THEN m.quantity
-                    WHEN 'return'          THEN m.quantity
-                    WHEN 'adjustment'      THEN m.quantity
-                    WHEN 'sale'            THEN -m.quantity
-                    WHEN 'purchase_return' THEN -m.quantity
-                    WHEN 'loss'            THEN -m.quantity
+                    WHEN 'purchase'                 THEN m.quantity
+                    WHEN 'return'                   THEN m.quantity
+                    WHEN 'purchase_return_reversal' THEN m.quantity
+                    WHEN 'adjustment'               THEN m.quantity
+                    WHEN 'sale'                     THEN -m.quantity
+                    WHEN 'purchase_return'          THEN -m.quantity
+                    WHEN 'credit_note_reversal'     THEN -m.quantity
+                    WHEN 'loss'                     THEN -m.quantity
                 END
             ), 0) AS stock
             FROM stock_movements m
@@ -638,12 +640,14 @@ pub async fn search_catalog(
         LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(
                 CASE m.reason
-                    WHEN 'purchase'        THEN m.quantity
-                    WHEN 'return'          THEN m.quantity
-                    WHEN 'adjustment'      THEN m.quantity
-                    WHEN 'sale'            THEN -m.quantity
-                    WHEN 'purchase_return' THEN -m.quantity
-                    WHEN 'loss'            THEN -m.quantity
+                    WHEN 'purchase'                 THEN m.quantity
+                    WHEN 'return'                   THEN m.quantity
+                    WHEN 'purchase_return_reversal' THEN m.quantity
+                    WHEN 'adjustment'               THEN m.quantity
+                    WHEN 'sale'                     THEN -m.quantity
+                    WHEN 'purchase_return'          THEN -m.quantity
+                    WHEN 'credit_note_reversal'     THEN -m.quantity
+                    WHEN 'loss'                     THEN -m.quantity
                 END
             ), 0) AS stock
             FROM stock_movements m
@@ -854,12 +858,14 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
         LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(
                 CASE m.reason
-                    WHEN 'purchase'        THEN m.quantity
-                    WHEN 'return'          THEN m.quantity
-                    WHEN 'adjustment'      THEN m.quantity
-                    WHEN 'sale'            THEN -m.quantity
-                    WHEN 'purchase_return' THEN -m.quantity
-                    WHEN 'loss'            THEN -m.quantity
+                    WHEN 'purchase'                 THEN m.quantity
+                    WHEN 'return'                   THEN m.quantity
+                    WHEN 'purchase_return_reversal' THEN m.quantity
+                    WHEN 'adjustment'               THEN m.quantity
+                    WHEN 'sale'                     THEN -m.quantity
+                    WHEN 'purchase_return'          THEN -m.quantity
+                    WHEN 'credit_note_reversal'     THEN -m.quantity
+                    WHEN 'loss'                     THEN -m.quantity
                 END
             ), 0) AS stock
             FROM stock_movements m
@@ -1255,12 +1261,14 @@ pub async fn list_movements(
             m.reason AS "reason: MovementReason",
             m.quantity,
             CASE m.reason
-                WHEN 'purchase'        THEN m.quantity
-                WHEN 'return'          THEN m.quantity
-                WHEN 'adjustment'      THEN m.quantity
-                WHEN 'sale'            THEN -m.quantity
-                WHEN 'purchase_return' THEN -m.quantity
-                WHEN 'loss'            THEN -m.quantity
+                WHEN 'purchase'                 THEN m.quantity
+                WHEN 'return'                   THEN m.quantity
+                WHEN 'purchase_return_reversal' THEN m.quantity
+                WHEN 'adjustment'               THEN m.quantity
+                WHEN 'sale'                     THEN -m.quantity
+                WHEN 'purchase_return'          THEN -m.quantity
+                WHEN 'credit_note_reversal'     THEN -m.quantity
+                WHEN 'loss'                     THEN -m.quantity
             END AS "signed_quantity!",
             m.unit_cost,
             m.note,
@@ -1317,12 +1325,14 @@ pub async fn current_stock(pool: &PgPool, product_id: Uuid) -> Result<Decimal, R
         r#"
         SELECT COALESCE(SUM(
             CASE reason
-                WHEN 'purchase'        THEN quantity
-                WHEN 'return'          THEN quantity
-                WHEN 'adjustment'      THEN quantity
-                WHEN 'sale'            THEN -quantity
-                WHEN 'purchase_return' THEN -quantity
-                WHEN 'loss'            THEN -quantity
+                WHEN 'purchase'                 THEN quantity
+                WHEN 'return'                   THEN quantity
+                WHEN 'purchase_return_reversal' THEN quantity
+                WHEN 'adjustment'               THEN quantity
+                WHEN 'sale'                     THEN -quantity
+                WHEN 'purchase_return'          THEN -quantity
+                WHEN 'credit_note_reversal'     THEN -quantity
+                WHEN 'loss'                     THEN -quantity
             END
         ), 0) AS "stock!"
         FROM stock_movements
@@ -2404,12 +2414,14 @@ pub async fn list_group_members(
         LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(
                 CASE m.reason
-                    WHEN 'purchase'        THEN m.quantity
-                    WHEN 'return'          THEN m.quantity
-                    WHEN 'adjustment'      THEN m.quantity
-                    WHEN 'sale'            THEN -m.quantity
-                    WHEN 'purchase_return' THEN -m.quantity
-                    WHEN 'loss'            THEN -m.quantity
+                    WHEN 'purchase'                 THEN m.quantity
+                    WHEN 'return'                   THEN m.quantity
+                    WHEN 'purchase_return_reversal' THEN m.quantity
+                    WHEN 'adjustment'               THEN m.quantity
+                    WHEN 'sale'                     THEN -m.quantity
+                    WHEN 'purchase_return'          THEN -m.quantity
+                    WHEN 'credit_note_reversal'     THEN -m.quantity
+                    WHEN 'loss'                     THEN -m.quantity
                 END
             ), 0) AS stock
             FROM stock_movements m

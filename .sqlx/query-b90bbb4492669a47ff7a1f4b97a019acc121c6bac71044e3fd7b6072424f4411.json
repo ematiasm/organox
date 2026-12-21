@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT jl.id,\n               (jl.debit + jl.credit)::numeric(14,2) AS \"charged!: Decimal\",\n               COALESCE(a.allocated, 0)::numeric(14,2) AS \"allocated!: Decimal\"\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        LEFT JOIN LATERAL (\n            SELECT SUM(la.amount) AS allocated\n            FROM ledger_allocations la\n            JOIN journal_lines src ON src.id = la.source_line_id\n            WHERE la.target_line_id = jl.id\n              AND NOT EXISTS (\n                  SELECT 1\n                  FROM journal_entries rev\n                  WHERE rev.reverses_entry_id = src.entry_id\n              )\n        ) a ON TRUE\n        WHERE jl.account_id = $1\n          AND jl.line_kind = 'charge'\n          AND je.sale_id = $2\n          AND NOT EXISTS (\n              SELECT 1\n              FROM journal_entries rev\n              WHERE rev.reverses_entry_id = je.id\n          )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "charged!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "allocated!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "b90bbb4492669a47ff7a1f4b97a019acc121c6bac71044e3fd7b6072424f4411"
+}

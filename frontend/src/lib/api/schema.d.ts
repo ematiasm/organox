@@ -2602,7 +2602,7 @@ export interface components {
          * @description Why stock was moved.
          * @enum {string}
          */
-        MovementReason: "purchase" | "sale" | "return" | "purchase_return" | "adjustment" | "loss";
+        MovementReason: "purchase" | "sale" | "return" | "purchase_return" | "credit_note_reversal" | "purchase_return_reversal" | "adjustment" | "loss";
         MovementResponse: {
             /** Format: date-time */
             created_at: string;

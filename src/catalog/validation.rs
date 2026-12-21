@@ -235,6 +235,14 @@ fn non_manual_reason_detail(reason: MovementReason) -> String {
         MovementReason::PurchaseReturn => {
             "purchase_return stock movements can only be written through a purchase return".into()
         }
+        MovementReason::CreditNoteReversal => {
+            "credit_note_reversal stock movements can only be written by reversing a credit note"
+                .into()
+        }
+        MovementReason::PurchaseReturnReversal => {
+            "purchase_return_reversal stock movements can only be written by reversing a purchase return"
+                .into()
+        }
         other => format!("{other} stock movements cannot be recorded manually"),
     }
 }
@@ -593,6 +601,24 @@ mod tests {
         assert_eq!(
             supplier_return,
             "purchase_return stock movements can only be written through a purchase return"
+        );
+
+        let credit_note_reversal = ValidationError::NonManualReason {
+            reason: MovementReason::CreditNoteReversal,
+        }
+        .to_string();
+        assert_eq!(
+            credit_note_reversal,
+            "credit_note_reversal stock movements can only be written by reversing a credit note"
+        );
+
+        let purchase_return_reversal = ValidationError::NonManualReason {
+            reason: MovementReason::PurchaseReturnReversal,
+        }
+        .to_string();
+        assert_eq!(
+            purchase_return_reversal,
+            "purchase_return_reversal stock movements can only be written by reversing a purchase return"
         );
     }
 }

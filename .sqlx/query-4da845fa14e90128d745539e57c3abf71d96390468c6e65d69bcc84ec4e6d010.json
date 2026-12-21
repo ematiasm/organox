@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT COALESCE(SUM(\n                CASE reason\n                    WHEN 'purchase'                 THEN quantity\n                    WHEN 'return'                   THEN quantity\n                    WHEN 'purchase_return_reversal' THEN quantity\n                    WHEN 'adjustment'               THEN quantity\n                    WHEN 'sale'                     THEN -quantity\n                    WHEN 'purchase_return'          THEN -quantity\n                    WHEN 'credit_note_reversal'     THEN -quantity\n                    WHEN 'loss'                     THEN -quantity\n                END\n            ), 0) AS \"stock!\"\n            FROM stock_movements\n            WHERE product_id = $1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "stock!",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "4da845fa14e90128d745539e57c3abf71d96390468c6e65d69bcc84ec4e6d010"
+}

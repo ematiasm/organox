@@ -13,12 +13,14 @@ pub mod repository;
 pub use model::{
     AccountLock, IdempotentEntry, JournalEntrySource, JournalEntryType, JournalLineKind,
     LedgerAccountKind, MANUAL_ADJUSTMENTS_ACCOUNT_ID, NewAllocation, NewJournalEntry,
-    NewJournalLine, OPERATING_EXPENSES_ACCOUNT_ID, PURCHASES_COST_ACCOUNT_ID, PartyBalance,
-    PostedEntry, PostingSide, SALES_REVENUE_ACCOUNT_ID, TrialBalanceAccountRow, TrialBalanceReport,
+    NewJournalLine, NewReversal, OPERATING_EXPENSES_ACCOUNT_ID, PURCHASES_COST_ACCOUNT_ID,
+    PartyBalance, PostedEntry, PostingSide, ReversalError, ReversalOutcome,
+    SALES_REVENUE_ACCOUNT_ID, TrialBalanceAccountRow, TrialBalanceReport,
 };
 pub use repository::{
     RefundableTender, ReturnDocumentKind, allocated_tenders_for_charge, charge_line_for_purchase,
-    charge_line_for_sale, create_account, find_idempotent_entry, insert_allocations, lock_account,
-    party_balance, post_entry, trial_balance, unapplied_credit_sources, walkin_tenders_for_sale,
+    charge_line_for_sale, create_account, find_idempotent_entry,
+    has_active_downstream_credit_refund, insert_allocations, lock_account, party_balance,
+    post_entry, post_reversal, trial_balance, unapplied_credit_sources, walkin_tenders_for_sale,
     wallet_balance,
 };

@@ -848,12 +848,14 @@ async fn lock_products_and_check_stock(
             r#"
             SELECT COALESCE(SUM(
                 CASE reason
-                    WHEN 'purchase'        THEN quantity
-                    WHEN 'return'          THEN quantity
-                    WHEN 'adjustment'      THEN quantity
-                    WHEN 'sale'            THEN -quantity
-                    WHEN 'purchase_return' THEN -quantity
-                    WHEN 'loss'            THEN -quantity
+                    WHEN 'purchase'                 THEN quantity
+                    WHEN 'return'                   THEN quantity
+                    WHEN 'purchase_return_reversal' THEN quantity
+                    WHEN 'adjustment'               THEN quantity
+                    WHEN 'sale'                     THEN -quantity
+                    WHEN 'purchase_return'          THEN -quantity
+                    WHEN 'credit_note_reversal'     THEN -quantity
+                    WHEN 'loss'                     THEN -quantity
                 END
             ), 0) AS "stock!"
             FROM stock_movements

@@ -204,6 +204,66 @@ pub struct IdempotentEntry {
     pub idempotency_hash: Option<String>,
 }
 
+/// Input for posting a 1:1 mirrored contra-entry reversal of an existing
+/// journal entry via [`super::post_reversal`].
+#[derive(Debug, Clone)]
+pub struct NewReversal<'a> {
+    pub reverses_entry_id: Uuid,
+    pub idempotency_scope: Option<Uuid>,
+    pub idempotency_key: Option<&'a str>,
+    pub idempotency_hash: Option<&'a str>,
+    pub note: Option<&'a str>,
+    pub created_by: Uuid,
+}
+
+/// Outcome of [`super::post_reversal`], distinguishing a newly posted reversal
+/// from an idempotent replay of an identical earlier request.
+#[derive(Debug, Clone)]
+pub struct ReversalOutcome {
+    pub entry: PostedEntry,
+    pub replayed: bool,
+}
+
+/// Domain errors returned by [`super::post_reversal`].
+#[derive(Debug, thiserror::Error)]
+pub enum ReversalError {
+    #[error("journal entry {0} was not found")]
+    TargetNotFound(Uuid),
+
+    #[error("journal entry {0} is itself a reversal and cannot be reversed")]
+    TargetIsReversal(Uuid),
+
+    #[error("journal entry {0} has already been reversed")]
+    AlreadyReversed(Uuid),
+
+    #[error("idempotency key was already used with a different reversal payload")]
+    IdempotencyConflict,
+
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+impl From<ReversalError> for crate::error::AppError {
+    fn from(err: ReversalError) -> Self {
+        match err {
+            ReversalError::TargetNotFound(_) => Self::NotFound,
+            ReversalError::TargetIsReversal(_) => {
+                Self::Conflict("a reversal entry cannot be reversed".into())
+            }
+            ReversalError::AlreadyReversed(_) => {
+                Self::Conflict("this entry has already been reversed".into())
+            }
+            ReversalError::IdempotencyConflict => Self::Conflict(
+                "the idempotency key was already used with a different reversal request".into(),
+            ),
+            ReversalError::Database(db_err) => {
+                tracing::error!(error = %db_err, "database error while posting reversal");
+                Self::Internal("could not post reversal".into())
+            }
+        }
+    }
+}
+
 /// Derived balances for one AR or AP account, read from `ledger_party_balances`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PartyBalance {

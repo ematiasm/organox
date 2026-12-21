@@ -476,12 +476,11 @@ Two SQL views derive live balances from the ledger with zero duplication
     is customer debt and a negative one is credit the business owes the customer;
     a positive `supplier_ap` balance is what the business owes the supplier, and a
     negative one is a prepayment or credit claim against the supplier.
-  - `charged_total = COALESCE(SUM(CASE WHEN line_kind = 'charge' THEN debit + credit ELSE 0 END), 0)::numeric(14,2)`.
-  - `credited_total = COALESCE(SUM(CASE WHEN line_kind IN ('payment', 'return_credit') THEN debit + credit ELSE 0 END), 0)::numeric(14,2)`.
-  - `outstanding_total = (COALESCE(charged_total, 0) - COALESCE(SUM(ledger_allocations.amount targeting a 'charge' line of this account), 0))::numeric(14,2)`
-    (`migrations/0001_init.sql:2007`, `:2024-2027`).
-  - `available_credit = (COALESCE(credited_total, 0) - COALESCE(SUM(ledger_allocations.amount sourced from a 'payment' or 'return_credit' line of this account), 0))::numeric(14,2)`
-    (`migrations/0001_init.sql:2008`, `:2029-2033`).
+  - `charged_total = COALESCE(SUM(CASE WHEN line_kind = 'charge' AND entry not reversed THEN debit + credit ELSE 0 END), 0)::numeric(14,2)`.
+  - `credited_total = COALESCE(SUM(CASE WHEN line_kind IN ('payment', 'return_credit') AND entry not reversed THEN debit + credit ELSE 0 END), 0)::numeric(14,2)`.
+  - `outstanding_total = (COALESCE(charged_total, 0) - COALESCE(SUM(ledger_allocations.amount targeting a 'charge' line of this account where neither source nor target entry is reversed), 0))::numeric(14,2)`.
+  - `available_credit = (COALESCE(credited_total, 0) - COALESCE(SUM(ledger_allocations.amount sourced from a 'payment' or 'return_credit' line of this account where neither source nor target entry is reversed), 0))::numeric(14,2)`.
+  - Together these rules preserve the identity `balance = outstanding_total - available_credit` before and after reversing receipts, payments, credit refunds, credit notes, or purchase returns.
 
 `app_settings` and `business_profile` are singletons (`id boolean PRIMARY KEY
 CHECK (id)`). `app_settings` stores the store `timezone` (validated against
@@ -636,11 +635,17 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   (`ledger_is_append_only`). `reverses_entry_id` supports single non-self
   contra-entries (`UNIQUE (reverses_entry_id)` and
   `journal_entries_not_self_reversal`); `journal_entries_reversal_link` requires
-  `entry_type = 'reversal'` exactly when `reverses_entry_id` is set.
+  `entry_type = 'reversal'` exactly when `reverses_entry_id` is set, and
+  `journal_entries_validate_before_insert` rejects reversing another reversal
+  entry (`entry_type = 'reversal'`).
 - **Reversal mirroring (`DEFERRABLE INITIALLY DEFERRED`)**: a `reversal` entry
-  posts only `reversal_leg` lines (`journal_lines_validate_before_insert`), and
-  `assert_journal_entry_balanced` rejects it at commit unless its per-account
-  debit and credit totals exactly mirror the reversed entry.
+  posts only `reversal_leg` lines (`journal_lines_validate_before_insert`),
+  preserving `payment_method_id` and linking each mirrored line 1:1 back to its
+  original line in the reversed entry via `counterpart_line_id` (enforced by
+  `journal_lines_one_reversal_per_line`, separate from
+  `journal_lines_one_ar_ap_per_cash_leg` for non-reversal lines).
+  `assert_journal_entry_balanced` rejects a reversal at commit unless its
+  per-account debit and credit totals exactly mirror the reversed entry.
 - **Idempotency pair hygiene**: `journal_entries_idempotency_pair` requires
   `idempotency_scope` and non-blank `idempotency_key` to be set together (or
   all three idempotency columns `NULL`), with a partial unique index
@@ -652,18 +657,24 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
 - **Allocation validation & ceilings**: `ledger_allocations` only connects a
   credit source (`payment`, `return_credit`) to a valid target (`charge`,
   `return_refund`, `credit_refund`) on the **same `ledger_accounts.id`**
-  (`customer_ar` or `supplier_ap`); a `return_refund` target must be funded by
-  the `return_credit` line of the same journal entry, and allocations never
-  exceed either the source line amount or the target line amount (checked on
-  insert and again deferred at commit).
+  (`customer_ar` or `supplier_ap`) where neither the source nor the target
+  journal entry has been reversed; a `return_refund` target must be funded by
+  the `return_credit` line of the same journal entry, and active allocations
+  (ignoring allocations whose opposite side's entry is reversed) never exceed
+  either the source line amount or the target line amount (checked on insert and
+  again deferred at commit).
 - **Full refund attribution (`DEFERRABLE INITIALLY DEFERRED`)**: every
   `return_refund` and `credit_refund` line must have `SUM(allocations) = line
   amount` before commit, ensuring no unattributed refund can exist.
 - **Document ceiling checks (`DEFERRABLE INITIALLY DEFERRED`)**:
   `credit_notes_total_ceiling_check` requires a completed sale and limits the
-  sum of its credit notes to the sale `total`;
+  sum of its active (non-reversed) credit notes to the sale `total`;
   `purchase_returns_total_ceiling_check` requires a completed purchase and
-  limits the sum of its returns to the purchase `total`.
+  limits the sum of its active (non-reversed) returns to the purchase `total`.
+  Likewise, `credit_note_items_fit_sale_line_check` and
+  `purchase_return_items_fit_purchase_line_check` exclude reversed return
+  documents when capping per-line quantities so freed quantities and totals can
+  be re-returned.
 - **Return line-item integrity**: `credit_note_items` and
   `purchase_return_items` carry `sale_id`/`sale_item_id` and
   `purchase_id`/`purchase_item_id` (`migrations/0001_init.sql:530-540`,
@@ -708,10 +719,12 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   `stock_movements_purchase_return_id_idx`). `stock_movements_single_source`
   allows at most one non-null source per movement, and
   `stock_movements_source_matches_reason` requires `sale` to allow only
-  `sale_id`, `purchase` only `purchase_id`, `return` a non-null
-  `credit_note_id`, `purchase_return` a non-null `purchase_return_id`, and
-  `adjustment`/`loss` no source. Manual movements leave all four NULL;
-  document writers populate their matching FK.
+  `sale_id`, `purchase` only `purchase_id`, `return` and `credit_note_reversal`
+  (sign `-1`) a non-null `credit_note_id` (other three FKs `NULL`),
+  `purchase_return` and `purchase_return_reversal` (sign `+1`) a non-null
+  `purchase_return_id` (other three FKs `NULL`), and `adjustment`/`loss` no
+  source. Manual movements leave all four NULL; document and reversal writers
+  populate their matching FK.
 - **Journal entry document source integrity**: `journal_entries` carries four
   nullable typed document FKs (`sale_id`, `purchase_id`, `credit_note_id`,
   `purchase_return_id`), each `REFERENCES ... ON DELETE RESTRICT` and backed by
