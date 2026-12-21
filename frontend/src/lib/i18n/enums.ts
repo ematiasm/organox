@@ -23,6 +23,8 @@ export const MOVEMENT_REASON_LABEL = {
 	sale: 'enums.movementReason.sale',
 	return: 'enums.movementReason.return',
 	purchase_return: 'enums.movementReason.purchaseReturn',
+	credit_note_reversal: 'enums.movementReason.creditNoteReversal',
+	purchase_return_reversal: 'enums.movementReason.purchaseReturnReversal',
 	adjustment: 'enums.movementReason.adjustment',
 	loss: 'enums.movementReason.loss'
 } as const satisfies Record<string, MessagesKey>;

@@ -5,11 +5,15 @@ import { formatDocNumber } from './i18n/core.ts';
 import {
 	OPERATIONAL_PAYMENT_KINDS,
 	PAYMENT_DIRECTIONS,
+	REVERSAL_REASON_MAX_LENGTH,
 	buildOperationalPaymentsQuery,
 	buildTenderPayload,
 	counterpartyFromPayment,
 	customerStatementDocKind,
+	canReverseOperationalPayment,
+	isReversibleOperationalPaymentKind,
 	linkedDocumentFromPayment,
+	normalizeReversalReason,
 	optionalTrimmed,
 	parseOperationalPaymentKind,
 	parsePaymentDirection,
@@ -135,4 +139,62 @@ test('account statement entry kinds map to the right localized document prefixes
 	assert.equal(formatDocNumber(supplierStatementDocKind('return_refund'), 2, 'es'), 'DP-2');
 	assert.equal(formatDocNumber(supplierStatementDocKind('payment'), 30, 'en'), 'PAY-30');
 	assert.equal(formatDocNumber(supplierStatementDocKind('credit_refund'), 31, 'es'), 'PAG-31');
+});
+
+test('only standalone account payment kinds are reversible once active', () => {
+	for (const kind of [
+		'customer_receipt',
+		'customer_credit_refund',
+		'supplier_payment',
+		'supplier_credit_refund'
+	] as const) {
+		assert.equal(isReversibleOperationalPaymentKind(kind), true, kind);
+		assert.equal(canReverseOperationalPayment({ kind, is_reversed: false }), true, kind);
+		assert.equal(canReverseOperationalPayment({ kind, is_reversed: true }), false, kind);
+	}
+	for (const kind of [
+		'sale_payment',
+		'purchase_payment',
+		'credit_note_refund',
+		'purchase_return_refund'
+	] as const) {
+		assert.equal(isReversibleOperationalPaymentKind(kind), false, kind);
+		assert.equal(canReverseOperationalPayment({ kind, is_reversed: false }), false, kind);
+	}
+});
+
+test('normalizeReversalReason trims and requires a non-blank reason within 500 characters', () => {
+	assert.equal(normalizeReversalReason('  Issued by mistake  '), 'Issued by mistake');
+	assert.equal(normalizeReversalReason(''), null);
+	assert.equal(normalizeReversalReason('   \n\t '), null);
+	assert.equal(normalizeReversalReason(undefined), null);
+	assert.equal(normalizeReversalReason(null), null);
+	const max = 'x'.repeat(REVERSAL_REASON_MAX_LENGTH);
+	assert.equal(normalizeReversalReason(`  ${max}  `), max);
+	assert.equal(normalizeReversalReason('x'.repeat(REVERSAL_REASON_MAX_LENGTH + 1)), null);
+});
+
+test('statement doc kind maps reversal entries to the reversed document prefix', () => {
+	assert.equal(
+		formatDocNumber(customerStatementDocKind('reversal', { credit_note_id: 'cn-1' }), 7, 'en'),
+		'CN-7'
+	);
+	assert.equal(
+		formatDocNumber(customerStatementDocKind('reversal', { sale_id: 'sale-1' }), 8, 'en'),
+		'S-8'
+	);
+	assert.equal(formatDocNumber(customerStatementDocKind('reversal'), 9, 'en'), 'PAY-9');
+	assert.equal(
+		formatDocNumber(
+			supplierStatementDocKind('reversal', { purchase_return_id: 'pr-1' }),
+			4,
+			'en'
+		),
+		'PR-4'
+	);
+	assert.equal(
+		formatDocNumber(supplierStatementDocKind('reversal', { purchase_id: 'p-1' }), 5, 'en'),
+		'P-5'
+	);
+	assert.equal(formatDocNumber(supplierStatementDocKind('reversal'), 6, 'es'), 'PAG-6');
 });

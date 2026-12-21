@@ -64,6 +64,7 @@ export type ReturnablePurchaseLine = components['schemas']['ReturnablePurchaseLi
 export type PurchaseReturnItem = components['schemas']['PurchaseReturnItemResponse'];
 export type PurchaseReturnRefund = components['schemas']['PurchaseReturnRefundResponse'];
 export type CreatePurchaseReturnRequest = components['schemas']['CreatePurchaseReturnRequest'];
+export type ReversePurchaseReturnRequest = components['schemas']['ReversePurchaseReturnRequest'];
 export type SurplusMode = components['schemas']['SurplusMode'];
 export type CreditNoteSurplusMode = components['schemas']['CreditNoteSurplusMode'];
 export type CustomerAccount = components['schemas']['CustomerAccountResponse'];
@@ -112,6 +113,7 @@ export type CreditableLine = components['schemas']['CreditableLineResponse'];
 export type CreditNoteItem = components['schemas']['CreditNoteItemResponse'];
 export type CreditNoteRefund = components['schemas']['CreditNoteRefundResponse'];
 export type CreateCreditNoteRequest = components['schemas']['CreateCreditNoteRequest'];
+export type ReverseCreditNoteRequest = components['schemas']['ReverseCreditNoteRequest'];
 export type CompletedSale = components['schemas']['CompletedSaleResponse'];
 export type Draft = components['schemas']['DraftResponse'];
 export type Problem = components['schemas']['Problem'];
@@ -127,6 +129,7 @@ export type OperationalPaymentListItem = components['schemas']['OperationalPayme
 export type OperationalPaymentDetail = components['schemas']['OperationalPaymentDetailResponse'];
 export type OperationalPaymentTender = components['schemas']['OperationalPaymentTenderResponse'];
 export type OperationalPaymentsPage = components['schemas']['OperationalPaymentsPageResponse'];
+export type ReversePaymentRequest = components['schemas']['ReversePaymentRequest'];
 export type ChangePasswordRequest = components['schemas']['ChangePasswordRequest'];
 export type ResetPasswordRequest = components['schemas']['ResetPasswordRequest'];
 export type SetupStatusResponse = components['schemas']['SetupStatusResponse'];
@@ -928,6 +931,12 @@ export const api = {
 	getOperationalPayment: (id: string) =>
 		request<OperationalPaymentDetail>(`/api/v1/payments/${encodeURIComponent(id)}`),
 
+	reversePayment: (id: string, body: ReversePaymentRequest) =>
+		request<OperationalPaymentDetail>(`/api/v1/payments/${encodeURIComponent(id)}/reverse`, {
+			method: 'POST',
+			body
+		}),
+
 	// --- Sales ---
 	//
 	// Every mutation returns the complete recalculated sale. The client only
@@ -1018,6 +1027,12 @@ export const api = {
 			body
 		}),
 
+	reverseCreditNote: (id: string, body: ReverseCreditNoteRequest) =>
+		request<CreditNote>(`/api/v1/credit-notes/${encodeURIComponent(id)}/reverse`, {
+			method: 'POST',
+			body
+		}),
+
 	// --- Purchase returns ---
 
 	purchaseReturns: (purchaseId: string) =>
@@ -1025,6 +1040,12 @@ export const api = {
 
 	createPurchaseReturn: (purchaseId: string, body: CreatePurchaseReturnRequest) =>
 		request<PurchaseReturn>(`/api/v1/purchases/${encodeURIComponent(purchaseId)}/returns`, {
+			method: 'POST',
+			body
+		}),
+
+	reversePurchaseReturn: (id: string, body: ReversePurchaseReturnRequest) =>
+		request<PurchaseReturn>(`/api/v1/purchase-returns/${encodeURIComponent(id)}/reverse`, {
 			method: 'POST',
 			body
 		})

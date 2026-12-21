@@ -260,6 +260,8 @@ export const en = {
 			sale: 'Sale',
 			return: 'Return',
 			purchaseReturn: 'Purchase return',
+			creditNoteReversal: 'Credit note reversal',
+			purchaseReturnReversal: 'Purchase return reversal',
 			adjustment: 'Adjustment',
 			loss: 'Loss'
 		},
@@ -308,6 +310,35 @@ export const en = {
 			inflow: 'Inflow',
 			outflow: 'Outflow'
 		}
+	},
+	reversal: {
+		action: 'Reverse',
+		reversed: 'Reversed',
+		reason: 'Reason for reversal',
+		reasonPlaceholder: 'Explain why this document is being reversed',
+		notFound: 'The document to reverse was not found.',
+		conflict: 'The reversal cannot be applied to the current state of the document.',
+		reasonHint: 'Required, up to {max} characters.',
+		confirm: 'Confirm reversal',
+		working: 'Reversing…',
+		failed: 'The server rejected the reversal (HTTP {status}).',
+		networkFailed: 'Could not reach the server. Try again.',
+		reversedAt: 'Reversed at',
+		reversalReason: 'Reversal reason',
+		entryId: 'Reversal entry',
+		reversesEntry: 'Reverses entry',
+		creditNoteTitle: 'Reverse credit note',
+		purchaseReturnTitle: 'Reverse purchase return',
+		paymentTitle: 'Reverse payment',
+		creditNoteDescription:
+			'The credit note is offset by a contra-entry; any wallet refund is reversed and returned stock is deducted from inventory.',
+		purchaseReturnDescription:
+			'The purchase return is offset by a contra-entry; any wallet refund is reversed and the returned goods go back into inventory.',
+		paymentDescription:
+			'The payment is offset by a contra-entry that reopens any settled documents and reverses its wallet movement.',
+		notice: 'Reversal recorded.',
+		refreshFailed:
+			'The reversal was recorded, but the screen could not refresh. Reload the page to see the updated state.',
 	},
 	validation: {
 		decimal:

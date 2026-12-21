@@ -16,6 +16,7 @@
 		t,
 		tp
 	} from '$lib/i18n/index.svelte.ts';
+	import ReversalDialog from '$lib/components/reversal-dialog.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -47,6 +48,7 @@
 	let refreshNotice = $state<string | null>(null);
 	let busy = $state(false);
 	let created = $state<CreditNote | null>(null);
+	let reverseTarget = $state<CreditNote | null>(null);
 
 	// One idempotency key per intended note, kept across failures for identical
 	// retries and cleared whenever form inputs change or after a successful POST.
@@ -145,6 +147,32 @@
 		}
 
 		return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+	}
+
+	function reversalFailure(err: unknown): string {
+		if (err instanceof ApiError) {
+			if (err.problem?.detail) return err.problem.detail;
+			if (err.status === 404) return t('reversal.notFound');
+			if (err.status === 409) return t('reversal.conflict');
+			return t('reversal.failed', { status: err.status });
+		}
+		return t('reversal.networkFailed');
+	}
+
+	async function confirmReverse(reason: string) {
+		const note = reverseTarget;
+		if (!note) return;
+		try {
+			await api.reverseCreditNote(note.id, { reason });
+		} catch (e) {
+			throw new Error(reversalFailure(e));
+		}
+		reverseTarget = null;
+		try {
+			await invalidateAll();
+		} catch {
+			refreshNotice = t('reversal.refreshFailed');
+		}
 	}
 
 	async function submit(event: SubmitEvent) {
@@ -491,15 +519,33 @@
 						{#each credits.credit_notes as note (note.id)}
 							<TableRow>
 								<TableCell class="whitespace-nowrap font-mono text-xs font-medium tabular-nums">
-									{formatDocNumber('credit_note', note.doc_number) ?? t('common.none')}
+									<div class="flex flex-wrap items-center gap-1.5">
+										<span>{formatDocNumber('credit_note', note.doc_number) ?? t('common.none')}</span>
+										{#if note.is_reversed}
+											<Badge variant="destructive" class="font-sans text-[11px]">
+												{t('reversal.reversed')}
+											</Badge>
+										{/if}
+									</div>
 								</TableCell>
 								<TableCell class="text-muted-foreground">{formatDateTime(note.created_at)}</TableCell>
 								<TableCell class="text-muted-foreground"
 									>{note.operator?.display_name ?? t('common.none')}</TableCell
 								>
-								<TableCell class="whitespace-normal"
-									>{note.reason ?? t('common.none')}</TableCell
-								>
+								<TableCell class="whitespace-normal">
+									<div>{note.reason ?? t('common.none')}</div>
+									{#if note.is_reversed}
+										<div class="mt-1 text-xs text-muted-foreground">
+											{t('reversal.reversedAt')}:
+											{note.reversed_at ? formatDateTime(note.reversed_at) : t('common.none')}
+										</div>
+										{#if note.reversal_reason}
+											<div class="text-xs text-muted-foreground">
+												{t('reversal.reversalReason')}: {note.reversal_reason}
+											</div>
+										{/if}
+									{/if}
+								</TableCell>
 								<TableCell class="text-right font-medium tabular-nums"
 									>{formatMoney(note.total)}</TableCell
 								>
@@ -555,6 +601,17 @@
 											<li class="text-muted-foreground">{t('creditNote.zeroAmount')}</li>
 										{/if}
 									</ul>
+									{#if !note.is_reversed}
+										<Button
+											type="button"
+											variant="destructive"
+											size="xs"
+											class="mt-2"
+											onclick={() => (reverseTarget = note)}
+										>
+											{t('reversal.action')}
+										</Button>
+									{/if}
 								</TableCell>
 							</TableRow>
 						{/each}
@@ -564,3 +621,11 @@
 		{/if}
 	</section>
 {/if}
+
+<ReversalDialog
+	open={reverseTarget !== null}
+	title={t('reversal.creditNoteTitle')}
+	description={t('reversal.creditNoteDescription')}
+	onConfirm={confirmReverse}
+	onClose={() => (reverseTarget = null)}
+/>

@@ -253,6 +253,12 @@ directions.
   the purchase detail drawer; selecting one opens the return detail dialog in
   place with total, payable cancelled, credit granted, operator, reason, lines,
   and wallet refunds. The standalone page also lists issued returns in a table.
+- Active returns expose a **Reverse** action (with a mandatory reason and
+  confirmation dialog) in the purchase detail drawer, the standalone return
+  page, the purchase-return detail dialog, and account statements; reversed
+  returns render a `Reversed` badge with their `reversal_reason` and hide the
+  action. Wallet movements display `reversal_in` / `reversal_out` kinds and
+  stock movements label `purchase_return_reversal`.
 
 ## What is missing
 

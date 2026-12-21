@@ -1150,6 +1150,15 @@
 																{returnDocNumber}
 															</span>
 														{/if}
+														{#if purchaseReturn.is_reversed}
+															<Badge
+																variant="destructive"
+																class="text-[10px]"
+																title={purchaseReturn.reversal_reason ?? undefined}
+															>
+																{t('reversal.reversed')}
+															</Badge>
+														{/if}
 														<span class="text-muted-foreground">
 															{formatDateTime(purchaseReturn.created_at)}
 														</span>
@@ -2135,6 +2144,15 @@
 													{returnDocNumber}
 												</span>
 											{/if}
+											{#if purchaseReturn.is_reversed}
+												<Badge
+													variant="destructive"
+													class="text-[10px]"
+													title={purchaseReturn.reversal_reason ?? undefined}
+												>
+													{t('reversal.reversed')}
+												</Badge>
+											{/if}
 											{#if returnPayDocNumber}
 												<Badge variant="secondary" class="font-mono text-[10px] tabular-nums">
 													{returnPayDocNumber}
@@ -2223,6 +2241,14 @@
 		selectedReturn = null;
 		selectedReturnPurchase = null;
 		selectedReturnSummary = null;
+	}}
+	onReversed={async (updated) => {
+		selectedReturn = updated;
+		try {
+			await invalidateAll();
+		} catch {
+			// The dialog shows the reversed return; a list refresh failure is non-fatal.
+		}
 	}}
 />
 

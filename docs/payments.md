@@ -235,6 +235,16 @@ Authorization matches all operational routes: any authenticated session
 parameters on that route are rejected with `400`. `include_inactive=true` is
 for settings; the POS requests only active methods pointing at active wallets.
 
+## UI
+
+- `/operations/payments` lists every operational payment with `kind`,
+  direction, wallet, amount, `doc_number` and reversal metadata; selecting a
+  row opens the detail drawer with its tenders and a **Reverse** action for
+  active standalone account payments (`customer_receipt`,
+  `customer_credit_refund`, `supplier_payment`, `supplier_credit_refund`).
+  Document-coupled payments show a pointer to their parent document instead.
+  Reversals require a reason and refresh the list and detail drawer.
+
 ## What is missing
 
 - **Transfers between wallets**: moving cash to the bank (expressible in one

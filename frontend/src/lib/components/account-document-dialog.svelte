@@ -14,6 +14,7 @@
 		type SupplierAccountStatementEntry,
 		type SupplierPaymentLog
 	} from '$lib/api/client';
+	import ReversalDialog from '$lib/components/reversal-dialog.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import {
@@ -81,16 +82,71 @@
 
 	let {
 		target,
-		onClose
+		onClose,
+		onMutated
 	}: {
 		target: AccountDocumentTarget | null;
 		onClose: () => void;
+		onMutated?: () => void | Promise<void>;
 	} = $props();
 
 	let loading = $state(false);
 	let loadError = $state<string | null>(null);
 	let loaded = $state<LoadedDocument | null>(null);
 	let loadSeq = 0;
+	let reverseKind = $state<'credit_note' | 'purchase_return' | null>(null);
+
+	const headerReversed = $derived.by(() => {
+		if (!target) return false;
+		if (target.entry.is_reversed) return true;
+		if (loaded?.kind === 'credit_note' && loaded.note?.is_reversed) return true;
+		if (loaded?.kind === 'purchase_return' && loaded.ret?.is_reversed) return true;
+		if (loaded?.kind === 'receipt' && loaded.receipt?.is_reversed) return true;
+		if (loaded?.kind === 'supplier_payment' && loaded.payment?.is_reversed) return true;
+		return false;
+	});
+
+	function reversalFailure(error: unknown): string {
+		if (error instanceof ApiError) {
+			if (error.problem?.detail) return error.problem.detail;
+			if (error.status === 404) return t('reversal.notFound');
+			if (error.status === 409) return t('reversal.conflict');
+			return t('reversal.failed', { status: error.status });
+		}
+		return t('reversal.networkFailed');
+	}
+
+	async function confirmReverse(reason: string) {
+		if (reverseKind === 'credit_note' && loaded?.kind === 'credit_note' && loaded.note) {
+			let updated: CreditNote;
+			try {
+				updated = await api.reverseCreditNote(loaded.note.id, { reason });
+			} catch (error) {
+				throw new Error(reversalFailure(error));
+			}
+			loaded = { ...loaded, note: updated };
+		} else if (
+			reverseKind === 'purchase_return' &&
+			loaded?.kind === 'purchase_return' &&
+			loaded.ret
+		) {
+			let updated: PurchaseReturn;
+			try {
+				updated = await api.reversePurchaseReturn(loaded.ret.id, { reason });
+			} catch (error) {
+				throw new Error(reversalFailure(error));
+			}
+			loaded = { ...loaded, ret: updated };
+		} else {
+			return;
+		}
+		reverseKind = null;
+		try {
+			await onMutated?.();
+		} catch {
+			// The dialog shows the reversed document; a panel refresh failure is non-fatal.
+		}
+	}
 
 	function failure(error: unknown, fallback: MessagesKey): string {
 		if (error instanceof ApiError) {
@@ -274,6 +330,7 @@
 		loading = true;
 		loadError = null;
 		loaded = null;
+		reverseKind = null;
 
 		try {
 			if (current.party === 'customer') {
@@ -357,6 +414,7 @@
 			loading = false;
 			loadError = null;
 			loaded = null;
+			reverseKind = null;
 			return;
 		}
 		void loadTarget(current);
@@ -374,6 +432,9 @@
 						<Badge variant="secondary" class="font-mono text-xs tabular-nums">
 							{heading.docNumber}
 						</Badge>
+					{/if}
+					{#if headerReversed}
+						<Badge variant="destructive" class="text-xs">{t('reversal.reversed')}</Badge>
 					{/if}
 				</DialogTitle>
 				<DialogDescription>{heading.subtitle}</DialogDescription>
@@ -519,6 +580,20 @@
 							<dt class="text-[11px] text-muted-foreground">{t('common.reason')}</dt>
 							<dd>{loaded.note.reason ?? t('common.none')}</dd>
 						</div>
+						{#if loaded.note.is_reversed}
+							<div>
+								<dt class="text-[11px] text-muted-foreground">{t('reversal.reversedAt')}</dt>
+								<dd class="font-medium tabular-nums">
+									{loaded.note.reversed_at
+										? formatDateTime(loaded.note.reversed_at)
+										: t('common.none')}
+								</dd>
+							</div>
+							<div class="col-span-2 sm:col-span-2">
+								<dt class="text-[11px] text-muted-foreground">{t('reversal.reversalReason')}</dt>
+								<dd>{loaded.note.reversal_reason ?? t('common.none')}</dd>
+							</div>
+						{/if}
 					</dl>
 
 					{#if loaded.note.items.length > 0}
@@ -585,6 +660,16 @@
 				{/if}
 
 				<DialogFooter>
+					{#if loaded.note && !loaded.note.is_reversed}
+						<Button
+							type="button"
+							variant="destructive"
+							size="sm"
+							onclick={() => (reverseKind = 'credit_note')}
+						>
+							{t('reversal.action')}
+						</Button>
+					{/if}
 					<Button
 						variant="outline"
 						size="sm"
@@ -648,6 +733,20 @@
 						<div class="col-span-2">
 							<dt class="text-[11px] text-muted-foreground">{t('common.note')}</dt>
 							<dd>{loaded.receipt?.note ?? target.entry.note}</dd>
+						</div>
+					{/if}
+					{#if loaded.receipt?.is_reversed || target.entry.is_reversed}
+						<div>
+							<dt class="text-[11px] text-muted-foreground">{t('reversal.reversedAt')}</dt>
+							<dd class="font-medium tabular-nums">
+								{loaded.receipt?.reversed_at
+									? formatDateTime(loaded.receipt.reversed_at)
+									: t('common.none')}
+							</dd>
+						</div>
+						<div>
+							<dt class="text-[11px] text-muted-foreground">{t('reversal.reversalReason')}</dt>
+							<dd>{loaded.receipt?.reversal_reason ?? t('common.none')}</dd>
 						</div>
 					{/if}
 				</dl>
@@ -827,6 +926,20 @@
 							<dt class="text-[11px] text-muted-foreground">{t('common.reason')}</dt>
 							<dd>{loaded.ret.reason ?? t('common.none')}</dd>
 						</div>
+						{#if loaded.ret.is_reversed}
+							<div>
+								<dt class="text-[11px] text-muted-foreground">{t('reversal.reversedAt')}</dt>
+								<dd class="font-medium tabular-nums">
+									{loaded.ret.reversed_at
+										? formatDateTime(loaded.ret.reversed_at)
+										: t('common.none')}
+								</dd>
+							</div>
+							<div class="col-span-2 sm:col-span-2">
+								<dt class="text-[11px] text-muted-foreground">{t('reversal.reversalReason')}</dt>
+								<dd>{loaded.ret.reversal_reason ?? t('common.none')}</dd>
+							</div>
+						{/if}
 					</dl>
 
 					{#if loaded.ret.items.length > 0}
@@ -893,6 +1006,16 @@
 				{/if}
 
 				<DialogFooter>
+					{#if loaded.ret && !loaded.ret.is_reversed}
+						<Button
+							type="button"
+							variant="destructive"
+							size="sm"
+							onclick={() => (reverseKind = 'purchase_return')}
+						>
+							{t('reversal.action')}
+						</Button>
+					{/if}
 					<Button
 						variant="outline"
 						size="sm"
@@ -960,6 +1083,20 @@
 							<dd>{loaded.payment?.note ?? target.entry.note}</dd>
 						</div>
 					{/if}
+					{#if loaded.payment?.is_reversed || target.entry.is_reversed}
+						<div>
+							<dt class="text-[11px] text-muted-foreground">{t('reversal.reversedAt')}</dt>
+							<dd class="font-medium tabular-nums">
+								{loaded.payment?.reversed_at
+									? formatDateTime(loaded.payment.reversed_at)
+									: t('common.none')}
+							</dd>
+						</div>
+						<div>
+							<dt class="text-[11px] text-muted-foreground">{t('reversal.reversalReason')}</dt>
+							<dd>{loaded.payment?.reversal_reason ?? t('common.none')}</dd>
+						</div>
+					{/if}
 				</dl>
 
 				{#if loaded.payment && loaded.payment.allocations.length > 0}
@@ -1017,6 +1154,14 @@
 							</dd>
 						</div>
 					{/if}
+					{#if target.entry.reverses_entry_id}
+						<div class="col-span-2">
+							<dt class="text-[11px] text-muted-foreground">{t('reversal.reversesEntry')}</dt>
+							<dd class="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
+								{target.entry.reverses_entry_id}
+							</dd>
+						</div>
+					{/if}
 					{#if target.entry.operator}
 						<div>
 							<dt class="text-[11px] text-muted-foreground">{t('common.operator')}</dt>
@@ -1044,3 +1189,15 @@
 		{/if}
 	</DialogContent>
 </Dialog>
+
+<ReversalDialog
+	open={reverseKind !== null}
+	title={reverseKind === 'purchase_return'
+		? t('reversal.purchaseReturnTitle')
+		: t('reversal.creditNoteTitle')}
+	description={reverseKind === 'purchase_return'
+		? t('reversal.purchaseReturnDescription')
+		: t('reversal.creditNoteDescription')}
+	onConfirm={confirmReverse}
+	onClose={() => (reverseKind = null)}
+/>

@@ -35,20 +35,28 @@
 		t,
 		tp
 	} from '$lib/i18n/index.svelte.ts';
-	import { counterpartyFromPayment, linkedDocumentFromPayment } from '$lib/operational-payments';
+	import {
+		canReverseOperationalPayment,
+		counterpartyFromPayment,
+		linkedDocumentFromPayment
+	} from '$lib/operational-payments';
+	import ReversalDialog from '$lib/components/reversal-dialog.svelte';
 	import { cn } from '$lib/utils';
 
 	let {
 		paymentId,
-		onClose
+		onClose,
+		onReversed
 	}: {
 		paymentId: string | null;
 		onClose: () => void;
+		onReversed?: () => void | Promise<void>;
 	} = $props();
 
 	let loading = $state(false);
 	let loadError = $state<string | null>(null);
 	let detail = $state<OperationalPaymentDetail | null>(null);
+	let reverseOpen = $state(false);
 	let loadSeq = 0;
 
 	function kindLabel(kind: OperationalPaymentKind): string {
@@ -61,11 +69,39 @@
 		return key ? t(key) : direction;
 	}
 
+	function reversalFailure(error: unknown): string {
+		if (error instanceof ApiError) {
+			if (error.problem?.detail) return error.problem.detail;
+			if (error.status === 404) return t('reversal.notFound');
+			if (error.status === 409) return t('reversal.conflict');
+			return t('reversal.failed', { status: error.status });
+		}
+		return t('reversal.networkFailed');
+	}
+
+	async function confirmReverse(reason: string) {
+		if (!detail) return;
+		let updated: OperationalPaymentDetail;
+		try {
+			updated = await api.reversePayment(detail.id, { reason });
+		} catch (error) {
+			throw new Error(reversalFailure(error));
+		}
+		detail = updated;
+		reverseOpen = false;
+		try {
+			await onReversed?.();
+		} catch {
+			// The drawer already reflects the reversed payment; a list refresh failure is non-fatal.
+		}
+	}
+
 	async function loadPayment(id: string) {
 		const seq = ++loadSeq;
 		loading = true;
 		loadError = null;
 		detail = null;
+		reverseOpen = false;
 		try {
 			const loaded = await api.getOperationalPayment(id);
 			if (seq !== loadSeq) return;
@@ -88,6 +124,7 @@
 			loading = false;
 			loadError = null;
 			detail = null;
+			reverseOpen = false;
 			return;
 		}
 		void loadPayment(id);
@@ -153,6 +190,9 @@
 						<Badge variant="outline" class="text-xs">
 							{kindLabel(detail.kind)}
 						</Badge>
+						{#if detail.is_reversed}
+							<Badge variant="destructive" class="text-xs">{t('reversal.reversed')}</Badge>
+						{/if}
 						<Badge
 							variant="outline"
 							class={cn(
@@ -190,6 +230,21 @@
 						linkedDocNumber ?? t('common.none'),
 						Boolean(linkedDocNumber)
 					)}
+					{#if detail.is_reversed}
+						{@render metaPair(
+							t('reversal.reversedAt'),
+							detail.reversed_at ? formatDateTime(detail.reversed_at) : t('common.none')
+						)}
+						{@render metaPair(
+							t('reversal.reversalReason'),
+							detail.reversal_reason ?? t('common.none')
+						)}
+						{@render metaPair(
+							t('reversal.entryId'),
+							detail.reversal_entry_id ?? t('common.none'),
+							true
+						)}
+					{/if}
 				</dl>
 				{#if detail.note}
 					<div class="mt-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
@@ -269,10 +324,32 @@
 				class="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3.5"
 			>
 				<span class="text-xs text-muted-foreground">{t('operationalPayments.drawerHelper')}</span>
-				<Button type="button" size="sm" onclick={onClose}>
-					{t('operationalPayments.done')}
-				</Button>
+				<div class="flex items-center gap-2">
+					{#if canReverseOperationalPayment(detail)}
+						<Button
+							type="button"
+							variant="destructive"
+							size="sm"
+							onclick={() => (reverseOpen = true)}
+						>
+							{t('reversal.action')}
+						</Button>
+					{/if}
+					<Button type="button" size="sm" onclick={onClose}>
+						{t('operationalPayments.done')}
+					</Button>
+				</div>
 			</footer>
 		{/if}
 	</SheetContent>
 </Sheet>
+
+{#if detail}
+	<ReversalDialog
+		open={reverseOpen}
+		title={t('reversal.paymentTitle')}
+		description={t('reversal.paymentDescription')}
+		onConfirm={confirmReverse}
+		onClose={() => (reverseOpen = false)}
+	/>
+{/if}
