@@ -3785,7 +3785,11 @@ async fn credit_note_wallet_refund_records_operational_payment_across_walkin_and
         &format!("/api/v1/customers/{customer}/account"),
     )
     .await;
-    assert_eq!(status, axum::http::StatusCode::OK, "account: {account}");
+    assert_eq!(
+        status,
+        axum::http::StatusCode::OK,
+        "customer account status"
+    );
     let refund_entries: Vec<&Value> = account["entries"]
         .as_array()
         .unwrap()
@@ -3868,7 +3872,7 @@ async fn credit_note_without_wallet_refund_skips_operational_payment_and_preserv
     assert_eq!(
         status,
         axum::http::StatusCode::CREATED,
-        "credit: {credit_note}"
+        "credit note status"
     );
     assert_eq!(credit_note["credit_granted"], "25.00");
     assert_eq!(credit_note["refunds"].as_array().unwrap().len(), 0);
