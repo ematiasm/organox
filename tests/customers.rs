@@ -701,6 +701,39 @@ async fn search_finds_a_literal_backslash(pool: PgPool) {
     assert_eq!(found[0].name, "Ruta C:\\Proveedores");
 }
 
+/// The counter types without accents and without worrying about word order:
+/// `azucar` finds `Azúcar Chango`, and `chango  azucar` finds it too.
+#[sqlx::test]
+async fn search_folds_accents_and_ignores_word_order(pool: PgPool) {
+    seed_customer(&pool, "Azúcar Chango", None).await;
+    seed_customer(&pool, "Azucar Norte", None).await;
+
+    let (by_accent, total) = service::list_customers(&pool, false, Some("azucar"), 50, 0)
+        .await
+        .expect("search");
+    assert_eq!(total, 2, "accents are folded on both sides");
+    assert_eq!(by_accent.len(), 2);
+
+    let (by_order, total) = service::list_customers(&pool, false, Some("chango  azucar"), 50, 0)
+        .await
+        .expect("search");
+    assert_eq!(total, 1, "every word must match, in any order");
+    assert_eq!(by_order[0].name, "Azúcar Chango");
+
+    let (reversed, total) = service::list_customers(&pool, false, Some("AZUCAR chango"), 50, 0)
+        .await
+        .expect("search");
+    assert_eq!(total, 1);
+    assert_eq!(reversed[0].name, "Azúcar Chango");
+
+    let (missing, total) =
+        service::list_customers(&pool, false, Some("azucar chango norte"), 50, 0)
+            .await
+            .expect("search");
+    assert_eq!(total, 0, "a word that matches nothing rejects the row");
+    assert!(missing.is_empty());
+}
+
 /// The page query and its count query must receive the same pattern. The
 /// re-count only runs when a page comes back empty, so nothing else exercises
 /// it with a metacharacter.

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        WITH page AS (\n            SELECT\n                c.id,\n                c.ledger_account_id,\n                c.name,\n                c.tax_id,\n                c.email,\n                c.phone,\n                c.is_active,\n                c.credit_limit,\n                c.payment_term_days,\n                c.created_at,\n                c.updated_at,\n                COUNT(*) OVER () AS total\n            FROM customers c\n            WHERE ($1::bool OR c.is_active)\n              -- One box at the counter: the operator types either a name or a\n              -- document fragment and must not have to say which.\n              AND (\n                    $2::text IS NULL\n                    OR c.name ILIKE $2::text ESCAPE E'\\\\'\n                    OR c.tax_id ILIKE $2::text ESCAPE E'\\\\'\n              )\n            -- `lower(name)` is what `customers_name_lower_idx` indexes, and it is\n            -- the order an operator scanning the list expects: byte order would\n            -- file every capitalized name ahead of every lower-case one.\n            ORDER BY lower(c.name), c.id\n            LIMIT $3 OFFSET $4\n        )\n        SELECT\n            p.id,\n            p.name,\n            p.tax_id,\n            p.email,\n            p.phone,\n            p.is_active,\n            p.credit_limit AS \"credit_limit?: Decimal\",\n            p.payment_term_days,\n            COALESCE(b.balance, 0)::numeric(14, 2) AS \"balance!: Decimal\",\n            COALESCE(b.available_credit, 0)::numeric(14, 2) AS \"available_credit!: Decimal\",\n            p.created_at,\n            p.updated_at,\n            p.total AS \"total!\"\n        FROM page p\n        LEFT JOIN ledger_party_balances b ON b.account_id = p.ledger_account_id\n        ORDER BY lower(p.name), p.id\n        ",
+  "query": "\n        WITH page AS (\n            SELECT\n                c.id,\n                c.ledger_account_id,\n                c.name,\n                c.tax_id,\n                c.email,\n                c.phone,\n                c.is_active,\n                c.credit_limit,\n                c.payment_term_days,\n                c.created_at,\n                c.updated_at,\n                COUNT(*) OVER () AS total\n            FROM customers c\n            WHERE ($1::bool OR c.is_active)\n              -- One box at the counter: the operator types either a name or a\n              -- document fragment and must not have to say which. Every word\n              -- must appear in either field, in any order.\n              AND public.search_matches($2::text[], concat_ws(' ', c.name, c.tax_id))\n            -- `lower(name)` is what `customers_name_lower_idx` indexes, and it is\n            -- the order an operator scanning the list expects: byte order would\n            -- file every capitalized name ahead of every lower-case one.\n            ORDER BY lower(c.name), c.id\n            LIMIT $3 OFFSET $4\n        )\n        SELECT\n            p.id,\n            p.name,\n            p.tax_id,\n            p.email,\n            p.phone,\n            p.is_active,\n            p.credit_limit AS \"credit_limit?: Decimal\",\n            p.payment_term_days,\n            COALESCE(b.balance, 0)::numeric(14, 2) AS \"balance!: Decimal\",\n            COALESCE(b.available_credit, 0)::numeric(14, 2) AS \"available_credit!: Decimal\",\n            p.created_at,\n            p.updated_at,\n            p.total AS \"total!\"\n        FROM page p\n        LEFT JOIN ledger_party_balances b ON b.account_id = p.ledger_account_id\n        ORDER BY lower(p.name), p.id\n        ",
   "describe": {
     "columns": [
       {
@@ -135,7 +135,7 @@
     "parameters": {
       "Left": [
         "Bool",
-        "Text",
+        "TextArray",
         "Int8",
         "Int8"
       ]
@@ -156,5 +156,5 @@
       null
     ]
   },
-  "hash": "5c67362a530cd3b0b4da1e8217ab6260c38cbdefba7bb032438c8a1ad214f1a9"
+  "hash": "8862d0d3c9c77d347b1eb898f1a6b0c74ce44bc745c90360303b3189f217ea16"
 }

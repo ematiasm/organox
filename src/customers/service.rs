@@ -111,7 +111,7 @@ pub async fn list_customers(
     // pattern: `%` and `_` typed by an operator are text, not wildcards.
     let pattern = search
         .and_then(crate::search::normalize)
-        .map(|term| crate::search::contains(&term));
+        .map(|term| crate::search::patterns(&term));
 
     let (items, total) =
         repository::list_customers(pool, include_inactive, pattern.as_deref(), limit, offset)

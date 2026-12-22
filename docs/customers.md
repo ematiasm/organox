@@ -334,12 +334,15 @@ per-query DoS. `total` is `COUNT(*) OVER ()` computed in the same query as the
 page, and when the requested page is past the end the empty result carries no
 window value, so the service re-counts: a stale link reports the real registry
 size instead of claiming it is empty. `search` is trimmed and matches the name
-or the document, case-insensitively, in one box — the operator types either
-and must not have to say which. `%`, `_` and `\` are escaped before the pattern
+or the document, case- and accent-insensitively, in one box — the operator types
+either and must not have to say which. Whitespace separates the box into words;
+every word must match somewhere in the name or document, in any order (`chango
+azucar` finds `Azúcar Chango`). `%`, `_` and `\` are escaped before the pattern
 reaches SQL, so a document or a name that contains one is searchable as text
 rather than as a wildcard. The shared helper also trims the term, drops control
-characters (a `%00` cannot be bound as text) and cuts it at 100 characters, so an
-over-long box is a shorter pattern rather than an error: `src/search.rs` holds
+characters (a `%00` cannot be bound as text), collapses whitespace runs and cuts
+it at 100 characters, so an over-long box is a shorter pattern rather than an
+error; a blank box means no filter: `src/search.rs` holds
 that normalization and every list search in
 the tree use it, which is the only way the two cannot drift.
 
