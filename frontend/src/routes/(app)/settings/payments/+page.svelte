@@ -133,6 +133,7 @@
 	let busy = $state(false);
 	let createWalletName = $state('');
 	let walletError = $state<string | null>(null);
+	let walletActionError = $state<string | null>(null);
 	let editWalletId = $state<string | null>(null);
 	let editWalletName = $state('');
 	let deactivateWalletId = $state<string | null>(null);
@@ -183,7 +184,7 @@
 		deactivateWalletId = null;
 		editWalletId = wallet.id;
 		editWalletName = wallet.name;
-		walletError = null;
+		walletActionError = null;
 	}
 
 	async function createWallet(event: SubmitEvent) {
@@ -201,7 +202,9 @@
 			await api.updateWallet(wallet.id, { name: editWalletName });
 			editWalletId = null;
 			await invalidateAll();
-		}, (message) => (walletError = message), 'payments.walletRenameFailed');
+		}, (message) => {
+			if (openWalletId === wallet.id) walletActionError = message;
+		}, 'payments.walletRenameFailed');
 	}
 
 	async function setWalletActive(wallet: Wallet, isActive: boolean) {
@@ -209,7 +212,9 @@
 			await api.updateWallet(wallet.id, { is_active: isActive });
 			deactivateWalletId = null;
 			await invalidateAll();
-		}, (message) => (walletError = message), 'payments.walletStatusFailed');
+		}, (message) => {
+			if (openWalletId === wallet.id) walletActionError = message;
+		}, 'payments.walletStatusFailed');
 	}
 
 	async function loadMovements(walletId: string) {
@@ -236,6 +241,7 @@
 		editMethodId = null;
 		deactivateMethodId = null;
 		walletError = null;
+		walletActionError = null;
 		methodError = null;
 		movementError = null;
 		movementAmount = '';
@@ -251,6 +257,7 @@
 		editMethodId = null;
 		deactivateMethodId = null;
 		walletError = null;
+		walletActionError = null;
 		methodError = null;
 		movementsError = null;
 	}
@@ -619,8 +626,8 @@
 					</form>
 				{/if}
 
-				{#if walletError}
-					<p class="mt-2 text-sm text-destructive" role="alert">{walletError}</p>
+				{#if walletActionError}
+					<p class="mt-2 text-sm text-destructive" role="alert">{walletActionError}</p>
 				{/if}
 
 				<section class="mt-4 border-t border-border pt-3" aria-labelledby="wallet-methods-heading">
