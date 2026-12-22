@@ -260,9 +260,24 @@
 					});
 				}
 			}
-			for (const draft of newMethodDrafts) {
+			for (const draft of [...newMethodDrafts]) {
 				if (draft.name.trim() === '') continue;
-				await api.createPaymentMethod({ name: draft.name, wallet_id: draft.walletId });
+				const created = await api.createPaymentMethod({
+					name: draft.name,
+					wallet_id: draft.walletId
+				});
+				// The method now exists: drop its draft and keep it as an existing one so a
+				// retry after a later failure never creates it twice.
+				newMethodDrafts = newMethodDrafts.filter((item) => item.key !== draft.key);
+				methodDrafts = [
+					...methodDrafts,
+					{
+						id: created.id,
+						name: draft.name,
+						walletId: draft.walletId,
+						isActive: true
+					}
+				];
 			}
 			await invalidateAll();
 			editing = false;
@@ -270,7 +285,11 @@
 			newMethodDrafts = [];
 		} catch (error) {
 			editError = failure(error, 'payments.walletSaveFailed');
-			await invalidateAll();
+			try {
+				await invalidateAll();
+			} catch {
+				// Keep the reported save error; the drafts already reflect what was saved.
+			}
 		} finally {
 			busy = false;
 		}
@@ -351,13 +370,19 @@
 				amount,
 				note: movementNote.trim() || undefined
 			});
+			// The movement is recorded: close the form so a failed refresh cannot invite a
+			// duplicate retry, and report the refresh failure on the ledger instead.
 			movementAmount = '';
 			movementNote = '';
 			movementOpen = false;
-			// Refresh the panel from the API: the movement list is the evidence
-			// behind the balance the table shows after `invalidateAll()`.
-			movements[wallet.id] = await api.listWalletMovements(wallet.id, MOVEMENT_LIMIT);
-			await invalidateAll();
+			try {
+				// Refresh the panel from the API: the movement list is the evidence
+				// behind the balance the table shows after `invalidateAll()`.
+				movements[wallet.id] = await api.listWalletMovements(wallet.id, MOVEMENT_LIMIT);
+				await invalidateAll();
+			} catch (error) {
+				movementsError = failure(error, 'payments.movementsLoadFailed');
+			}
 		}, (message) => (movementError = message), 'payments.movementRecordFailed');
 	}
 
