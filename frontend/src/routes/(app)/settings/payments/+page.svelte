@@ -796,7 +796,7 @@
 							disabled={busy}
 							onclick={() => (movementOpen = !movementOpen)}
 						>
-							{t('payments.recordMovement')}
+							{movementOpen ? t('common.cancel') : t('payments.recordMovement')}
 						</Button>
 						{#if wallet.is_active}
 							{#if deactivateWalletId === wallet.id}
