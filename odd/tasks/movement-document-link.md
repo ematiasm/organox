@@ -10,7 +10,7 @@ Objective: let an operator click a stock movement and open the document that cau
 
 - [x] T1 | S1 | inline | commit `4a9102e`: expose the movement's source document in the catalog movements API.
 - [x] T2 | S1 | inline | commit `2fd0efd`: make movements clickable and open the originating document (product drawer, movements screen, document deep links, i18n).
-- [x] T3 | S1 | inline | commit `pending docs commit`: update docs and run the full check.
+- [x] T3 | S1 | inline | commit `504a936`: update docs and run the full check.
 
 ## Log
 
