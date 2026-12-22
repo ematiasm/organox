@@ -51,7 +51,10 @@ export interface WalletShare {
 }
 
 export interface WalletDistribution {
+	/** Net sum of every active wallet balance, negative balances included. */
 	total: string;
+	/** Sum of the positive balances; denominator of the slice percentages. */
+	positiveTotal: string;
 	slices: WalletShare[];
 }
 
@@ -83,10 +86,13 @@ export function buildWalletLedger<T extends LedgerMovementLike>(
 }
 
 /**
- * Split the active wallet balances into rounded whole percentages that sum to
- * 100 using the largest-remainder method. Non-positive balances hold no share;
- * when the active total is zero there is nothing to distribute and no slices
- * are returned, so the screen renders no bar or legend.
+ * Split the positive active wallet balances into rounded whole percentages
+ * that sum to 100 using the largest-remainder method. `total` is the net sum of
+ * all active balances (negatives included), while the percentages are shares
+ * of `positiveTotal`, the sum of the positive balances. Non-positive balances
+ * hold no share; when the net or positive total is not positive there is
+ * nothing to distribute and no slices are returned, so the screen renders no
+ * bar or legend.
  */
 export function computeWalletDistribution(
 	wallets: readonly WalletBalanceInput[]
@@ -100,7 +106,7 @@ export function computeWalletDistribution(
 	const positiveTotal = positive.reduce((sum, wallet) => sum + wallet.cents, 0n);
 
 	if (totalCents <= 0n || positiveTotal <= 0n) {
-		return { total: formatCents(totalCents), slices: [] };
+		return { total: formatCents(totalCents), positiveTotal: formatCents(positiveTotal), slices: [] };
 	}
 
 	const exact = positive.map((wallet) => {
@@ -135,6 +141,7 @@ export function computeWalletDistribution(
 
 	return {
 		total: formatCents(totalCents),
+		positiveTotal: formatCents(positiveTotal),
 		slices: positive.map((wallet, index) => ({
 			id: wallet.id,
 			name: wallet.name,

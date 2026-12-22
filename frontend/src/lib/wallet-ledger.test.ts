@@ -124,6 +124,7 @@ test('computeWalletDistribution cycles token tones after the third wallet', () =
 test('computeWalletDistribution returns no slices when the active total is zero', () => {
 	const empty = computeWalletDistribution([]);
 	assert.equal(empty.total, '0.00');
+	assert.equal(empty.positiveTotal, '0.00');
 	assert.deepEqual(empty.slices, []);
 
 	const zero = computeWalletDistribution([
@@ -131,5 +132,24 @@ test('computeWalletDistribution returns no slices when the active total is zero'
 		{ id: 'b', name: 'B', balance: '0.00' }
 	]);
 	assert.equal(zero.total, '0.00');
+	assert.equal(zero.positiveTotal, '0.00');
 	assert.deepEqual(zero.slices, []);
+});
+
+test('computeWalletDistribution reports the net total and the positive denominator', () => {
+	const distribution = computeWalletDistribution([
+		{ id: 'bank', name: 'Bank', balance: '200.00' },
+		{ id: 'cash', name: 'Cash', balance: '100.00' },
+		{ id: 'overdraft', name: 'Overdraft', balance: '-50.00' }
+	]);
+
+	assert.equal(distribution.total, '250.00');
+	assert.equal(distribution.positiveTotal, '300.00');
+	assert.deepEqual(
+		distribution.slices.map((slice) => [slice.id, slice.roundedPercent]),
+		[
+			['bank', 67],
+			['cash', 33]
+		]
+	);
 });
