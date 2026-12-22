@@ -218,7 +218,6 @@
 		event.preventDefault();
 		await run(async () => {
 			await api.updateWallet(wallet.id, { name: editWalletName });
-			editing = false;
 			await invalidateAll();
 		}, (message) => {
 			if (openWalletId === wallet.id) walletActionError = message;
