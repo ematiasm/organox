@@ -646,7 +646,11 @@
 						{:else}
 							<ul class="divide-y divide-border overflow-hidden rounded-lg border border-border">
 								{#each methodDrafts as draft (draft.id)}
-									<li class="grid gap-2 px-3 py-3" data-method-id={draft.id}>
+									<li
+										class="grid gap-2 px-3 py-3"
+										data-method-id={draft.id}
+										data-method-name={draft.name}
+									>
 										<div class="grid min-w-0 gap-1">
 											<Label for={`method-name-${draft.id}`}>{t('payments.methodName')}</Label>
 											<Input

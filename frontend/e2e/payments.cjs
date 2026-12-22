@@ -279,7 +279,9 @@ async function openWalletDrawer(page, walletName) {
 		// --- P6: no active method, no charge ---------------------------------
 		const methodDrawer = await openWalletDrawer(page, WALLET);
 		await methodDrawer.getByRole('button', { name: 'Edit' }).click();
-		const methodRowNow = methodDrawer.locator('[data-method-id]', { hasText: METHOD }).first();
+		const methodRowNow = methodDrawer
+			.locator(`[data-method-id][data-method-name="${METHOD}"]`)
+			.first();
 		await methodRowNow.getByRole('checkbox').uncheck();
 		await methodDrawer.getByRole('button', { name: 'Save' }).click();
 		await page.waitForFunction(
