@@ -379,12 +379,15 @@ Each purchase also carries an optional `due_date` (`YYYY-MM-DD`):
   overrides it). Once closed, `due_date` is frozen with the row.
 
 `GET /api/v1/purchases` supports full-ledger filtering via `supplier_search`
-(case-insensitive substring match against supplier name, supplier tax ID, or the
-purchase's `external_reference`) and `product_search` (case-insensitive
-substring match against any line item's product name or SKU). Both predicates
-run in `list_purchases` and `count_purchases`, so a page's `total` always
-matches the items the same filter returns. Each item in `PurchaseResponse` also
-includes `product_sku` when the product has one.
+(case- and accent-insensitive match per whitespace-separated word against
+supplier name, supplier tax ID, or the purchase's `external_reference`) and
+`product_search` (the same word and accent folding against any line item's
+product name or SKU). Every typed word must match somewhere in the searched
+fields, in any order (`chango azucar` finds `Azúcar Chango`); `%`, `_` and `\`
+are literal text, never wildcards, and a blank box means no filter. Both
+predicates run in `list_purchases` and `count_purchases`, so a page's `total`
+always matches the items the same filter returns. Each item in
+`PurchaseResponse` also includes `product_sku` when the product has one.
 
 ## API
 

@@ -2757,6 +2757,71 @@ async fn supplier_search_treats_like_metacharacters_literally(pool: PgPool) {
     assert_eq!(total, 1);
 }
 
+/// Supplier and product boxes fold accents and accept the words in any order,
+/// including words that match different fields of the same record.
+#[sqlx::test]
+async fn supplier_and_product_search_fold_accents_and_ignore_word_order(pool: PgPool) {
+    let (actor, _password) = seed_user(&pool, "accent", Role::Manager).await;
+    let supplier = suppliers::create_supplier(
+        &pool,
+        CreateSupplierInput {
+            name: "Azúcar Chango".into(),
+            tax_id: None,
+            phone: None,
+            email: None,
+            credit_limit: None,
+
+            payment_term_days: None,
+        },
+    )
+    .await
+    .unwrap();
+    let good = seed_product_with_sku(&pool, "Azúcar Negra", Some("AZ-100")).await;
+    let (_wallet_id, method_id) = seed_wallet_and_method(&pool, "Cash", "Cash").await;
+
+    let purchase = prepare_http_draft(&pool, actor, supplier, good, dec!(1), dec!(100.00)).await;
+    purchases::complete(
+        &pool,
+        purchase,
+        actor,
+        &[PurchasePaymentInput {
+            payment_method_id: method_id,
+            amount: dec!(100.00),
+            reference_number: None,
+            note: None,
+        }],
+        Decimal::ZERO,
+        None,
+    )
+    .await
+    .unwrap();
+
+    for (supplier_search, product_search, expected) in [
+        (Some("azucar"), None, 1),
+        (Some("chango azucar"), None, 1),
+        (Some("azucar norte"), None, 0),
+        (None, Some("azucar"), 1),
+        (None, Some("negra azucar"), 1),
+        (None, Some("az-100 azucar"), 1),
+    ] {
+        let (_, total) = organox::purchases::service::list_purchases(
+            &pool,
+            Some(PurchaseStatus::Completed),
+            None,
+            supplier_search,
+            product_search,
+            50,
+            0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            total, expected,
+            "supplier={supplier_search:?} product={product_search:?}"
+        );
+    }
+}
+
 // --- External document reference (S1-S4) --------------------------------
 
 async fn post_json_status(
