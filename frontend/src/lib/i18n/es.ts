@@ -649,6 +649,7 @@ export const es = {
 		addMethod: 'Agregar método',
 		methodsEmpty: 'Ningún método de pago entra en esta billetera todavía.',
 		methodName: 'Nombre del método',
+		methodNameRequired: 'El nombre del método es obligatorio.',
 		methodsNote:
 			'Los métodos se desactivan en vez de eliminarse; desactivar solo detiene los cobros nuevos. Los movimientos anteriores conservan la billetera en la que entraron.',
 		walletCreateFailed: 'No se pudo crear la billetera.',

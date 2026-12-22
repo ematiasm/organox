@@ -648,6 +648,7 @@ export const en = {
 		addMethod: 'Add method',
 		methodsEmpty: 'No payment methods pay into this wallet yet.',
 		methodName: 'Method name',
+		methodNameRequired: 'Method name is required.',
 		methodsNote:
 			'Methods are deactivated rather than deleted; deactivating only stops new charges. Past movements keep the wallet they reached.',
 		walletCreateFailed: 'Could not create the wallet.',

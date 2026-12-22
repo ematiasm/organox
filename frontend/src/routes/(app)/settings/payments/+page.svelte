@@ -242,6 +242,10 @@
 		editError = null;
 		try {
 			const currentWallet = data.wallets.find((item) => item.id === wallet.id);
+			if (newMethodDrafts.some((draft) => draft.name.trim() === '')) {
+				editError = t('payments.methodNameRequired');
+				return;
+			}
 			if (currentWallet && editWalletName !== currentWallet.name) {
 				await api.updateWallet(wallet.id, { name: editWalletName });
 			}
@@ -261,7 +265,6 @@
 				}
 			}
 			for (const draft of [...newMethodDrafts]) {
-				if (draft.name.trim() === '') continue;
 				const created = await api.createPaymentMethod({
 					name: draft.name,
 					wallet_id: draft.walletId
