@@ -777,7 +777,7 @@ pub async fn find_payment_in(
 
 pub async fn list_payables(
     pool: &PgPool,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<PayableSupplier>, PayablesTotals), RepoError> {
@@ -787,7 +787,7 @@ pub async fn list_payables(
 
 pub async fn list_payables_in(
     conn: &mut PgConnection,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<PayableSupplier>, PayablesTotals), RepoError> {
@@ -801,7 +801,7 @@ pub async fn list_payables_in(
 
 async fn payables_page(
     conn: &mut PgConnection,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<PayableSupplier>, PayablesTotals), RepoError> {
@@ -869,11 +869,7 @@ async fn payables_page(
         JOIN ledger_party_balances b ON b.account_id = s.ledger_account_id
         LEFT JOIN aging_by_account ag ON ag.account_id = s.ledger_account_id
         WHERE (b.balance <> 0 OR b.available_credit <> 0)
-          AND (
-                $3::text IS NULL
-                OR s.name ILIKE $3::text ESCAPE E'\\'
-                OR s.tax_id ILIKE $3::text ESCAPE E'\\'
-              )
+          AND public.search_matches($3::text[], concat_ws(' ', s.name, s.tax_id))
         ORDER BY b.balance DESC, lower(s.name) ASC, s.id ASC
         LIMIT $1 OFFSET $2
         "#,

@@ -1331,6 +1331,56 @@ async fn receivables_windows_items_and_keeps_the_portfolio_totals(pool: PgPool) 
     assert_eq!(beyond["total_balance"], full["total_balance"]);
 }
 
+/// The report box folds accents and accepts the words in any order.
+#[sqlx::test(migrations = "./migrations")]
+async fn receivables_search_folds_accents_and_ignores_word_order(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool).await;
+    let app = app(pool);
+    let cookie = login(&app, "owner", &pw).await;
+
+    for (name, amount) in [("Azúcar Chango", "10.00"), ("Azucar Norte", "20.00")] {
+        let customer_id = create_customer(&app, &cookie, name, None, None).await;
+        let (status, body) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/customers/{customer_id}/receipts"),
+            Some(&cookie),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [],
+                "note": "advance",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "receipt {name}: {body}");
+    }
+
+    let (status, by_accent) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=azucar",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "accent search: {by_accent}");
+    assert_eq!(by_accent["items_total"], 2);
+
+    let (status, by_order) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables?search=chango%20azucar",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "word order: {by_order}");
+    assert_eq!(by_order["items_total"], 1);
+    assert_eq!(by_order["items"][0]["customer_name"], "Azúcar Chango");
+}
+
 /// The report box searches the whole portfolio on the server: a name or a
 /// document fragment typed at the counter must find a customer who is not on
 /// the loaded page, and the totals must describe what was found.

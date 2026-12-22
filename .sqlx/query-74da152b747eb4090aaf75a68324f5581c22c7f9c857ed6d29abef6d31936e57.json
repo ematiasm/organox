@@ -1,0 +1,181 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH open_sales AS (\n            SELECT\n                jl.account_id,\n                (jl.debit - COALESCE(alloc.used, 0)) AS outstanding,\n                FLOOR(EXTRACT(EPOCH FROM (NOW() - s.completed_at)) / 86400)::bigint AS age_days\n            FROM journal_lines jl\n            JOIN journal_entries je ON je.id = jl.entry_id\n            JOIN sales s ON s.id = je.sale_id\n            LEFT JOIN LATERAL (\n                SELECT SUM(a.amount) AS used\n                FROM ledger_allocations a\n                JOIN journal_lines src ON src.id = a.source_line_id\n                WHERE a.target_line_id = jl.id\n                  AND NOT EXISTS (\n                      SELECT 1\n                      FROM journal_entries rev\n                      WHERE rev.reverses_entry_id = src.entry_id\n                  )\n            ) alloc ON TRUE\n            WHERE jl.line_kind = 'charge'\n              AND NOT EXISTS (\n                  SELECT 1\n                  FROM journal_entries rev\n                  WHERE rev.reverses_entry_id = je.id\n              )\n              AND jl.debit - COALESCE(alloc.used, 0) > 0\n        ),\n        aging_by_account AS (\n            SELECT\n                account_id,\n                COALESCE(SUM(outstanding), 0) AS outstanding_total,\n                COALESCE(SUM(CASE WHEN age_days <= 30 THEN outstanding ELSE 0 END), 0) AS days_0_30,\n                COALESCE(SUM(CASE WHEN age_days BETWEEN 31 AND 60 THEN outstanding ELSE 0 END), 0) AS days_31_60,\n                COALESCE(SUM(CASE WHEN age_days BETWEEN 61 AND 90 THEN outstanding ELSE 0 END), 0) AS days_61_90,\n                COALESCE(SUM(CASE WHEN age_days > 90 THEN outstanding ELSE 0 END), 0) AS days_90_plus\n            FROM open_sales\n            GROUP BY account_id\n        )\n        SELECT\n            c.id AS \"customer_id!\",\n            c.name AS \"customer_name!\",\n            c.tax_id,\n            c.is_active AS \"is_active!\",\n            b.balance::numeric(14, 2) AS \"balance!: Decimal\",\n            b.available_credit::numeric(14, 2) AS \"available_credit!: Decimal\",\n            COALESCE(ag.outstanding_total, 0)::numeric(14, 2) AS \"outstanding_total!: Decimal\",\n            COALESCE(ag.days_0_30, 0)::numeric(14, 2) AS \"days_0_30!: Decimal\",\n            COALESCE(ag.days_31_60, 0)::numeric(14, 2) AS \"days_31_60!: Decimal\",\n            COALESCE(ag.days_61_90, 0)::numeric(14, 2) AS \"days_61_90!: Decimal\",\n            COALESCE(ag.days_90_plus, 0)::numeric(14, 2) AS \"days_90_plus!: Decimal\",\n            COUNT(*) OVER () AS \"items_total!\",\n            (SUM(b.balance) OVER ())::numeric AS \"total_balance!: Decimal\",\n            (SUM(b.available_credit) OVER ())::numeric AS \"total_available_credit!: Decimal\",\n            (SUM(COALESCE(ag.outstanding_total, 0)) OVER ())::numeric AS \"total_outstanding!: Decimal\",\n            (SUM(COALESCE(ag.days_0_30, 0)) OVER ())::numeric AS \"aging_days_0_30!: Decimal\",\n            (SUM(COALESCE(ag.days_31_60, 0)) OVER ())::numeric AS \"aging_days_31_60!: Decimal\",\n            (SUM(COALESCE(ag.days_61_90, 0)) OVER ())::numeric AS \"aging_days_61_90!: Decimal\",\n            (SUM(COALESCE(ag.days_90_plus, 0)) OVER ())::numeric AS \"aging_days_90_plus!: Decimal\"\n        FROM customers c\n        JOIN ledger_party_balances b ON b.account_id = c.ledger_account_id\n        LEFT JOIN aging_by_account ag ON ag.account_id = c.ledger_account_id\n        WHERE (b.balance <> 0 OR b.available_credit <> 0)\n          AND public.search_matches($3::text[], concat_ws(' ', c.name, c.tax_id))\n        ORDER BY b.balance DESC, lower(c.name) ASC, c.id ASC\n        LIMIT $1 OFFSET $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "customer_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "customers",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "customer_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "customers",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "tax_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "customers",
+            "name": "tax_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "is_active!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "customers",
+            "name": "is_active"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "balance!: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "ledger_party_balances",
+            "name": "balance"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "available_credit!: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "ledger_party_balances",
+            "name": "available_credit"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "outstanding_total!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "days_0_30!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "days_31_60!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "days_61_90!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "days_90_plus!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "items_total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "total_balance!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "total_available_credit!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "total_outstanding!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "aging_days_0_30!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
+        "name": "aging_days_31_60!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
+        "name": "aging_days_61_90!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 18,
+        "name": "aging_days_90_plus!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "74da152b747eb4090aaf75a68324f5581c22c7f9c857ed6d29abef6d31936e57"
+}
