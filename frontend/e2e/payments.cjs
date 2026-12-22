@@ -150,17 +150,32 @@ async function openWalletDrawer(page, walletName) {
 	const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 	const page = await ctx.newPage();
 	const errors = [];
-	// One simulated PATCH failure is expected: its 409 resource error is not a page bug.
-	let expectedSimulated409 = false;
+	// Console errors are page bugs, except the one 409 resource error caused by the
+	// simulated PATCH failure in P6. The exemption is armed right before that
+	// request and awaited until the browser logs it, so it cannot swallow or miss
+	// an unrelated 409 depending on event timing.
+	let exemptSimulated409 = false;
+	let resolveSimulated409 = null;
 	page.on('pageerror', (e) => errors.push(String(e)));
 	page.on('console', (m) => {
 		if (m.type() !== 'error') return;
-		if (expectedSimulated409 && m.text().includes('409')) {
-			expectedSimulated409 = false;
+		if (exemptSimulated409 && m.text().includes('409')) {
+			exemptSimulated409 = false;
+			const resolve = resolveSimulated409;
+			resolveSimulated409 = null;
+			if (resolve) resolve();
 			return;
 		}
 		errors.push(m.text());
 	});
+
+	/** Arm the one-shot 409 exemption and resolve once the browser logs it. */
+	function armSimulated409Exemption() {
+		exemptSimulated409 = true;
+		return new Promise((resolve) => {
+			resolveSimulated409 = resolve;
+		});
+	}
 
 	try {
 		await login(page);
@@ -327,8 +342,11 @@ async function openWalletDrawer(page, walletName) {
 
 		// A rejected method update reports its error next to that method row.
 		const methodRoute = '**/api/v1/payment-methods/*';
+		const simulated409 = armSimulated409Exemption();
+		let simulatedPatchFulfilled = false;
 		await page.route(methodRoute, (route) => {
 			if (route.request().method() !== 'PATCH') return route.continue();
+			simulatedPatchFulfilled = true;
 			return route.fulfill({
 				status: 409,
 				contentType: 'application/problem+json',
@@ -339,12 +357,22 @@ async function openWalletDrawer(page, walletName) {
 				})
 			});
 		});
-		expectedSimulated409 = true;
 		await methodDrawer.getByRole('button', { name: 'Save' }).click();
 		const rowAlert = methodRowNow.locator('[role="alert"]');
 		await rowAlert.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
 		const rowAlertText = (await rowAlert.count()) > 0 ? await rowAlert.innerText() : '';
-		expectedSimulated409 = false;
+		const consoleExempted = await Promise.race([
+			simulated409.then(() => true),
+			new Promise((resolve) => setTimeout(() => resolve(false), 5000))
+		]);
+		exemptSimulated409 = false;
+		resolveSimulated409 = null;
+		check(
+			'P6',
+			'the simulated PATCH is the one exempted 409 console error',
+			simulatedPatchFulfilled && consoleExempted,
+			`patch=${simulatedPatchFulfilled} console=${consoleExempted}`
+		);
 		check(
 			'P6',
 			'a failed method save shows the error next to that method row',
