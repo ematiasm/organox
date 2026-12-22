@@ -130,7 +130,7 @@
 {/if}
 
 <Sheet open={inspectedSource !== null} onOpenChange={(open) => !open && (inspectedSource = null)}>
-	<SheetContent side="right" class="gap-0 overflow-hidden p-0 sm:max-w-[580px]">
+	<SheetContent side="right" class="gap-0 overflow-y-auto p-0 sm:max-w-[580px]">
 		{#if inspectedSource}
 			<MovementDocumentDetail source={inspectedSource} />
 		{/if}
