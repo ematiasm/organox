@@ -138,6 +138,7 @@
 	let editing = $state(false);
 	let editWalletName = $state('');
 	let editError = $state<string | null>(null);
+	let editErrorTarget = $state<string | null>(null);
 	let deactivateWalletId = $state<string | null>(null);
 	let openWalletId = $state<string | null>(null);
 	let movements = $state<Record<string, WalletMovement[]>>({});
@@ -194,6 +195,7 @@
 		movementError = null;
 		movementOpen = false;
 		editError = null;
+		editErrorTarget = null;
 		walletActionError = null;
 		editWalletName = wallet.name;
 		methodDrafts = methodsForWallet(wallet.id).map((method) => ({
@@ -215,6 +217,7 @@
 		deactivateWalletId = null;
 		walletActionError = null;
 		editError = null;
+		editErrorTarget = null;
 		movementError = null;
 	}
 
@@ -240,6 +243,8 @@
 		if (busy) return;
 		busy = true;
 		editError = null;
+		editErrorTarget = null;
+		let target: string | null = null;
 		try {
 			const currentWallet = data.wallets.find((item) => item.id === wallet.id);
 			if (newMethodDrafts.some((draft) => draft.name.trim() === '')) {
@@ -247,6 +252,7 @@
 				return;
 			}
 			if (currentWallet && editWalletName !== currentWallet.name) {
+				target = 'wallet';
 				await api.updateWallet(wallet.id, { name: editWalletName });
 			}
 			for (const draft of methodDrafts) {
@@ -257,6 +263,7 @@
 					draft.walletId !== original.wallet_id ||
 					draft.isActive !== original.is_active
 				) {
+					target = draft.id;
 					await api.updatePaymentMethod(draft.id, {
 						name: draft.name,
 						wallet_id: draft.walletId,
@@ -265,6 +272,7 @@
 				}
 			}
 			for (const draft of [...newMethodDrafts]) {
+				target = `new-${draft.key}`;
 				const created = await api.createPaymentMethod({
 					name: draft.name,
 					wallet_id: draft.walletId
@@ -288,6 +296,7 @@
 			newMethodDrafts = [];
 		} catch (error) {
 			editError = failure(error, 'payments.walletSaveFailed');
+			editErrorTarget = target;
 			try {
 				await invalidateAll();
 			} catch {
@@ -334,6 +343,7 @@
 		walletError = null;
 		walletActionError = null;
 		editError = null;
+		editErrorTarget = null;
 		movementError = null;
 		movementOpen = false;
 		movementAmount = '';
@@ -352,6 +362,7 @@
 		walletError = null;
 		walletActionError = null;
 		editError = null;
+		editErrorTarget = null;
 		movementError = null;
 		movementOpen = false;
 		movementsError = null;
@@ -602,7 +613,7 @@
 					class="grid gap-6 px-5 py-4"
 					onsubmit={(event) => saveWalletEdit(wallet, event)}
 				>
-					{#if editError}
+					{#if editError && editErrorTarget === null}
 						<p class="text-sm text-destructive" role="alert">{editError}</p>
 					{/if}
 
@@ -613,6 +624,9 @@
 							bind:value={editWalletName}
 							maxlength={120}
 						/>
+						{#if editError && editErrorTarget === 'wallet'}
+							<p class="text-sm text-destructive" role="alert">{editError}</p>
+						{/if}
 					</div>
 
 					<section aria-labelledby="wallet-methods-heading">
@@ -668,6 +682,9 @@
 												<span>{t(activeLabelKey(draft.isActive))}</span>
 											</label>
 										</div>
+										{#if editError && editErrorTarget === draft.id}
+											<p class="text-sm text-destructive" role="alert">{editError}</p>
+										{/if}
 									</li>
 								{/each}
 								{#each newMethodDrafts as draft (draft.key)}
@@ -710,6 +727,9 @@
 												{t('common.remove')}
 											</Button>
 										</div>
+										{#if editError && editErrorTarget === `new-${draft.key}`}
+											<p class="text-sm text-destructive" role="alert">{editError}</p>
+										{/if}
 									</li>
 								{/each}
 							</ul>
