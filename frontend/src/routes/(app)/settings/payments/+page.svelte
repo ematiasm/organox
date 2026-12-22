@@ -566,7 +566,7 @@
 							</SheetTitle>
 							<SheetDescription>{wallet.name}</SheetDescription>
 						</div>
-						<Button type="button" size="sm" variant="ghost" onclick={cancelEdit}>
+						<Button type="button" size="sm" variant="ghost" disabled={busy} onclick={cancelEdit}>
 							{t('common.cancel')}
 						</Button>
 					</div>
