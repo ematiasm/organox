@@ -16,6 +16,7 @@
 	import {
 		Sheet,
 		SheetContent,
+		SheetDescription,
 		SheetHeader,
 		SheetTitle
 	} from '$lib/components/ui/sheet';
@@ -134,7 +135,7 @@
 	let createWalletName = $state('');
 	let walletError = $state<string | null>(null);
 	let walletActionError = $state<string | null>(null);
-	let editWalletId = $state<string | null>(null);
+	let editing = $state(false);
 	let editWalletName = $state('');
 	let deactivateWalletId = $state<string | null>(null);
 	let openWalletId = $state<string | null>(null);
@@ -184,9 +185,24 @@
 		editMethodId = null;
 		deactivateWalletId = null;
 		deactivateMethodId = null;
-		editWalletId = wallet.id;
+		methodError = null;
+		methodErrorMethodId = null;
+		editing = true;
 		editWalletName = wallet.name;
 		walletActionError = null;
+	}
+
+	function cancelEdit() {
+		if (!openWallet) return;
+		editing = false;
+		editWalletName = openWallet.name;
+		editMethodId = null;
+		deactivateWalletId = null;
+		deactivateMethodId = null;
+		walletActionError = null;
+		methodError = null;
+		methodErrorMethodId = null;
+		movementError = null;
 	}
 
 	async function createWallet(event: SubmitEvent) {
@@ -202,7 +218,7 @@
 		event.preventDefault();
 		await run(async () => {
 			await api.updateWallet(wallet.id, { name: editWalletName });
-			editWalletId = null;
+			editing = false;
 			await invalidateAll();
 		}, (message) => {
 			if (openWalletId === wallet.id) walletActionError = message;
@@ -238,7 +254,8 @@
 	function openWalletDrawer(wallet: Wallet) {
 		openWalletId = wallet.id;
 		createMethodWalletId = wallet.id;
-		editWalletId = null;
+		editing = false;
+		editWalletName = wallet.name;
 		deactivateWalletId = null;
 		editMethodId = null;
 		deactivateMethodId = null;
@@ -255,7 +272,8 @@
 
 	function closeWalletDrawer() {
 		openWalletId = null;
-		editWalletId = null;
+		editing = false;
+		editWalletName = '';
 		deactivateWalletId = null;
 		editMethodId = null;
 		deactivateMethodId = null;
@@ -292,7 +310,6 @@
 	}
 
 	function startMethodEdit(method: PaymentMethod) {
-		editWalletId = null;
 		deactivateMethodId = null;
 		editMethodId = method.id;
 		editMethodName = method.name;
@@ -540,90 +557,24 @@
 		{#if openWallet}
 			{@const wallet = openWallet}
 			{@const ledger = buildWalletLedger(wallet.balance, movements[wallet.id] ?? [])}
-			<SheetHeader class="gap-0 border-b border-border px-5 py-4 pr-12">
-				<div class="flex items-start justify-between gap-4">
-					<div class="flex min-w-0 flex-wrap items-center gap-2">
-						<SheetTitle class="text-base font-semibold [overflow-wrap:anywhere]">
-							{wallet.name}
-						</SheetTitle>
-						<Badge
-							variant={wallet.is_active ? 'outline' : 'secondary'}
-							class={cn(
-								wallet.is_active && 'border-primary/40 bg-primary/10 text-primary'
-							)}
-						>
-							{t(activeLabelKey(wallet.is_active))}
-						</Badge>
-					</div>
-					<div class="flex-none text-right">
-						<div class="text-[0.68rem] tracking-[0.05em] text-muted-foreground uppercase">
-							{t('common.balance')}
+			{#if editing}
+				<SheetHeader class="gap-0 border-b border-border px-5 py-4 pr-12">
+					<div class="flex items-start justify-between gap-4">
+						<div class="min-w-0">
+							<SheetTitle class="text-base font-semibold">
+								{t('payments.editWallet')}
+							</SheetTitle>
+							<SheetDescription>{wallet.name}</SheetDescription>
 						</div>
-						<div
-							class={cn(
-								'text-lg font-semibold tabular-nums',
-								isNegative(wallet.balance) && 'text-destructive'
-							)}
-						>
-							{formatMoney(wallet.balance)}
-						</div>
-					</div>
-				</div>
-
-				<div class="mt-3 flex flex-wrap items-center gap-2">
-					{#if editWalletId === wallet.id}
-						<Button
-							type="button"
-							size="sm"
-							variant="ghost"
-							onclick={() => (editWalletId = null)}
-						>
+						<Button type="button" size="sm" variant="ghost" onclick={cancelEdit}>
 							{t('common.cancel')}
 						</Button>
-					{:else}
-						<Button size="sm" variant="outline" onclick={() => startWalletEdit(wallet)}>
-							{t('payments.rename')}
-						</Button>
-					{/if}
-					{#if wallet.is_active}
-						{#if deactivateWalletId === wallet.id}
-							<Button
-								size="sm"
-								variant="destructive"
-								disabled={busy}
-								onclick={() => setWalletActive(wallet, false)}
-							>
-								{t('common.confirmDeactivation')}
-							</Button>
-							<Button
-								size="sm"
-								variant="ghost"
-								onclick={() => (deactivateWalletId = null)}
-							>
-								{t('common.cancel')}
-							</Button>
-						{:else}
-							<Button
-								size="sm"
-								variant="destructive"
-								onclick={() => (deactivateWalletId = wallet.id)}
-							>
-								{t('common.deactivate')}
-							</Button>
-						{/if}
-					{:else}
-						<Button
-							size="sm"
-							variant="outline"
-							disabled={busy}
-							onclick={() => setWalletActive(wallet, true)}
-						>
-							{t('common.activate')}
-						</Button>
-					{/if}
-				</div>
+					</div>
 
-				{#if editWalletId === wallet.id}
+					{#if walletActionError}
+						<p class="mt-2 text-sm text-destructive" role="alert">{walletActionError}</p>
+					{/if}
+
 					<form
 						class="mt-3 flex flex-wrap items-end gap-2"
 						onsubmit={(event) => saveWallet(wallet, event)}
@@ -638,337 +589,457 @@
 						</div>
 						<Button type="submit" size="sm" disabled={busy}>{t('payments.saveName')}</Button>
 					</form>
-				{/if}
+				</SheetHeader>
 
-				{#if walletActionError}
-					<p class="mt-2 text-sm text-destructive" role="alert">{walletActionError}</p>
-				{/if}
+				<div class="grid gap-6 px-5 py-4">
+					<section aria-labelledby="wallet-methods-heading">
+						<div class="mb-2 flex items-baseline justify-between gap-3">
+							<h3 id="wallet-methods-heading" class="text-sm font-semibold">
+								{t('payments.methods')}
+							</h3>
+							<span class="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+								{tp('payments.methodTotal', openWalletMethods.length)}
+							</span>
+						</div>
 
-				<section class="mt-4 border-t border-border pt-3" aria-labelledby="wallet-methods-heading">
-					<div class="mb-2 flex items-baseline justify-between gap-3">
-						<h3 id="wallet-methods-heading" class="text-sm font-semibold">
-							{t('payments.methods')}
-						</h3>
-						<span class="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-							{tp('payments.methodTotal', openWalletMethods.length)}
-						</span>
-					</div>
-
-					{#if openWalletMethods.length === 0}
-						<p class="rounded-lg border border-border p-4 text-center text-xs text-muted-foreground">
-							{t('payments.methodsEmpty')}
-						</p>
-					{:else}
-						<ul class="divide-y divide-border overflow-hidden rounded-lg border border-border">
-							{#each openWalletMethods as method (method.id)}
-								<li
-									class={cn('px-3 py-2', !method.is_active && 'bg-muted/20')}
-									data-method-id={method.id}
-								>
-									<div class="flex flex-wrap items-center gap-2">
-										<span class="min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">
-											{method.name}
-										</span>
-										<Badge
-											variant={method.is_active ? 'outline' : 'secondary'}
-											class={cn(
-												'flex-none',
-												method.is_active && 'border-primary/40 bg-primary/10 text-primary'
-											)}
-										>
-											{t(activeLabelKey(method.is_active))}
-										</Badge>
-										<div class="flex flex-none flex-wrap gap-1">
-											{#if editMethodId === method.id}
-												<Button
-													type="button"
-													size="xs"
-													variant="ghost"
-													onclick={() => (editMethodId = null)}
-												>
-													{t('common.cancel')}
-												</Button>
-											{:else}
-												<Button
-													size="xs"
-													variant="outline"
-													onclick={() => startMethodEdit(method)}
-												>
-													{t('common.edit')}
-												</Button>
-											{/if}
-											{#if method.is_active}
-												{#if deactivateMethodId === method.id}
+						{#if openWalletMethods.length === 0}
+							<p class="rounded-lg border border-border p-4 text-center text-xs text-muted-foreground">
+								{t('payments.methodsEmpty')}
+							</p>
+						{:else}
+							<ul class="divide-y divide-border overflow-hidden rounded-lg border border-border">
+								{#each openWalletMethods as method (method.id)}
+									<li
+										class={cn('px-3 py-2', !method.is_active && 'bg-muted/20')}
+										data-method-id={method.id}
+									>
+										<div class="flex flex-wrap items-center gap-2">
+											<span class="min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">
+												{method.name}
+											</span>
+											<Badge
+												variant={method.is_active ? 'outline' : 'secondary'}
+												class={cn(
+													'flex-none',
+													method.is_active && 'border-primary/40 bg-primary/10 text-primary'
+												)}
+											>
+												{t(activeLabelKey(method.is_active))}
+											</Badge>
+											<div class="flex flex-none flex-wrap gap-1">
+												{#if editMethodId === method.id}
 													<Button
-														size="xs"
-														variant="destructive"
-														disabled={busy}
-														onclick={() => setMethodActive(method, false)}
-													>
-														{t('common.confirmDeactivation')}
-													</Button>
-													<Button
+														type="button"
 														size="xs"
 														variant="ghost"
-														onclick={() => (deactivateMethodId = null)}
+														onclick={() => (editMethodId = null)}
 													>
 														{t('common.cancel')}
 													</Button>
 												{:else}
 													<Button
 														size="xs"
-														variant="destructive"
-														onclick={() => (deactivateMethodId = method.id)}
+														variant="outline"
+														onclick={() => startMethodEdit(method)}
 													>
-														{t('common.deactivate')}
+														{t('common.edit')}
 													</Button>
 												{/if}
-											{:else}
-												<Button
-													size="xs"
-													variant="outline"
-													disabled={busy}
-													onclick={() => setMethodActive(method, true)}
-												>
-													{t('common.activate')}
-												</Button>
-											{/if}
+												{#if method.is_active}
+													{#if deactivateMethodId === method.id}
+														<Button
+															size="xs"
+															variant="destructive"
+															disabled={busy}
+															onclick={() => setMethodActive(method, false)}
+														>
+															{t('common.confirmDeactivation')}
+														</Button>
+														<Button
+															size="xs"
+															variant="ghost"
+															onclick={() => (deactivateMethodId = null)}
+														>
+															{t('common.cancel')}
+														</Button>
+													{:else}
+														<Button
+															size="xs"
+															variant="destructive"
+															onclick={() => (deactivateMethodId = method.id)}
+														>
+															{t('common.deactivate')}
+														</Button>
+													{/if}
+												{:else}
+													<Button
+														size="xs"
+														variant="outline"
+														disabled={busy}
+														onclick={() => setMethodActive(method, true)}
+													>
+														{t('payments.reactivate')}
+													</Button>
+												{/if}
+											</div>
 										</div>
-									</div>
 
-									{#if editMethodId === method.id}
-										<form
-											class="mt-2 flex flex-wrap items-end gap-2 border-t border-border pt-2"
-											onsubmit={(event) => saveMethod(method, event)}
-										>
-											<div class="grid min-w-0 flex-1 gap-1">
-												<Label for={`method-name-${method.id}`}>{t('payments.methodName')}</Label>
-												<Input
-													id={`method-name-${method.id}`}
-													bind:value={editMethodName}
-													maxlength={120}
-												/>
-											</div>
-											<div class="grid gap-1">
-												<Label for={`method-wallet-${method.id}`}>{t('payments.paysInto')}</Label>
-												<Select.Root type="single" bind:value={editMethodWalletId}>
-													<Select.Trigger id={`method-wallet-${method.id}`} class="w-48">
-														{data.wallets.find((item) => item.id === editMethodWalletId)?.name ??
-															t('payments.selectWallet')}
-													</Select.Trigger>
-													<Select.Content>
-														{#each data.wallets as item (item.id)}
-															<Select.Item value={item.id} label={walletLabel(item)} />
-														{/each}
-													</Select.Content>
-												</Select.Root>
-											</div>
-											<Button type="submit" size="sm" disabled={busy}>
-												{t('common.save')}
-											</Button>
-										</form>
-									{/if}
-									{#if methodError && methodErrorMethodId === method.id}
-										<p class="mt-2 text-sm text-destructive" role="alert">{methodError}</p>
-									{/if}
-								</li>
-							{/each}
-						</ul>
-					{/if}
-
-					<form
-						class="mt-3 flex flex-wrap items-end gap-2 rounded-lg border border-border bg-muted/25 p-3"
-						onsubmit={createMethod}
-					>
-						<div class="grid min-w-0 flex-1 gap-1">
-							<Label for="new-method">{t('payments.newMethod')}</Label>
-							<Input
-								id="new-method"
-								bind:value={createMethodName}
-								placeholder={t('payments.methodPlaceholder')}
-								maxlength={120}
-							/>
-						</div>
-						<div class="grid gap-1">
-							<Label for="new-method-wallet">{t('payments.paysInto')}</Label>
-							<Select.Root type="single" bind:value={createMethodWalletId}>
-								<Select.Trigger id="new-method-wallet" class="w-48">
-									{data.wallets.find((item) => item.id === createMethodWalletId)?.name ??
-										t('payments.selectWallet')}
-								</Select.Trigger>
-								<Select.Content>
-									{#each data.wallets as item (item.id)}
-										<Select.Item value={item.id} label={walletLabel(item)} />
-									{/each}
-								</Select.Content>
-							</Select.Root>
-						</div>
-						<Button type="submit" size="sm" disabled={busy}>{t('payments.createMethod')}</Button>
-						{#if methodError && methodErrorMethodId === null}
-							<p class="w-full text-sm text-destructive" role="alert">{methodError}</p>
+										{#if editMethodId === method.id}
+											<form
+												class="mt-2 flex flex-wrap items-end gap-2 border-t border-border pt-2"
+												onsubmit={(event) => saveMethod(method, event)}
+											>
+												<div class="grid min-w-0 flex-1 gap-1">
+													<Label for={`method-name-${method.id}`}>{t('payments.methodName')}</Label>
+													<Input
+														id={`method-name-${method.id}`}
+														bind:value={editMethodName}
+														maxlength={120}
+													/>
+												</div>
+												<div class="grid gap-1">
+													<Label for={`method-wallet-${method.id}`}>{t('payments.paysInto')}</Label>
+													<Select.Root type="single" bind:value={editMethodWalletId}>
+														<Select.Trigger id={`method-wallet-${method.id}`} class="w-48">
+															{data.wallets.find((item) => item.id === editMethodWalletId)?.name ??
+																t('payments.selectWallet')}
+														</Select.Trigger>
+														<Select.Content>
+															{#each data.wallets as item (item.id)}
+																<Select.Item value={item.id} label={walletLabel(item)} />
+															{/each}
+														</Select.Content>
+													</Select.Root>
+												</div>
+												<Button type="submit" size="sm" disabled={busy}>
+													{t('common.save')}
+												</Button>
+											</form>
+										{/if}
+										{#if methodError && methodErrorMethodId === method.id}
+											<p class="mt-2 text-sm text-destructive" role="alert">{methodError}</p>
+										{/if}
+									</li>
+								{/each}
+							</ul>
 						{/if}
-					</form>
 
-					<p class="mt-2 text-xs text-muted-foreground">{t('payments.methodsNote')}</p>
-				</section>
-			</SheetHeader>
+						<form
+							class="mt-3 flex flex-wrap items-end gap-2 rounded-lg border border-border bg-muted/25 p-3"
+							onsubmit={createMethod}
+						>
+							<div class="grid min-w-0 flex-1 gap-1">
+								<Label for="new-method">{t('payments.newMethod')}</Label>
+								<Input
+									id="new-method"
+									bind:value={createMethodName}
+									placeholder={t('payments.methodPlaceholder')}
+									maxlength={120}
+								/>
+							</div>
+							<div class="grid gap-1">
+								<Label for="new-method-wallet">{t('payments.paysInto')}</Label>
+								<Select.Root type="single" bind:value={createMethodWalletId}>
+									<Select.Trigger id="new-method-wallet" class="w-48">
+										{data.wallets.find((item) => item.id === createMethodWalletId)?.name ??
+											t('payments.selectWallet')}
+									</Select.Trigger>
+									<Select.Content>
+										{#each data.wallets as item (item.id)}
+											<Select.Item value={item.id} label={walletLabel(item)} />
+										{/each}
+									</Select.Content>
+								</Select.Root>
+							</div>
+							<Button type="submit" size="sm" disabled={busy}>{t('payments.createMethod')}</Button>
+							{#if methodError && methodErrorMethodId === null}
+								<p class="w-full text-sm text-destructive" role="alert">{methodError}</p>
+							{/if}
+						</form>
 
-			<div class="px-5 py-4">
-				<section aria-labelledby="wallet-ledger-heading">
-					<div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-						<div>
-							<h3 id="wallet-ledger-heading" class="text-sm font-semibold">
-								{t('payments.recentMovements')}
-							</h3>
-							<p class="text-xs text-muted-foreground">
-								{t('payments.newestFirstUpTo', { limit: MOVEMENT_LIMIT })}
-							</p>
+						<p class="mt-2 text-xs text-muted-foreground">{t('payments.methodsNote')}</p>
+					</section>
+
+					<section class="border-t border-border pt-4">
+						<form
+							class="flex flex-wrap items-end gap-3"
+							onsubmit={(event) => recordMovement(wallet, event)}
+						>
+							<div class="grid gap-1">
+								<Label for={`movement-kind-${wallet.id}`}>{t('payments.kind')}</Label>
+								<Select.Root type="single" bind:value={movementKind}>
+									<Select.Trigger id={`movement-kind-${wallet.id}`} class="w-44">
+										{manualKindLabel()}
+									</Select.Trigger>
+									<Select.Content>
+										{#each MANUAL_KINDS as kind (kind.value)}
+											<Select.Item value={kind.value} label={t(kind.labelKey)} />
+										{/each}
+									</Select.Content>
+								</Select.Root>
+							</div>
+							<div class="grid gap-1">
+								<Label for={`movement-amount-${wallet.id}`}>{t('payments.amount')}</Label>
+								<Input
+									id={`movement-amount-${wallet.id}`}
+									bind:value={movementAmount}
+									inputmode="decimal"
+									placeholder="0.00"
+									class="w-32"
+								/>
+							</div>
+							<div class="grid min-w-0 flex-1 gap-1">
+								<Label for={`movement-note-${wallet.id}`}>{t('payments.noteOptional')}</Label>
+								<Input
+									id={`movement-note-${wallet.id}`}
+									bind:value={movementNote}
+									maxlength={200}
+									placeholder={t('common.optional')}
+								/>
+							</div>
+							<Button type="submit" size="sm" disabled={busy}>
+								{t('payments.recordMovement')}
+							</Button>
+							{#if movementError}
+								<p class="w-full text-sm text-destructive" role="alert">{movementError}</p>
+							{/if}
+						</form>
+						<p class="mt-2 text-xs text-muted-foreground">{t('payments.saleOnly')}</p>
+					</section>
+				</div>
+			{:else}
+				<SheetHeader class="gap-0 border-b border-border px-5 py-4 pr-12">
+					<div class="flex items-start justify-between gap-4">
+						<div class="flex min-w-0 flex-wrap items-center gap-2">
+							<SheetTitle class="text-base font-semibold [overflow-wrap:anywhere]">
+								{wallet.name}
+							</SheetTitle>
+							<Badge
+								variant={wallet.is_active ? 'outline' : 'secondary'}
+								class={cn(
+									wallet.is_active && 'border-primary/40 bg-primary/10 text-primary'
+								)}
+							>
+								{t(activeLabelKey(wallet.is_active))}
+							</Badge>
+						</div>
+						<div class="flex-none text-right">
+							<div class="text-[0.68rem] tracking-[0.05em] text-muted-foreground uppercase">
+								{t('common.balance')}
+							</div>
+							<div
+								class={cn(
+									'text-lg font-semibold tabular-nums',
+									isNegative(wallet.balance) && 'text-destructive'
+								)}
+							>
+								{formatMoney(wallet.balance)}
+							</div>
 						</div>
 					</div>
 
-					{#if movementsLoading}
-						<p class="text-sm text-muted-foreground">{t('payments.loadingMovements')}</p>
-					{:else if movementsError}
-						<p class="text-sm text-destructive" role="alert">{movementsError}</p>
-					{:else if ledger.rows.length === 0}
-						<p class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
-							{t('payments.noMovements')}
-						</p>
-					{:else}
-						<div class="overflow-x-auto rounded-lg border border-border bg-background">
-							<Table>
-								<TableHeader>
-									<TableRow>
-										<TableHead>{t('common.when')}</TableHead>
-										<TableHead>{t('payments.concept')}</TableHead>
-										<TableHead>{t('common.type')}</TableHead>
-										<TableHead class="text-right">{t('payments.amount')}</TableHead>
-										<TableHead class="text-right">{t('common.balance')}</TableHead>
-									</TableRow>
-								</TableHeader>
-								<TableBody>
-									{#each ledger.rows as row (row.movement.id)}
-										{@const movement = row.movement}
-										{@const paymentDocNumber = formatDocNumber(
-											'payment',
-											movement.payment_doc_number
-										)}
-										{@const negative = isNegative(movement.signed_amount)}
+					<div class="mt-3 flex flex-wrap items-center gap-2">
+						<Button size="sm" variant="outline" onclick={() => startWalletEdit(wallet)}>
+							{t('common.edit')}
+						</Button>
+						{#if wallet.is_active}
+							{#if deactivateWalletId === wallet.id}
+								<Button
+									size="sm"
+									variant="destructive"
+									disabled={busy}
+									onclick={() => setWalletActive(wallet, false)}
+								>
+									{t('common.confirmDeactivation')}
+								</Button>
+								<Button
+									size="sm"
+									variant="ghost"
+									onclick={() => (deactivateWalletId = null)}
+								>
+									{t('common.cancel')}
+								</Button>
+							{:else}
+								<Button
+									size="sm"
+									variant="destructive"
+									onclick={() => (deactivateWalletId = wallet.id)}
+								>
+									{t('common.deactivate')}
+								</Button>
+							{/if}
+						{:else}
+							<Button
+								size="sm"
+								variant="outline"
+								disabled={busy}
+								onclick={() => setWalletActive(wallet, true)}
+							>
+								{t('common.activate')}
+							</Button>
+						{/if}
+					</div>
+
+					{#if walletActionError}
+						<p class="mt-2 text-sm text-destructive" role="alert">{walletActionError}</p>
+					{/if}
+
+					<section class="mt-4 border-t border-border pt-3" aria-labelledby="wallet-methods-heading">
+						<div class="mb-2 flex items-baseline justify-between gap-3">
+							<h3 id="wallet-methods-heading" class="text-sm font-semibold">
+								{t('payments.methods')}
+							</h3>
+							<span class="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+								{tp('payments.methodTotal', openWalletMethods.length)}
+							</span>
+						</div>
+
+						{#if openWalletMethods.length === 0}
+							<p class="rounded-lg border border-border p-4 text-center text-xs text-muted-foreground">
+								{t('payments.methodsEmpty')}
+							</p>
+						{:else}
+							<ul class="divide-y divide-border overflow-hidden rounded-lg border border-border">
+								{#each openWalletMethods as method (method.id)}
+									<li
+										class={cn('px-3 py-2', !method.is_active && 'bg-muted/20')}
+										data-method-id={method.id}
+									>
+										<div class="flex flex-wrap items-center gap-2">
+											<span class="min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">
+												{method.name}
+											</span>
+											<Badge
+												variant={method.is_active ? 'outline' : 'secondary'}
+												class={cn(
+													'flex-none',
+													method.is_active && 'border-primary/40 bg-primary/10 text-primary'
+												)}
+											>
+												{t(activeLabelKey(method.is_active))}
+											</Badge>
+										</div>
+									</li>
+								{/each}
+							</ul>
+						{/if}
+
+						<p class="mt-2 text-xs text-muted-foreground">{t('payments.methodsNote')}</p>
+					</section>
+				</SheetHeader>
+
+				<div class="px-5 py-4">
+					<section aria-labelledby="wallet-ledger-heading">
+						<div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+							<div>
+								<h3 id="wallet-ledger-heading" class="text-sm font-semibold">
+									{t('payments.recentMovements')}
+								</h3>
+								<p class="text-xs text-muted-foreground">
+									{t('payments.newestFirstUpTo', { limit: MOVEMENT_LIMIT })}
+								</p>
+							</div>
+						</div>
+
+						{#if movementsLoading}
+							<p class="text-sm text-muted-foreground">{t('payments.loadingMovements')}</p>
+						{:else if movementsError}
+							<p class="text-sm text-destructive" role="alert">{movementsError}</p>
+						{:else if ledger.rows.length === 0}
+							<p class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
+								{t('payments.noMovements')}
+							</p>
+						{:else}
+							<div class="overflow-x-auto rounded-lg border border-border bg-background">
+								<Table>
+									<TableHeader>
 										<TableRow>
-											<TableCell class="align-top text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-												<div>{formatDateTime(movement.created_at)}</div>
-												{#if movement.operator}
-													<div class="text-[10px]">{movement.operator.display_name}</div>
-												{/if}
-											</TableCell>
-											<TableCell class="min-w-[13rem] align-top whitespace-normal">
-												<div class="flex flex-wrap items-center gap-1.5">
-													{#if paymentDocNumber}
-														<Badge
-															variant="secondary"
-															class="font-mono text-[10px] tabular-nums"
-														>
-															{paymentDocNumber}
-														</Badge>
+											<TableHead>{t('common.when')}</TableHead>
+											<TableHead>{t('payments.concept')}</TableHead>
+											<TableHead>{t('common.type')}</TableHead>
+											<TableHead class="text-right">{t('payments.amount')}</TableHead>
+											<TableHead class="text-right">{t('common.balance')}</TableHead>
+										</TableRow>
+									</TableHeader>
+									<TableBody>
+										{#each ledger.rows as row (row.movement.id)}
+											{@const movement = row.movement}
+											{@const paymentDocNumber = formatDocNumber(
+												'payment',
+												movement.payment_doc_number
+											)}
+											{@const negative = isNegative(movement.signed_amount)}
+											<TableRow>
+												<TableCell class="align-top text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+													<div>{formatDateTime(movement.created_at)}</div>
+													{#if movement.operator}
+														<div class="text-[10px]">{movement.operator.display_name}</div>
 													{/if}
-													{#if movement.reference_number}
-														<span class="font-mono text-[11px] text-muted-foreground">
-															{t('common.reference')}: {movement.reference_number}
-														</span>
-													{/if}
-												</div>
-												<p class="mt-0.5 text-xs text-muted-foreground">
-													{movement.note ?? t('common.none')}
-												</p>
-											</TableCell>
-											<TableCell class="align-top">
-												<Badge
-													variant="outline"
+												</TableCell>
+												<TableCell class="min-w-[13rem] align-top whitespace-normal">
+													<div class="flex flex-wrap items-center gap-1.5">
+														{#if paymentDocNumber}
+															<Badge
+																variant="secondary"
+																class="font-mono text-[10px] tabular-nums"
+															>
+																{paymentDocNumber}
+															</Badge>
+														{/if}
+														{#if movement.reference_number}
+															<span class="font-mono text-[11px] text-muted-foreground">
+																{t('common.reference')}: {movement.reference_number}
+															</span>
+														{/if}
+													</div>
+													<p class="mt-0.5 text-xs text-muted-foreground">
+														{movement.note ?? t('common.none')}
+													</p>
+												</TableCell>
+												<TableCell class="align-top">
+													<Badge
+														variant="outline"
+														class={cn(
+															'text-[10px] uppercase',
+															negative
+																? 'border-destructive/40 bg-destructive/10 text-destructive'
+																: 'border-primary/40 bg-primary/10 text-primary'
+														)}
+													>
+														{t(KIND_LABELS[movement.kind])}
+													</Badge>
+												</TableCell>
+												<TableCell
 													class={cn(
-														'text-[10px] uppercase',
-														negative
-															? 'border-destructive/40 bg-destructive/10 text-destructive'
-															: 'border-primary/40 bg-primary/10 text-primary'
+														'text-right align-top font-medium whitespace-nowrap tabular-nums',
+														negative && 'text-destructive'
 													)}
 												>
-													{t(KIND_LABELS[movement.kind])}
-												</Badge>
-											</TableCell>
-											<TableCell
-												class={cn(
-													'text-right align-top font-medium whitespace-nowrap tabular-nums',
-													negative && 'text-destructive'
-												)}
-											>
-												{formatMoney(movement.signed_amount)}
-											</TableCell>
-											<TableCell
-												class={cn(
-													'text-right align-top font-semibold whitespace-nowrap tabular-nums',
-													isNegative(row.runningBalance) && 'text-destructive'
-												)}
-											>
-												{formatMoney(row.runningBalance)}
-											</TableCell>
-										</TableRow>
-									{/each}
-								</TableBody>
-							</Table>
-						</div>
-						{#if ledger.truncated}
-							<p class="mt-2 text-xs text-muted-foreground">
-								{t('payments.movementsTruncated', { limit: MOVEMENT_LIMIT })}
-							</p>
+													{formatMoney(movement.signed_amount)}
+												</TableCell>
+												<TableCell
+													class={cn(
+														'text-right align-top font-semibold whitespace-nowrap tabular-nums',
+														isNegative(row.runningBalance) && 'text-destructive'
+													)}
+												>
+													{formatMoney(row.runningBalance)}
+												</TableCell>
+											</TableRow>
+										{/each}
+									</TableBody>
+								</Table>
+							</div>
+							{#if ledger.truncated}
+								<p class="mt-2 text-xs text-muted-foreground">
+									{t('payments.movementsTruncated', { limit: MOVEMENT_LIMIT })}
+								</p>
+							{/if}
 						{/if}
-					{/if}
-				</section>
-
-				<form
-					class="mt-4 flex flex-wrap items-end gap-3 border-t border-border pt-4"
-					onsubmit={(event) => recordMovement(wallet, event)}
-				>
-					<div class="grid gap-1">
-						<Label for={`movement-kind-${wallet.id}`}>{t('payments.kind')}</Label>
-						<Select.Root type="single" bind:value={movementKind}>
-							<Select.Trigger id={`movement-kind-${wallet.id}`} class="w-44">
-								{manualKindLabel()}
-							</Select.Trigger>
-							<Select.Content>
-								{#each MANUAL_KINDS as kind (kind.value)}
-									<Select.Item value={kind.value} label={t(kind.labelKey)} />
-								{/each}
-							</Select.Content>
-						</Select.Root>
-					</div>
-					<div class="grid gap-1">
-						<Label for={`movement-amount-${wallet.id}`}>{t('payments.amount')}</Label>
-						<Input
-							id={`movement-amount-${wallet.id}`}
-							bind:value={movementAmount}
-							inputmode="decimal"
-							placeholder="0.00"
-							class="w-32"
-						/>
-					</div>
-					<div class="grid min-w-0 flex-1 gap-1">
-						<Label for={`movement-note-${wallet.id}`}>{t('payments.noteOptional')}</Label>
-						<Input
-							id={`movement-note-${wallet.id}`}
-							bind:value={movementNote}
-							maxlength={200}
-							placeholder={t('common.optional')}
-						/>
-					</div>
-					<Button type="submit" size="sm" disabled={busy}>
-						{t('payments.recordMovement')}
-					</Button>
-					{#if movementError}
-						<p class="w-full text-sm text-destructive" role="alert">{movementError}</p>
-					{/if}
-				</form>
-				<p class="mt-2 text-xs text-muted-foreground">{t('payments.saleOnly')}</p>
-				<p class="mt-1 text-xs text-muted-foreground">{t('payments.ledgerNote')}</p>
-			</div>
+					</section>
+					<p class="mt-1 text-xs text-muted-foreground">{t('payments.ledgerNote')}</p>
+				</div>
+			{/if}
 		{/if}
 	</SheetContent>
 </Sheet>

@@ -623,7 +623,7 @@ export const en = {
 		walletsEmpty:
 			'No wallets yet. Use the new-wallet card to create one, then add a payment method that pays into it.',
 		inactiveWallet: '{name} (inactive)',
-		rename: 'Rename',
+		editWallet: 'Edit wallet',
 		noMethodsChip: 'No methods',
 		openLedger: 'Open ledger',
 		recentMovements: 'Recent movements',
@@ -650,6 +650,7 @@ export const en = {
 		createMethod: 'Create method',
 		methodsEmpty: 'No payment methods pay into this wallet yet. Create one below.',
 		methodName: 'Method name',
+		reactivate: 'Reactivate',
 		methodsNote:
 			'Methods are deactivated rather than deleted; deactivating only stops new charges. Past movements keep the wallet they reached.',
 		walletCreateFailed: 'Could not create the wallet.',

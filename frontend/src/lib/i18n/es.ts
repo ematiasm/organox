@@ -624,7 +624,7 @@ export const es = {
 		walletsEmpty:
 			'Aún no hay billeteras. Usa la tarjeta de billetera nueva para crear una y luego agrega un método de pago que entre en ella.',
 		inactiveWallet: '{name} (inactiva)',
-		rename: 'Cambiar nombre',
+		editWallet: 'Editar billetera',
 		noMethodsChip: 'Sin métodos',
 		openLedger: 'Ver libro',
 		recentMovements: 'Movimientos recientes',
@@ -651,6 +651,7 @@ export const es = {
 		createMethod: 'Crear método',
 		methodsEmpty: 'Ningún método de pago entra en esta billetera todavía. Crea uno abajo.',
 		methodName: 'Nombre del método',
+		reactivate: 'Reactivar',
 		methodsNote:
 			'Los métodos se desactivan en vez de eliminarse; desactivar solo detiene los cobros nuevos. Los movimientos anteriores conservan la billetera en la que entraron.',
 		walletCreateFailed: 'No se pudo crear la billetera.',
