@@ -180,7 +180,7 @@
 
 	function startWalletEdit(wallet: Wallet) {
 		editMethodId = null;
-		deactivateMethodId = null;
+		deactivateWalletId = null;
 		editWalletId = wallet.id;
 		editWalletName = wallet.name;
 		walletError = null;
