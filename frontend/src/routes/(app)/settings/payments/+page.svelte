@@ -187,6 +187,7 @@
 		deactivateMethodId = null;
 		methodError = null;
 		methodErrorMethodId = null;
+		movementError = null;
 		editing = true;
 		editWalletName = wallet.name;
 		walletActionError = null;
