@@ -58,7 +58,9 @@ export interface WalletDistribution {
 /**
  * Derive each row's running balance from the wallet's current balance and the
  * newest-first movement list: for row `i`, the saldo is the current balance
- * minus the signed sum of the rows newer than it (rows `0..i-1`).
+ * minus the signed sum of the rows newer than it (rows `0..i-1`). `limit` caps
+ * the rows rendered, and `truncated` is set when the supplied page reached that
+ * cap, so older movements may exist.
  */
 export function buildWalletLedger<T extends LedgerMovementLike>(
 	balance: string,
@@ -69,7 +71,7 @@ export function buildWalletLedger<T extends LedgerMovementLike>(
 	const rows: LedgerRow<T>[] = [];
 	let signedSoFar = 0n;
 
-	for (const movement of movements) {
+	for (const movement of movements.slice(0, limit)) {
 		rows.push({
 			movement,
 			runningBalance: formatCents(balanceCents - signedSoFar)
@@ -101,12 +103,14 @@ export function computeWalletDistribution(
 		return { total: formatCents(totalCents), slices: [] };
 	}
 
-	const exact = positive.map((wallet) => ({
-		wallet,
-		numerator: wallet.cents * 100n,
-		floor: (wallet.cents * 100n) / positiveTotal,
-		remainder: (wallet.cents * 100n) % positiveTotal
-	}));
+	const exact = positive.map((wallet) => {
+		const scaled = wallet.cents * 100n;
+		return {
+			wallet,
+			floor: scaled / positiveTotal,
+			remainder: scaled % positiveTotal
+		};
+	});
 	const percents = exact.map((item) => Number(item.floor));
 	const allocated = percents.reduce((sum, percent) => sum + percent, 0);
 	const leftover = 100 - allocated;

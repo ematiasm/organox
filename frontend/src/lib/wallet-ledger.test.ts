@@ -56,6 +56,19 @@ test('buildWalletLedger discloses truncation when a full page comes back', () =>
 	assert.equal(MOVEMENT_LIMIT, 50);
 });
 
+test('buildWalletLedger caps rows at the limit and flags the page as truncated', () => {
+	const movements = Array.from({ length: MOVEMENT_LIMIT + 3 }, (_, index) => ({
+		id: `m${index}`,
+		signed_amount: '1.00'
+	}));
+	const ledger = buildWalletLedger('100.00', movements, MOVEMENT_LIMIT);
+
+	assert.equal(ledger.rows.length, MOVEMENT_LIMIT);
+	assert.equal(ledger.truncated, true);
+	assert.equal(ledger.rows[0]?.runningBalance, '100.00');
+	assert.equal(ledger.rows[MOVEMENT_LIMIT - 1]?.runningBalance, '51.00');
+});
+
 test('computeWalletDistribution rounds shares to whole percentages summing to 100', () => {
 	const distribution = computeWalletDistribution([
 		{ id: 'cash', name: 'Cash', balance: '12280.00' },
