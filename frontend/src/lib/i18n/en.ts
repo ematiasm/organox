@@ -648,7 +648,7 @@ export const en = {
 		paysInto: 'Pays into',
 		selectWallet: 'Select a wallet',
 		createMethod: 'Create method',
-		methodsEmpty: 'No payment methods pay into this wallet yet. Create one below.',
+		methodsEmpty: 'No payment methods pay into this wallet yet.',
 		methodName: 'Method name',
 		reactivate: 'Reactivate',
 		methodsNote:

@@ -649,7 +649,7 @@ export const es = {
 		paysInto: 'Entra en',
 		selectWallet: 'Elige una billetera',
 		createMethod: 'Crear método',
-		methodsEmpty: 'Ningún método de pago entra en esta billetera todavía. Crea uno abajo.',
+		methodsEmpty: 'Ningún método de pago entra en esta billetera todavía.',
 		methodName: 'Nombre del método',
 		reactivate: 'Reactivar',
 		methodsNote:
