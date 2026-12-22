@@ -118,6 +118,16 @@ async function selectOption(page, triggerId, name) {
 	await page.getByRole('option', { name: new RegExp(name) }).first().click();
 }
 
+/** Open the right-side wallet drawer from the wallet deck card. */
+async function openWalletDrawer(page, walletName) {
+	const drawer = page.locator('[data-slot="wallet-drawer"]');
+	if (!(await drawer.isVisible())) {
+		await page.locator('button[aria-pressed]', { hasText: walletName }).first().click();
+	}
+	await drawer.waitFor({ state: 'visible', timeout: 10000 });
+	return drawer;
+}
+
 (async () => {
 	const browser = await chromium.launch();
 	const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -182,22 +192,24 @@ async function selectOption(page, triggerId, name) {
 		check('P1', 'wallet created from settings', created !== null, 'wallet missing');
 		check('P1', 'a new wallet starts at 0.00', created?.balance === '0.00', `balance=${created?.balance}`);
 
-		// --- P2: create the method ------------------------------------------
-		await page.locator('#new-method').fill(METHOD);
-		await selectOption(page, 'new-method-wallet', WALLET);
-		await page.getByRole('button', { name: 'Create method' }).click();
+		// --- P2: create the method inside the wallet drawer ------------------
+		const drawer = await openWalletDrawer(page, WALLET);
+		await drawer.locator('#new-method').fill(METHOD);
+		await drawer.getByRole('button', { name: 'Create method' }).click();
 		await page.waitForFunction(
 			(name) => document.body.innerText.includes(name),
 			METHOD,
 			{ timeout: 10000 }
 		);
 
-		const methodRow = page.locator('tr', { hasText: METHOD }).first();
+		const methodRow = drawer.locator('[data-method-id]', { hasText: METHOD }).first();
+		const methodRowText = await methodRow.innerText();
+		const drawerText = await drawer.innerText();
 		check(
 			'P2',
-			'the method row names the wallet it pays into',
-			(await methodRow.innerText()).includes(WALLET),
-			'wallet not shown'
+			'the method is listed in the drawer of the wallet it pays into',
+			methodRowText.includes(METHOD) && drawerText.includes(WALLET),
+			`${methodRowText} | wallet=${WALLET}`
 		);
 
 		// --- P3: the POS will not charge without a method --------------------
@@ -241,10 +253,9 @@ async function selectOption(page, triggerId, name) {
 
 		// --- P5: an expense lowers the balance ------------------------------
 		await page.goto(`${BASE}/settings/payments`, { waitUntil: 'networkidle' });
-		const walletRow = page.locator('tr', { hasText: WALLET }).first();
-		await walletRow.getByRole('button', { name: 'Movements' }).click();
-		await page.locator(`#movement-amount-${created.id}`).fill('10.00');
-		await page.getByRole('button', { name: 'Record movement' }).click();
+		const movementDrawer = await openWalletDrawer(page, WALLET);
+		await movementDrawer.locator(`#movement-amount-${created.id}`).fill('10.00');
+		await movementDrawer.getByRole('button', { name: 'Record movement' }).click();
 		await page.waitForFunction(
 			() => document.body.innerText.includes('-10.00'),
 			{ timeout: 10000 }
@@ -259,13 +270,16 @@ async function selectOption(page, triggerId, name) {
 		);
 
 		// --- P6: no active method, no charge ---------------------------------
-		const methodRowNow = page.locator('tr', { hasText: METHOD }).first();
+		const methodDrawer = await openWalletDrawer(page, WALLET);
+		const methodRowNow = methodDrawer.locator('[data-method-id]', { hasText: METHOD }).first();
 		await methodRowNow.getByRole('button', { name: 'Deactivate' }).click();
 		await methodRowNow.getByRole('button', { name: 'Confirm deactivation' }).click();
 		await page.waitForFunction(
 			(name) => {
-				const row = Array.from(document.querySelectorAll('tr')).find((tr) =>
-					tr.innerText.includes(name)
+				const drawer = document.querySelector('[data-slot="wallet-drawer"]');
+				if (!drawer) return false;
+				const row = Array.from(drawer.querySelectorAll('[data-method-id]')).find((item) =>
+					item.innerText.includes(name)
 				);
 				return row ? row.innerText.includes('Activate') : false;
 			},

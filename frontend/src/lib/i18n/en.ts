@@ -624,8 +624,6 @@ export const en = {
 			'No wallets yet. Use the new-wallet card to create one, then add a payment method that pays into it.',
 		inactiveWallet: '{name} (inactive)',
 		rename: 'Rename',
-		movements: 'Movements',
-		hideMovements: 'Hide movements',
 		noMethodsChip: 'No methods',
 		openLedger: 'Open ledger',
 		recentMovements: 'Recent movements',

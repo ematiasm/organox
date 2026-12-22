@@ -625,8 +625,6 @@ export const es = {
 			'Aún no hay billeteras. Usa la tarjeta de billetera nueva para crear una y luego agrega un método de pago que entre en ella.',
 		inactiveWallet: '{name} (inactiva)',
 		rename: 'Cambiar nombre',
-		movements: 'Movimientos',
-		hideMovements: 'Ocultar movimientos',
 		noMethodsChip: 'Sin métodos',
 		openLedger: 'Ver libro',
 		recentMovements: 'Movimientos recientes',
