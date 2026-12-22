@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { afterNavigate, invalidateAll } from '$app/navigation';
+	import { invalidateAll } from '$app/navigation';
 	import {
 		api,
 		ApiError,
@@ -49,15 +49,6 @@
 	let busy = $state(false);
 	let created = $state<CreditNote | null>(null);
 	let reverseTarget = $state<CreditNote | null>(null);
-
-	// A movement deep link names one already-issued note: bring its row into view
-	// once the router's own scroll reset has run, so the scroll is not undone.
-	afterNavigate(() => {
-		if (typeof document === 'undefined') return;
-		const id = data.focusedNoteId;
-		if (!id) return;
-		document.getElementById(`credit-note-row-${id}`)?.scrollIntoView({ block: 'center' });
-	});
 
 	// One idempotency key per intended note, kept across failures for identical
 	// retries and cleared whenever form inputs change or after a successful POST.
@@ -526,12 +517,7 @@
 					</TableHeader>
 					<TableBody>
 						{#each credits.credit_notes as note (note.id)}
-							{@const isFocused = data.focusedNoteId === note.id}
-							<TableRow
-								id={`credit-note-row-${note.id}`}
-								data-focused={isFocused ? 'true' : undefined}
-								class={isFocused ? 'bg-muted/55' : undefined}
-							>
+							<TableRow>
 								<TableCell class="whitespace-nowrap font-mono text-xs font-medium tabular-nums">
 									<div class="flex flex-wrap items-center gap-1.5">
 										<span>{formatDocNumber('credit_note', note.doc_number) ?? t('common.none')}</span>

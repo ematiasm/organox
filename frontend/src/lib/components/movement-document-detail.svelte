@@ -1,0 +1,641 @@
+<script lang="ts">
+	import {
+		api,
+		type CreditNote,
+		type MovementSource,
+		type Purchase,
+		type PurchaseReturn,
+		type Sale
+	} from '$lib/api/client';
+	import { Badge } from '$lib/components/ui/badge';
+	import {
+		Table,
+		TableBody,
+		TableCell,
+		TableFooter,
+		TableHead,
+		TableHeader,
+		TableRow
+	} from '$lib/components/ui/table';
+	import { formatIsoDate } from '$lib/dates';
+	import {
+		currentLocale,
+		formatDateTime,
+		formatDocNumber,
+		formatMoney,
+		formatNumber,
+		t,
+		tp
+	} from '$lib/i18n/index.svelte.ts';
+
+	let { source }: { source: MovementSource } = $props();
+
+	type Loaded =
+		| { kind: 'sale'; sale: Sale }
+		| { kind: 'purchase'; purchase: Purchase }
+		| { kind: 'credit_note'; note: CreditNote | null; saleDocNumber: number | null }
+		| { kind: 'purchase_return'; ret: PurchaseReturn | null; purchaseDocNumber: number | null };
+
+	let loaded = $state<Loaded | null>(null);
+	let loading = $state(true);
+	let loadFailed = $state(false);
+	let seq = 0;
+
+	async function load(src: MovementSource) {
+		const current = ++seq;
+		loading = true;
+		loadFailed = false;
+		loaded = null;
+		try {
+			if (src.kind === 'sale') {
+				const sale = await api.getSale(src.id);
+				if (current !== seq) return;
+				loaded = { kind: 'sale', sale };
+			} else if (src.kind === 'purchase') {
+				const purchase = await api.getPurchase(src.id);
+				if (current !== seq) return;
+				loaded = { kind: 'purchase', purchase };
+			} else if (src.kind === 'credit_note') {
+				const summary = await api.saleCreditNotes(src.sale_id);
+				if (current !== seq) return;
+				const note = summary.credit_notes.find((entry) => entry.id === src.id) ?? null;
+				loaded = { kind: 'credit_note', note, saleDocNumber: summary.sale_doc_number ?? null };
+			} else {
+				const summary = await api.purchaseReturns(src.purchase_id);
+				if (current !== seq) return;
+				const ret = summary.returns.find((entry) => entry.id === src.id) ?? null;
+				loaded = {
+					kind: 'purchase_return',
+					ret,
+					purchaseDocNumber: summary.purchase_doc_number ?? null
+				};
+			}
+		} catch {
+			if (current !== seq) return;
+			loadFailed = true;
+		} finally {
+			if (current === seq) loading = false;
+		}
+	}
+
+	$effect(() => {
+		void load(source);
+	});
+
+	/** A quantity keeps up to three decimals and is never padded like money. */
+	function quantityLabel(raw: string): string {
+		const value = Number(raw);
+		return Number.isFinite(value) ? formatNumber(value, { maximumFractionDigits: 3 }) : raw;
+	}
+</script>
+
+{#snippet meta(label: string, value: string)}
+	<div>
+		<dt class="text-[11px] text-muted-foreground">{label}</dt>
+		<dd class="text-xs font-medium tabular-nums [overflow-wrap:anywhere]">{value}</dd>
+	</div>
+{/snippet}
+
+<div class="grid" data-slot="movement-document-detail">
+	{#if loading}
+		<p class="px-5 py-8 text-center text-sm text-muted-foreground">
+			{t('account.document.loading')}
+		</p>
+	{:else if loadFailed}
+		<p class="px-5 py-8 text-center text-sm text-destructive" role="alert">
+			{t('account.document.loadFailed')}
+		</p>
+	{:else if loaded?.kind === 'sale'}
+		{@const sale = loaded.sale}
+		{@const docNumber = formatDocNumber('sale', sale.doc_number)}
+		{@const paymentDocNumber = formatDocNumber('payment', sale.payment_doc_number)}
+		<header class="border-b border-border px-5 py-4 pr-12">
+			<div class="flex flex-wrap items-center gap-2">
+				<h2 class="text-base font-semibold">{t('sales.sale')}</h2>
+				{#if docNumber}
+					<Badge variant="secondary" class="font-mono text-xs tabular-nums">{docNumber}</Badge>
+				{/if}
+				<Badge variant={sale.status === 'completed' ? 'outline' : 'secondary'}>
+					{sale.status === 'completed' ? t('sales.statusCompleted') : t('sales.statusDraft')}
+				</Badge>
+			</div>
+			<dl class="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+				{@render meta(t('common.created'), formatDateTime(sale.created_at))}
+				{@render meta(
+					t('common.dueDate'),
+					sale.due_date ? formatIsoDate(sale.due_date, currentLocale()) : t('common.none')
+				)}
+				{@render meta(
+					t('common.customer'),
+					sale.customer_name ?? t('common.none')
+				)}
+				{@render meta(
+					t('common.operator'),
+					sale.operator?.display_name ?? t('common.none')
+				)}
+			</dl>
+		</header>
+		<div class="grid gap-4 px-5 py-4">
+			<section>
+				<div class="mb-2 flex items-baseline justify-between gap-3">
+					<h3 class="text-sm font-semibold">{t('sales.chargedItems')}</h3>
+					<span class="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+						{tp('common.itemCount', sale.item_count)}
+					</span>
+				</div>
+				{#if sale.items.length === 0}
+					<p class="text-sm text-muted-foreground">{t('sales.noItems')}</p>
+				{:else}
+					<div class="overflow-x-auto rounded-lg border border-border">
+						<Table>
+							<TableHeader>
+								<TableRow>
+									<TableHead>{t('common.product')}</TableHead>
+									<TableHead class="text-right">{t('common.quantity')}</TableHead>
+									<TableHead class="text-right">{t('sales.unitPrice')}</TableHead>
+									<TableHead class="text-right">{t('common.subtotal')}</TableHead>
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{#each sale.items as item (item.product_id)}
+									<TableRow>
+										<TableCell class="text-xs font-medium">{item.product_name}</TableCell>
+										<TableCell class="text-right text-xs tabular-nums">
+											{quantityLabel(item.quantity)}
+										</TableCell>
+										<TableCell class="text-right text-xs tabular-nums">
+											{formatMoney(item.unit_price)}
+										</TableCell>
+										<TableCell class="text-right text-xs font-semibold tabular-nums">
+											{formatMoney(item.subtotal)}
+										</TableCell>
+									</TableRow>
+								{/each}
+							</TableBody>
+							<TableFooter class="border-t border-input bg-muted/55">
+								<TableRow class="hover:bg-transparent">
+									<TableHead colspan={3} class="text-right text-xs font-semibold">
+										{t('common.total')}
+									</TableHead>
+									<TableCell class="text-right text-sm font-bold tabular-nums">
+										{formatMoney(sale.total)}
+									</TableCell>
+								</TableRow>
+							</TableFooter>
+						</Table>
+					</div>
+				{/if}
+			</section>
+			<section class="border-t border-border pt-4">
+				<div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+					<h3 class="text-sm font-semibold">{t('sales.payments')}</h3>
+					{#if paymentDocNumber}
+						<Badge variant="secondary" class="font-mono text-xs tabular-nums">
+							{paymentDocNumber}
+						</Badge>
+					{/if}
+				</div>
+				{#if sale.payments.length === 0 && Number(sale.on_account) === 0}
+					<p class="text-sm text-muted-foreground">{t('sales.noPayments')}</p>
+				{:else}
+					<div class="overflow-x-auto rounded-lg border border-border">
+						<Table>
+							<TableHeader>
+								<TableRow>
+									<TableHead>{t('sales.paymentMethod')}</TableHead>
+									<TableHead>{t('sales.paymentWallet')}</TableHead>
+									<TableHead class="text-right">{t('sales.paymentAmount')}</TableHead>
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{#each sale.payments as payment, index (index)}
+									<TableRow>
+										<TableCell class="whitespace-normal">
+											<div class="text-xs font-medium">{payment.payment_method_name}</div>
+											{#if payment.reference_number}
+												<div class="mt-0.5 font-mono text-[11px] text-muted-foreground">
+													{t('sales.paymentReference')}: {payment.reference_number}
+												</div>
+											{/if}
+											{#if payment.note}
+												<div class="mt-0.5 text-[11px] text-muted-foreground">{payment.note}</div>
+											{/if}
+										</TableCell>
+										<TableCell class="text-xs text-muted-foreground">
+											{payment.wallet_name}
+										</TableCell>
+										<TableCell class="text-right text-xs font-semibold tabular-nums">
+											{formatMoney(payment.amount)}
+										</TableCell>
+									</TableRow>
+								{/each}
+								{#if Number(sale.on_account) > 0}
+									<TableRow>
+										<TableCell class="text-xs font-medium">{t('pos.onAccount')}</TableCell>
+										<TableCell class="text-xs text-muted-foreground"
+											>{t('common.none')}</TableCell
+										>
+										<TableCell class="text-right text-xs font-semibold tabular-nums">
+											{formatMoney(sale.on_account)}
+										</TableCell>
+									</TableRow>
+								{/if}
+							</TableBody>
+						</Table>
+					</div>
+				{/if}
+			</section>
+		</div>
+	{:else if loaded?.kind === 'purchase'}
+		{@const purchase = loaded.purchase}
+		{@const docNumber = formatDocNumber('purchase', purchase.doc_number)}
+		{@const paymentDocNumber = formatDocNumber('payment', purchase.payment_doc_number)}
+		<header class="border-b border-border px-5 py-4 pr-12">
+			<div class="flex flex-wrap items-center gap-2">
+				<h2 class="min-w-0 truncate text-base font-semibold">
+					{purchase.supplier_name ?? t('purchases.noSupplier')}
+				</h2>
+				{#if docNumber}
+					<Badge variant="secondary" class="font-mono text-xs tabular-nums">{docNumber}</Badge>
+				{/if}
+				<Badge variant={purchase.status === 'completed' ? 'outline' : 'secondary'}>
+					{purchase.status === 'completed'
+						? t('purchases.statusCompleted')
+						: t('purchases.statusDraft')}
+				</Badge>
+			</div>
+			<dl class="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+				{@render meta(
+					t('purchases.purchaseDate'),
+					formatIsoDate(purchase.purchase_date, currentLocale())
+				)}
+				{@render meta(
+					t('common.dueDate'),
+					purchase.due_date ? formatIsoDate(purchase.due_date, currentLocale()) : t('common.none')
+				)}
+				{@render meta(
+					t('common.operator'),
+					purchase.operator?.display_name ?? t('common.none')
+				)}
+				{#if purchase.external_reference}
+					{@render meta(t('purchases.externalReference'), purchase.external_reference)}
+				{/if}
+				{#if purchase.note}
+					{@render meta(t('common.note'), purchase.note)}
+				{/if}
+			</dl>
+		</header>
+		<div class="grid gap-4 px-5 py-4">
+			<section>
+				<div class="mb-2 flex items-baseline justify-between gap-2">
+					<h3 class="text-sm font-semibold">{t('purchases.receivedItems')}</h3>
+					<span class="text-xs text-muted-foreground tabular-nums">
+						{tp('common.itemCount', purchase.item_count)}
+					</span>
+				</div>
+				{#if purchase.items.length === 0}
+					<p class="text-sm text-muted-foreground">{t('purchases.noItems')}</p>
+				{:else}
+					<div class="overflow-x-auto rounded-lg border border-border">
+						<Table>
+							<TableHeader>
+								<TableRow>
+									<TableHead>{t('common.product')}</TableHead>
+									<TableHead class="text-right">{t('purchases.qty')}</TableHead>
+									<TableHead class="text-right">{t('common.unitCost')}</TableHead>
+									<TableHead class="text-right">{t('common.subtotal')}</TableHead>
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{#each purchase.items as item (item.product_id)}
+									<TableRow>
+										<TableCell>
+											<div class="text-xs font-medium">{item.product_name}</div>
+											{#if item.product_sku}
+												<span class="block font-mono text-[11px] text-muted-foreground">
+													{item.product_sku}
+												</span>
+											{/if}
+										</TableCell>
+										<TableCell class="text-right text-xs tabular-nums">
+											{quantityLabel(item.quantity)}
+										</TableCell>
+										<TableCell class="text-right text-xs tabular-nums">
+											{formatMoney(item.unit_cost)}
+										</TableCell>
+										<TableCell class="text-right text-xs font-semibold tabular-nums">
+											{formatMoney(item.subtotal)}
+										</TableCell>
+									</TableRow>
+								{/each}
+							</TableBody>
+							<TableFooter class="border-t border-input bg-muted/55">
+								<TableRow class="hover:bg-transparent">
+									<TableHead colspan={3} class="text-right text-xs font-semibold">
+										{t('common.total')}
+									</TableHead>
+									<TableCell class="text-right text-sm font-bold tabular-nums">
+										{formatMoney(purchase.total)}
+									</TableCell>
+								</TableRow>
+							</TableFooter>
+						</Table>
+					</div>
+				{/if}
+			</section>
+			<section class="border-t border-border pt-4">
+				<div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+					<h3 class="text-sm font-semibold">{t('purchases.payments')}</h3>
+					{#if paymentDocNumber}
+						<Badge variant="secondary" class="font-mono text-xs tabular-nums">
+							{paymentDocNumber}
+						</Badge>
+					{/if}
+				</div>
+				{#if purchase.payments.length === 0 && Number(purchase.on_account) === 0}
+					<p class="text-sm text-muted-foreground">{t('purchases.noPayments')}</p>
+				{:else}
+					<div class="overflow-x-auto rounded-lg border border-border">
+						<Table>
+							<TableHeader>
+								<TableRow>
+									<TableHead>{t('purchases.paymentMethod')}</TableHead>
+									<TableHead>{t('purchases.paymentWallet')}</TableHead>
+									<TableHead class="text-right">{t('purchases.paymentAmount')}</TableHead>
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{#each purchase.payments as payment, index (index)}
+									<TableRow>
+										<TableCell class="whitespace-normal">
+											<div class="text-xs font-medium">{payment.payment_method_name}</div>
+											{#if payment.reference_number}
+												<div class="mt-0.5 font-mono text-[11px] text-muted-foreground">
+													{t('purchases.paymentReference')}: {payment.reference_number}
+												</div>
+											{/if}
+											{#if payment.note}
+												<div class="mt-0.5 text-[11px] text-muted-foreground">{payment.note}</div>
+											{/if}
+										</TableCell>
+										<TableCell class="text-xs text-muted-foreground">
+											{payment.wallet_name}
+										</TableCell>
+										<TableCell class="text-right text-xs font-semibold tabular-nums">
+											{formatMoney(payment.amount)}
+										</TableCell>
+									</TableRow>
+								{/each}
+								{#if Number(purchase.on_account) > 0}
+									<TableRow>
+										<TableCell class="text-xs font-medium">{t('pos.onAccount')}</TableCell>
+										<TableCell class="text-xs text-muted-foreground"
+											>{t('common.none')}</TableCell
+										>
+										<TableCell class="text-right text-xs font-semibold tabular-nums">
+											{formatMoney(purchase.on_account)}
+										</TableCell>
+									</TableRow>
+								{/if}
+							</TableBody>
+						</Table>
+					</div>
+				{/if}
+			</section>
+		</div>
+	{:else if loaded?.kind === 'credit_note'}
+		{#if loaded.note}
+			{@const note = loaded.note}
+			{@const docNumber = formatDocNumber('credit_note', note.doc_number)}
+			{@const saleDocNumber = formatDocNumber('sale', loaded.saleDocNumber)}
+			<header class="border-b border-border px-5 py-4 pr-12">
+				<div class="flex flex-wrap items-center gap-2">
+					<h2 class="text-base font-semibold">{t('account.document.creditNoteTitle')}</h2>
+					{#if docNumber}
+						<Badge variant="secondary" class="font-mono text-xs tabular-nums">{docNumber}</Badge>
+					{/if}
+					{#if note.is_reversed}
+						<Badge variant="destructive" class="text-xs">{t('reversal.reversed')}</Badge>
+					{/if}
+				</div>
+				<dl class="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+					{@render meta(t('common.created'), formatDateTime(note.created_at))}
+					{#if saleDocNumber}
+						{@render meta(t('sales.sale'), saleDocNumber)}
+					{/if}
+					{@render meta(t('common.operator'), note.operator?.display_name ?? t('common.none'))}
+					{@render meta(t('common.reason'), note.reason ?? t('common.none'))}
+				</dl>
+			</header>
+			<div class="grid gap-4 px-5 py-4">
+				<dl class="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs sm:grid-cols-3">
+					<div>
+						<dt class="text-[11px] text-muted-foreground">{t('account.document.creditNoteTotal')}</dt>
+						<dd class="font-semibold tabular-nums">{formatMoney(note.total)}</dd>
+					</div>
+					<div>
+						<dt class="text-[11px] text-muted-foreground">
+							{t('account.document.customerDebtCancelled')}
+						</dt>
+						<dd class="font-medium text-primary tabular-nums">{formatMoney(note.debt_cancelled)}</dd>
+					</div>
+					<div>
+						<dt class="text-[11px] text-muted-foreground">
+							{t('account.document.customerCreditGranted')}
+						</dt>
+						<dd class="tabular-nums">{formatMoney(note.credit_granted)}</dd>
+					</div>
+					{#if note.is_reversed}
+						<div>
+							<dt class="text-[11px] text-muted-foreground">{t('reversal.reversedAt')}</dt>
+							<dd class="font-medium tabular-nums">
+								{note.reversed_at ? formatDateTime(note.reversed_at) : t('common.none')}
+							</dd>
+						</div>
+						<div class="col-span-2">
+							<dt class="text-[11px] text-muted-foreground">{t('reversal.reversalReason')}</dt>
+							<dd>{note.reversal_reason ?? t('common.none')}</dd>
+						</div>
+					{/if}
+				</dl>
+				{#if note.items.length > 0}
+					<div class="overflow-x-auto rounded-md border border-border">
+						<Table>
+							<TableHeader>
+								<TableRow>
+									<TableHead>{t('account.document.returnedProduct')}</TableHead>
+									<TableHead class="text-right">{t('account.document.qty')}</TableHead>
+									<TableHead class="text-right">{t('account.document.price')}</TableHead>
+									<TableHead class="text-right">{t('common.subtotal')}</TableHead>
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{#each note.items as line (line.product_id)}
+									<TableRow>
+										<TableCell class="text-xs">{line.product_name}</TableCell>
+										<TableCell class="text-right text-xs tabular-nums">
+											{quantityLabel(line.quantity)}
+										</TableCell>
+										<TableCell class="text-right text-xs tabular-nums">
+											{formatMoney(line.unit_price)}
+										</TableCell>
+										<TableCell class="text-right text-xs font-medium tabular-nums">
+											{formatMoney(line.subtotal)}
+										</TableCell>
+									</TableRow>
+								{/each}
+							</TableBody>
+						</Table>
+					</div>
+				{/if}
+				{#if note.refunds.length > 0}
+					{@const cnPayDoc = formatDocNumber('payment', note.payment_doc_number)}
+					<div class="grid gap-1.5 text-xs">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<span class="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+								{t('account.document.walletRefunds')}
+							</span>
+							{#if cnPayDoc}
+								<Badge variant="secondary" class="font-mono text-[11px] tabular-nums">
+									{cnPayDoc}
+								</Badge>
+							{/if}
+						</div>
+						<div class="grid gap-1 rounded-md border border-border p-2.5">
+							{#each note.refunds as refund, idx (idx)}
+								<div class="flex items-center justify-between gap-2">
+									<span>
+										{refund.payment_method_name}
+										<span class="text-muted-foreground">← {refund.wallet_name}</span>
+									</span>
+									<span class="font-medium tabular-nums">{formatMoney(refund.amount)}</span>
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/if}
+			</div>
+		{:else}
+			<p class="px-5 py-8 text-center text-sm text-muted-foreground">
+				{t('account.document.creditNoteMissing')}
+			</p>
+		{/if}
+	{:else if loaded?.kind === 'purchase_return'}
+		{#if loaded.ret}
+			{@const ret = loaded.ret}
+			{@const docNumber = formatDocNumber('purchase_return', ret.doc_number)}
+			{@const purchaseDocNumber = formatDocNumber('purchase', loaded.purchaseDocNumber)}
+			<header class="border-b border-border px-5 py-4 pr-12">
+				<div class="flex flex-wrap items-center gap-2">
+					<h2 class="text-base font-semibold">{t('account.document.purchaseReturnTitle')}</h2>
+					{#if docNumber}
+						<Badge variant="secondary" class="font-mono text-xs tabular-nums">{docNumber}</Badge>
+					{/if}
+					{#if ret.is_reversed}
+						<Badge variant="destructive" class="text-xs">{t('reversal.reversed')}</Badge>
+					{/if}
+				</div>
+				<dl class="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+					{@render meta(t('common.created'), formatDateTime(ret.created_at))}
+					{#if purchaseDocNumber}
+						{@render meta(t('purchases.purchase'), purchaseDocNumber)}
+					{/if}
+					{@render meta(t('common.operator'), ret.operator?.display_name ?? t('common.none'))}
+					{@render meta(t('common.reason'), ret.reason ?? t('common.none'))}
+				</dl>
+			</header>
+			<div class="grid gap-4 px-5 py-4">
+				<dl class="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs sm:grid-cols-3">
+					<div>
+						<dt class="text-[11px] text-muted-foreground">{t('account.document.returnTotal')}</dt>
+						<dd class="font-semibold tabular-nums">{formatMoney(ret.total)}</dd>
+					</div>
+					<div>
+						<dt class="text-[11px] text-muted-foreground">
+							{t('account.document.payableCancelled')}
+						</dt>
+						<dd class="font-medium text-primary tabular-nums">
+							{formatMoney(ret.debt_cancelled)}
+						</dd>
+					</div>
+					<div>
+						<dt class="text-[11px] text-muted-foreground">{t('account.document.creditGranted')}</dt>
+						<dd class="tabular-nums">{formatMoney(ret.credit_granted)}</dd>
+					</div>
+					{#if ret.is_reversed}
+						<div>
+							<dt class="text-[11px] text-muted-foreground">{t('reversal.reversedAt')}</dt>
+							<dd class="font-medium tabular-nums">
+								{ret.reversed_at ? formatDateTime(ret.reversed_at) : t('common.none')}
+							</dd>
+						</div>
+						<div class="col-span-2">
+							<dt class="text-[11px] text-muted-foreground">{t('reversal.reversalReason')}</dt>
+							<dd>{ret.reversal_reason ?? t('common.none')}</dd>
+						</div>
+					{/if}
+				</dl>
+				{#if ret.items.length > 0}
+					<div class="overflow-x-auto rounded-md border border-border">
+						<Table>
+							<TableHeader>
+								<TableRow>
+									<TableHead>{t('account.document.returnedProduct')}</TableHead>
+									<TableHead class="text-right">{t('account.document.qty')}</TableHead>
+									<TableHead class="text-right">{t('common.unitCost')}</TableHead>
+									<TableHead class="text-right">{t('common.subtotal')}</TableHead>
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{#each ret.items as line (line.product_id)}
+									<TableRow>
+										<TableCell class="text-xs">{line.product_name}</TableCell>
+										<TableCell class="text-right text-xs tabular-nums">
+											{quantityLabel(line.quantity)}
+										</TableCell>
+										<TableCell class="text-right text-xs tabular-nums">
+											{formatMoney(line.unit_cost)}
+										</TableCell>
+										<TableCell class="text-right text-xs font-medium tabular-nums">
+											{formatMoney(line.subtotal)}
+										</TableCell>
+									</TableRow>
+								{/each}
+							</TableBody>
+						</Table>
+					</div>
+				{/if}
+				{#if ret.refunds.length > 0}
+					{@const prPayDoc = formatDocNumber('payment', ret.payment_doc_number)}
+					<div class="grid gap-1.5 text-xs">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<span class="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+								{t('account.document.walletRefunds')}
+							</span>
+							{#if prPayDoc}
+								<Badge variant="secondary" class="font-mono text-[11px] tabular-nums">
+									{prPayDoc}
+								</Badge>
+							{/if}
+						</div>
+						<div class="grid gap-1 rounded-md border border-border p-2.5">
+							{#each ret.refunds as refund, idx (idx)}
+								<div class="flex items-center justify-between gap-2">
+									<span>
+										{refund.payment_method_name}
+										<span class="text-muted-foreground">→ {refund.wallet_name}</span>
+									</span>
+									<span class="font-medium tabular-nums">{formatMoney(refund.amount)}</span>
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/if}
+			</div>
+		{:else}
+			<p class="px-5 py-8 text-center text-sm text-muted-foreground">
+				{t('account.document.purchaseReturnMissing')}
+			</p>
+		{/if}
+	{/if}
+</div>

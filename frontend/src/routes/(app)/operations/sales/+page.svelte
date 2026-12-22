@@ -1,7 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { page } from '$app/state';
 	import type { Sale, SaleStatus } from '$lib/api/client';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -49,16 +47,7 @@
 	});
 
 	/** The selected row, or null when the detail drawer is closed. */
-	let inspected = $state<Sale | null>(untrack(() => data.selected ?? null));
-
-	/** Closing a deep-linked drawer swaps the URL entry without dropping other filters. */
-	function closeDetail() {
-		inspected = null;
-		if (!page.url.searchParams.has('id')) return;
-		const url = new URL(page.url.href);
-		url.searchParams.delete('id');
-		void goto(`${url.pathname}${url.search}${url.hash}`, { replace: true, reset: false });
-	}
+	let inspected = $state<Sale | null>(null);
 
 	/**
 	 * The label a human reads for a wire status. Every value is listed, so a new
@@ -220,7 +209,7 @@
 <!-- SALE DETAIL DRAWER — the selected row, following the purchases ledger
      master-detail design (design/purchases-workspace/03-ledger-master-detail.html)
      and the ticket-integrated direction (design/sales-ticket-drawer/02-ticket-integrado.html). -->
-<Sheet open={inspected !== null} onOpenChange={(open) => !open && closeDetail()}>
+<Sheet open={inspected !== null} onOpenChange={(open) => !open && (inspected = null)}>
 	<SheetContent side="right" class="gap-0 overflow-hidden p-0 sm:max-w-[580px]">
 		{#if inspected}
 			{@const docNumber = formatDocNumber('sale', inspected.doc_number)}
@@ -392,7 +381,7 @@
 					>
 						{t('sales.creditNote')}
 					</Button>
-					<Button type="button" size="sm" onclick={closeDetail}>
+					<Button type="button" size="sm" onclick={() => (inspected = null)}>
 						{t('sales.done')}
 					</Button>
 				</div>

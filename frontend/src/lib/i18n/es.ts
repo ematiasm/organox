@@ -1321,6 +1321,8 @@ export const es = {
 			returnTotal: 'Total de la devolución',
 			payableCancelled: 'Cuenta por pagar cancelada',
 			creditGranted: 'Crédito otorgado',
+			customerDebtCancelled: 'Deuda cancelada',
+			customerCreditGranted: 'Crédito otorgado al cliente',
 			purchaseReturnMissing:
 				'El detalle de la devolución de compra no está en el resumen de la compra.',
 			entryId: 'ID del asiento',

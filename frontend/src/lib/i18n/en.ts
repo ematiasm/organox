@@ -1312,6 +1312,8 @@ export const en = {
 			returnTotal: 'Return total',
 			payableCancelled: 'Payable cancelled',
 			creditGranted: 'Credit granted',
+			customerDebtCancelled: 'Debt cancelled',
+			customerCreditGranted: 'Customer credit granted',
 			purchaseReturnMissing:
 				'Purchase return detail was not found in the purchase summary.',
 			entryId: 'Entry ID',

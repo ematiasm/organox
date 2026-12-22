@@ -4,6 +4,7 @@
 		ApiError,
 		type Category,
 		type Movement,
+		type MovementSource,
 		type Product,
 		type ProductGroup,
 		type ProductKind,
@@ -12,6 +13,8 @@
 	} from '$lib/api/client';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
+	import { Dialog, DialogContent } from '$lib/components/ui/dialog';
+	import MovementDocumentDetail from '$lib/components/movement-document-detail.svelte';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import * as Select from '$lib/components/ui/select';
@@ -43,7 +46,6 @@
 	import { MOVEMENT_REASON_LABEL, PRODUCT_KIND_LABEL, activeLabelKey, labelKey } from '$lib/i18n/enums.ts';
 	import { formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { groupSyncConfirmation, type GroupSyncPending } from '$lib/product-groups.ts';
-	import { movementDocumentHref } from '$lib/movements-document';
 	import { cn } from '$lib/utils';
 
 	/** The select value for "belongs to no group". A uuid never equals it. */
@@ -82,6 +84,9 @@
 		/** A sibling variant was picked: the page opens it through the same `?id`. */
 		onOpenProduct: (id: string) => void;
 	} = $props();
+
+	/** The movement whose originating document is open in the modal window. */
+	let inspectedSource = $state<MovementSource | null>(null);
 
 	/** A wire value becomes a label key, so the catalog owns every visible word. */
 	function kindLabel(kind: ProductKind): string {
@@ -1451,17 +1456,18 @@
 				{:else}
 					<ul class="divide-y divide-border overflow-hidden rounded-lg border border-border bg-muted/20">
 						{#each movements as movement (movement.id)}
-							{@const href = movement.source ? movementDocumentHref(movement.source) : null}
+							{@const source = movement.source ?? null}
 							<li>
-								{#if href}
-									<a
-										{href}
-										class="flex items-start justify-between gap-2 px-3 py-2 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+								{#if source}
+									<button
+										type="button"
+										class="flex w-full items-start justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none focus-visible:ring-inset"
 										aria-label={t('products.openDocument')}
 										title={t('products.openDocument')}
+										onclick={() => (inspectedSource = source)}
 									>
 										{@render movementContent(movement)}
-									</a>
+									</button>
 								{:else}
 									<div class="flex items-start justify-between gap-2 px-3 py-2">
 										{@render movementContent(movement)}
@@ -1488,3 +1494,13 @@
 		{/if}
 	</SheetContent>
 </Sheet>
+
+<!-- The movement already lives inside this drawer, so its document opens in a
+     modal window instead of a second drawer. -->
+<Dialog open={inspectedSource !== null} onOpenChange={(open) => !open && (inspectedSource = null)}>
+	<DialogContent class="max-h-[85vh] gap-0 overflow-y-auto p-0 sm:max-w-xl" data-slot="movement-document-dialog">
+		{#if inspectedSource}
+			<MovementDocumentDetail source={inspectedSource} />
+		{/if}
+	</DialogContent>
+</Dialog>

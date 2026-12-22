@@ -1,4 +1,4 @@
-import { api, type Sale } from '$lib/api/client';
+import { api } from '$lib/api/client';
 
 // SvelteKit treats every export of a +page.ts as routing metadata and rejects
 // unknown names (validate_page_exports), so the page size stays private.
@@ -24,18 +24,6 @@ export async function load({ url }: { url: URL }) {
 	const limit = list.limit ?? PAGE_SIZE;
 	const total = list.total ?? 0;
 
-	// A document deep link names one sale outside the loaded page. A 404 or any
-	// failed lookup opens no drawer instead of failing the list.
-	let selected: Sale | null = null;
-	const selectedId = url.searchParams.get('id') || null;
-	if (selectedId) {
-		try {
-			selected = await api.getSale(selectedId);
-		} catch {
-			selected = null;
-		}
-	}
-
 	return {
 		page,
 		items: list.items ?? [],
@@ -43,7 +31,6 @@ export async function load({ url }: { url: URL }) {
 		// The offset the server actually used, not the one requested.
 		offset: list.offset ?? 0,
 		total,
-		lastPage: Math.max(1, Math.ceil(total / limit)),
-		selected
+		lastPage: Math.max(1, Math.ceil(total / limit))
 	};
 }
