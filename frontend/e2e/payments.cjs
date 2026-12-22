@@ -90,9 +90,19 @@ async function wallets(page) {
 
 /** Read every payment method exactly as the browser's session sees it. */
 async function methods(page) {
-	return page.evaluate(() =>
-		fetch('/api/v1/payment-methods?include_inactive=true').then((response) => response.json())
+	const result = await page.evaluate(() =>
+		fetch('/api/v1/payment-methods?include_inactive=true').then(async (response) => ({
+			ok: response.ok,
+			status: response.status,
+			body: await response.json()
+		}))
 	);
+	if (!result.ok || !Array.isArray(result.body)) {
+		throw new Error(
+			`could not read payment methods: ${result.status} ${JSON.stringify(result.body)}`
+		);
+	}
+	return result.body;
 }
 
 async function login(page) {
