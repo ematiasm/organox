@@ -88,6 +88,13 @@ async function wallets(page) {
 	return body.find((wallet) => wallet.name === WALLET) ?? null;
 }
 
+/** Read every payment method exactly as the browser's session sees it. */
+async function methods(page) {
+	return page.evaluate(() =>
+		fetch('/api/v1/payment-methods?include_inactive=true').then((response) => response.json())
+	);
+}
+
 async function login(page) {
 	await page.goto(`${BASE}/login`, { waitUntil: 'networkidle' });
 	const inputs = page.locator('input');
@@ -197,6 +204,23 @@ async function openWalletDrawer(page, walletName) {
 		await drawer.getByRole('button', { name: 'Edit' }).click();
 		await drawer.getByRole('button', { name: 'Add method' }).click();
 		const newMethodDraft = drawer.locator('[data-new-method-draft]').last();
+		// A blank draft is rejected with a visible message and creates nothing.
+		const methodsBefore = (await methods(page)).length;
+		await drawer.getByRole('button', { name: 'Save' }).click();
+		const blankAlert = drawer.locator('form [role="alert"]').first();
+		const blankAlertText = (await blankAlert.count()) > 0 ? await blankAlert.innerText() : '';
+		check(
+			'P2',
+			'a blank method draft shows a validation error',
+			blankAlertText.includes('Method name is required'),
+			blankAlertText || 'no alert'
+		);
+		check(
+			'P2',
+			'the rejected blank draft creates no method',
+			(await methods(page)).length === methodsBefore,
+			'method count changed'
+		);
 		await newMethodDraft.getByPlaceholder('e.g. Card').fill(METHOD);
 		await drawer.getByRole('button', { name: 'Save' }).click();
 		await page.waitForFunction(
@@ -283,6 +307,32 @@ async function openWalletDrawer(page, walletName) {
 			.locator(`[data-method-id][data-method-name="${METHOD}"]`)
 			.first();
 		await methodRowNow.getByRole('checkbox').uncheck();
+
+		// A rejected method update reports its error next to that method row.
+		const methodRoute = '**/api/v1/payment-methods/*';
+		await page.route(methodRoute, (route) => {
+			if (route.request().method() !== 'PATCH') return route.continue();
+			return route.fulfill({
+				status: 409,
+				contentType: 'application/problem+json',
+				body: JSON.stringify({
+					title: 'Conflict',
+					status: 409,
+					detail: 'Simulated method failure'
+				})
+			});
+		});
+		await methodDrawer.getByRole('button', { name: 'Save' }).click();
+		const rowAlert = methodRowNow.locator('[role="alert"]');
+		await rowAlert.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+		const rowAlertText = (await rowAlert.count()) > 0 ? await rowAlert.innerText() : '';
+		check(
+			'P6',
+			'a failed method save shows the error next to that method row',
+			rowAlertText.includes('Simulated method failure'),
+			rowAlertText || 'no row alert'
+		);
+		await page.unroute(methodRoute);
 		await methodDrawer.getByRole('button', { name: 'Save' }).click();
 		await page.waitForFunction(
 			(name) => {
