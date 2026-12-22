@@ -7,7 +7,7 @@ sources:
   - src/search.rs
   - migrations/0001_init.sql
   - tests/catalog.rs
-verified: f53bfa9
+verified: 2fd0efd
 status: current
 ---
 
