@@ -88,6 +88,23 @@ async function wallets(page) {
 	return body.find((wallet) => wallet.name === WALLET) ?? null;
 }
 
+/** Read every payment method exactly as the browser's session sees it. */
+async function methods(page) {
+	const result = await page.evaluate(() =>
+		fetch('/api/v1/payment-methods?include_inactive=true').then(async (response) => ({
+			ok: response.ok,
+			status: response.status,
+			body: await response.json()
+		}))
+	);
+	if (!result.ok || !Array.isArray(result.body)) {
+		throw new Error(
+			`could not read payment methods: ${result.status} ${JSON.stringify(result.body)}`
+		);
+	}
+	return result.body;
+}
+
 async function login(page) {
 	await page.goto(`${BASE}/login`, { waitUntil: 'networkidle' });
 	const inputs = page.locator('input');
@@ -118,15 +135,47 @@ async function selectOption(page, triggerId, name) {
 	await page.getByRole('option', { name: new RegExp(name) }).first().click();
 }
 
+/** Open the right-side wallet drawer from the wallet deck card. */
+async function openWalletDrawer(page, walletName) {
+	const drawer = page.locator('[data-slot="wallet-drawer"]');
+	if (!(await drawer.isVisible())) {
+		await page.locator('button[aria-pressed]', { hasText: walletName }).first().click();
+	}
+	await drawer.waitFor({ state: 'visible', timeout: 10000 });
+	return drawer;
+}
+
 (async () => {
 	const browser = await chromium.launch();
 	const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 	const page = await ctx.newPage();
 	const errors = [];
+	// Console errors are page bugs, except the one 409 resource error caused by the
+	// simulated PATCH failure in P6. The exemption is armed right before that
+	// request and awaited until the browser logs it, so it cannot swallow or miss
+	// an unrelated 409 depending on event timing.
+	let exemptSimulated409 = false;
+	let resolveSimulated409 = null;
 	page.on('pageerror', (e) => errors.push(String(e)));
 	page.on('console', (m) => {
-		if (m.type() === 'error') errors.push(m.text());
+		if (m.type() !== 'error') return;
+		if (exemptSimulated409 && m.text().includes('409')) {
+			exemptSimulated409 = false;
+			const resolve = resolveSimulated409;
+			resolveSimulated409 = null;
+			if (resolve) resolve();
+			return;
+		}
+		errors.push(m.text());
 	});
+
+	/** Arm the one-shot 409 exemption and resolve once the browser logs it. */
+	function armSimulated409Exemption() {
+		exemptSimulated409 = true;
+		return new Promise((resolve) => {
+			resolveSimulated409 = resolve;
+		});
+	}
 
 	try {
 		await login(page);
@@ -182,22 +231,44 @@ async function selectOption(page, triggerId, name) {
 		check('P1', 'wallet created from settings', created !== null, 'wallet missing');
 		check('P1', 'a new wallet starts at 0.00', created?.balance === '0.00', `balance=${created?.balance}`);
 
-		// --- P2: create the method ------------------------------------------
-		await page.locator('#new-method').fill(METHOD);
-		await selectOption(page, 'new-method-wallet', WALLET);
-		await page.getByRole('button', { name: 'Create method' }).click();
+		// --- P2: create the method inside the wallet drawer ------------------
+		const drawer = await openWalletDrawer(page, WALLET);
+		await drawer.getByRole('button', { name: 'Edit' }).click();
+		await drawer.getByRole('button', { name: 'Add method' }).click();
+		const newMethodDraft = drawer.locator('[data-new-method-draft]').last();
+		// A blank draft is rejected with a visible message and creates nothing.
+		const methodsBefore = (await methods(page)).length;
+		await drawer.getByRole('button', { name: 'Save' }).click();
+		const blankAlert = drawer.locator('form [role="alert"]').first();
+		const blankAlertText = (await blankAlert.count()) > 0 ? await blankAlert.innerText() : '';
+		check(
+			'P2',
+			'a blank method draft shows a validation error',
+			blankAlertText.includes('Method name is required'),
+			blankAlertText || 'no alert'
+		);
+		check(
+			'P2',
+			'the rejected blank draft creates no method',
+			(await methods(page)).length === methodsBefore,
+			'method count changed'
+		);
+		await newMethodDraft.getByPlaceholder('e.g. Card').fill(METHOD);
+		await drawer.getByRole('button', { name: 'Save' }).click();
 		await page.waitForFunction(
 			(name) => document.body.innerText.includes(name),
 			METHOD,
 			{ timeout: 10000 }
 		);
 
-		const methodRow = page.locator('tr', { hasText: METHOD }).first();
+		const methodRow = drawer.locator('[data-method-id]', { hasText: METHOD }).first();
+		const methodRowText = await methodRow.innerText();
+		const drawerText = await drawer.innerText();
 		check(
 			'P2',
-			'the method row names the wallet it pays into',
-			(await methodRow.innerText()).includes(WALLET),
-			'wallet not shown'
+			'the method is listed in the drawer of the wallet it pays into',
+			methodRowText.includes(METHOD) && drawerText.includes(WALLET),
+			`${methodRowText} | wallet=${WALLET}`
 		);
 
 		// --- P3: the POS will not charge without a method --------------------
@@ -241,10 +312,13 @@ async function selectOption(page, triggerId, name) {
 
 		// --- P5: an expense lowers the balance ------------------------------
 		await page.goto(`${BASE}/settings/payments`, { waitUntil: 'networkidle' });
-		const walletRow = page.locator('tr', { hasText: WALLET }).first();
-		await walletRow.getByRole('button', { name: 'Movements' }).click();
-		await page.locator(`#movement-amount-${created.id}`).fill('10.00');
-		await page.getByRole('button', { name: 'Record movement' }).click();
+		const movementDrawer = await openWalletDrawer(page, WALLET);
+		await movementDrawer.getByRole('button', { name: 'Record movement' }).click();
+		await movementDrawer.locator(`#movement-amount-${created.id}`).fill('10.00');
+		await movementDrawer
+			.locator('form')
+			.getByRole('button', { name: 'Record movement' })
+			.click();
 		await page.waitForFunction(
 			() => document.body.innerText.includes('-10.00'),
 			{ timeout: 10000 }
@@ -259,15 +333,62 @@ async function selectOption(page, triggerId, name) {
 		);
 
 		// --- P6: no active method, no charge ---------------------------------
-		const methodRowNow = page.locator('tr', { hasText: METHOD }).first();
-		await methodRowNow.getByRole('button', { name: 'Deactivate' }).click();
-		await methodRowNow.getByRole('button', { name: 'Confirm deactivation' }).click();
+		const methodDrawer = await openWalletDrawer(page, WALLET);
+		await methodDrawer.getByRole('button', { name: 'Edit' }).click();
+		const methodRowNow = methodDrawer
+			.locator(`[data-method-id][data-method-name="${METHOD}"]`)
+			.first();
+		await methodRowNow.getByRole('checkbox').uncheck();
+
+		// A rejected method update reports its error next to that method row.
+		const methodRoute = '**/api/v1/payment-methods/*';
+		const simulated409 = armSimulated409Exemption();
+		let simulatedPatchFulfilled = false;
+		await page.route(methodRoute, (route) => {
+			if (route.request().method() !== 'PATCH') return route.continue();
+			simulatedPatchFulfilled = true;
+			return route.fulfill({
+				status: 409,
+				contentType: 'application/problem+json',
+				body: JSON.stringify({
+					title: 'Conflict',
+					status: 409,
+					detail: 'Simulated method failure'
+				})
+			});
+		});
+		await methodDrawer.getByRole('button', { name: 'Save' }).click();
+		const rowAlert = methodRowNow.locator('[role="alert"]');
+		await rowAlert.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+		const rowAlertText = (await rowAlert.count()) > 0 ? await rowAlert.innerText() : '';
+		const consoleExempted = await Promise.race([
+			simulated409.then(() => true),
+			new Promise((resolve) => setTimeout(() => resolve(false), 5000))
+		]);
+		exemptSimulated409 = false;
+		resolveSimulated409 = null;
+		check(
+			'P6',
+			'the simulated PATCH is the one exempted 409 console error',
+			simulatedPatchFulfilled && consoleExempted,
+			`patch=${simulatedPatchFulfilled} console=${consoleExempted}`
+		);
+		check(
+			'P6',
+			'a failed method save shows the error next to that method row',
+			rowAlertText.includes('Simulated method failure'),
+			rowAlertText || 'no row alert'
+		);
+		await page.unroute(methodRoute);
+		await methodDrawer.getByRole('button', { name: 'Save' }).click();
 		await page.waitForFunction(
 			(name) => {
-				const row = Array.from(document.querySelectorAll('tr')).find((tr) =>
-					tr.innerText.includes(name)
+				const drawer = document.querySelector('[data-slot="wallet-drawer"]');
+				if (!drawer) return false;
+				const row = Array.from(drawer.querySelectorAll('[data-method-id]')).find((item) =>
+					item.innerText.includes(name)
 				);
-				return row ? row.innerText.includes('Activate') : false;
+				return row ? row.innerText.includes('Inactive') : false;
 			},
 			METHOD,
 			{ timeout: 10000 }

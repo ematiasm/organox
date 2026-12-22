@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "chosen": "03-billeteras-estante.html",
+  "handoffs": {
+    "03-billeteras-estante.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-22T16:23:26.744Z",
+      "startedAt": "2026-12-22T16:23:38.794Z",
+      "implementedAt": "2026-12-22T16:30:57.945Z",
+      "note": "Implemented in settings/payments: hero total + distribution, wallet deck with reflection, new-wallet card, and a Sheet drawer showing methods in the header area and the running-balance ledger below. svelte-check, unit tests and build pass."
+    }
+  }
+}

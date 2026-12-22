@@ -1,0 +1,27 @@
+{
+  "title": "Billeteras — direcciones de diseño",
+  "brief": "Rediseñar el panel de Cobros y pagos, ahora Billeteras: administrar billeteras con su saldo y estado (activa/inactiva), los métodos de pago que entran en cada billetera, y los movimientos recientes de cada una. Se piden 3 direcciones: al menos una con tarjetas de saldo por billetera, al menos una que respete la convención de drawers de la app, y una tercera creativa. Mantener el lenguaje visual de la app (tema oscuro oliva, tokens de design/system.md, Inter, tabular-nums).",
+  "artboards": [
+    {
+      "file": "01-billeteras-tarjetas.html",
+      "title": "Billeteras en tarjetas",
+      "tradeoff": "El saldo de cada billetera se lee de un vistazo en tarjetas con sus acciones a mano y un panel de movimientos que cambia al seleccionar una tarjeta; ocupa más alto y multiplica botones por billetera en pantallas con muchas billeteras.",
+      "width": 1440,
+      "height": 1200
+    },
+    {
+      "file": "02-billeteras-drawer.html",
+      "title": "Billeteras con drawer",
+      "tradeoff": "Respeta la convención de drawers de la app: la pantalla queda compacta con las dos tablas y el detalle de la billetera (saldo, renombrar, estado, movimientos y registro) vive en un Sheet lateral; ver el saldo de una billetera exige abrir su drawer o mirar la columna de saldo.",
+      "width": 1440,
+      "height": 1000
+    },
+    {
+      "file": "03-billeteras-estante.html",
+      "title": "Estante de billeteras",
+      "tradeoff": "Dirección más creativa y orientada al dinero: barra de distribución del total, tarjetas tipo billetera física que se elevan al elegirse y un drawer lateral con los métodos en la cabecera y el libro de caja con saldo corriente abajo; la lectura es más rica pero exige más jerarquía visual y los métodos quedan filtrados por la billetera elegida.",
+      "width": 1440,
+      "height": 1140
+    }
+  ]
+}

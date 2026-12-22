@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "comments": [
+    {
+      "id": "jlvwoxsi",
+      "file": "03-billeteras-estante.html",
+      "selector": "body > div > main > div:nth-of-type(2)",
+      "excerpt": "Libro de caja · Caja Saldo corriente después de cada movimiento Registrar movimiento Cuándo Concepto Tipo Monto Saldo 14/12/26 19:42 Venta #1042 Venta + 2.500,00 12.280,00 14/12/26 10:05 Insumos de limpieza Gasto − 1.320,00 9.780,00 13/12/26 17:20 Venta #1039 Venta + 4.800,00 11.100,00 13/12/26 09:1",
+      "comment": "esto quiero que pase al dwarler, al hacer click en una billetera muestre en la cabecera los metodos y abajo el libro",
+      "createdAt": "2026-12-22T16:21:13.800Z",
+      "status": "resolved",
+      "sentAt": "2026-12-22T16:23:30.949Z",
+      "resolvedAt": "2026-12-22T16:26:06.387Z",
+      "resolution": "Ledger and methods moved into a right-side drawer (methods in the header area, ledger below) opened from the wallet cards; header create button removed; card hover reflection kept and noted for reuse in the panel."
+    },
+    {
+      "id": "th4kwzag",
+      "file": "03-billeteras-estante.html",
+      "selector": "body > div > main > header > button",
+      "excerpt": "Nueva billetera",
+      "comment": "irrelevante si abajo esta la tarjeta para crear nueva",
+      "createdAt": "2026-12-22T16:21:55.157Z",
+      "status": "resolved",
+      "sentAt": "2026-12-22T16:23:30.949Z",
+      "resolvedAt": "2026-12-22T16:26:06.387Z",
+      "resolution": "Ledger and methods moved into a right-side drawer (methods in the header area, ledger below) opened from the wallet cards; header create button removed; card hover reflection kept and noted for reuse in the panel."
+    },
+    {
+      "id": "cn1aygcb",
+      "file": "03-billeteras-estante.html",
+      "selector": "body > div > main > section > div:nth-of-type(2) > button:nth-of-type(1)",
+      "excerpt": "Caja Activa SALDO 12.280,00 Entra: Efectivo Últ. mov. 14/12/26 Ver libro →",
+      "comment": "me gusta el reflejo, deja anotado para usarlo tambien en el panel",
+      "createdAt": "2026-12-22T16:22:54.732Z",
+      "status": "resolved",
+      "sentAt": "2026-12-22T16:23:30.949Z",
+      "resolvedAt": "2026-12-22T16:26:06.387Z",
+      "resolution": "Ledger and methods moved into a right-side drawer (methods in the header area, ledger below) opened from the wallet cards; header create button removed; card hover reflection kept and noted for reuse in the panel."
+    }
+  ]
+}
