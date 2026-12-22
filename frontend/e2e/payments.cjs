@@ -195,8 +195,10 @@ async function openWalletDrawer(page, walletName) {
 		// --- P2: create the method inside the wallet drawer ------------------
 		const drawer = await openWalletDrawer(page, WALLET);
 		await drawer.getByRole('button', { name: 'Edit' }).click();
-		await drawer.locator('#new-method').fill(METHOD);
-		await drawer.getByRole('button', { name: 'Create method' }).click();
+		await drawer.getByRole('button', { name: 'Add method' }).click();
+		const newMethodDraft = drawer.locator('[data-new-method-draft]').last();
+		await newMethodDraft.getByPlaceholder('e.g. Card').fill(METHOD);
+		await drawer.getByRole('button', { name: 'Save' }).click();
 		await page.waitForFunction(
 			(name) => document.body.innerText.includes(name),
 			METHOD,
@@ -255,10 +257,12 @@ async function openWalletDrawer(page, walletName) {
 		// --- P5: an expense lowers the balance ------------------------------
 		await page.goto(`${BASE}/settings/payments`, { waitUntil: 'networkidle' });
 		const movementDrawer = await openWalletDrawer(page, WALLET);
-		await movementDrawer.getByRole('button', { name: 'Edit' }).click();
-		await movementDrawer.locator(`#movement-amount-${created.id}`).fill('10.00');
 		await movementDrawer.getByRole('button', { name: 'Record movement' }).click();
-		await movementDrawer.getByRole('button', { name: 'Cancel' }).click();
+		await movementDrawer.locator(`#movement-amount-${created.id}`).fill('10.00');
+		await movementDrawer
+			.locator('form')
+			.getByRole('button', { name: 'Record movement' })
+			.click();
 		await page.waitForFunction(
 			() => document.body.innerText.includes('-10.00'),
 			{ timeout: 10000 }
@@ -276,8 +280,8 @@ async function openWalletDrawer(page, walletName) {
 		const methodDrawer = await openWalletDrawer(page, WALLET);
 		await methodDrawer.getByRole('button', { name: 'Edit' }).click();
 		const methodRowNow = methodDrawer.locator('[data-method-id]', { hasText: METHOD }).first();
-		await methodRowNow.getByRole('button', { name: 'Deactivate' }).click();
-		await methodRowNow.getByRole('button', { name: 'Confirm deactivation' }).click();
+		await methodRowNow.getByRole('checkbox').uncheck();
+		await methodDrawer.getByRole('button', { name: 'Save' }).click();
 		await page.waitForFunction(
 			(name) => {
 				const drawer = document.querySelector('[data-slot="wallet-drawer"]');
@@ -285,7 +289,7 @@ async function openWalletDrawer(page, walletName) {
 				const row = Array.from(drawer.querySelectorAll('[data-method-id]')).find((item) =>
 					item.innerText.includes(name)
 				);
-				return row ? row.innerText.includes('Reactivate') : false;
+				return row ? row.innerText.includes('Inactive') : false;
 			},
 			METHOD,
 			{ timeout: 10000 }

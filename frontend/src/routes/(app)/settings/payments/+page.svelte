@@ -137,26 +137,34 @@
 	let walletActionError = $state<string | null>(null);
 	let editing = $state(false);
 	let editWalletName = $state('');
+	let editError = $state<string | null>(null);
 	let deactivateWalletId = $state<string | null>(null);
 	let openWalletId = $state<string | null>(null);
 	let movements = $state<Record<string, WalletMovement[]>>({});
 	let movementsLoading = $state(false);
 	let movementsError = $state<string | null>(null);
+	let movementOpen = $state(false);
 	let movementKind = $state<ManualKind>('expense');
 	let movementAmount = $state('');
 	let movementNote = $state('');
 	let movementError = $state<string | null>(null);
 	let movementLoadSeq = 0;
 
-	// --- Payment method state ---
-	let createMethodName = $state('');
-	let createMethodWalletId = $state('');
-	let methodError = $state<string | null>(null);
-	let methodErrorMethodId = $state<string | null>(null);
-	let editMethodId = $state<string | null>(null);
-	let editMethodName = $state('');
-	let editMethodWalletId = $state('');
-	let deactivateMethodId = $state<string | null>(null);
+	// --- Payment method edit drafts ---
+	type MethodDraft = {
+		id: string;
+		name: string;
+		walletId: string;
+		isActive: boolean;
+	};
+	type NewMethodDraft = {
+		key: number;
+		name: string;
+		walletId: string;
+	};
+	let methodDrafts = $state<MethodDraft[]>([]);
+	let newMethodDrafts = $state<NewMethodDraft[]>([]);
+	let draftSeq = 0;
 
 	let activeWallets = $derived(data.wallets.filter((wallet) => wallet.is_active));
 	let inactiveWallets = $derived(data.wallets.filter((wallet) => !wallet.is_active));
@@ -182,28 +190,40 @@
 	}
 
 	function startWalletEdit(wallet: Wallet) {
-		editMethodId = null;
 		deactivateWalletId = null;
-		deactivateMethodId = null;
-		methodError = null;
-		methodErrorMethodId = null;
 		movementError = null;
-		editing = true;
-		editWalletName = wallet.name;
+		movementOpen = false;
+		editError = null;
 		walletActionError = null;
+		editWalletName = wallet.name;
+		methodDrafts = methodsForWallet(wallet.id).map((method) => ({
+			id: method.id,
+			name: method.name,
+			walletId: method.wallet_id,
+			isActive: method.is_active
+		}));
+		newMethodDrafts = [];
+		editing = true;
 	}
 
 	function cancelEdit() {
 		if (!openWallet) return;
 		editing = false;
 		editWalletName = openWallet.name;
-		editMethodId = null;
+		methodDrafts = [];
+		newMethodDrafts = [];
 		deactivateWalletId = null;
-		deactivateMethodId = null;
 		walletActionError = null;
-		methodError = null;
-		methodErrorMethodId = null;
+		editError = null;
 		movementError = null;
+	}
+
+	function addNewMethodDraft(walletId: string) {
+		newMethodDrafts = [...newMethodDrafts, { key: ++draftSeq, name: '', walletId }];
+	}
+
+	function removeNewMethodDraft(key: number) {
+		newMethodDrafts = newMethodDrafts.filter((draft) => draft.key !== key);
 	}
 
 	async function createWallet(event: SubmitEvent) {
@@ -215,14 +235,45 @@
 		}, (message) => (walletError = message), 'payments.walletCreateFailed');
 	}
 
-	async function saveWallet(wallet: Wallet, event: SubmitEvent) {
+	async function saveWalletEdit(wallet: Wallet, event: SubmitEvent) {
 		event.preventDefault();
-		await run(async () => {
-			await api.updateWallet(wallet.id, { name: editWalletName });
+		if (busy) return;
+		busy = true;
+		editError = null;
+		try {
+			const currentWallet = data.wallets.find((item) => item.id === wallet.id);
+			if (currentWallet && editWalletName !== currentWallet.name) {
+				await api.updateWallet(wallet.id, { name: editWalletName });
+			}
+			for (const draft of methodDrafts) {
+				const original = data.methods.find((method) => method.id === draft.id);
+				if (!original) continue;
+				if (
+					draft.name !== original.name ||
+					draft.walletId !== original.wallet_id ||
+					draft.isActive !== original.is_active
+				) {
+					await api.updatePaymentMethod(draft.id, {
+						name: draft.name,
+						wallet_id: draft.walletId,
+						is_active: draft.isActive
+					});
+				}
+			}
+			for (const draft of newMethodDrafts) {
+				if (draft.name.trim() === '') continue;
+				await api.createPaymentMethod({ name: draft.name, wallet_id: draft.walletId });
+			}
 			await invalidateAll();
-		}, (message) => {
-			if (openWalletId === wallet.id) walletActionError = message;
-		}, 'payments.walletRenameFailed');
+			editing = false;
+			methodDrafts = [];
+			newMethodDrafts = [];
+		} catch (error) {
+			editError = failure(error, 'payments.walletSaveFailed');
+			await invalidateAll();
+		} finally {
+			busy = false;
+		}
 	}
 
 	async function setWalletActive(wallet: Wallet, isActive: boolean) {
@@ -253,17 +304,16 @@
 
 	function openWalletDrawer(wallet: Wallet) {
 		openWalletId = wallet.id;
-		createMethodWalletId = wallet.id;
 		editing = false;
 		editWalletName = wallet.name;
+		methodDrafts = [];
+		newMethodDrafts = [];
 		deactivateWalletId = null;
-		editMethodId = null;
-		deactivateMethodId = null;
 		walletError = null;
 		walletActionError = null;
-		methodError = null;
-		methodErrorMethodId = null;
+		editError = null;
 		movementError = null;
+		movementOpen = false;
 		movementAmount = '';
 		movementNote = '';
 		movementKind = 'expense';
@@ -274,13 +324,14 @@
 		openWalletId = null;
 		editing = false;
 		editWalletName = '';
+		methodDrafts = [];
+		newMethodDrafts = [];
 		deactivateWalletId = null;
-		editMethodId = null;
-		deactivateMethodId = null;
 		walletError = null;
 		walletActionError = null;
-		methodError = null;
-		methodErrorMethodId = null;
+		editError = null;
+		movementError = null;
+		movementOpen = false;
 		movementsError = null;
 	}
 
@@ -302,6 +353,7 @@
 			});
 			movementAmount = '';
 			movementNote = '';
+			movementOpen = false;
 			// Refresh the panel from the API: the movement list is the evidence
 			// behind the balance the table shows after `invalidateAll()`.
 			movements[wallet.id] = await api.listWalletMovements(wallet.id, MOVEMENT_LIMIT);
@@ -309,55 +361,6 @@
 		}, (message) => (movementError = message), 'payments.movementRecordFailed');
 	}
 
-	function startMethodEdit(method: PaymentMethod) {
-		deactivateMethodId = null;
-		editMethodId = method.id;
-		editMethodName = method.name;
-		editMethodWalletId = method.wallet_id;
-		methodError = null;
-		methodErrorMethodId = null;
-	}
-
-	async function createMethod(event: SubmitEvent) {
-		event.preventDefault();
-		await run(async () => {
-			await api.createPaymentMethod({
-				name: createMethodName,
-				wallet_id: createMethodWalletId
-			});
-			createMethodName = '';
-			await invalidateAll();
-		}, (message) => {
-			methodError = message;
-			methodErrorMethodId = null;
-		}, 'payments.methodCreateFailed');
-	}
-
-	async function saveMethod(method: PaymentMethod, event: SubmitEvent) {
-		event.preventDefault();
-		await run(async () => {
-			await api.updatePaymentMethod(method.id, {
-				name: editMethodName,
-				wallet_id: editMethodWalletId
-			});
-			editMethodId = null;
-			await invalidateAll();
-		}, (message) => {
-			methodError = message;
-			methodErrorMethodId = method.id;
-		}, 'payments.methodUpdateFailed');
-	}
-
-	async function setMethodActive(method: PaymentMethod, isActive: boolean) {
-		await run(async () => {
-			await api.updatePaymentMethod(method.id, { is_active: isActive });
-			deactivateMethodId = null;
-			await invalidateAll();
-		}, (message) => {
-			methodError = message;
-			methodErrorMethodId = method.id;
-		}, 'payments.methodStatusFailed');
-	}
 </script>
 
 <div class="mb-4">
@@ -559,254 +562,151 @@
 			{@const ledger = buildWalletLedger(wallet.balance, movements[wallet.id] ?? [])}
 			{#if editing}
 				<SheetHeader class="gap-0 border-b border-border px-5 py-4 pr-12">
-					<div class="flex items-start justify-between gap-4">
-						<div class="min-w-0">
-							<SheetTitle class="text-base font-semibold">
-								{t('payments.editWallet')}
-							</SheetTitle>
-							<SheetDescription>{wallet.name}</SheetDescription>
-						</div>
-						<Button type="button" size="sm" variant="ghost" disabled={busy} onclick={cancelEdit}>
-							{t('common.cancel')}
-						</Button>
+					<div class="min-w-0">
+						<SheetTitle class="text-base font-semibold">
+							{t('payments.editWallet')}
+						</SheetTitle>
+						<SheetDescription>{wallet.name}</SheetDescription>
 					</div>
-
-					{#if walletActionError}
-						<p class="mt-2 text-sm text-destructive" role="alert">{walletActionError}</p>
-					{/if}
-
-					<form
-						class="mt-3 flex flex-wrap items-end gap-2"
-						onsubmit={(event) => saveWallet(wallet, event)}
-					>
-						<div class="grid min-w-0 flex-1 gap-1">
-							<Label for={`wallet-name-${wallet.id}`}>{t('payments.walletName')}</Label>
-							<Input
-								id={`wallet-name-${wallet.id}`}
-								bind:value={editWalletName}
-								maxlength={120}
-							/>
-						</div>
-						<Button type="submit" size="sm" disabled={busy}>{t('payments.saveName')}</Button>
-					</form>
 				</SheetHeader>
 
-				<div class="grid gap-6 px-5 py-4">
+				<form
+					class="grid gap-6 px-5 py-4"
+					onsubmit={(event) => saveWalletEdit(wallet, event)}
+				>
+					{#if editError}
+						<p class="text-sm text-destructive" role="alert">{editError}</p>
+					{/if}
+
+					<div class="grid gap-1">
+						<Label for={`wallet-name-${wallet.id}`}>{t('payments.walletName')}</Label>
+						<Input
+							id={`wallet-name-${wallet.id}`}
+							bind:value={editWalletName}
+							maxlength={120}
+						/>
+					</div>
+
 					<section aria-labelledby="wallet-methods-heading">
 						<div class="mb-2 flex items-baseline justify-between gap-3">
 							<h3 id="wallet-methods-heading" class="text-sm font-semibold">
 								{t('payments.methods')}
 							</h3>
 							<span class="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-								{tp('payments.methodTotal', openWalletMethods.length)}
+								{tp('payments.methodTotal', methodDrafts.length + newMethodDrafts.length)}
 							</span>
 						</div>
 
-						{#if openWalletMethods.length === 0}
+						{#if methodDrafts.length === 0 && newMethodDrafts.length === 0}
 							<p class="rounded-lg border border-border p-4 text-center text-xs text-muted-foreground">
 								{t('payments.methodsEmpty')}
 							</p>
 						{:else}
 							<ul class="divide-y divide-border overflow-hidden rounded-lg border border-border">
-								{#each openWalletMethods as method (method.id)}
-									<li
-										class={cn('px-3 py-2', !method.is_active && 'bg-muted/20')}
-										data-method-id={method.id}
-									>
-										<div class="flex flex-wrap items-center gap-2">
-											<span class="min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">
-												{method.name}
-											</span>
-											<Badge
-												variant={method.is_active ? 'outline' : 'secondary'}
-												class={cn(
-													'flex-none',
-													method.is_active && 'border-primary/40 bg-primary/10 text-primary'
-												)}
-											>
-												{t(activeLabelKey(method.is_active))}
-											</Badge>
-											<div class="flex flex-none flex-wrap gap-1">
-												{#if editMethodId === method.id}
-													<Button
-														type="button"
-														size="xs"
-														variant="ghost"
-														onclick={() => (editMethodId = null)}
-													>
-														{t('common.cancel')}
-													</Button>
-												{:else}
-													<Button
-														size="xs"
-														variant="outline"
-														onclick={() => startMethodEdit(method)}
-													>
-														{t('common.edit')}
-													</Button>
-												{/if}
-												{#if method.is_active}
-													{#if deactivateMethodId === method.id}
-														<Button
-															size="xs"
-															variant="destructive"
-															disabled={busy}
-															onclick={() => setMethodActive(method, false)}
-														>
-															{t('common.confirmDeactivation')}
-														</Button>
-														<Button
-															size="xs"
-															variant="ghost"
-															onclick={() => (deactivateMethodId = null)}
-														>
-															{t('common.cancel')}
-														</Button>
-													{:else}
-														<Button
-															size="xs"
-															variant="destructive"
-															onclick={() => (deactivateMethodId = method.id)}
-														>
-															{t('common.deactivate')}
-														</Button>
-													{/if}
-												{:else}
-													<Button
-														size="xs"
-														variant="outline"
-														disabled={busy}
-														onclick={() => setMethodActive(method, true)}
-													>
-														{t('payments.reactivate')}
-													</Button>
-												{/if}
-											</div>
+								{#each methodDrafts as draft (draft.id)}
+									<li class="grid gap-2 px-3 py-3" data-method-id={draft.id}>
+										<div class="grid min-w-0 gap-1">
+											<Label for={`method-name-${draft.id}`}>{t('payments.methodName')}</Label>
+											<Input
+												id={`method-name-${draft.id}`}
+												bind:value={draft.name}
+												maxlength={120}
+											/>
 										</div>
-
-										{#if editMethodId === method.id}
-											<form
-												class="mt-2 flex flex-wrap items-end gap-2 border-t border-border pt-2"
-												onsubmit={(event) => saveMethod(method, event)}
+										<div class="flex flex-wrap items-end gap-3">
+											<div class="grid gap-1">
+												<Label for={`method-wallet-${draft.id}`}>
+													{t('payments.paysInto')}
+												</Label>
+												<Select.Root type="single" bind:value={draft.walletId}>
+													<Select.Trigger id={`method-wallet-${draft.id}`} class="w-48">
+														{data.wallets.find((item) => item.id === draft.walletId)?.name ??
+															t('payments.selectWallet')}
+													</Select.Trigger>
+													<Select.Content>
+														{#each data.wallets as item (item.id)}
+															<Select.Item value={item.id} label={walletLabel(item)} />
+														{/each}
+													</Select.Content>
+												</Select.Root>
+											</div>
+											<label class="flex h-9 items-center gap-2 text-sm">
+												<input
+													id={`method-active-${draft.id}`}
+													type="checkbox"
+													class="size-4 accent-primary"
+													bind:checked={draft.isActive}
+												/>
+												<span>{t(activeLabelKey(draft.isActive))}</span>
+											</label>
+										</div>
+									</li>
+								{/each}
+								{#each newMethodDrafts as draft (draft.key)}
+									<li class="grid gap-2 px-3 py-3" data-new-method-draft={draft.key}>
+										<div class="grid min-w-0 gap-1">
+											<Label for={`new-method-name-${draft.key}`}>
+												{t('payments.methodName')}
+											</Label>
+											<Input
+												id={`new-method-name-${draft.key}`}
+												bind:value={draft.name}
+												placeholder={t('payments.methodPlaceholder')}
+												maxlength={120}
+											/>
+										</div>
+										<div class="flex flex-wrap items-end gap-3">
+											<div class="grid gap-1">
+												<Label for={`new-method-wallet-${draft.key}`}>
+													{t('payments.paysInto')}
+												</Label>
+												<Select.Root type="single" bind:value={draft.walletId}>
+													<Select.Trigger id={`new-method-wallet-${draft.key}`} class="w-48">
+														{data.wallets.find((item) => item.id === draft.walletId)?.name ??
+															t('payments.selectWallet')}
+													</Select.Trigger>
+													<Select.Content>
+														{#each data.wallets as item (item.id)}
+															<Select.Item value={item.id} label={walletLabel(item)} />
+														{/each}
+													</Select.Content>
+												</Select.Root>
+											</div>
+											<Button
+												type="button"
+												size="sm"
+												variant="ghost"
+												disabled={busy}
+												onclick={() => removeNewMethodDraft(draft.key)}
 											>
-												<div class="grid min-w-0 flex-1 gap-1">
-													<Label for={`method-name-${method.id}`}>{t('payments.methodName')}</Label>
-													<Input
-														id={`method-name-${method.id}`}
-														bind:value={editMethodName}
-														maxlength={120}
-													/>
-												</div>
-												<div class="grid gap-1">
-													<Label for={`method-wallet-${method.id}`}>{t('payments.paysInto')}</Label>
-													<Select.Root type="single" bind:value={editMethodWalletId}>
-														<Select.Trigger id={`method-wallet-${method.id}`} class="w-48">
-															{data.wallets.find((item) => item.id === editMethodWalletId)?.name ??
-																t('payments.selectWallet')}
-														</Select.Trigger>
-														<Select.Content>
-															{#each data.wallets as item (item.id)}
-																<Select.Item value={item.id} label={walletLabel(item)} />
-															{/each}
-														</Select.Content>
-													</Select.Root>
-												</div>
-												<Button type="submit" size="sm" disabled={busy}>
-													{t('common.save')}
-												</Button>
-											</form>
-										{/if}
-										{#if methodError && methodErrorMethodId === method.id}
-											<p class="mt-2 text-sm text-destructive" role="alert">{methodError}</p>
-										{/if}
+												{t('common.remove')}
+											</Button>
+										</div>
 									</li>
 								{/each}
 							</ul>
 						{/if}
 
-						<form
-							class="mt-3 flex flex-wrap items-end gap-2 rounded-lg border border-border bg-muted/25 p-3"
-							onsubmit={createMethod}
+						<Button
+							type="button"
+							size="sm"
+							variant="outline"
+							class="mt-3"
+							disabled={busy}
+							onclick={() => addNewMethodDraft(wallet.id)}
 						>
-							<div class="grid min-w-0 flex-1 gap-1">
-								<Label for="new-method">{t('payments.newMethod')}</Label>
-								<Input
-									id="new-method"
-									bind:value={createMethodName}
-									placeholder={t('payments.methodPlaceholder')}
-									maxlength={120}
-								/>
-							</div>
-							<div class="grid gap-1">
-								<Label for="new-method-wallet">{t('payments.paysInto')}</Label>
-								<Select.Root type="single" bind:value={createMethodWalletId}>
-									<Select.Trigger id="new-method-wallet" class="w-48">
-										{data.wallets.find((item) => item.id === createMethodWalletId)?.name ??
-											t('payments.selectWallet')}
-									</Select.Trigger>
-									<Select.Content>
-										{#each data.wallets as item (item.id)}
-											<Select.Item value={item.id} label={walletLabel(item)} />
-										{/each}
-									</Select.Content>
-								</Select.Root>
-							</div>
-							<Button type="submit" size="sm" disabled={busy}>{t('payments.createMethod')}</Button>
-							{#if methodError && methodErrorMethodId === null}
-								<p class="w-full text-sm text-destructive" role="alert">{methodError}</p>
-							{/if}
-						</form>
-
+							{t('payments.addMethod')}
+						</Button>
 						<p class="mt-2 text-xs text-muted-foreground">{t('payments.methodsNote')}</p>
 					</section>
 
-					<section class="border-t border-border pt-4">
-						<form
-							class="flex flex-wrap items-end gap-3"
-							onsubmit={(event) => recordMovement(wallet, event)}
-						>
-							<div class="grid gap-1">
-								<Label for={`movement-kind-${wallet.id}`}>{t('payments.kind')}</Label>
-								<Select.Root type="single" bind:value={movementKind}>
-									<Select.Trigger id={`movement-kind-${wallet.id}`} class="w-44">
-										{manualKindLabel()}
-									</Select.Trigger>
-									<Select.Content>
-										{#each MANUAL_KINDS as kind (kind.value)}
-											<Select.Item value={kind.value} label={t(kind.labelKey)} />
-										{/each}
-									</Select.Content>
-								</Select.Root>
-							</div>
-							<div class="grid gap-1">
-								<Label for={`movement-amount-${wallet.id}`}>{t('payments.amount')}</Label>
-								<Input
-									id={`movement-amount-${wallet.id}`}
-									bind:value={movementAmount}
-									inputmode="decimal"
-									placeholder="0.00"
-									class="w-32"
-								/>
-							</div>
-							<div class="grid min-w-0 flex-1 gap-1">
-								<Label for={`movement-note-${wallet.id}`}>{t('payments.noteOptional')}</Label>
-								<Input
-									id={`movement-note-${wallet.id}`}
-									bind:value={movementNote}
-									maxlength={200}
-									placeholder={t('common.optional')}
-								/>
-							</div>
-							<Button type="submit" size="sm" disabled={busy}>
-								{t('payments.recordMovement')}
-							</Button>
-							{#if movementError}
-								<p class="w-full text-sm text-destructive" role="alert">{movementError}</p>
-							{/if}
-						</form>
-						<p class="mt-2 text-xs text-muted-foreground">{t('payments.saleOnly')}</p>
-					</section>
-				</div>
+					<div class="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
+						<Button type="button" variant="ghost" disabled={busy} onclick={cancelEdit}>
+							{t('common.cancel')}
+						</Button>
+						<Button type="submit" disabled={busy}>{t('common.save')}</Button>
+					</div>
+				</form>
 			{:else}
 				<SheetHeader class="gap-0 border-b border-border px-5 py-4 pr-12">
 					<div class="flex items-start justify-between gap-4">
@@ -841,6 +741,14 @@
 					<div class="mt-3 flex flex-wrap items-center gap-2">
 						<Button size="sm" variant="outline" onclick={() => startWalletEdit(wallet)}>
 							{t('common.edit')}
+						</Button>
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={busy}
+							onclick={() => (movementOpen = !movementOpen)}
+						>
+							{t('payments.recordMovement')}
 						</Button>
 						{#if wallet.is_active}
 							{#if deactivateWalletId === wallet.id}
@@ -927,6 +835,67 @@
 						<p class="mt-2 text-xs text-muted-foreground">{t('payments.methodsNote')}</p>
 					</section>
 				</SheetHeader>
+
+				{#if movementOpen}
+					<div class="border-b border-border px-5 py-4">
+						<form
+							class="flex flex-wrap items-end gap-3"
+							onsubmit={(event) => recordMovement(wallet, event)}
+						>
+							<div class="grid gap-1">
+								<Label for={`movement-kind-${wallet.id}`}>{t('payments.kind')}</Label>
+								<Select.Root type="single" bind:value={movementKind}>
+									<Select.Trigger id={`movement-kind-${wallet.id}`} class="w-44">
+										{manualKindLabel()}
+									</Select.Trigger>
+									<Select.Content>
+										{#each MANUAL_KINDS as kind (kind.value)}
+											<Select.Item value={kind.value} label={t(kind.labelKey)} />
+										{/each}
+									</Select.Content>
+								</Select.Root>
+							</div>
+							<div class="grid gap-1">
+								<Label for={`movement-amount-${wallet.id}`}>{t('payments.amount')}</Label>
+								<Input
+									id={`movement-amount-${wallet.id}`}
+									bind:value={movementAmount}
+									inputmode="decimal"
+									placeholder="0.00"
+									class="w-32"
+								/>
+							</div>
+							<div class="grid min-w-0 flex-1 gap-1">
+								<Label for={`movement-note-${wallet.id}`}>{t('payments.noteOptional')}</Label>
+								<Input
+									id={`movement-note-${wallet.id}`}
+									bind:value={movementNote}
+									maxlength={200}
+									placeholder={t('common.optional')}
+								/>
+							</div>
+							<Button type="submit" size="sm" disabled={busy}>
+								{t('payments.recordMovement')}
+							</Button>
+							<Button
+								type="button"
+								size="sm"
+								variant="ghost"
+								disabled={busy}
+								onclick={() => {
+									movementOpen = false;
+									movementError = null;
+							}}
+							>
+								{t('common.cancel')}
+							</Button>
+							{#if movementError}
+								<p class="w-full text-sm text-destructive" role="alert">{movementError}</p>
+							{/if}
+						</form>
+						<p class="mt-2 text-xs text-muted-foreground">{t('payments.saleOnly')}</p>
+					</div>
+				{/if}
 
 				<div class="px-5 py-4">
 					<section aria-labelledby="wallet-ledger-heading">

@@ -619,7 +619,6 @@ export const es = {
 		newWallet: 'Billetera nueva',
 		walletPlaceholder: 'ej. Caja',
 		walletName: 'Nombre de la billetera',
-		saveName: 'Guardar nombre',
 		createWallet: 'Crear billetera',
 		walletsEmpty:
 			'Aún no hay billeteras. Usa la tarjeta de billetera nueva para crear una y luego agrega un método de pago que entre en ella.',
@@ -644,24 +643,19 @@ export const es = {
 		methods: 'Métodos de pago',
 		methodTotal_one: '{count} método de pago',
 		methodTotal_other: '{count} métodos de pago',
-		newMethod: 'Método nuevo',
 		methodPlaceholder: 'ej. Tarjeta',
 		paysInto: 'Entra en',
 		selectWallet: 'Elige una billetera',
-		createMethod: 'Crear método',
+		addMethod: 'Agregar método',
 		methodsEmpty: 'Ningún método de pago entra en esta billetera todavía.',
 		methodName: 'Nombre del método',
-		reactivate: 'Reactivar',
 		methodsNote:
 			'Los métodos se desactivan en vez de eliminarse; desactivar solo detiene los cobros nuevos. Los movimientos anteriores conservan la billetera en la que entraron.',
 		walletCreateFailed: 'No se pudo crear la billetera.',
-		walletRenameFailed: 'No se pudo cambiar el nombre de la billetera.',
+		walletSaveFailed: 'No se pudieron guardar los cambios de la billetera.',
 		walletStatusFailed: 'No se pudo cambiar el estado de la billetera.',
 		movementsLoadFailed: 'No se pudieron cargar los movimientos de la billetera.',
-		movementRecordFailed: 'No se pudo registrar el movimiento.',
-		methodCreateFailed: 'No se pudo crear el método de pago.',
-		methodUpdateFailed: 'No se pudo actualizar el método de pago.',
-		methodStatusFailed: 'No se pudo cambiar el estado del método de pago.'
+		movementRecordFailed: 'No se pudo registrar el movimiento.'
 	},
 	operationalPayments: {
 		title: 'Pagos',

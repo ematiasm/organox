@@ -618,7 +618,6 @@ export const en = {
 		newWallet: 'New wallet',
 		walletPlaceholder: 'e.g. Cash box',
 		walletName: 'Wallet name',
-		saveName: 'Save name',
 		createWallet: 'Create wallet',
 		walletsEmpty:
 			'No wallets yet. Use the new-wallet card to create one, then add a payment method that pays into it.',
@@ -643,24 +642,19 @@ export const en = {
 		methods: 'Payment methods',
 		methodTotal_one: '{count} method',
 		methodTotal_other: '{count} methods',
-		newMethod: 'New method',
 		methodPlaceholder: 'e.g. Card',
 		paysInto: 'Pays into',
 		selectWallet: 'Select a wallet',
-		createMethod: 'Create method',
+		addMethod: 'Add method',
 		methodsEmpty: 'No payment methods pay into this wallet yet.',
 		methodName: 'Method name',
-		reactivate: 'Reactivate',
 		methodsNote:
 			'Methods are deactivated rather than deleted; deactivating only stops new charges. Past movements keep the wallet they reached.',
 		walletCreateFailed: 'Could not create the wallet.',
-		walletRenameFailed: 'Could not rename the wallet.',
+		walletSaveFailed: 'Could not save the wallet changes.',
 		walletStatusFailed: 'Could not change the wallet status.',
 		movementsLoadFailed: 'Could not load the wallet movements.',
-		movementRecordFailed: 'Could not record the movement.',
-		methodCreateFailed: 'Could not create the payment method.',
-		methodUpdateFailed: 'Could not update the payment method.',
-		methodStatusFailed: 'Could not change the payment method status.'
+		movementRecordFailed: 'Could not record the movement.'
 	},
 	operationalPayments: {
 		title: 'Payments',
