@@ -230,10 +230,10 @@ fn map_unit_violation(err: sqlx::Error) -> RepoError {
 /// cover it by comparing both paths.
 /// A page of products plus the number of products the filters match in total.
 ///
-/// `pattern` is a finished `LIKE` pattern built by [`crate::search::contains`],
-/// not the operator's text: the escaping happens once, in the service, and this
-/// layer only binds it. A raw string here would silently lose substring
-/// matching.
+/// `pattern` are the finished `LIKE` patterns built by [`crate::search::patterns`],
+/// one per word the operator typed, not the operator's text: escaping and
+/// splitting happen once, in the service, and this layer only binds them. A raw
+/// string here would silently lose substring matching.
 ///
 /// `total` is what lets a client tell a full page from the last page. Without
 /// it a caller that pages by `limit`/`offset` can only guess whether more rows
@@ -243,7 +243,7 @@ pub async fn list_products(
     pool: &PgPool,
     kind: Option<ProductKind>,
     include_inactive: bool,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
     group_id: Option<Uuid>,
     category_id: Option<Uuid>,
     limit: i64,
@@ -320,12 +320,9 @@ pub async fn list_products(
           -- A product matches the search through its own name or SKU, or
           -- through the name of its group: searching a group name lists its
           -- variants, which is what makes the group a catalog item.
-          AND (
-              $3::text IS NULL
-              OR p.name ILIKE $3::text ESCAPE E'\\'
-              OR p.sku ILIKE $3::text ESCAPE E'\\'
-              OR p.barcode ILIKE $3::text ESCAPE E'\\'
-              OR g.name ILIKE $3::text ESCAPE E'\\'
+          AND public.search_matches(
+              $3::text[],
+              concat_ws(' ', p.name, p.sku, p.barcode, g.name)
           )
           AND ($4::uuid IS NULL OR p.group_id = $4::uuid)
           AND ($5::uuid IS NULL OR p.category_id = $5::uuid)
@@ -412,7 +409,7 @@ pub async fn count_products(
     pool: &PgPool,
     kind: Option<ProductKind>,
     include_inactive: bool,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
     group_id: Option<Uuid>,
     category_id: Option<Uuid>,
 ) -> Result<i64, RepoError> {
@@ -425,12 +422,9 @@ pub async fn count_products(
           AND ($2::bool OR p.is_active)
           -- The same predicate as `list_products`: a re-count that searched
           -- less would report a total the page can never reach.
-          AND (
-              $3::text IS NULL
-              OR p.name ILIKE $3::text ESCAPE E'\\'
-              OR p.sku ILIKE $3::text ESCAPE E'\\'
-              OR p.barcode ILIKE $3::text ESCAPE E'\\'
-              OR g.name ILIKE $3::text ESCAPE E'\\'
+          AND public.search_matches(
+              $3::text[],
+              concat_ws(' ', p.name, p.sku, p.barcode, g.name)
           )
           AND ($4::uuid IS NULL OR p.group_id = $4::uuid)
           AND ($5::uuid IS NULL OR p.category_id = $5::uuid)
@@ -477,7 +471,7 @@ pub async fn search_catalog(
     pool: &PgPool,
     kind: Option<ProductKind>,
     include_inactive: bool,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<CatalogItem>, i64), RepoError> {
@@ -500,10 +494,9 @@ pub async fn search_catalog(
                     FROM products m
                     WHERE m.group_id = pg.id
                       AND ($2::bool OR m.is_active)
-                      AND (
-                          m.name ILIKE $3::text ESCAPE E'\\'
-                          OR m.sku ILIKE $3::text ESCAPE E'\\'
-                          OR m.barcode ILIKE $3::text ESCAPE E'\\'
+                      AND public.search_matches(
+                          $3::text[],
+                          concat_ws(' ', m.name, m.sku, m.barcode)
                       )
                     ORDER BY m.name, m.id
                     LIMIT 1
@@ -513,20 +506,21 @@ pub async fn search_catalog(
               -- A group is a catalog item made of product variants, so a
               -- caller asking for services rules every group out.
               AND $1::product_kind IS DISTINCT FROM 'service'::public.product_kind
-              AND (
-                  $3::text IS NULL
-                  OR pg.name ILIKE $3::text ESCAPE E'\\'
-                  -- A group is a catalog item: its variants make it findable.
-                  OR EXISTS (
-                      SELECT 1
-                      FROM products m
-                      WHERE m.group_id = pg.id
-                        AND ($2::bool OR m.is_active)
-                        AND (
-                            m.name ILIKE $3::text ESCAPE E'\\'
-                            OR m.sku ILIKE $3::text ESCAPE E'\\'
-                            OR m.barcode ILIKE $3::text ESCAPE E'\\'
-                        )
+              AND public.search_matches(
+                  $3::text[],
+                  concat_ws(
+                      ' ',
+                      pg.name,
+                      -- A group is a catalog item: its variants make it findable.
+                      (
+                          SELECT string_agg(
+                              concat_ws(' ', m.name, m.sku, m.barcode),
+                              ' '
+                          )
+                          FROM products m
+                          WHERE m.group_id = pg.id
+                            AND ($2::bool OR m.is_active)
+                      )
                   )
               )
             UNION ALL
@@ -544,11 +538,9 @@ pub async fn search_catalog(
             WHERE ($2::bool OR p.is_active)
               AND p.group_id IS NULL
               AND ($1::product_kind IS NULL OR p.kind = $1::product_kind)
-              AND (
-                  $3::text IS NULL
-                  OR p.name ILIKE $3::text ESCAPE E'\\'
-                  OR p.sku ILIKE $3::text ESCAPE E'\\'
-                  OR p.barcode ILIKE $3::text ESCAPE E'\\'
+              AND public.search_matches(
+                  $3::text[],
+                  concat_ws(' ', p.name, p.sku, p.barcode)
               )
         )
         SELECT
@@ -765,7 +757,7 @@ async fn count_catalog_items(
     pool: &PgPool,
     kind: Option<ProductKind>,
     include_inactive: bool,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
 ) -> Result<i64, RepoError> {
     let total = sqlx::query!(
         r#"
@@ -774,19 +766,20 @@ async fn count_catalog_items(
             FROM product_groups pg
             WHERE ($2::bool OR pg.is_active)
               AND $1::product_kind IS DISTINCT FROM 'service'::public.product_kind
-              AND (
-                  $3::text IS NULL
-                  OR pg.name ILIKE $3::text ESCAPE E'\\'
-                  OR EXISTS (
-                      SELECT 1
-                      FROM products m
-                      WHERE m.group_id = pg.id
-                        AND ($2::bool OR m.is_active)
-                        AND (
-                            m.name ILIKE $3::text ESCAPE E'\\'
-                            OR m.sku ILIKE $3::text ESCAPE E'\\'
-                            OR m.barcode ILIKE $3::text ESCAPE E'\\'
-                        )
+              AND public.search_matches(
+                  $3::text[],
+                  concat_ws(
+                      ' ',
+                      pg.name,
+                      (
+                          SELECT string_agg(
+                              concat_ws(' ', m.name, m.sku, m.barcode),
+                              ' '
+                          )
+                          FROM products m
+                          WHERE m.group_id = pg.id
+                            AND ($2::bool OR m.is_active)
+                      )
                   )
               )
             UNION ALL
@@ -795,11 +788,9 @@ async fn count_catalog_items(
             WHERE ($2::bool OR p.is_active)
               AND p.group_id IS NULL
               AND ($1::product_kind IS NULL OR p.kind = $1::product_kind)
-              AND (
-                  $3::text IS NULL
-                  OR p.name ILIKE $3::text ESCAPE E'\\'
-                  OR p.sku ILIKE $3::text ESCAPE E'\\'
-                  OR p.barcode ILIKE $3::text ESCAPE E'\\'
+              AND public.search_matches(
+                  $3::text[],
+                  concat_ws(' ', p.name, p.sku, p.barcode)
               )
         )
         SELECT COUNT(*) AS "count!" FROM matched
@@ -1387,7 +1378,7 @@ pub async fn create_group(pool: &PgPool, new: NewGroup<'_>) -> Result<Uuid, Repo
 pub async fn list_groups(
     pool: &PgPool,
     include_inactive: bool,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<ProductGroupWithMemberCount>, i64), RepoError> {
@@ -1409,7 +1400,7 @@ pub async fn list_groups(
             COUNT(*) OVER () AS "total!"
         FROM product_groups g
         WHERE ($1::bool OR g.is_active)
-          AND ($2::text IS NULL OR g.name ILIKE $2::text ESCAPE E'\\')
+          AND public.search_matches($2::text[], g.name)
         ORDER BY g.name, g.id
         LIMIT $3 OFFSET $4
         "#,
@@ -1450,14 +1441,14 @@ pub async fn list_groups(
 pub async fn count_groups(
     pool: &PgPool,
     include_inactive: bool,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
 ) -> Result<i64, RepoError> {
     let total = sqlx::query!(
         r#"
         SELECT COUNT(*) AS "count!"
         FROM product_groups g
         WHERE ($1::bool OR g.is_active)
-          AND ($2::text IS NULL OR g.name ILIKE $2::text ESCAPE E'\\')
+          AND public.search_matches($2::text[], g.name)
         "#,
         include_inactive,
         pattern,
@@ -1923,7 +1914,7 @@ pub async fn create_category(pool: &PgPool, new: NewCategory<'_>) -> Result<Uuid
 pub async fn list_categories(
     pool: &PgPool,
     include_inactive: bool,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<CategoryWithProductCount>, i64), RepoError> {
@@ -1942,7 +1933,7 @@ pub async fn list_categories(
             COUNT(*) OVER () AS "total!"
         FROM categories c
         WHERE ($1::bool OR c.is_active)
-          AND ($2::text IS NULL OR c.name ILIKE $2::text ESCAPE E'\\')
+          AND public.search_matches($2::text[], c.name)
         ORDER BY lower(c.name), c.id
         LIMIT $3 OFFSET $4
         "#,
@@ -1979,14 +1970,14 @@ pub async fn list_categories(
 pub async fn count_categories(
     pool: &PgPool,
     include_inactive: bool,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
 ) -> Result<i64, RepoError> {
     let total = sqlx::query!(
         r#"
         SELECT COUNT(*) AS "count!"
         FROM categories c
         WHERE ($1::bool OR c.is_active)
-          AND ($2::text IS NULL OR c.name ILIKE $2::text ESCAPE E'\\')
+          AND public.search_matches($2::text[], c.name)
         "#,
         include_inactive,
         pattern,

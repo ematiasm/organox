@@ -336,8 +336,11 @@ CREATE INDEX products_group_id_idx ON public.products (group_id)
 ### Substring search and its trigram indexes
 
 The migrations enable `pg_trgm` and index the four texts every search reads
-with `gin_trgm_ops`. Without them, `ILIKE '%text%'` cannot use a B-tree: a
-leading wildcard turns every search into a sequential scan.
+with `gin_trgm_ops`. Search runs through `public.search_matches(tokens, haystack)`,
+which folds accents and case on both sides and requires every whitespace-separated
+word from the box to match somewhere in the record's searched fields, in any order.
+Without the trigram indexes, the `ILIKE '%word%'` inside that helper cannot use a
+B-tree: a leading wildcard turns every search into a sequential scan.
 
 | Index | Serves |
 |---|---|
@@ -513,8 +516,11 @@ left behind.
 
 ### Searching a catalog of groups
 
-Both searches escape the operator's text through `src/search.rs`, so `%` and `_`
-are characters to find, never wildcards.
+Both searches normalize the operator's box through `src/search.rs` and match it
+with `public.search_matches`: whitespace splits the box into words, each word is
+escaped and matched case- and accent-insensitively, every word must appear in the
+searched fields in any order, and `%`, `_` and `\` are characters to find, never
+wildcards. A blank box means no filter.
 
 `GET /api/v1/products` keeps its response shape and matches the text against
 `products.name`, `products.sku`, `products.barcode` **and** the name of the
@@ -646,11 +652,15 @@ operational work: `owner` and `manager` can do it.
 
 `limit` is capped at 200: a `limit` of 10 million is a DoS by query.
 
-`search` is a case-insensitive substring match on the name, the SKU, the
-barcode, and the name of the product's group, and the text is escaped before it
-becomes a `LIKE` pattern (`src/search.rs`): `%` and `_` typed by an operator are
-characters to find, not wildcards, so a product whose name contains one is
-searchable like any other. A group name therefore lists its variants in this flat list; see
+`search` is a case- and accent-insensitive, word-order-insensitive match on the
+name, the SKU, the barcode, and the name of the product's group: whitespace
+splits the box into words, every typed word must match somewhere in those fields
+and may appear in any order (`chango azucar` finds `Azúcar Chango`). The text is
+normalized and escaped before it becomes a `LIKE` pattern (`src/search.rs` and
+`public.search_matches`): `%`, `_` and `\` typed by an operator are characters
+to find, not wildcards, so a product whose name contains one is searchable like
+any other, and a blank box means no filter. A group name therefore lists its
+variants in this flat list; see
 [Product groups](#product-groups) for the equivalents endpoint.
 
 The list response is `{ items, limit, offset, total }`. `total` is how many

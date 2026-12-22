@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT COUNT(*) AS \"count!\"\n        FROM product_groups g\n        WHERE ($1::bool OR g.is_active)\n          AND ($2::text IS NULL OR g.name ILIKE $2::text ESCAPE E'\\\\')\n        ",
+  "query": "\n        SELECT COUNT(*) AS \"count!\"\n        FROM product_groups g\n        WHERE ($1::bool OR g.is_active)\n          AND public.search_matches($2::text[], g.name)\n        ",
   "describe": {
     "columns": [
       {
@@ -13,12 +13,12 @@
     "parameters": {
       "Left": [
         "Bool",
-        "Text"
+        "TextArray"
       ]
     },
     "nullable": [
       null
     ]
   },
-  "hash": "d95af3abfc920a70c52a14b21262c32aeb1e6cc4febf43c72ab5adf0ce29c363"
+  "hash": "d98deb064b16cb1f1dc0dc4b67810f6b80d999483b8005cf26520838ea42e2fa"
 }
