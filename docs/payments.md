@@ -161,9 +161,12 @@ zero-cash/100%-on-account documents never create a `payments` row.
   - `payment_method_id`: payments with at least one tender using this method
   - `customer_id` / `supplier_id`: counterparty filter
   - `from` / `to`: inclusive RFC 3339 timestamp bounds on `created_at`
-  - `q`: case-insensitive substring search (with SQL `LIKE` escaping) across
+  - `q`: case- and accent-insensitive, word-order-insensitive search across
     `doc_number` (raw or `PAY-`/`PAG-` prefixed), tender `reference_number`,
-    tender or payment `note`, customer name, and supplier name
+    tender or payment `note`, customer name, and supplier name; whitespace
+    splits the box into words, every word must match somewhere in those fields
+    in any order, and `%`, `_` and `\` are literal text, never wildcards (a
+    blank box means no filter)
   - `limit` (default 50, clamped to 1..=200) and `offset` (default 0, clamped >= 0)
 - **`GET /api/v1/payments/{id}`** returns the full payment header
   (`journal_entry_id`, counterparty, linked document ID and `doc_number`,

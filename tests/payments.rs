@@ -1644,6 +1644,104 @@ async fn operational_payments_list_filters_pagination_detail_and_rbac(pool: PgPo
     assert_eq!(mgr_detail["id"], sale_payment_id.to_string());
 }
 
+/// The operational payments box folds accents and accepts the words in any
+/// order across its haystack (the customer name here).
+#[sqlx::test]
+async fn operational_payments_search_folds_accents_and_ignores_word_order(pool: PgPool) {
+    let (_owner_id, owner_cookie) = login_as(&pool, "owner", "Store Owner", Role::Owner).await;
+    let wallet = create_wallet(&pool, &owner_cookie, "Cash Box").await;
+    let method = create_method(&pool, &owner_cookie, "Cash", wallet).await;
+    let product = uuid_field(
+        &req_expect(
+            &pool,
+            &owner_cookie,
+            "POST",
+            "/api/v1/products",
+            Some(json!({ "kind": "product", "name": "Espresso Beans", "price": "50.00" })),
+            StatusCode::CREATED,
+        )
+        .await,
+        "id",
+    );
+    req_expect(
+        &pool,
+        &owner_cookie,
+        "POST",
+        &format!("/api/v1/products/{product}/movements"),
+        Some(json!({ "reason": "purchase", "quantity": "5", "unit_cost": "10.00" })),
+        StatusCode::CREATED,
+    )
+    .await;
+    let customer = uuid_field(
+        &req_expect(
+            &pool,
+            &owner_cookie,
+            "POST",
+            "/api/v1/customers",
+            Some(json!({ "name": "Azúcar Chango" })),
+            StatusCode::CREATED,
+        )
+        .await,
+        "id",
+    );
+    let sale_id = uuid_field(
+        &req_expect(
+            &pool,
+            &owner_cookie,
+            "POST",
+            "/api/v1/sales/draft",
+            None,
+            StatusCode::CREATED,
+        )
+        .await,
+        "id",
+    );
+    req_expect(
+        &pool,
+        &owner_cookie,
+        "PUT",
+        &format!("/api/v1/sales/{sale_id}/customer"),
+        Some(json!({ "customer_id": customer })),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    req_expect(
+        &pool,
+        &owner_cookie,
+        "POST",
+        &format!("/api/v1/sales/{sale_id}/items"),
+        Some(json!({ "product_id": product, "quantity": "1" })),
+        StatusCode::OK,
+    )
+    .await;
+    req_expect(
+        &pool,
+        &owner_cookie,
+        "POST",
+        &format!("/api/v1/sales/{sale_id}/complete"),
+        Some(json!({
+            "payments": [{ "payment_method_id": method, "amount": "50.00" }],
+            "on_account": "0.00"
+        })),
+        StatusCode::OK,
+    )
+    .await;
+
+    for query in ["azucar", "chango%20azucar", "AZUCAR%20%20chango"] {
+        let list = get_ok(&pool, &owner_cookie, &format!("/api/v1/payments?q={query}")).await;
+        assert_eq!(list["total"], 1, "q={query}: {list}");
+        assert_eq!(
+            list["items"][0]["customer_name"], "Azúcar Chango",
+            "q={query}"
+        );
+    }
+    assert_eq!(
+        get_ok(&pool, &owner_cookie, "/api/v1/payments?q=chango%20norte").await["total"],
+        0,
+        "a word that matches nothing rejects the row"
+    );
+}
+
 #[sqlx::test]
 async fn wallet_movements_enrich_operational_payments_and_preserve_manual_and_legacy_rows(
     pool: PgPool,

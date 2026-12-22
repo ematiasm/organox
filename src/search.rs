@@ -52,10 +52,7 @@ pub fn patterns(raw: &str) -> Vec<String> {
 
 /// The operator's single word as a literal `LIKE` pattern for a substring
 /// match.
-///
-/// Transitional: modules whose search is not migrated yet still bind this one
-/// pattern; the function becomes private once the last module migrates.
-pub fn contains(raw: &str) -> String {
+fn contains(raw: &str) -> String {
     let mut pattern = String::with_capacity(raw.len() + 2);
     pattern.push('%');
     for ch in raw.chars() {

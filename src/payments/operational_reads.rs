@@ -188,7 +188,7 @@ where
 async fn count_operational_payments(
     pool: &PgPool,
     filter: &OperationalPaymentsFilter,
-    q_pattern: Option<&str>,
+    q_pattern: Option<&[String]>,
 ) -> Result<i64, RepoError> {
     let row = sqlx::query!(
         r#"
@@ -220,22 +220,24 @@ async fn count_operational_payments(
           AND ($6::uuid IS NULL OR p.supplier_id = $6)
           AND ($7::timestamptz IS NULL OR p.created_at >= $7)
           AND ($8::timestamptz IS NULL OR p.created_at <= $8)
-          AND (
-              $9::text IS NULL
-              OR CAST(p.doc_number AS TEXT) ILIKE $9::text ESCAPE E'\\'
-              OR ('PAY-' || CAST(p.doc_number AS TEXT)) ILIKE $9::text ESCAPE E'\\'
-              OR ('PAG-' || CAST(p.doc_number AS TEXT)) ILIKE $9::text ESCAPE E'\\'
-              OR p.note ILIKE $9::text ESCAPE E'\\'
-              OR c.name ILIKE $9::text ESCAPE E'\\'
-              OR sup.name ILIKE $9::text ESCAPE E'\\'
-              OR EXISTS (
-                  SELECT 1
-                  FROM payment_tenders pt_q
-                  WHERE pt_q.payment_id = p.id
-                    AND (
-                        pt_q.reference_number ILIKE $9::text ESCAPE E'\\'
-                        OR pt_q.note ILIKE $9::text ESCAPE E'\\'
-                    )
+          AND public.search_matches(
+              $9::text[],
+              concat_ws(
+                  ' ',
+                  p.doc_number::text,
+                  'PAY-' || p.doc_number::text,
+                  'PAG-' || p.doc_number::text,
+                  p.note,
+                  c.name,
+                  sup.name,
+                  (
+                      SELECT string_agg(
+                          concat_ws(' ', pt_q.reference_number, pt_q.note),
+                          ' '
+                      )
+                      FROM payment_tenders pt_q
+                      WHERE pt_q.payment_id = p.id
+                  )
               )
           )
         "#,
@@ -266,7 +268,7 @@ pub async fn list_operational_payments(
         .q
         .as_deref()
         .and_then(crate::search::normalize)
-        .map(|term| crate::search::contains(&term));
+        .map(|term| crate::search::patterns(&term));
 
     let rows = sqlx::query!(
         r#"
@@ -330,22 +332,24 @@ pub async fn list_operational_payments(
           AND ($6::uuid IS NULL OR p.supplier_id = $6)
           AND ($7::timestamptz IS NULL OR p.created_at >= $7)
           AND ($8::timestamptz IS NULL OR p.created_at <= $8)
-          AND (
-              $9::text IS NULL
-              OR CAST(p.doc_number AS TEXT) ILIKE $9::text ESCAPE E'\\'
-              OR ('PAY-' || CAST(p.doc_number AS TEXT)) ILIKE $9::text ESCAPE E'\\'
-              OR ('PAG-' || CAST(p.doc_number AS TEXT)) ILIKE $9::text ESCAPE E'\\'
-              OR p.note ILIKE $9::text ESCAPE E'\\'
-              OR c.name ILIKE $9::text ESCAPE E'\\'
-              OR sup.name ILIKE $9::text ESCAPE E'\\'
-              OR EXISTS (
-                  SELECT 1
-                  FROM payment_tenders pt_q
-                  WHERE pt_q.payment_id = p.id
-                    AND (
-                        pt_q.reference_number ILIKE $9::text ESCAPE E'\\'
-                        OR pt_q.note ILIKE $9::text ESCAPE E'\\'
-                    )
+          AND public.search_matches(
+              $9::text[],
+              concat_ws(
+                  ' ',
+                  p.doc_number::text,
+                  'PAY-' || p.doc_number::text,
+                  'PAG-' || p.doc_number::text,
+                  p.note,
+                  c.name,
+                  sup.name,
+                  (
+                      SELECT string_agg(
+                          concat_ws(' ', pt_q.reference_number, pt_q.note),
+                          ' '
+                      )
+                      FROM payment_tenders pt_q
+                      WHERE pt_q.payment_id = p.id
+                  )
               )
           )
         ORDER BY p.created_at DESC, p.id DESC
