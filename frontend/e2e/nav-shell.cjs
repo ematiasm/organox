@@ -82,7 +82,7 @@ async function login(page) {
 			// whether a sale may complete without enough stock. The owner-only
 			// "Business" item closes the System group (business profile tab).
 			const expected =
-				'Sale, Sales, Purchases, Payments, Products, Customers, Suppliers, Receivables, Payables, Movements, Payments, Sales and stock, System, Business';
+				'Sale, Sales, Purchases, Payments, Products, Customers, Suppliers, Receivables, Payables, Movements, Wallets, Sales and stock, System, Business';
 			check('R1', `${path}: canonical navigation`, links === expected, `"${links}" != "${expected}"`);
 		}
 	}

@@ -150,9 +150,16 @@ async function openWalletDrawer(page, walletName) {
 	const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 	const page = await ctx.newPage();
 	const errors = [];
+	// One simulated PATCH failure is expected: its 409 resource error is not a page bug.
+	let expectedSimulated409 = false;
 	page.on('pageerror', (e) => errors.push(String(e)));
 	page.on('console', (m) => {
-		if (m.type() === 'error') errors.push(m.text());
+		if (m.type() !== 'error') return;
+		if (expectedSimulated409 && m.text().includes('409')) {
+			expectedSimulated409 = false;
+			return;
+		}
+		errors.push(m.text());
 	});
 
 	try {
@@ -332,10 +339,12 @@ async function openWalletDrawer(page, walletName) {
 				})
 			});
 		});
+		expectedSimulated409 = true;
 		await methodDrawer.getByRole('button', { name: 'Save' }).click();
 		const rowAlert = methodRowNow.locator('[role="alert"]');
 		await rowAlert.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
 		const rowAlertText = (await rowAlert.count()) > 0 ? await rowAlert.innerText() : '';
+		expectedSimulated409 = false;
 		check(
 			'P6',
 			'a failed method save shows the error next to that method row',
