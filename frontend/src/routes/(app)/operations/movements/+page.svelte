@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { Badge } from '$lib/components/ui/badge';
+	import MovementDocumentDetail from '$lib/components/movement-document-detail.svelte';
+	import { Sheet, SheetContent } from '$lib/components/ui/sheet';
 	import {
 		Table,
 		TableBody,
@@ -9,12 +11,15 @@
 		TableRow
 	} from '$lib/components/ui/table';
 	import { cn } from '$lib/utils';
-	import type { MovementReason } from '$lib/api/client';
+	import type { MovementReason, MovementSource } from '$lib/api/client';
 	import { formatDateTime, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { MOVEMENT_REASON_LABEL, labelKey } from '$lib/i18n/enums.ts';
 	import type { MovementRow } from './+page';
 
 	let { data } = $props();
+
+	/** The movement whose originating document is open in the detail drawer. */
+	let inspectedSource = $state<MovementSource | null>(null);
 
 	/** The wire reason becomes a label key; the product drawer shows the same words. */
 	function reasonLabel(reason: MovementReason): string {
@@ -68,7 +73,11 @@
 			</TableHeader>
 			<TableBody>
 				{#each data.movements as movement (movement.id)}
-					<TableRow>
+					{@const source = movement.source ?? null}
+					<TableRow
+						class={cn(source && 'cursor-pointer')}
+						onclick={source ? () => (inspectedSource = source) : undefined}
+					>
 						<TableCell class="text-muted-foreground">{formatDateTime(movement.created_at)}</TableCell>
 						<TableCell>{movement.product_name}</TableCell>
 						<TableCell class="font-mono text-xs text-muted-foreground">
@@ -85,7 +94,24 @@
 						<TableCell class="text-muted-foreground"
 							>{movement.operator?.display_name ?? t('common.none')}</TableCell
 						>
-						<TableCell class="text-muted-foreground">{movement.note ?? t('common.none')}</TableCell>
+						<TableCell class="text-muted-foreground">
+							{#if source}
+								<button
+									type="button"
+									class="rounded-sm text-left underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+									aria-label={t('movements.openDocument')}
+									title={t('movements.openDocument')}
+									onclick={(event) => {
+										event.stopPropagation();
+										inspectedSource = source;
+									}}
+								>
+									{movement.note ?? t('common.none')}
+								</button>
+							{:else}
+								{movement.note ?? t('common.none')}
+							{/if}
+						</TableCell>
 					</TableRow>
 				{/each}
 			</TableBody>
@@ -102,3 +128,11 @@
 		{/if}
 	</p>
 {/if}
+
+<Sheet open={inspectedSource !== null} onOpenChange={(open) => !open && (inspectedSource = null)}>
+	<SheetContent side="right" class="gap-0 overflow-y-auto p-0 sm:max-w-[580px]">
+		{#if inspectedSource}
+			<MovementDocumentDetail source={inspectedSource} />
+		{/if}
+	</SheetContent>
+</Sheet>

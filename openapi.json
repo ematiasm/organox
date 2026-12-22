@@ -8982,6 +8982,17 @@
             "type": "string",
             "description": "Signed quantity: what the client needs to show the stock effect without\nreplicating the sign rule."
           },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MovementSource",
+                "description": "The document that caused this movement; `null` for hand-recorded\n`adjustment` and `loss` rows."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "unit_cost": {
             "type": [
               "string",
@@ -8989,6 +9000,97 @@
             ]
           }
         }
+      },
+      "MovementSource": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "sale"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "purchase"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "sale_id",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "credit_note"
+                ]
+              },
+              "sale_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "purchase_id",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "purchase_return"
+                ]
+              },
+              "purchase_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          }
+        ],
+        "description": "The document that originated a stock movement.\n\nHand-recorded `adjustment` and `loss` movements have no source; every other\nmovement points at the document whose completion or reversal wrote it. A\ncredit note travels with its sale and a purchase return with its purchase,\nso a client can open the document without a second lookup."
       },
       "OperationalPaymentDetailResponse": {
         "type": "object",

@@ -1066,6 +1066,14 @@ async fn http_flow_creates_product_and_moves_stock(pool: PgPool) {
     assert_eq!(items[0]["operator"]["id"], user_id.to_string());
     assert_eq!(items[0]["operator"]["display_name"], "user_a");
     assert!(items[0].get("created_by").is_none());
+    assert!(
+        items[0].get("source").is_some(),
+        "every movement response carries a source field"
+    );
+    assert!(
+        items[0]["source"].is_null(),
+        "a manual movement has no originating document"
+    );
 }
 
 #[sqlx::test]

@@ -4,6 +4,7 @@
 		ApiError,
 		type Category,
 		type Movement,
+		type MovementSource,
 		type Product,
 		type ProductGroup,
 		type ProductKind,
@@ -12,6 +13,8 @@
 	} from '$lib/api/client';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
+	import { Dialog, DialogContent } from '$lib/components/ui/dialog';
+	import MovementDocumentDetail from '$lib/components/movement-document-detail.svelte';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import * as Select from '$lib/components/ui/select';
@@ -81,6 +84,9 @@
 		/** A sibling variant was picked: the page opens it through the same `?id`. */
 		onOpenProduct: (id: string) => void;
 	} = $props();
+
+	/** The movement whose originating document is open in the modal window. */
+	let inspectedSource = $state<MovementSource | null>(null);
 
 	/** A wire value becomes a label key, so the catalog owns every visible word. */
 	function kindLabel(kind: ProductKind): string {
@@ -820,6 +826,25 @@
 	);
 </script>
 
+{#snippet movementContent(movement: Movement)}
+	<div class="min-w-0">
+		<Badge variant="outline" class="text-[10px] uppercase">
+			{reasonLabel(movement.reason)}
+		</Badge>
+		<p class="mt-1 truncate text-xs text-muted-foreground">
+			{movement.note ?? t('common.none')}
+		</p>
+	</div>
+	<div class="shrink-0 text-right">
+		<p class="tabular-nums text-sm font-medium" class:text-destructive={isOut(movement)}>
+			{movement.signed_quantity}
+		</p>
+		<p class="text-[10px] text-muted-foreground">
+			{formatDateTime(movement.created_at)}{#if movement.operator} · {movement.operator.display_name}{/if}
+		</p>
+	</div>
+{/snippet}
+
 <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
 	<SheetContent side="right" class="overflow-y-auto sm:max-w-xl lg:max-w-2xl">
 		{#if creating || (product && editing)}
@@ -1431,26 +1456,23 @@
 				{:else}
 					<ul class="divide-y divide-border overflow-hidden rounded-lg border border-border bg-muted/20">
 						{#each movements as movement (movement.id)}
-							<li class="flex items-start justify-between gap-2 px-3 py-2">
-								<div class="min-w-0">
-									<Badge variant="outline" class="text-[10px] uppercase">
-										{reasonLabel(movement.reason)}
-									</Badge>
-									<p class="mt-1 truncate text-xs text-muted-foreground">
-										{movement.note ?? t('common.none')}
-									</p>
-								</div>
-								<div class="shrink-0 text-right">
-									<p
-										class="tabular-nums text-sm font-medium"
-										class:text-destructive={isOut(movement)}
+							{@const source = movement.source ?? null}
+							<li>
+								{#if source}
+									<button
+										type="button"
+										class="flex w-full items-start justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none focus-visible:ring-inset"
+										aria-label={t('products.openDocument')}
+										title={t('products.openDocument')}
+										onclick={() => (inspectedSource = source)}
 									>
-										{movement.signed_quantity}
-									</p>
-									<p class="text-[10px] text-muted-foreground">
-										{formatDateTime(movement.created_at)}{#if movement.operator} · {movement.operator.display_name}{/if}
-									</p>
-								</div>
+										{@render movementContent(movement)}
+									</button>
+								{:else}
+									<div class="flex items-start justify-between gap-2 px-3 py-2">
+										{@render movementContent(movement)}
+									</div>
+								{/if}
 							</li>
 						{/each}
 					</ul>
@@ -1472,3 +1494,13 @@
 		{/if}
 	</SheetContent>
 </Sheet>
+
+<!-- The movement already lives inside this drawer, so its document opens in a
+     modal window instead of a second drawer. -->
+<Dialog open={inspectedSource !== null} onOpenChange={(open) => !open && (inspectedSource = null)}>
+	<DialogContent class="max-h-[85vh] gap-0 overflow-y-auto p-0 sm:max-w-xl" data-slot="movement-document-dialog">
+		{#if inspectedSource}
+			<MovementDocumentDetail source={inspectedSource} />
+		{/if}
+	</DialogContent>
+</Dialog>

@@ -7,7 +7,7 @@ sources:
   - src/search.rs
   - migrations/0001_init.sql
   - tests/catalog.rs
-verified: f53bfa9
+verified: 2fd0efd
 status: current
 ---
 
@@ -80,6 +80,13 @@ and `purchase_return_reversal`, and forbids every source on
 completed sales, purchases, credit notes, and purchase returns populate their
 matching column (`sale_id`, `purchase_id`, `credit_note_id`, or
 `purchase_return_id`).
+
+`MovementResponse.source` exposes that link to clients as a tagged union
+(`null` for manual movements): `{ kind: "sale", id }`,
+`{ kind: "purchase", id }`, `{ kind: "credit_note", id, sale_id }`, and
+`{ kind: "purchase_return", id, purchase_id }`. A credit note and a purchase
+return carry their parent document id so a client can open the document's own
+screen without a second lookup.
 
 ## Sign: quantity is always positive
 
@@ -632,7 +639,7 @@ operational work: `owner` and `manager` can do it.
 | PATCH | `/api/v1/products/{id}` | Updates only the fields supplied |
 | POST | `/api/v1/products/{id}/deactivate` | Soft-deactivate, idempotent |
 | GET | `/api/v1/products/{id}/supplier-costs` | Read-only per-supplier cost history (`previous_cost`, `current_cost`, `change_percent`, `current_cost_updated_at`, `last_purchase_id`, supplier name/status) recorded from completed purchases with `unit_cost > 0` |
-| GET | `/api/v1/products/{id}/movements` | History, newest first; each `MovementResponse` carries `operator: { id, display_name } \| null` (`ActorRef`, preserved if deactivated; `null` only when `created_by` is `NULL`, never because a referenced user was deleted) instead of a raw `created_by` UUID |
+| GET | `/api/v1/products/{id}/movements` | History, newest first; each `MovementResponse` carries `operator: { id, display_name } \| null` (`ActorRef`, preserved if deactivated; `null` only when `created_by` is `NULL`, never because a referenced user was deleted) instead of a raw `created_by` UUID, and `source` naming the document that originated the movement (`null` for manual `adjustment`/`loss`) |
 | POST | `/api/v1/products/{id}/movements` | Records a movement |
 | GET | `/api/v1/product-units` | The whole unit collection with product counts (`include_inactive`); no pagination, search or `total` |
 | POST | `/api/v1/product-units` | Create a unit (`code`, `name`, `allows_fractional`); `201` |

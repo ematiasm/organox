@@ -386,6 +386,7 @@ export const es = {
 		onHand: 'Disponible',
 		createdUpdated: 'Creado {created} · Actualizado {updated}',
 		movements: 'Movimientos de stock',
+		openDocument: 'Abrir documento',
 		noMovements: 'Todavía no hay movimientos registrados.',
 		movementsTruncated:
 			'Del más nuevo al más antiguo. El endpoint devuelve hasta 50; pueden existir movimientos anteriores.',
@@ -1320,6 +1321,8 @@ export const es = {
 			returnTotal: 'Total de la devolución',
 			payableCancelled: 'Cuenta por pagar cancelada',
 			creditGranted: 'Crédito otorgado',
+			customerDebtCancelled: 'Deuda cancelada',
+			customerCreditGranted: 'Crédito otorgado al cliente',
 			purchaseReturnMissing:
 				'El detalle de la devolución de compra no está en el resumen de la compra.',
 			entryId: 'ID del asiento',
@@ -1377,6 +1380,7 @@ export const es = {
 	},
 	movements: {
 		title: 'Movimientos',
+		openDocument: 'Abrir documento',
 		acrossAll_one: 'Actividad reciente en el único producto del catálogo.',
 		acrossAll_other: 'Actividad reciente en los {count} productos del catálogo.',
 		acrossFirst_one: 'Actividad reciente en el primer producto de {total} del catálogo.',

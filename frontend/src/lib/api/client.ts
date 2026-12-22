@@ -98,6 +98,7 @@ export type Payables = components['schemas']['PayablesResponse'];
 export type PayableSupplier = components['schemas']['PayableSupplierResponse'];
 export type PayablesAgingBuckets = components['schemas']['PayablesAgingBucketsResponse'];
 export type Movement = components['schemas']['MovementResponse'];
+export type MovementSource = components['schemas']['MovementSource'];
 export type MovementReason = components['schemas']['MovementReason'];
 export type Role = components['schemas']['Role'];
 export type ActorRef = components['schemas']['ActorRef'];
