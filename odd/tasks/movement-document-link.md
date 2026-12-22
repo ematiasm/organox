@@ -13,8 +13,8 @@ Objective: let an operator click a stock movement and open the document that cau
 - [x] T2 | S1 | inline | commit `2fd0efd`: make movements clickable and open the originating document (product drawer, movements screen, document deep links, i18n).
 - [x] T3 | S1 | inline | commit `504a936`: update docs and run the full check.
 
-- [x] T4 | S2 | inline | commit `pending`: shared document detail component rendered in a drawer on the Movements panel and in a modal dialog from the Products drawer (all four document types).
-- [x] T5 | S2 | inline | commit `pending`: remove the now-unused movement deep-link wiring (sales/purchases/credit-note loaders and movementDocumentHref helper) and verify.
+- [x] T4 | S2 | inline | commit `0877d66`: shared document detail component rendered in a drawer on the Movements panel and in a modal dialog from the Products drawer (all four document types).
+- [x] T5 | S2 | inline | commit `0877d66`: remove the now-unused movement deep-link wiring (sales/purchases/credit-note loaders and movementDocumentHref helper) and verify.
 
 ## Log
 
