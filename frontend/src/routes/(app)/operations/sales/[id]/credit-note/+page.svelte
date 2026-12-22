@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { invalidateAll } from '$app/navigation';
+	import { afterNavigate, invalidateAll } from '$app/navigation';
 	import {
 		api,
 		ApiError,
@@ -50,8 +50,9 @@
 	let created = $state<CreditNote | null>(null);
 	let reverseTarget = $state<CreditNote | null>(null);
 
-	// A movement deep link names one already-issued note: bring its row into view.
-	$effect(() => {
+	// A movement deep link names one already-issued note: bring its row into view
+	// once the router's own scroll reset has run, so the scroll is not undone.
+	afterNavigate(() => {
 		if (typeof document === 'undefined') return;
 		const id = data.focusedNoteId;
 		if (!id) return;
