@@ -82,10 +82,10 @@ fn is_tax_id_violation(err: &sqlx::Error) -> bool {
 
 /// A page of customers plus how many the filters match in total.
 ///
-/// `pattern` is a finished `LIKE` pattern built by [`crate::search::contains`],
-/// not the operator's text: the escaping happens once, in the service, and this
-/// layer only binds it. A raw string here would silently lose substring
-/// matching.
+/// `patterns` are the finished `LIKE` patterns built by [`crate::search::patterns`],
+/// one per word the operator typed, not the operator's text: escaping and
+/// splitting happen once, in the service, and this layer only binds them. A raw
+/// string here would silently lose substring matching.
 ///
 /// `total` is what lets the screen tell a full page from the last one. Every row
 /// of a page carries the same value; an empty page carries none and reports
@@ -93,7 +93,7 @@ fn is_tax_id_violation(err: &sqlx::Error) -> bool {
 pub async fn list_customers(
     pool: &PgPool,
     include_inactive: bool,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<Customer>, i64), RepoError> {
@@ -116,12 +116,9 @@ pub async fn list_customers(
             FROM customers c
             WHERE ($1::bool OR c.is_active)
               -- One box at the counter: the operator types either a name or a
-              -- document fragment and must not have to say which.
-              AND (
-                    $2::text IS NULL
-                    OR c.name ILIKE $2::text ESCAPE E'\\'
-                    OR c.tax_id ILIKE $2::text ESCAPE E'\\'
-              )
+              -- document fragment and must not have to say which. Every word
+              -- must appear in either field, in any order.
+              AND public.search_matches($2::text[], concat_ws(' ', c.name, c.tax_id))
             -- `lower(name)` is what `customers_name_lower_idx` indexes, and it is
             -- the order an operator scanning the list expects: byte order would
             -- file every capitalized name ahead of every lower-case one.
@@ -184,18 +181,14 @@ pub async fn list_customers(
 pub async fn count_customers(
     pool: &PgPool,
     include_inactive: bool,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
 ) -> Result<i64, RepoError> {
     let count = sqlx::query!(
         r#"
         SELECT COUNT(*) AS "count!"
         FROM customers c
         WHERE ($1::bool OR c.is_active)
-          AND (
-                $2::text IS NULL
-                OR c.name ILIKE $2::text ESCAPE E'\\'
-                OR c.tax_id ILIKE $2::text ESCAPE E'\\'
-          )
+          AND public.search_matches($2::text[], concat_ws(' ', c.name, c.tax_id))
         "#,
         include_inactive,
         pattern,

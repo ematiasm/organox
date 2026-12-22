@@ -170,10 +170,10 @@ pub async fn list_purchases(
     let offset = offset.max(0);
     let supplier_pattern = supplier_search
         .and_then(crate::search::normalize)
-        .map(|term| crate::search::contains(&term));
+        .map(|term| crate::search::patterns(&term));
     let product_pattern = product_search
         .and_then(crate::search::normalize)
-        .map(|term| crate::search::contains(&term));
+        .map(|term| crate::search::patterns(&term));
 
     let (items, total) = repository::list_purchases(
         pool,

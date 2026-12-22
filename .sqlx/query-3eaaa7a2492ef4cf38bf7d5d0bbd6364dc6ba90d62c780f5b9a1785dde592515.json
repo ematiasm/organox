@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COUNT(*) AS \"count!\"\n        FROM customers c\n        WHERE ($1::bool OR c.is_active)\n          AND public.search_matches($2::text[], concat_ws(' ', c.name, c.tax_id))\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3eaaa7a2492ef4cf38bf7d5d0bbd6364dc6ba90d62c780f5b9a1785dde592515"
+}

@@ -511,7 +511,7 @@ pub async fn payables(
     // pattern and `%` typed in the report box is text, not a wildcard.
     let pattern = search
         .and_then(crate::search::normalize)
-        .map(|term| crate::search::contains(&term));
+        .map(|term| crate::search::patterns(&term));
 
     let mut tx = begin_read_snapshot(pool).await?;
     // The repository reports totals over the matching report, so paging never

@@ -776,7 +776,7 @@ pub async fn find_receipt_in(
 
 pub async fn list_receivables(
     pool: &PgPool,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<ReceivableCustomer>, ReceivablesTotals), RepoError> {
@@ -786,7 +786,7 @@ pub async fn list_receivables(
 
 pub async fn list_receivables_in(
     conn: &mut PgConnection,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<ReceivableCustomer>, ReceivablesTotals), RepoError> {
@@ -800,7 +800,7 @@ pub async fn list_receivables_in(
 
 async fn receivables_page(
     conn: &mut PgConnection,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<ReceivableCustomer>, ReceivablesTotals), RepoError> {
@@ -868,11 +868,7 @@ async fn receivables_page(
         JOIN ledger_party_balances b ON b.account_id = c.ledger_account_id
         LEFT JOIN aging_by_account ag ON ag.account_id = c.ledger_account_id
         WHERE (b.balance <> 0 OR b.available_credit <> 0)
-          AND (
-                $3::text IS NULL
-                OR c.name ILIKE $3::text ESCAPE E'\\'
-                OR c.tax_id ILIKE $3::text ESCAPE E'\\'
-              )
+          AND public.search_matches($3::text[], concat_ws(' ', c.name, c.tax_id))
         ORDER BY b.balance DESC, lower(c.name) ASC, c.id ASC
         LIMIT $1 OFFSET $2
         "#,

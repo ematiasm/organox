@@ -864,8 +864,8 @@ pub async fn list_purchases(
     pool: &PgPool,
     status: Option<PurchaseStatus>,
     supplier_id: Option<Uuid>,
-    supplier_search: Option<&str>,
-    product_search: Option<&str>,
+    supplier_search: Option<&[String]>,
+    product_search: Option<&[String]>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<Purchase>, i64), RepoError> {
@@ -897,23 +897,29 @@ pub async fn list_purchases(
         LEFT JOIN payments pay ON pay.purchase_id = p.id AND pay.kind = 'purchase_payment'
         WHERE ($1::text IS NULL OR p.status = $1)
           AND ($2::uuid IS NULL OR p.supplier_id = $2)
-          AND (
-              $3::text IS NULL
-              OR COALESCE(p.supplier_name, s.name) ILIKE $3 ESCAPE E'\\'
-              OR (CASE WHEN p.status = 'draft' THEN s.tax_id ELSE p.supplier_tax_id END) ILIKE $3 ESCAPE E'\\'
-              OR p.external_reference ILIKE $3 ESCAPE E'\\'
+          AND public.search_matches(
+              $3::text[],
+              concat_ws(
+                  ' ',
+                  COALESCE(p.supplier_name, s.name),
+                  CASE WHEN p.status = 'draft' THEN s.tax_id ELSE p.supplier_tax_id END,
+                  p.external_reference
+              )
           )
-          AND (
-              $4::text IS NULL
-              OR EXISTS (
-                  SELECT 1
+          AND public.search_matches(
+              $4::text[],
+              (
+                  SELECT string_agg(
+                      concat_ws(
+                          ' ',
+                          CASE WHEN p.status = 'draft' THEN pr.name ELSE pi.product_name END,
+                          CASE WHEN p.status = 'draft' THEN pr.sku ELSE pi.sku END
+                      ),
+                      ' '
+                  )
                   FROM purchase_items pi
                   JOIN products pr ON pr.id = pi.product_id
                   WHERE pi.purchase_id = p.id
-                    AND (
-                        (CASE WHEN p.status = 'draft' THEN pr.name ELSE pi.product_name END) ILIKE $4 ESCAPE E'\\'
-                        OR (CASE WHEN p.status = 'draft' THEN pr.sku ELSE pi.sku END) ILIKE $4 ESCAPE E'\\'
-                    )
               )
           )
         ORDER BY p.created_at DESC, p.id DESC
@@ -1033,8 +1039,8 @@ pub async fn count_purchases(
     pool: &PgPool,
     status: Option<PurchaseStatus>,
     supplier_id: Option<Uuid>,
-    supplier_search: Option<&str>,
-    product_search: Option<&str>,
+    supplier_search: Option<&[String]>,
+    product_search: Option<&[String]>,
 ) -> Result<i64, RepoError> {
     let row = sqlx::query!(
         r#"
@@ -1043,23 +1049,29 @@ pub async fn count_purchases(
         LEFT JOIN suppliers s ON s.id = p.supplier_id
         WHERE ($1::text IS NULL OR p.status = $1)
           AND ($2::uuid IS NULL OR p.supplier_id = $2)
-          AND (
-              $3::text IS NULL
-              OR COALESCE(p.supplier_name, s.name) ILIKE $3 ESCAPE E'\\'
-              OR (CASE WHEN p.status = 'draft' THEN s.tax_id ELSE p.supplier_tax_id END) ILIKE $3 ESCAPE E'\\'
-              OR p.external_reference ILIKE $3 ESCAPE E'\\'
+          AND public.search_matches(
+              $3::text[],
+              concat_ws(
+                  ' ',
+                  COALESCE(p.supplier_name, s.name),
+                  CASE WHEN p.status = 'draft' THEN s.tax_id ELSE p.supplier_tax_id END,
+                  p.external_reference
+              )
           )
-          AND (
-              $4::text IS NULL
-              OR EXISTS (
-                  SELECT 1
+          AND public.search_matches(
+              $4::text[],
+              (
+                  SELECT string_agg(
+                      concat_ws(
+                          ' ',
+                          CASE WHEN p.status = 'draft' THEN pr.name ELSE pi.product_name END,
+                          CASE WHEN p.status = 'draft' THEN pr.sku ELSE pi.sku END
+                      ),
+                      ' '
+                  )
                   FROM purchase_items pi
                   JOIN products pr ON pr.id = pi.product_id
                   WHERE pi.purchase_id = p.id
-                    AND (
-                        (CASE WHEN p.status = 'draft' THEN pr.name ELSE pi.product_name END) ILIKE $4 ESCAPE E'\\'
-                        OR (CASE WHEN p.status = 'draft' THEN pr.sku ELSE pi.sku END) ILIKE $4 ESCAPE E'\\'
-                    )
               )
           )
         "#,

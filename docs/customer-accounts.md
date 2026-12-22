@@ -299,8 +299,10 @@ Walk-in sales (no customer) post `Dr SalesRevenue / Cr Wallet` directly. See
   `available_credit != 0` from `ledger_party_balances`, plus portfolio totals
   (`total_balance`, `total_available_credit`, `total_outstanding`) and aging
   buckets (`0-30`, `31-60`, `61-90`, `90+`) computed from `sales.completed_at`
-  in whole elapsed days. Supports `?search=` (name or tax id, trimmed, control
-  chars stripped, capped at 100 chars), `?limit=` (default 50, `1..=200`), and
+  in whole elapsed days. Supports `?search=` (name or tax id, case- and
+  accent-insensitive, whitespace splits the box into words and every word must
+  match in any order; trimmed, control chars stripped, whitespace collapsed and
+  capped at 100 chars), `?limit=` (default 50, `1..=200`), and
   `?offset=` (default 0); totals, aging, and `items_total` reflect the full
   matching report.
 - **`GET /api/v1/customers` and `GET /api/v1/customers/{id}`**: include derived

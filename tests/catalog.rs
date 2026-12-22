@@ -869,13 +869,61 @@ async fn filters_by_kind_and_search(pool: PgPool) {
     assert_eq!(services.1, 1, "a service is counted under its own kind");
     assert_eq!(services.0[0].stock, None);
 
-    // Search is case-insensitive, not accent-insensitive: ILIKE handles case,
-    // which is what is promised.
+    // Search folds case and accents.
     let found = service::list_products(&pool, None, false, Some("flour"), None, 50, 0)
         .await
         .unwrap();
     assert_eq!(found.0.len(), 2);
     assert_eq!(found.1, 2, "the total respects the search filter");
+}
+
+/// The product box folds accents and accepts the words in any order, across
+/// the row's own fields.
+#[sqlx::test]
+async fn search_folds_accents_and_ignores_word_order(pool: PgPool) {
+    seed_product(&pool, ProductKind::Product, "Azúcar Chango", None).await;
+    seed_product(&pool, ProductKind::Product, "Azucar Norte", None).await;
+
+    let by_accent = service::list_products(&pool, None, false, Some("azucar"), None, 50, 0)
+        .await
+        .unwrap();
+    assert_eq!(by_accent.1, 2, "accents are folded on both sides");
+
+    let reordered =
+        service::list_products(&pool, None, false, Some("  chango \t azucar "), None, 50, 0)
+            .await
+            .unwrap();
+    assert_eq!(reordered.1, 1, "every word must match, in any order");
+    assert_eq!(reordered.0[0].product.name, "Azúcar Chango");
+}
+
+/// The group-aware search follows the same rules: accents are folded and the
+/// words may arrive in any order, spread across the group name and its
+/// variants' fields.
+#[sqlx::test]
+async fn catalog_search_folds_accents_and_ignores_word_order(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "owner", &password).await;
+
+    let group = create_group(&pool, &cookie, "Azúcar Chango", false).await;
+    create_search_item(&pool, &cookie, "Azúcar Negra", Some("AZ-100"), Some(group)).await;
+    create_search_item(&pool, &cookie, "Harina 000", None, None).await;
+
+    let by_accent = catalog_search(&pool, &cookie, "?search=azucar").await;
+    assert_eq!(
+        by_accent["total"], 1,
+        "accent folded on the group name: {by_accent}"
+    );
+    assert_eq!(item_names(&by_accent), ["Azúcar Chango"]);
+
+    let by_order = catalog_search(&pool, &cookie, "?search=chango%20azucar").await;
+    assert_eq!(by_order["total"], 1, "words in any order: {by_order}");
+
+    let across = catalog_search(&pool, &cookie, "?search=chango%20az-100").await;
+    assert_eq!(
+        across["total"], 1,
+        "one word from the group and one from a variant SKU: {across}"
+    );
 }
 
 #[sqlx::test]

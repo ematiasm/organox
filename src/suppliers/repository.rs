@@ -76,12 +76,13 @@ fn is_tax_id_violation(err: &sqlx::Error) -> bool {
 
 /// A page of suppliers plus how many rows match the filters in total.
 ///
-/// `pattern` is an already-escaped `LIKE` pattern from [`crate::search::contains`].
+/// `pattern` are the already-escaped `LIKE` patterns from [`crate::search::patterns`],
+/// one per word the operator typed.
 /// Returns `-1` as total when the page is empty so the service can re-count.
 pub async fn list_suppliers(
     pool: &PgPool,
     include_inactive: bool,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<Supplier>, i64), RepoError> {
@@ -103,11 +104,7 @@ pub async fn list_suppliers(
                 COUNT(*) OVER () AS total
             FROM suppliers s
             WHERE ($1::bool OR s.is_active)
-              AND (
-                    $2::text IS NULL
-                    OR s.name ILIKE $2::text ESCAPE E'\\'
-                    OR s.tax_id ILIKE $2::text ESCAPE E'\\'
-              )
+              AND public.search_matches($2::text[], concat_ws(' ', s.name, s.tax_id))
             ORDER BY lower(s.name), s.id
             LIMIT $3 OFFSET $4
         )
@@ -162,18 +159,14 @@ pub async fn list_suppliers(
 pub async fn count_suppliers(
     pool: &PgPool,
     include_inactive: bool,
-    pattern: Option<&str>,
+    pattern: Option<&[String]>,
 ) -> Result<i64, RepoError> {
     let count = sqlx::query!(
         r#"
         SELECT COUNT(*) AS "count!"
         FROM suppliers s
         WHERE ($1::bool OR s.is_active)
-          AND (
-                $2::text IS NULL
-                OR s.name ILIKE $2::text ESCAPE E'\\'
-                OR s.tax_id ILIKE $2::text ESCAPE E'\\'
-          )
+          AND public.search_matches($2::text[], concat_ws(' ', s.name, s.tax_id))
         "#,
         include_inactive,
         pattern,

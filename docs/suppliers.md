@@ -192,9 +192,12 @@ The payables account routes (`/suppliers/{id}/account`, `/payments`,
 The list is ordered by `lower(name), id`, with `limit` defaulting to 50 and
 clamped to 1–200. `total` uses `COUNT(*) OVER ()` with a fallback count when
 `offset` is past the end of the result set, and `search` matches `name` or
-`tax_id` case-insensitively using the shared `src/search.rs` LIKE escaping,
-after the same trim, control-character strip and 100-character cut every list
-search applies.
+`tax_id` case- and accent-insensitively: whitespace splits the box into words,
+every word must match somewhere in those fields in any order, and `%`, `_` and
+`\` are literal text, never wildcards, using the shared `src/search.rs`
+normalization and escaping after the same trim, control-character strip,
+whitespace collapse and 100-character cut every list search applies. A blank box
+means no filter.
 
 `SupplierResponse` fields: `id`, `name`, `tax_id`, `email`, `phone`,
 `is_active`, `credit_limit` (`null` = unlimited, `"0.00"` = cash only;

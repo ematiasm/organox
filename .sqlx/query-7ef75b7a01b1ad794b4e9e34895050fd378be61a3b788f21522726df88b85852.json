@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            c.id,\n            c.name,\n            c.description,\n            c.is_active,\n            c.created_at,\n            c.updated_at,\n            (\n                SELECT COUNT(*) FROM products p WHERE p.category_id = c.id\n            ) AS \"product_count!\",\n            COUNT(*) OVER () AS \"total!\"\n        FROM categories c\n        WHERE ($1::bool OR c.is_active)\n          AND ($2::text IS NULL OR c.name ILIKE $2::text ESCAPE E'\\\\')\n        ORDER BY lower(c.name), c.id\n        LIMIT $3 OFFSET $4\n        ",
+  "query": "\n        SELECT\n            c.id,\n            c.name,\n            c.description,\n            c.is_active,\n            c.created_at,\n            c.updated_at,\n            (\n                SELECT COUNT(*) FROM products p WHERE p.category_id = c.id\n            ) AS \"product_count!\",\n            COUNT(*) OVER () AS \"total!\"\n        FROM categories c\n        WHERE ($1::bool OR c.is_active)\n          AND public.search_matches($2::text[], c.name)\n        ORDER BY lower(c.name), c.id\n        LIMIT $3 OFFSET $4\n        ",
   "describe": {
     "columns": [
       {
@@ -85,7 +85,7 @@
     "parameters": {
       "Left": [
         "Bool",
-        "Text",
+        "TextArray",
         "Int8",
         "Int8"
       ]
@@ -101,5 +101,5 @@
       null
     ]
   },
-  "hash": "adf60f863f6caff0af5ad0c89f91e414dadcca2914e632e929a889249ddf8a6f"
+  "hash": "7ef75b7a01b1ad794b4e9e34895050fd378be61a3b788f21522726df88b85852"
 }

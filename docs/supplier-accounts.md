@@ -271,8 +271,10 @@ enforced as a spending ceiling.
   `balance DESC, lower(name) ASC, id ASC`), plus portfolio totals
   (`total_balance`, `total_available_credit`, `total_outstanding`) and aging
   buckets (`0-30`, `31-60`, `61-90`, `90+`) computed from `purchases.completed_at`
-  in whole elapsed days. Supports `?search=` (name or tax id, trimmed, control
-  chars stripped, capped at 100 chars), `?limit=` (default 50, `1..=200`), and
+  in whole elapsed days. Supports `?search=` (name or tax id, case- and
+  accent-insensitive, whitespace splits the box into words and every word must
+  match in any order; trimmed, control chars stripped, whitespace collapsed and
+  capped at 100 chars), `?limit=` (default 50, `1..=200`), and
   `?offset=` (default 0); totals, aging, and `items_total` reflect the full
   matching report.
 - **`GET /api/v1/suppliers` and `GET /api/v1/suppliers/{id}`**: include derived

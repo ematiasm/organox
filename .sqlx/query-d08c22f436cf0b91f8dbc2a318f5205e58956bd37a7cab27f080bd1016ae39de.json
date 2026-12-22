@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COUNT(*) AS \"count!\"\n        FROM purchases p\n        LEFT JOIN suppliers s ON s.id = p.supplier_id\n        WHERE ($1::text IS NULL OR p.status = $1)\n          AND ($2::uuid IS NULL OR p.supplier_id = $2)\n          AND public.search_matches(\n              $3::text[],\n              concat_ws(\n                  ' ',\n                  COALESCE(p.supplier_name, s.name),\n                  CASE WHEN p.status = 'draft' THEN s.tax_id ELSE p.supplier_tax_id END,\n                  p.external_reference\n              )\n          )\n          AND public.search_matches(\n              $4::text[],\n              (\n                  SELECT string_agg(\n                      concat_ws(\n                          ' ',\n                          CASE WHEN p.status = 'draft' THEN pr.name ELSE pi.product_name END,\n                          CASE WHEN p.status = 'draft' THEN pr.sku ELSE pi.sku END\n                      ),\n                      ' '\n                  )\n                  FROM purchase_items pi\n                  JOIN products pr ON pr.id = pi.product_id\n                  WHERE pi.purchase_id = p.id\n              )\n          )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d08c22f436cf0b91f8dbc2a318f5205e58956bd37a7cab27f080bd1016ae39de"
+}

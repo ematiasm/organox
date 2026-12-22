@@ -335,10 +335,10 @@ pub async fn list_products_filtered(
     let limit = limit.clamp(1, 200);
     let offset = offset.max(0);
 
-    let search = search.map(str::trim).filter(|s| !s.is_empty());
+    let search = search.and_then(crate::search::normalize);
     // Escaped here, once, so the SQL binds a finished pattern: `%` and `_`
     // typed by an operator are text, not wildcards.
-    let pattern = search.map(crate::search::contains);
+    let pattern = search.map(|term| crate::search::patterns(&term));
 
     let (items, total) = repository::list_products(
         pool,
@@ -396,8 +396,8 @@ pub async fn search_catalog(
     let limit = limit.clamp(1, 200);
     let offset = offset.max(0);
 
-    let search = search.map(str::trim).filter(|s| !s.is_empty());
-    let pattern = search.map(crate::search::contains);
+    let search = search.and_then(crate::search::normalize);
+    let pattern = search.map(|term| crate::search::patterns(&term));
 
     repository::search_catalog(
         pool,
@@ -1344,8 +1344,8 @@ pub async fn list_groups(
     let limit = limit.clamp(1, 200);
     let offset = offset.max(0);
 
-    let search = search.map(str::trim).filter(|s| !s.is_empty());
-    let pattern = search.map(crate::search::contains);
+    let search = search.and_then(crate::search::normalize);
+    let pattern = search.map(|term| crate::search::patterns(&term));
 
     let (items, total) =
         repository::list_groups(pool, include_inactive, pattern.as_deref(), limit, offset)
@@ -2005,8 +2005,8 @@ pub async fn list_categories(
     let limit = limit.clamp(1, 200);
     let offset = offset.max(0);
 
-    let search = search.map(str::trim).filter(|s| !s.is_empty());
-    let pattern = search.map(crate::search::contains);
+    let search = search.and_then(crate::search::normalize);
+    let pattern = search.map(|term| crate::search::patterns(&term));
 
     let (items, total) =
         repository::list_categories(pool, include_inactive, pattern.as_deref(), limit, offset)
