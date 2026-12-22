@@ -151,6 +151,7 @@
 	let createMethodName = $state('');
 	let createMethodWalletId = $state('');
 	let methodError = $state<string | null>(null);
+	let methodErrorMethodId = $state<string | null>(null);
 	let editMethodId = $state<string | null>(null);
 	let editMethodName = $state('');
 	let editMethodWalletId = $state('');
@@ -243,6 +244,7 @@
 		walletError = null;
 		walletActionError = null;
 		methodError = null;
+		methodErrorMethodId = null;
 		movementError = null;
 		movementAmount = '';
 		movementNote = '';
@@ -259,6 +261,7 @@
 		walletError = null;
 		walletActionError = null;
 		methodError = null;
+		methodErrorMethodId = null;
 		movementsError = null;
 	}
 
@@ -294,6 +297,7 @@
 		editMethodName = method.name;
 		editMethodWalletId = method.wallet_id;
 		methodError = null;
+		methodErrorMethodId = null;
 	}
 
 	async function createMethod(event: SubmitEvent) {
@@ -305,7 +309,10 @@
 			});
 			createMethodName = '';
 			await invalidateAll();
-		}, (message) => (methodError = message), 'payments.methodCreateFailed');
+		}, (message) => {
+			methodError = message;
+			methodErrorMethodId = null;
+		}, 'payments.methodCreateFailed');
 	}
 
 	async function saveMethod(method: PaymentMethod, event: SubmitEvent) {
@@ -317,7 +324,10 @@
 			});
 			editMethodId = null;
 			await invalidateAll();
-		}, (message) => (methodError = message), 'payments.methodUpdateFailed');
+		}, (message) => {
+			methodError = message;
+			methodErrorMethodId = method.id;
+		}, 'payments.methodUpdateFailed');
 	}
 
 	async function setMethodActive(method: PaymentMethod, isActive: boolean) {
@@ -325,7 +335,10 @@
 			await api.updatePaymentMethod(method.id, { is_active: isActive });
 			deactivateMethodId = null;
 			await invalidateAll();
-		}, (message) => (methodError = message), 'payments.methodStatusFailed');
+		}, (message) => {
+			methodError = message;
+			methodErrorMethodId = method.id;
+		}, 'payments.methodStatusFailed');
 	}
 </script>
 
@@ -754,6 +767,9 @@
 											</Button>
 										</form>
 									{/if}
+									{#if methodError && methodErrorMethodId === method.id}
+										<p class="mt-2 text-sm text-destructive" role="alert">{methodError}</p>
+									{/if}
 								</li>
 							{/each}
 						</ul>
@@ -787,7 +803,7 @@
 							</Select.Root>
 						</div>
 						<Button type="submit" size="sm" disabled={busy}>{t('payments.createMethod')}</Button>
-						{#if methodError}
+						{#if methodError && methodErrorMethodId === null}
 							<p class="w-full text-sm text-destructive" role="alert">{methodError}</p>
 						{/if}
 					</form>
