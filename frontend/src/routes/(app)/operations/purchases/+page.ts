@@ -25,6 +25,8 @@ export async function load({ url }: { url: URL }) {
 	const supplierSearch = url.searchParams.get('supplier_search')?.trim() ?? '';
 	const productSearch = url.searchParams.get('product_search')?.trim() ?? '';
 	const page = Math.max(1, Number(url.searchParams.get('page') ?? '1') || 1);
+	const selectedPurchaseId = url.searchParams.get('id') || null;
+	const selectedReturnId = url.searchParams.get('return') || null;
 
 	const [draftRef, history, suppliersList, methods] = await Promise.all([
 		api.openPurchaseDraft(),
@@ -43,6 +45,19 @@ export async function load({ url }: { url: URL }) {
 	const total = history.total ?? 0;
 	const historyItems = history.items ?? [];
 
+	// A document deep link names one purchase outside the loaded history page.
+	// A missing or unreachable purchase opens no drawer instead of failing the list.
+	let selectedPurchase: Purchase | null = null;
+	let selectedReturnResult: PromiseSettledResult<PurchaseReturnsSummary> | null = null;
+	if (selectedPurchaseId) {
+		const [purchaseResult, returnsResult] = await Promise.allSettled([
+			api.getPurchase(selectedPurchaseId),
+			api.purchaseReturns(selectedPurchaseId)
+		]);
+		if (purchaseResult.status === 'fulfilled') selectedPurchase = purchaseResult.value;
+		if (returnsResult.status === 'fulfilled') selectedReturnResult = returnsResult;
+	}
+
 	// Issued returns nested under their purchase in the ledger, mirroring the
 	// supplier drawer. Only completed purchases can have returns; a failed
 	// lookup omits that purchase instead of breaking the page.
@@ -51,8 +66,11 @@ export async function load({ url }: { url: URL }) {
 			.filter((purchase) => purchase.status === 'completed')
 			.map((purchase) => api.purchaseReturns(purchase.id))
 	);
-	const returnsByPurchaseId = ledgerReturnsByPurchaseId(returnResults);
-	const summariesByPurchaseId = ledgerSummariesByPurchaseId(returnResults);
+	const allReturnResults = selectedReturnResult
+		? [...returnResults, selectedReturnResult]
+		: returnResults;
+	const returnsByPurchaseId = ledgerReturnsByPurchaseId(allReturnResults);
+	const summariesByPurchaseId = ledgerSummariesByPurchaseId(allReturnResults);
 
 	let selectedSupplier: Supplier | null = null;
 	if (draft.supplier_id) {
@@ -69,6 +87,8 @@ export async function load({ url }: { url: URL }) {
 	return {
 		draft,
 		selectedSupplier,
+		selectedPurchase,
+		selectedReturnId,
 		statusTab,
 		supplierSearch,
 		productSearch,
@@ -85,6 +105,8 @@ export async function load({ url }: { url: URL }) {
 	} satisfies {
 		draft: Purchase;
 		selectedSupplier: Supplier | null;
+		selectedPurchase: Purchase | null;
+		selectedReturnId: string | null;
 		statusTab: string;
 		supplierSearch: string;
 		productSearch: string;

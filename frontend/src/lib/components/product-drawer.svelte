@@ -43,6 +43,7 @@
 	import { MOVEMENT_REASON_LABEL, PRODUCT_KIND_LABEL, activeLabelKey, labelKey } from '$lib/i18n/enums.ts';
 	import { formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { groupSyncConfirmation, type GroupSyncPending } from '$lib/product-groups.ts';
+	import { movementDocumentHref } from '$lib/movements-document';
 	import { cn } from '$lib/utils';
 
 	/** The select value for "belongs to no group". A uuid never equals it. */
@@ -820,6 +821,25 @@
 	);
 </script>
 
+{#snippet movementContent(movement: Movement)}
+	<div class="min-w-0">
+		<Badge variant="outline" class="text-[10px] uppercase">
+			{reasonLabel(movement.reason)}
+		</Badge>
+		<p class="mt-1 truncate text-xs text-muted-foreground">
+			{movement.note ?? t('common.none')}
+		</p>
+	</div>
+	<div class="shrink-0 text-right">
+		<p class="tabular-nums text-sm font-medium" class:text-destructive={isOut(movement)}>
+			{movement.signed_quantity}
+		</p>
+		<p class="text-[10px] text-muted-foreground">
+			{formatDateTime(movement.created_at)}{#if movement.operator} · {movement.operator.display_name}{/if}
+		</p>
+	</div>
+{/snippet}
+
 <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
 	<SheetContent side="right" class="overflow-y-auto sm:max-w-xl lg:max-w-2xl">
 		{#if creating || (product && editing)}
@@ -1431,26 +1451,22 @@
 				{:else}
 					<ul class="divide-y divide-border overflow-hidden rounded-lg border border-border bg-muted/20">
 						{#each movements as movement (movement.id)}
-							<li class="flex items-start justify-between gap-2 px-3 py-2">
-								<div class="min-w-0">
-									<Badge variant="outline" class="text-[10px] uppercase">
-										{reasonLabel(movement.reason)}
-									</Badge>
-									<p class="mt-1 truncate text-xs text-muted-foreground">
-										{movement.note ?? t('common.none')}
-									</p>
-								</div>
-								<div class="shrink-0 text-right">
-									<p
-										class="tabular-nums text-sm font-medium"
-										class:text-destructive={isOut(movement)}
+							{@const href = movement.source ? movementDocumentHref(movement.source) : null}
+							<li>
+								{#if href}
+									<a
+										{href}
+										class="flex items-start justify-between gap-2 px-3 py-2 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+										aria-label={t('products.openDocument')}
+										title={t('products.openDocument')}
 									>
-										{movement.signed_quantity}
-									</p>
-									<p class="text-[10px] text-muted-foreground">
-										{formatDateTime(movement.created_at)}{#if movement.operator} · {movement.operator.display_name}{/if}
-									</p>
-								</div>
+										{@render movementContent(movement)}
+									</a>
+								{:else}
+									<div class="flex items-start justify-between gap-2 px-3 py-2">
+										{@render movementContent(movement)}
+									</div>
+								{/if}
 							</li>
 						{/each}
 					</ul>

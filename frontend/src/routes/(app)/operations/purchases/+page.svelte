@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
 	import { goto, invalidateAll } from '$app/navigation';
+	import { page } from '$app/state';
 	import {
 		api,
 		ApiError,
@@ -165,15 +166,30 @@
 		completionIdempotencyKey = null;
 	});
 
+	function deepLinkedReturn() {
+		const purchase = data.selectedPurchase;
+		const returnId = data.selectedReturnId;
+		if (!purchase || !returnId) return null;
+		const summary = data.summariesByPurchaseId[purchase.id] ?? null;
+		const ret = summary?.returns.find((item) => item.id === returnId) ?? null;
+		return ret ? { ret, purchase, summary } : null;
+	}
+
 	// History detail drawer
-	let inspected = $state<Purchase | null>(null);
+	let inspected = $state<Purchase | null>(untrack(() => data.selectedPurchase ?? null));
 
 	// Purchase returns open in place so the workspace (and the draft composer
 	// state) survives; the standalone return page is only a fallback for when
 	// this purchase's summary lookup failed.
-	let selectedReturn = $state<PurchaseReturn | null>(null);
-	let selectedReturnPurchase = $state<Purchase | null>(null);
-	let selectedReturnSummary = $state<PurchaseReturnsSummary | null>(null);
+	let selectedReturn = $state<PurchaseReturn | null>(
+		untrack(() => deepLinkedReturn()?.ret ?? null)
+	);
+	let selectedReturnPurchase = $state<Purchase | null>(
+		untrack(() => deepLinkedReturn()?.purchase ?? null)
+	);
+	let selectedReturnSummary = $state<PurchaseReturnsSummary | null>(
+		untrack(() => deepLinkedReturn()?.summary ?? null)
+	);
 	let returnFormSummary = $state<PurchaseReturnsSummary | null>(null);
 	let returnFormPurchase = $state<Purchase | null>(null);
 
@@ -185,6 +201,26 @@
 		selectedReturn = ret;
 		selectedReturnPurchase = purchase;
 		selectedReturnSummary = summary;
+	}
+
+	function clearDocumentDeepLink() {
+		if (!page.url.searchParams.has('id') && !page.url.searchParams.has('return')) return;
+		const url = new URL(page.url.href);
+		url.searchParams.delete('id');
+		url.searchParams.delete('return');
+		void goto(`${url.pathname}${url.search}${url.hash}`, { replace: true, reset: false });
+	}
+
+	function closeDetail() {
+		inspected = null;
+		clearDocumentDeepLink();
+	}
+
+	function closeReturnDetail() {
+		selectedReturn = null;
+		selectedReturnPurchase = null;
+		selectedReturnSummary = null;
+		clearDocumentDeepLink();
 	}
 
 	function openReturnForm(purchaseId: string) {
@@ -962,7 +998,7 @@
 				)}
 				data-active={inspected === null}
 				aria-current={inspected === null ? 'true' : undefined}
-				onclick={() => (inspected = null)}
+				onclick={closeDetail}
 			>
 				<div class="flex items-baseline justify-between gap-2">
 					<span class="truncate text-sm font-semibold">
@@ -1931,7 +1967,7 @@
 </div>
 
 <!-- SLIDE-OVER PURCHASE DETAIL DRAWER -->
-<Sheet open={inspected !== null} onOpenChange={(open) => !open && (inspected = null)}>
+<Sheet open={inspected !== null} onOpenChange={(open) => !open && closeDetail()}>
 	<SheetContent side="right" class="gap-0 overflow-hidden p-0 sm:max-w-[580px]">
 		{#if inspected}
 			{@const inspectedDocNumber = formatDocNumber('purchase', inspected.doc_number)}
@@ -2210,14 +2246,14 @@
 							type="button"
 							onclick={() => {
 								const id = inspected?.id;
-								inspected = null;
+								closeDetail();
 								if (id) openReturnForm(id);
 							}}
 						>
 							{t('purchases.returnGoods')}
 						</Button>
 					{/if}
-					<Button type="button" size="sm" onclick={() => (inspected = null)}>
+					<Button type="button" size="sm" onclick={closeDetail}>
 						{t('purchases.done')}
 					</Button>
 				</div>
@@ -2237,11 +2273,7 @@
 	purchaseReturn={selectedReturn}
 	purchase={selectedReturnPurchase}
 	summary={selectedReturnSummary}
-	onClose={() => {
-		selectedReturn = null;
-		selectedReturnPurchase = null;
-		selectedReturnSummary = null;
-	}}
+	onClose={closeReturnDetail}
 	onReversed={async (updated) => {
 		selectedReturn = updated;
 		try {

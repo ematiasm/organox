@@ -387,6 +387,7 @@ export const en = {
 		onHand: 'On hand',
 		createdUpdated: 'Created {created} · Updated {updated}',
 		movements: 'Stock movements',
+		openDocument: 'Open document',
 		noMovements: 'No movements recorded yet.',
 		movementsTruncated:
 			'Newest first. The endpoint returns up to 50; older movements may exist.',
@@ -1370,6 +1371,7 @@ export const en = {
 	},
 	movements: {
 		title: 'Movements',
+		openDocument: 'Open document',
 		acrossAll_one: 'Recent activity across all {count} product.',
 		acrossAll_other: 'Recent activity across all {count} products.',
 		acrossFirst_one: 'Recent activity across the first {count} product of {total} in the catalog.',

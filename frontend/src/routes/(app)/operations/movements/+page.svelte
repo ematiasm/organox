@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { Badge } from '$lib/components/ui/badge';
 	import {
 		Table,
@@ -12,6 +13,7 @@
 	import type { MovementReason } from '$lib/api/client';
 	import { formatDateTime, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { MOVEMENT_REASON_LABEL, labelKey } from '$lib/i18n/enums.ts';
+	import { movementDocumentHref } from '$lib/movements-document';
 	import type { MovementRow } from './+page';
 
 	let { data } = $props();
@@ -68,7 +70,11 @@
 			</TableHeader>
 			<TableBody>
 				{#each data.movements as movement (movement.id)}
-					<TableRow>
+					{@const href = movement.source ? movementDocumentHref(movement.source) : null}
+					<TableRow
+						class={cn(href && 'cursor-pointer')}
+						onclick={href ? () => goto(href) : undefined}
+					>
 						<TableCell class="text-muted-foreground">{formatDateTime(movement.created_at)}</TableCell>
 						<TableCell>{movement.product_name}</TableCell>
 						<TableCell class="font-mono text-xs text-muted-foreground">
@@ -85,7 +91,21 @@
 						<TableCell class="text-muted-foreground"
 							>{movement.operator?.display_name ?? t('common.none')}</TableCell
 						>
-						<TableCell class="text-muted-foreground">{movement.note ?? t('common.none')}</TableCell>
+						<TableCell class="text-muted-foreground">
+							{#if href}
+								<a
+									{href}
+									class="rounded-sm underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+									aria-label={t('movements.openDocument')}
+									title={t('movements.openDocument')}
+									onclick={(event) => event.stopPropagation()}
+								>
+									{movement.note ?? t('common.none')}
+								</a>
+							{:else}
+								{movement.note ?? t('common.none')}
+							{/if}
+						</TableCell>
 					</TableRow>
 				{/each}
 			</TableBody>
