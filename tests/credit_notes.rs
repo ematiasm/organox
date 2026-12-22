@@ -993,6 +993,46 @@ async fn http_credit_note_returns_the_document(pool: PgPool) {
     );
     assert_eq!(json["operator"].as_object().unwrap().len(), 2);
 
+    // The movements API reports each document that originated a movement.
+    let movements = app(pool.clone())
+        .oneshot(
+            with_session(
+                "GET",
+                &format!("/api/v1/products/{product}/movements"),
+                &cookie,
+            )
+            .body(axum::body::Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = axum::body::to_bytes(movements.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let rows: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let rows = rows.as_array().unwrap();
+    let note_id = json["id"].as_str().unwrap();
+    let returned = rows
+        .iter()
+        .find(|row| row["reason"] == "return")
+        .expect("return movement");
+    assert_eq!(
+        returned["source"],
+        serde_json::json!({
+            "kind": "credit_note",
+            "id": note_id,
+            "sale_id": sale.to_string(),
+        })
+    );
+    let sold = rows
+        .iter()
+        .find(|row| row["reason"] == "sale")
+        .expect("sale movement");
+    assert_eq!(
+        sold["source"],
+        serde_json::json!({ "kind": "sale", "id": sale.to_string() })
+    );
+
     // And the rejected case, over HTTP: more than was sold is a 409.
     let response = app(pool.clone())
         .oneshot(

@@ -81,6 +81,21 @@ pub enum MovementReason {
     Loss,
 }
 
+/// The document that originated a stock movement.
+///
+/// Hand-recorded `adjustment` and `loss` movements have no source; every other
+/// movement points at the document whose completion or reversal wrote it. A
+/// credit note travels with its sale and a purchase return with its purchase,
+/// so a client can open the document without a second lookup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MovementSource {
+    Sale { id: Uuid },
+    Purchase { id: Uuid },
+    CreditNote { id: Uuid, sale_id: Uuid },
+    PurchaseReturn { id: Uuid, purchase_id: Uuid },
+}
+
 impl MovementReason {
     pub fn as_str(self) -> &'static str {
         match self {

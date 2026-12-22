@@ -2716,7 +2716,41 @@ export interface components {
              *     replicating the sign rule.
              */
             signed_quantity: string;
+            source?: components["schemas"]["MovementSource"] | null;
             unit_cost?: string | null;
+        };
+        /**
+         * @description The document that originated a stock movement.
+         *
+         *     Hand-recorded `adjustment` and `loss` movements have no source; every other
+         *     movement points at the document whose completion or reversal wrote it. A
+         *     credit note travels with its sale and a purchase return with its purchase,
+         *     so a client can open the document without a second lookup.
+         */
+        MovementSource: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "sale";
+        } | {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "purchase";
+        } | {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "credit_note";
+            /** Format: uuid */
+            sale_id: string;
+        } | {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "purchase_return";
+            /** Format: uuid */
+            purchase_id: string;
         };
         /** @description Full operational payment detail returned by `GET /api/v1/payments/{id}`. */
         OperationalPaymentDetailResponse: {

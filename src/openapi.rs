@@ -223,6 +223,7 @@ pub struct Problem {
         crate::catalog::model::CatalogItemKind,
         crate::catalog::model::ProductKind,
         crate::catalog::model::MovementReason,
+        crate::catalog::model::MovementSource,
         crate::customers::handlers::CustomerResponse,
         crate::customers::handlers::CustomerListResponse,
         crate::customers::handlers::CustomerIdResponse,

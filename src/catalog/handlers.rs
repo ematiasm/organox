@@ -186,6 +186,9 @@ pub struct MovementResponse {
     pub note: Option<String>,
     /// Public operator attribution for the user who recorded the movement.
     pub operator: Option<crate::auth::ActorRef>,
+    /// The document that caused this movement; `null` for hand-recorded
+    /// `adjustment` and `loss` rows.
+    pub source: Option<model::MovementSource>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -1630,6 +1633,7 @@ fn to_movement_response(row: MovementRow) -> MovementResponse {
         unit_cost: row.unit_cost.map(format_money),
         note: row.note,
         operator: row.operator,
+        source: row.source,
         created_at: row.created_at,
     }
 }

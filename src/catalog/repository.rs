@@ -12,9 +12,9 @@ use uuid::Uuid;
 
 use super::model::{
     CatalogItem, CatalogItemKind, Category, CategorySummary, CategoryWithProductCount,
-    MovementReason, Product, ProductGroup, ProductGroupSummary, ProductGroupWithMemberCount,
-    ProductKind, ProductUnit, ProductUnitSummary, ProductUnitWithProductCount, ProductWithStock,
-    StockMovementSource,
+    MovementReason, MovementSource, Product, ProductGroup, ProductGroupSummary,
+    ProductGroupWithMemberCount, ProductKind, ProductUnit, ProductUnitSummary,
+    ProductUnitWithProductCount, ProductWithStock, StockMovementSource,
 };
 use super::validation::ValidationError;
 
@@ -1236,7 +1236,33 @@ pub struct MovementRow {
     pub note: Option<String>,
     pub created_by: Option<Uuid>,
     pub operator: Option<crate::auth::ActorRef>,
+    pub source: Option<MovementSource>,
     pub created_at: DateTime<Utc>,
+}
+
+/// Resolve the originating document from the movement's four typed foreign
+/// keys. The database permits at most one at a time, and the joined parent ids
+/// turn a credit note or purchase return into a navigable source.
+fn movement_source(
+    sale_id: Option<Uuid>,
+    purchase_id: Option<Uuid>,
+    credit_note_id: Option<Uuid>,
+    credit_note_sale_id: Option<Uuid>,
+    purchase_return_id: Option<Uuid>,
+    purchase_return_purchase_id: Option<Uuid>,
+) -> Option<MovementSource> {
+    if let Some(id) = sale_id {
+        Some(MovementSource::Sale { id })
+    } else if let Some(id) = purchase_id {
+        Some(MovementSource::Purchase { id })
+    } else if let Some(id) = credit_note_id {
+        credit_note_sale_id.map(|sale_id| MovementSource::CreditNote { id, sale_id })
+    } else if let Some(id) = purchase_return_id {
+        purchase_return_purchase_id
+            .map(|purchase_id| MovementSource::PurchaseReturn { id, purchase_id })
+    } else {
+        None
+    }
 }
 
 /// Product history, newest first.
@@ -1266,9 +1292,17 @@ pub async fn list_movements(
             m.created_by,
             u.id AS "operator_id?",
             u.display_name AS "operator_display_name?",
+            m.sale_id,
+            m.purchase_id,
+            m.credit_note_id,
+            cn.sale_id AS "credit_note_sale_id?",
+            m.purchase_return_id,
+            pr.purchase_id AS "purchase_return_purchase_id?",
             m.created_at
         FROM stock_movements m
         LEFT JOIN users u ON u.id = m.created_by
+        LEFT JOIN credit_notes cn ON cn.id = m.credit_note_id
+        LEFT JOIN purchase_returns pr ON pr.id = m.purchase_return_id
         WHERE m.product_id = $1
         ORDER BY m.created_at DESC, m.id DESC
         LIMIT $2
@@ -1290,6 +1324,14 @@ pub async fn list_movements(
             note: r.note,
             created_by: r.created_by,
             operator: crate::auth::ActorRef::from_optional(r.operator_id, r.operator_display_name),
+            source: movement_source(
+                r.sale_id,
+                r.purchase_id,
+                r.credit_note_id,
+                r.credit_note_sale_id,
+                r.purchase_return_id,
+                r.purchase_return_purchase_id,
+            ),
             created_at: r.created_at,
         })
         .collect())

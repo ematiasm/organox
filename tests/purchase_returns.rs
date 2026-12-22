@@ -321,6 +321,38 @@ async fn cash_purchase_multi_tender_returns_split_proportionally_and_restore_wal
     .unwrap();
     assert_eq!(source, (None, None, None, Some(return_id)));
 
+    // The movements API reports the purchase return and the purchase.
+    let (status, moves) = call_json(
+        &app,
+        Some(&cookie),
+        "GET",
+        &format!("/api/v1/products/{product}/movements"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = moves.as_array().unwrap();
+    let returned = rows
+        .iter()
+        .find(|row| row["reason"] == "purchase_return")
+        .expect("purchase_return movement");
+    assert_eq!(
+        returned["source"],
+        json!({
+            "kind": "purchase_return",
+            "id": return_id.to_string(),
+            "purchase_id": purchase_id.to_string(),
+        })
+    );
+    let bought = rows
+        .iter()
+        .find(|row| row["reason"] == "purchase")
+        .expect("purchase movement");
+    assert_eq!(
+        bought["source"],
+        json!({ "kind": "purchase", "id": purchase_id.to_string() })
+    );
+
     // Replay with same idempotency key returns 200 and writes nothing new.
     let (status_replay, replay) = call_json(
         &app,
