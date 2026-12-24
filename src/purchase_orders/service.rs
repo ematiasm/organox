@@ -69,6 +69,30 @@ pub enum PurchaseOrderError {
     #[error("the purchase order total exceeds the allowed maximum")]
     TotalTooLarge,
 
+    #[error("the purchase order is not a draft and cannot be modified")]
+    NotEditable,
+
+    #[error("only a draft purchase order can be confirmed")]
+    NotDraftToConfirm,
+
+    #[error("only a draft purchase order can be discarded")]
+    NotDraftToDiscard,
+
+    #[error("only a confirmed purchase order can be cancelled")]
+    NotConfirmedToCancel,
+
+    #[error("at least one line is required to confirm a purchase order")]
+    EmptyOrder,
+
+    #[error("duplicate product in the same purchase order")]
+    DuplicateLine,
+
+    #[error("the purchase order has a linked purchase; discard the linked purchase draft first")]
+    LinkedPurchaseExists,
+
+    #[error("send quantity or unit_cost to update a purchase order item")]
+    NoItemChanges,
+
     #[error("{}", crate::error::QUANTITY_RULE_CONFLICT_MESSAGE)]
     QuantityRuleConflict,
 
@@ -271,9 +295,93 @@ pub async fn list_purchase_orders(
     Ok((orders, total))
 }
 
+pub async fn update_note(
+    pool: &PgPool,
+    id: Uuid,
+    note: Option<&str>,
+) -> Result<PurchaseOrder, PurchaseOrderError> {
+    let clean_note = crate::text::truncate_note(note);
+    repository::update_note(pool, id, clean_note.as_deref())
+        .await
+        .map_err(map_repo_error)?;
+    get_purchase_order(pool, id).await
+}
+
+pub async fn add_item(
+    pool: &PgPool,
+    id: Uuid,
+    product_id: Uuid,
+    quantity: Decimal,
+    unit_cost: Option<Decimal>,
+) -> Result<PurchaseOrder, PurchaseOrderError> {
+    let quantity = validate_quantity(quantity)?;
+    let unit_cost = unit_cost.map(validate_unit_cost).transpose()?;
+    repository::add_item(pool, id, product_id, quantity, unit_cost)
+        .await
+        .map_err(map_repo_error)?;
+    get_purchase_order(pool, id).await
+}
+
+pub async fn update_item(
+    pool: &PgPool,
+    id: Uuid,
+    item_id: Uuid,
+    quantity: Option<Decimal>,
+    unit_cost: Option<Decimal>,
+) -> Result<PurchaseOrder, PurchaseOrderError> {
+    if quantity.is_none() && unit_cost.is_none() {
+        return Err(PurchaseOrderError::NoItemChanges);
+    }
+    let quantity = quantity.map(validate_quantity).transpose()?;
+    let unit_cost = unit_cost.map(validate_unit_cost).transpose()?;
+    repository::update_item(pool, id, item_id, quantity, unit_cost)
+        .await
+        .map_err(map_repo_error)?;
+    get_purchase_order(pool, id).await
+}
+
+pub async fn remove_item(
+    pool: &PgPool,
+    id: Uuid,
+    item_id: Uuid,
+) -> Result<PurchaseOrder, PurchaseOrderError> {
+    repository::remove_item(pool, id, item_id)
+        .await
+        .map_err(map_repo_error)?;
+    get_purchase_order(pool, id).await
+}
+
+pub async fn confirm(
+    pool: &PgPool,
+    id: Uuid,
+    actor: Uuid,
+) -> Result<PurchaseOrder, PurchaseOrderError> {
+    repository::confirm(pool, id, actor)
+        .await
+        .map_err(map_repo_error)?;
+    get_purchase_order(pool, id).await
+}
+
+pub async fn discard_draft(pool: &PgPool, id: Uuid) -> Result<(), PurchaseOrderError> {
+    repository::discard_draft(pool, id)
+        .await
+        .map_err(map_repo_error)
+}
+
+pub async fn cancel(
+    pool: &PgPool,
+    id: Uuid,
+    actor: Uuid,
+) -> Result<PurchaseOrder, PurchaseOrderError> {
+    repository::cancel(pool, id, actor)
+        .await
+        .map_err(map_repo_error)?;
+    get_purchase_order(pool, id).await
+}
+
 fn map_repo_error(err: RepoError) -> PurchaseOrderError {
     match err {
-        RepoError::NotFound => PurchaseOrderError::NotFound,
+        RepoError::NotFound | RepoError::ItemNotFound => PurchaseOrderError::NotFound,
         RepoError::SupplierNotFound => PurchaseOrderError::SupplierNotFound,
         RepoError::SupplierInactive => PurchaseOrderError::SupplierInactive,
         RepoError::ProductNotFound => PurchaseOrderError::ProductNotFound,
@@ -284,6 +392,13 @@ fn map_repo_error(err: RepoError) -> PurchaseOrderError {
             PurchaseOrderError::MissingEstimatedCost { product }
         }
         RepoError::TotalTooLarge => PurchaseOrderError::TotalTooLarge,
+        RepoError::NotEditable => PurchaseOrderError::NotEditable,
+        RepoError::NotDraftToConfirm => PurchaseOrderError::NotDraftToConfirm,
+        RepoError::NotDraftToDiscard => PurchaseOrderError::NotDraftToDiscard,
+        RepoError::NotConfirmedToCancel => PurchaseOrderError::NotConfirmedToCancel,
+        RepoError::EmptyOrder => PurchaseOrderError::EmptyOrder,
+        RepoError::DuplicateProduct => PurchaseOrderError::DuplicateLine,
+        RepoError::LinkedPurchaseExists => PurchaseOrderError::LinkedPurchaseExists,
         RepoError::Database(sql) if crate::error::is_quantity_rule_violation(&sql) => {
             crate::error::log_quantity_rule_violation(&sql);
             PurchaseOrderError::QuantityRuleConflict

@@ -999,10 +999,90 @@ export interface paths {
         get: operations["purchase_orders_get"];
         put?: never;
         post?: never;
+        /** Discard a draft purchase order by physically deleting it and its lines. */
+        delete: operations["purchase_orders_discard"];
+        options?: never;
+        head?: never;
+        /**
+         * Update or clear the note on a draft purchase order. The supplier header
+         *     stays fixed while draft.
+         */
+        patch: operations["purchase_orders_update_note"];
+        trace?: never;
+    };
+    "/api/v1/purchase-orders/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a confirmed purchase order, preserving its document number and
+         *     freezing immutable fields. Rejected while a linked purchase exists.
+         */
+        post: operations["purchase_orders_cancel"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/purchase-orders/{id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm a draft purchase order, assigning its document number and freezing
+         *     its supplier snapshot, lines and total.
+         */
+        post: operations["purchase_orders_confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/purchase-orders/{id}/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add a manual line to a draft purchase order. */
+        post: operations["purchase_orders_add_item"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/purchase-orders/{id}/items/{item_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a line from a draft purchase order. */
+        delete: operations["purchase_orders_remove_item"];
+        options?: never;
+        head?: never;
+        /** Partially update quantity and/or estimated unit cost on a draft line. */
+        patch: operations["purchase_orders_update_item"];
         trace?: never;
     };
     "/api/v1/purchase-returns/{id}/reverse": {
@@ -1927,6 +2007,19 @@ export interface components {
             quantity: string;
             /** @example 125.50 */
             unit_cost: string;
+        };
+        AddPurchaseOrderItemRequest: {
+            /** Format: uuid */
+            product_id: string;
+            /** @example 10 */
+            quantity: string;
+            /**
+             * @description Estimated unit cost; omitted derives it from the supplier's recorded
+             *     `current_cost` for this product, else `products.cost`. Must be positive
+             *     when provided.
+             * @example 12.50
+             */
+            unit_cost?: string | null;
         };
         /**
          * @description Open sale debt split into aging buckets from each sale's `completed_at`
@@ -4985,6 +5078,25 @@ export interface components {
             is_active?: boolean | null;
             name?: string | null;
         };
+        UpdatePurchaseOrderItemRequest: {
+            /**
+             * @description New quantity; omitted keeps the current quantity.
+             * @example 10
+             */
+            quantity?: string | null;
+            /**
+             * @description New estimated unit cost; omitted keeps the current cost.
+             * @example 12.50
+             */
+            unit_cost?: string | null;
+        };
+        UpdatePurchaseOrderNoteRequest: {
+            /**
+             * @description New note, or `null` to clear it. Trimmed and bounded to 500 characters;
+             *     a blank string also clears it.
+             */
+            note?: string | null;
+        };
         /** @description Partial update for general store settings (`owner`-only). */
         UpdateSettingsRequest: {
             /**
@@ -7944,6 +8056,397 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchase_orders_discard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Purchase order ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Draft purchase order deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase order is not a draft */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchase_orders_update_note: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Purchase order ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePurchaseOrderNoteRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated draft purchase order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PurchaseOrderResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase order is not a draft */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchase_orders_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Purchase order ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cancelled purchase order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PurchaseOrderResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase order is not confirmed or has a linked purchase */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchase_orders_confirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Purchase order ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Confirmed purchase order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PurchaseOrderResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase order is not a draft or the supplier is inactive */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase order has no lines */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchase_orders_add_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Purchase order ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddPurchaseOrderItemRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated draft purchase order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PurchaseOrderResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase order or product not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase order is not a draft, product is inactive or a service, or duplicate product */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid quantity/cost, fractional quantity for a whole unit, or missing estimated cost */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchase_orders_remove_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Purchase order ID */
+                id: string;
+                /** @description Purchase order item ID */
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Updated draft purchase order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PurchaseOrderResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase order or item not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase order is not a draft */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchase_orders_update_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Purchase order ID */
+                id: string;
+                /** @description Purchase order item ID */
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePurchaseOrderItemRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated draft purchase order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PurchaseOrderResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase order or item not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase order is not a draft */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No fields supplied or invalid quantity/cost */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
