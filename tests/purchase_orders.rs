@@ -425,6 +425,44 @@ async fn purchase_order_routes_require_authentication(pool: PgPool) {
             None,
         ),
         ("POST", "/api/v1/purchase-orders", Some(json!([]))),
+        (
+            "PATCH",
+            "/api/v1/purchase-orders/00000000-0000-0000-0000-000000000000",
+            Some(json!({ "note": "hidden" })),
+        ),
+        (
+            "DELETE",
+            "/api/v1/purchase-orders/00000000-0000-0000-0000-000000000000",
+            None,
+        ),
+        (
+            "POST",
+            "/api/v1/purchase-orders/00000000-0000-0000-0000-000000000000/items",
+            Some(json!({
+                "product_id": "00000000-0000-0000-0000-000000000000",
+                "quantity": "1"
+            })),
+        ),
+        (
+            "PATCH",
+            "/api/v1/purchase-orders/00000000-0000-0000-0000-000000000000/items/00000000-0000-0000-0000-000000000000",
+            Some(json!({ "quantity": "1" })),
+        ),
+        (
+            "DELETE",
+            "/api/v1/purchase-orders/00000000-0000-0000-0000-000000000000/items/00000000-0000-0000-0000-000000000000",
+            None,
+        ),
+        (
+            "POST",
+            "/api/v1/purchase-orders/00000000-0000-0000-0000-000000000000/confirm",
+            None,
+        ),
+        (
+            "POST",
+            "/api/v1/purchase-orders/00000000-0000-0000-0000-000000000000/cancel",
+            None,
+        ),
     ] {
         let (status, content_type, body) = send(&pool, method, uri, None, body).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
@@ -1729,4 +1767,1307 @@ async fn list_is_newest_first_and_unknown_detail_is_404(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(content_type.starts_with("application/problem+json"));
+}
+
+// --- T5: draft editing, lifecycle and cancellation ---------------------
+
+async fn create_draft(
+    pool: &PgPool,
+    cookie: &str,
+    supplier_id: Uuid,
+    product_id: Uuid,
+    quantity: &str,
+    unit_cost: &str,
+) -> Value {
+    let (status, _, body) = send(
+        pool,
+        "POST",
+        "/api/v1/purchase-orders",
+        Some(cookie),
+        Some(json!([{
+            "product_id": product_id,
+            "supplier_id": supplier_id,
+            "quantity": quantity,
+            "unit_cost": unit_cost
+        }])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create draft failed: {body}");
+    body["orders"][0].clone()
+}
+
+async fn doc_number_sequence_state(pool: &PgPool) -> (i64, bool) {
+    sqlx::query_as("SELECT last_value, is_called FROM public.purchase_orders_doc_number_seq")
+        .fetch_one(pool)
+        .await
+        .expect("purchase-order sequence state")
+}
+
+fn find_item(order: &Value, product_id: Uuid) -> &Value {
+    order["items"]
+        .as_array()
+        .expect("order items")
+        .iter()
+        .find(|item| item["product_id"] == product_id.to_string())
+        .unwrap_or_else(|| panic!("missing order item for product {product_id}"))
+}
+
+#[sqlx::test]
+async fn draft_editing_note_manual_lines_and_total_recompute(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "editor_owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "editor_owner", &password).await;
+    let supplier = seed_supplier(&pool, "Editor Supplier", Some("ED-TAX")).await;
+    let other_supplier = seed_supplier(&pool, "Other Supplier", None).await;
+
+    let flour = seed_product(&pool, "Flour", Some("FL-1"), Some(dec!(10.00)), None, None).await;
+    let rice = seed_product(&pool, "Rice", None, Some(dec!(50.00)), None, None).await;
+    let sugar = seed_product(&pool, "Sugar", Some("SU-1"), None, None, None).await;
+    assign_unit_and_bounds(&pool, sugar, "g", None, None).await;
+
+    let t1 = Utc.with_ymd_and_hms(2026, 4, 1, 9, 0, 0).unwrap();
+    link_supplier_cost(
+        &pool,
+        actor,
+        rice,
+        "Rice",
+        supplier,
+        "Editor Supplier",
+        dec!(4.20),
+        false,
+        t1,
+    )
+    .await;
+
+    let (_, _, movements_before, entries_before) = counts(&pool).await;
+
+    let created = create_draft(&pool, &cookie, supplier, flour, "2", "12.50").await;
+    let order_id = created["id"].as_str().unwrap().to_string();
+    let flour_item_id = find_item(&created, flour)["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(created["total"], "25.00");
+
+    // Note edit is trimmed, ignores supplier header changes, and keeps the order.
+    let (status, content_type, patched) = send(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/purchase-orders/{order_id}"),
+        Some(&cookie),
+        Some(json!({
+            "note": "  first note  ",
+            "supplier_id": other_supplier
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "patch note failed: {patched}");
+    assert!(content_type.starts_with("application/json"));
+    assert_eq!(patched["note"], "first note");
+    assert_eq!(patched["supplier_id"], supplier.to_string());
+    assert_eq!(patched["supplier_name"], "Editor Supplier");
+    assert_eq!(patched["total"], "25.00");
+    assert_eq!(patched["items"].as_array().unwrap().len(), 1);
+
+    // Manual line with unit_cost omitted derives product_supplier_costs.current_cost.
+    let (status, _, after_rice) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{order_id}/items"),
+        Some(&cookie),
+        Some(json!({ "product_id": rice, "quantity": "3" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "add rice failed: {after_rice}");
+    assert_eq!(after_rice["total"], "37.60");
+    let rice_item = find_item(&after_rice, rice);
+    assert_eq!(rice_item["product_name"], "Rice");
+    assert_eq!(rice_item["product_sku"], Value::Null);
+    assert_eq!(rice_item["unit_code"], "unit");
+    assert_eq!(rice_item["unit_cost"], "4.20");
+    assert_eq!(rice_item["subtotal"], "12.60");
+
+    // Fractional line with half-away-from-zero per-line rounding.
+    let (status, _, after_sugar) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{order_id}/items"),
+        Some(&cookie),
+        Some(json!({
+            "product_id": sugar,
+            "quantity": "2.5",
+            "unit_cost": "1.01"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "add sugar failed: {after_sugar}");
+    assert_eq!(after_sugar["total"], "40.13");
+    let sugar_item = find_item(&after_sugar, sugar);
+    assert_eq!(sugar_item["unit_code"], "g");
+    assert_eq!(sugar_item["quantity"], "2.5");
+    assert_eq!(sugar_item["subtotal"], "2.53");
+    let sugar_item_id = sugar_item["id"].as_str().unwrap().to_string();
+
+    // Duplicate product in the same order is a clean conflict.
+    let (status, content_type, duplicate) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{order_id}/items"),
+        Some(&cookie),
+        Some(json!({ "product_id": rice, "quantity": "1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "duplicate add: {duplicate}");
+    assert!(content_type.starts_with("application/problem+json"));
+    assert!(
+        duplicate["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("duplicate"),
+        "duplicate detail: {duplicate}"
+    );
+    let (_, _, unchanged) = send(
+        &pool,
+        "GET",
+        &format!("/api/v1/purchase-orders/{order_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(unchanged["total"], "40.13");
+    assert_eq!(unchanged["items"].as_array().unwrap().len(), 3);
+
+    // Partial PATCH: quantity only keeps the stored cost.
+    let (status, _, after_quantity) = send(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/purchase-orders/{order_id}/items/{flour_item_id}"),
+        Some(&cookie),
+        Some(json!({ "quantity": "4" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "patch quantity failed: {after_quantity}"
+    );
+    let flour_item = find_item(&after_quantity, flour);
+    assert_eq!(flour_item["quantity"], "4");
+    assert_eq!(flour_item["unit_cost"], "12.50");
+    assert_eq!(flour_item["subtotal"], "50.00");
+    assert_eq!(after_quantity["total"], "65.13");
+
+    // Partial PATCH: cost only keeps the stored quantity.
+    let (status, _, after_cost) = send(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/purchase-orders/{order_id}/items/{flour_item_id}"),
+        Some(&cookie),
+        Some(json!({ "unit_cost": "13.00" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "patch cost failed: {after_cost}");
+    let flour_item = find_item(&after_cost, flour);
+    assert_eq!(flour_item["quantity"], "4");
+    assert_eq!(flour_item["unit_cost"], "13.00");
+    assert_eq!(flour_item["subtotal"], "52.00");
+    assert_eq!(after_cost["total"], "67.13");
+
+    // Removing a line recomputes the total.
+    let (status, _, removed) = send(
+        &pool,
+        "DELETE",
+        &format!("/api/v1/purchase-orders/{order_id}/items/{sugar_item_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "remove failed: {removed}");
+    assert_eq!(removed["total"], "64.60");
+    assert_eq!(removed["items"].as_array().unwrap().len(), 2);
+    assert!(
+        removed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["product_id"] != sugar.to_string())
+    );
+
+    // Explicit null clears the note.
+    let (status, _, cleared) = send(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/purchase-orders/{order_id}"),
+        Some(&cookie),
+        Some(json!({ "note": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "clear note failed: {cleared}");
+    assert_eq!(cleared["note"], Value::Null);
+
+    // GET and list reflect the edits and total.
+    let (status, _, detail) = send(
+        &pool,
+        "GET",
+        &format!("/api/v1/purchase-orders/{order_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["total"], "64.60");
+    assert_eq!(detail["items"].as_array().unwrap().len(), 2);
+    let (status, _, list) = send(
+        &pool,
+        "GET",
+        "/api/v1/purchase-orders?limit=10&offset=0",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["items"][0]["total"], "64.60");
+
+    let (_, _, movements_after, entries_after) = counts(&pool).await;
+    assert_eq!(movements_after, movements_before, "no stock movements");
+    assert_eq!(entries_after, entries_before, "no ledger entries");
+}
+
+#[sqlx::test]
+async fn draft_item_validation_cost_fallback_and_unknowns(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "line_owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "line_owner", &password).await;
+    let supplier = seed_supplier(&pool, "Line Supplier", None).await;
+
+    let valid = seed_product(&pool, "Valid", None, Some(dec!(10.00)), None, None).await;
+    let fractional = seed_product(&pool, "Fractional", None, Some(dec!(5.00)), None, None).await;
+    assign_unit_and_bounds(&pool, fractional, "g", None, None).await;
+    let pair_product = seed_product(&pool, "Pair Cost", None, Some(dec!(50.00)), None, None).await;
+    let no_cost = seed_product(&pool, "No Cost", None, None, None, None).await;
+    let zero_cost = seed_product(&pool, "Zero Cost", None, Some(dec!(0)), None, None).await;
+    let inactive = seed_product(&pool, "Inactive", None, Some(dec!(10.00)), None, None).await;
+    deactivate_product_direct(&pool, inactive).await;
+    let service = seed_service(&pool, "Service Line").await;
+
+    // No pair cost here: pair_product falls back to products.cost unless we add one.
+    let pair_with_cost = pair_product;
+    // Another order for cross-order item checks.
+    let other_draft = create_draft(&pool, &cookie, supplier, valid, "1", "10.00").await;
+    let other_order_id = other_draft["id"].as_str().unwrap();
+    let other_item_id = find_item(&other_draft, valid)["id"].as_str().unwrap();
+
+    let created = create_draft(&pool, &cookie, supplier, valid, "1", "10.00").await;
+    let order_id = created["id"].as_str().unwrap().to_string();
+    let valid_item_id = find_item(&created, valid)["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (_, _, movements_before, entries_before) = counts(&pool).await;
+
+    let add_cases: Vec<(String, Value, StatusCode, Option<&str>)> = vec![
+        (
+            Uuid::now_v7().to_string(),
+            json!({ "product_id": valid, "quantity": "1", "unit_cost": "5.00" }),
+            StatusCode::NOT_FOUND,
+            None,
+        ),
+        (
+            order_id.clone(),
+            json!({ "product_id": Uuid::now_v7(), "quantity": "1", "unit_cost": "5.00" }),
+            StatusCode::NOT_FOUND,
+            None,
+        ),
+        (
+            order_id.clone(),
+            json!({ "product_id": inactive, "quantity": "1", "unit_cost": "5.00" }),
+            StatusCode::CONFLICT,
+            None,
+        ),
+        (
+            order_id.clone(),
+            json!({ "product_id": service, "quantity": "1", "unit_cost": "5.00" }),
+            StatusCode::CONFLICT,
+            None,
+        ),
+        (
+            order_id.clone(),
+            json!({ "product_id": fractional, "quantity": "0", "unit_cost": "5.00" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("greater than zero"),
+        ),
+        (
+            order_id.clone(),
+            json!({ "product_id": fractional, "quantity": "-1", "unit_cost": "5.00" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("greater than zero"),
+        ),
+        (
+            order_id.clone(),
+            json!({ "product_id": fractional, "quantity": "1.0004", "unit_cost": "5.00" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("3 decimal"),
+        ),
+        (
+            order_id.clone(),
+            json!({ "product_id": fractional, "quantity": "1.5" }),
+            StatusCode::OK,
+            None,
+        ),
+        (
+            order_id.clone(),
+            json!({ "product_id": valid, "quantity": "1", "unit_cost": "0" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("greater than zero"),
+        ),
+        (
+            order_id.clone(),
+            json!({ "product_id": valid, "quantity": "1", "unit_cost": "-1" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("greater than zero"),
+        ),
+        (
+            order_id.clone(),
+            json!({ "product_id": valid, "quantity": "1", "unit_cost": "1.234" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("2 decimal"),
+        ),
+        (
+            order_id.clone(),
+            json!({ "product_id": valid, "quantity": "1", "unit_cost": "10000000000.00" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("exceeds"),
+        ),
+        (
+            order_id.clone(),
+            json!({ "product_id": no_cost, "quantity": "1" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("estimated cost"),
+        ),
+        (
+            order_id.clone(),
+            json!({ "product_id": zero_cost, "quantity": "1" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("estimated cost"),
+        ),
+    ];
+
+    let mut fractional_added = false;
+    for (index, (target, body, expected_status, expected_detail)) in
+        add_cases.into_iter().enumerate()
+    {
+        let uri = format!("/api/v1/purchase-orders/{target}/items");
+        let (status, content_type, response) =
+            send(&pool, "POST", &uri, Some(&cookie), Some(body)).await;
+        assert_eq!(
+            status, expected_status,
+            "add case {index} expected {expected_status}, got {status}: {response}"
+        );
+        assert!(
+            content_type.starts_with("application/problem+json") || expected_status.is_success(),
+            "add case {index} content type: {content_type}"
+        );
+        if let Some(expected_detail) = expected_detail {
+            let detail = response["detail"].as_str().unwrap_or("");
+            assert!(
+                detail.contains(expected_detail),
+                "add case {index} detail {detail:?} must contain {expected_detail:?}"
+            );
+        }
+        if index == 7 {
+            fractional_added = true;
+            assert_eq!(response["total"], "17.50");
+            let item = find_item(&response, fractional);
+            assert_eq!(item["product_name"], "Fractional");
+            assert_eq!(item["unit_code"], "g");
+            assert_eq!(item["unit_cost"], "5.00");
+        }
+    }
+    assert!(fractional_added);
+
+    // Whole-unit product rejects fractional quantities.
+    let (status, _, response) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{order_id}/items"),
+        Some(&cookie),
+        Some(json!({ "product_id": pair_with_cost, "quantity": "1.5", "unit_cost": "5.00" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        response["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("whole number"),
+        "detail: {response}"
+    );
+
+    // Pair cost and product cost fallbacks.
+    let t1 = Utc.with_ymd_and_hms(2026, 4, 2, 9, 0, 0).unwrap();
+    link_supplier_cost(
+        &pool,
+        _actor,
+        pair_with_cost,
+        "Pair Cost",
+        supplier,
+        "Line Supplier",
+        dec!(4.20),
+        false,
+        t1,
+    )
+    .await;
+    let (status, _, after_pair) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{order_id}/items"),
+        Some(&cookie),
+        Some(json!({ "product_id": pair_with_cost, "quantity": "1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "pair add failed: {after_pair}");
+    assert_eq!(find_item(&after_pair, pair_with_cost)["unit_cost"], "4.20");
+    assert_eq!(after_pair["total"], "21.70");
+
+    let product_cost =
+        seed_product(&pool, "Product Cost", None, Some(dec!(5.55)), None, None).await;
+    let (status, _, after_product_cost) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{order_id}/items"),
+        Some(&cookie),
+        Some(json!({ "product_id": product_cost, "quantity": "2" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "product cost add failed: {after_product_cost}"
+    );
+    assert_eq!(
+        find_item(&after_product_cost, product_cost)["unit_cost"],
+        "5.55"
+    );
+    assert_eq!(after_product_cost["total"], "32.80");
+
+    let (_, _, before_failed_updates) = send(
+        &pool,
+        "GET",
+        &format!("/api/v1/purchase-orders/{order_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(before_failed_updates["total"], "32.80");
+
+    // Update validation, empty patch, unknown ids, and cross-order item ids.
+    let update_cases: Vec<(Uuid, String, Value, StatusCode, Option<&str>)> = vec![
+        (
+            order_id.clone().parse().unwrap(),
+            Uuid::now_v7().to_string(),
+            json!({ "quantity": "1" }),
+            StatusCode::NOT_FOUND,
+            None,
+        ),
+        (
+            order_id.clone().parse().unwrap(),
+            valid_item_id.clone(),
+            json!({}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("quantity or unit_cost"),
+        ),
+        (
+            order_id.clone().parse().unwrap(),
+            valid_item_id.clone(),
+            json!({ "quantity": "0" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("greater than zero"),
+        ),
+        (
+            order_id.clone().parse().unwrap(),
+            valid_item_id.clone(),
+            json!({ "quantity": "1.5" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("whole number"),
+        ),
+        (
+            order_id.clone().parse().unwrap(),
+            valid_item_id.clone(),
+            json!({ "unit_cost": "0" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("greater than zero"),
+        ),
+        (
+            order_id.clone().parse().unwrap(),
+            valid_item_id.clone(),
+            json!({ "unit_cost": "1.234" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("2 decimal"),
+        ),
+        (
+            other_order_id.parse().unwrap(),
+            valid_item_id.clone(),
+            json!({ "quantity": "2" }),
+            StatusCode::NOT_FOUND,
+            None,
+        ),
+    ];
+    for (index, (order, item, body, expected_status, expected_detail)) in
+        update_cases.into_iter().enumerate()
+    {
+        let uri = format!("/api/v1/purchase-orders/{order}/items/{item}");
+        let (status, content_type, response) =
+            send(&pool, "PATCH", &uri, Some(&cookie), Some(body)).await;
+        assert_eq!(
+            status, expected_status,
+            "update case {index} expected {expected_status}, got {status}: {response}"
+        );
+        assert!(content_type.starts_with("application/problem+json"));
+        if let Some(expected_detail) = expected_detail {
+            let detail = response["detail"].as_str().unwrap_or("");
+            assert!(
+                detail.contains(expected_detail),
+                "update case {index} detail {detail:?} must contain {expected_detail:?}"
+            );
+        }
+    }
+
+    // Unknown order on PATCH note and DELETE item.
+    let missing_order = Uuid::now_v7();
+    let (status, _, _) = send(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/purchase-orders/{missing_order}"),
+        Some(&cookie),
+        Some(json!({ "note": "x" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = send(
+        &pool,
+        "DELETE",
+        &format!("/api/v1/purchase-orders/{missing_order}/items/{valid_item_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = send(
+        &pool,
+        "DELETE",
+        &format!("/api/v1/purchase-orders/{order_id}/items/{other_item_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Rejected mutations left the order unchanged and never touched stock/ledger.
+    let (_, _, after_failed_updates) = send(
+        &pool,
+        "GET",
+        &format!("/api/v1/purchase-orders/{order_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(after_failed_updates["total"], "32.80");
+    assert_eq!(after_failed_updates["items"].as_array().unwrap().len(), 4);
+    let (_, _, movements_after, entries_after) = counts(&pool).await;
+    assert_eq!(movements_after, movements_before);
+    assert_eq!(entries_after, entries_before);
+}
+
+#[sqlx::test]
+async fn draft_only_enforcement_discard_and_cancel_rejections(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "lifecycle_owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "lifecycle_owner", &password).await;
+    let supplier = seed_supplier(&pool, "Lifecycle Supplier", None).await;
+    let product = seed_product(
+        &pool,
+        "Lifecycle Product",
+        None,
+        Some(dec!(10.00)),
+        None,
+        None,
+    )
+    .await;
+
+    let draft = create_draft(&pool, &cookie, supplier, product, "1", "10.00").await;
+    let order_id = draft["id"].as_str().unwrap().to_string();
+    let item_id = find_item(&draft, product)["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Draft cannot be cancelled directly; it is discarded instead.
+    let (status, content_type, response) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{order_id}/cancel"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "cancel draft: {response}");
+    assert!(content_type.starts_with("application/problem+json"));
+    assert!(
+        response["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("confirmed"),
+        "cancel draft detail: {response}"
+    );
+
+    // Confirm, then every draft-only mutation must conflict.
+    let (status, _, confirmed) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{order_id}/confirm"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "confirm failed: {confirmed}");
+    let doc_number = confirmed["doc_number"].clone();
+    assert!(doc_number.as_i64().unwrap() > 0);
+
+    let confirmed_cases = vec![
+        (
+            "PATCH",
+            format!("/api/v1/purchase-orders/{order_id}"),
+            Some(json!({ "note": "blocked" })),
+        ),
+        (
+            "POST",
+            format!("/api/v1/purchase-orders/{order_id}/items"),
+            Some(json!({ "product_id": product, "quantity": "1", "unit_cost": "10.00" })),
+        ),
+        (
+            "PATCH",
+            format!("/api/v1/purchase-orders/{order_id}/items/{item_id}"),
+            Some(json!({ "quantity": "2" })),
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/purchase-orders/{order_id}/items/{item_id}"),
+            None,
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/purchase-orders/{order_id}"),
+            None,
+        ),
+        (
+            "POST",
+            format!("/api/v1/purchase-orders/{order_id}/confirm"),
+            None,
+        ),
+    ];
+    for (method, uri, body) in confirmed_cases {
+        let (status, content_type, response) = send(&pool, method, &uri, Some(&cookie), body).await;
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "{method} {uri} on confirmed: {response}"
+        );
+        assert!(content_type.starts_with("application/problem+json"));
+    }
+
+    let (status, _, still_confirmed) = send(
+        &pool,
+        "GET",
+        &format!("/api/v1/purchase-orders/{order_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(still_confirmed["status"], "confirmed");
+    assert_eq!(still_confirmed["doc_number"], doc_number);
+    assert_eq!(still_confirmed["note"], Value::Null);
+    assert_eq!(still_confirmed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(find_item(&still_confirmed, product)["quantity"], "1");
+
+    // Unknown ids are 404 on every new route.
+    let missing_order = Uuid::now_v7();
+    let missing_item = Uuid::now_v7();
+    let missing_cases = vec![
+        (
+            "PATCH",
+            format!("/api/v1/purchase-orders/{missing_order}"),
+            Some(json!({ "note": "x" })),
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/purchase-orders/{missing_order}"),
+            None,
+        ),
+        (
+            "POST",
+            format!("/api/v1/purchase-orders/{missing_order}/items"),
+            Some(json!({ "product_id": product, "quantity": "1", "unit_cost": "10.00" })),
+        ),
+        (
+            "PATCH",
+            format!("/api/v1/purchase-orders/{missing_order}/items/{missing_item}"),
+            Some(json!({ "quantity": "1" })),
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/purchase-orders/{missing_order}/items/{missing_item}"),
+            None,
+        ),
+        (
+            "POST",
+            format!("/api/v1/purchase-orders/{missing_order}/confirm"),
+            None,
+        ),
+        (
+            "POST",
+            format!("/api/v1/purchase-orders/{missing_order}/cancel"),
+            None,
+        ),
+    ];
+    for (method, uri, body) in missing_cases {
+        let (status, content_type, response) = send(&pool, method, &uri, Some(&cookie), body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {response}");
+        assert!(content_type.starts_with("application/problem+json"));
+    }
+
+    // Discarding a draft deletes it physically and cascades its items.
+    let (orders_before, items_before, _, _) = counts(&pool).await;
+    let to_discard = create_draft(&pool, &cookie, supplier, product, "2", "10.00").await;
+    let discard_id = to_discard["id"].as_str().unwrap().to_string();
+    let (status, _, response) = send(
+        &pool,
+        "DELETE",
+        &format!("/api/v1/purchase-orders/{discard_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "discard failed: {response}");
+    assert_eq!(response, Value::Null);
+    let (status, _, _) = send(
+        &pool,
+        "GET",
+        &format!("/api/v1/purchase-orders/{discard_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (orders_after, items_after, _, _) = counts(&pool).await;
+    assert_eq!(orders_after, orders_before);
+    assert_eq!(items_after, items_before);
+
+    // Cancelled and converted orders reject cancellation.
+    let cancelled = create_draft(&pool, &cookie, supplier, product, "1", "10.00").await;
+    let cancelled_id = cancelled["id"].as_str().unwrap().to_string();
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{cancelled_id}/confirm"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{cancelled_id}/cancel"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, content_type, response) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{cancelled_id}/cancel"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "cancel cancelled: {response}");
+    assert!(content_type.starts_with("application/problem+json"));
+
+    let converted = create_draft(&pool, &cookie, supplier, product, "1", "10.00").await;
+    let converted_id = converted["id"].as_str().unwrap().to_string();
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{converted_id}/confirm"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    sqlx::query(
+        "UPDATE purchase_orders
+         SET status = 'converted', converted_at = now()
+         WHERE id = $1",
+    )
+    .bind(converted_id.parse::<Uuid>().unwrap())
+    .execute(&pool)
+    .await
+    .expect("mark converted");
+    let (status, content_type, response) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{converted_id}/cancel"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "cancel converted: {response}");
+    assert!(content_type.starts_with("application/problem+json"));
+    let _ = actor;
+}
+
+#[sqlx::test]
+async fn confirm_validates_assigns_number_refreshes_snapshot_and_freezes(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "confirm_owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "confirm_owner", &password).await;
+    let supplier = seed_supplier(&pool, "Original Supplier", Some("OLD-TAX")).await;
+    let inactive_supplier = seed_supplier(&pool, "Inactive Supplier", None).await;
+    let product_a = seed_product(
+        &pool,
+        "Product A",
+        Some("PA-1"),
+        Some(dec!(10.00)),
+        None,
+        None,
+    )
+    .await;
+    let product_b = seed_product(&pool, "Product B", None, Some(dec!(3.25)), None, None).await;
+
+    let (_, _, movements_before, entries_before) = counts(&pool).await;
+
+    let draft = create_draft(&pool, &cookie, supplier, product_a, "2", "12.50").await;
+    let order_id = draft["id"].as_str().unwrap().to_string();
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{order_id}/items"),
+        Some(&cookie),
+        Some(json!({ "product_id": product_b, "quantity": "1", "unit_cost": "3.25" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Rename supplier and change its tax ID before confirmation; the snapshot
+    // must refresh from the current supplier row. Tamper draft total to prove
+    // confirmation recomputes it from lines.
+    sqlx::query("UPDATE suppliers SET name = 'Current Supplier', tax_id = 'NEW-TAX' WHERE id = $1")
+        .bind(supplier)
+        .execute(&pool)
+        .await
+        .expect("rename supplier");
+    sqlx::query("UPDATE purchase_orders SET total = 1.00 WHERE id = $1")
+        .bind(order_id.parse::<Uuid>().unwrap())
+        .execute(&pool)
+        .await
+        .expect("tamper draft total");
+
+    let seq_before = doc_number_sequence_state(&pool).await;
+    let (status, _, confirmed) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{order_id}/confirm"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "confirm failed: {confirmed}");
+    assert_eq!(confirmed["status"], "confirmed");
+    let first_number = confirmed["doc_number"].as_i64().expect("doc_number");
+    let expected_first = if seq_before.1 {
+        seq_before.0 + 1
+    } else {
+        seq_before.0
+    };
+    assert_eq!(first_number, expected_first);
+    assert_eq!(confirmed["supplier_name"], "Current Supplier");
+    assert_eq!(confirmed["supplier_tax_id"], "NEW-TAX");
+    assert_eq!(confirmed["total"], "28.25");
+    assert_eq!(confirmed["confirmed_by"], actor.to_string());
+    assert!(confirmed["confirmed_at"].is_string());
+    assert_eq!(confirmed["cancelled_by"], Value::Null);
+    assert_eq!(confirmed["cancelled_at"], Value::Null);
+    assert_eq!(confirmed["converted_at"], Value::Null);
+    assert_eq!(confirmed["purchase_id"], Value::Null);
+    assert_eq!(confirmed["items"].as_array().unwrap().len(), 2);
+    let seq_after_confirm = doc_number_sequence_state(&pool).await;
+    assert_eq!(seq_after_confirm, (first_number, true));
+
+    // Repeated confirm conflicts and consumes no second number.
+    let (status, content_type, response) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{order_id}/confirm"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "repeat confirm: {response}");
+    assert!(content_type.starts_with("application/problem+json"));
+    assert_eq!(doc_number_sequence_state(&pool).await, seq_after_confirm);
+    let (status, _, refetched) = send(
+        &pool,
+        "GET",
+        &format!("/api/v1/purchase-orders/{order_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(refetched["doc_number"].as_i64(), Some(first_number));
+    assert_eq!(refetched["status"], "confirmed");
+
+    // Second confirmed order gets the next number with no gap.
+    let next_draft = create_draft(&pool, &cookie, supplier, product_a, "1", "10.00").await;
+    let next_id = next_draft["id"].as_str().unwrap().to_string();
+    let (status, _, next_confirmed) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{next_id}/confirm"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "second confirm: {next_confirmed}");
+    assert_eq!(
+        next_confirmed["doc_number"].as_i64(),
+        Some(first_number + 1)
+    );
+
+    // Empty draft cannot be confirmed and consumes no number.
+    let empty_draft = create_draft(&pool, &cookie, supplier, product_a, "1", "10.00").await;
+    let empty_id = empty_draft["id"].as_str().unwrap().to_string();
+    let empty_item_id = find_item(&empty_draft, product_a)["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, _, _) = send(
+        &pool,
+        "DELETE",
+        &format!("/api/v1/purchase-orders/{empty_id}/items/{empty_item_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let seq_before_empty = doc_number_sequence_state(&pool).await;
+    let (status, _, response) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{empty_id}/confirm"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "empty confirm: {response}"
+    );
+    assert!(
+        response["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("at least one"),
+        "empty detail: {response}"
+    );
+    assert_eq!(doc_number_sequence_state(&pool).await, seq_before_empty);
+    let (_, _, empty_state) = send(
+        &pool,
+        "GET",
+        &format!("/api/v1/purchase-orders/{empty_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(empty_state["status"], "draft");
+    assert_eq!(empty_state["doc_number"], Value::Null);
+
+    // Inactive supplier cannot be confirmed and consumes no number.
+    let inactive_draft =
+        create_draft(&pool, &cookie, inactive_supplier, product_a, "1", "10.00").await;
+    let inactive_id = inactive_draft["id"].as_str().unwrap().to_string();
+    deactivate_supplier_direct(&pool, inactive_supplier).await;
+    let seq_before_inactive = doc_number_sequence_state(&pool).await;
+    let (status, _, response) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{inactive_id}/confirm"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "inactive confirm: {response}");
+    assert_eq!(doc_number_sequence_state(&pool).await, seq_before_inactive);
+    let (_, _, inactive_state) = send(
+        &pool,
+        "GET",
+        &format!("/api/v1/purchase-orders/{inactive_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(inactive_state["status"], "draft");
+    assert_eq!(inactive_state["doc_number"], Value::Null);
+
+    // Product snapshot frozen: catalog rename does not alter the confirmed line.
+    sqlx::query("UPDATE products SET name = 'Renamed A', sku = 'NEW-SKU' WHERE id = $1")
+        .bind(product_a)
+        .execute(&pool)
+        .await
+        .expect("rename product");
+    let (_, _, frozen) = send(
+        &pool,
+        "GET",
+        &format!("/api/v1/purchase-orders/{order_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(frozen["supplier_name"], "Current Supplier");
+    assert_eq!(frozen["supplier_tax_id"], "NEW-TAX");
+    let frozen_item = find_item(&frozen, product_a);
+    assert_eq!(frozen_item["product_name"], "Product A");
+    assert_eq!(frozen_item["product_sku"], "PA-1");
+
+    let (_, _, movements_after, entries_after) = counts(&pool).await;
+    assert_eq!(movements_after, movements_before);
+    assert_eq!(entries_after, entries_before);
+}
+
+#[sqlx::test]
+async fn cancel_confirmed_preserves_number_audit_and_guards_linked_purchase(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cancel_owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "cancel_owner", &password).await;
+    let supplier = seed_supplier(&pool, "Cancel Supplier", Some("CA-TAX")).await;
+    let product = seed_product(&pool, "Cancel Product", None, Some(dec!(10.00)), None, None).await;
+
+    let draft = create_draft(&pool, &cookie, supplier, product, "2", "10.00").await;
+    let order_id = draft["id"].as_str().unwrap().to_string();
+    let item_id = find_item(&draft, product)["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, _, _) = send(
+        &pool,
+        "PATCH",
+        &format!("/api/v1/purchase-orders/{order_id}"),
+        Some(&cookie),
+        Some(json!({ "note": "keep me" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, confirmed) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{order_id}/confirm"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "confirm: {confirmed}");
+    let doc_number = confirmed["doc_number"].as_i64().unwrap();
+    let confirmed_at = confirmed["confirmed_at"].clone();
+
+    let (status, _, cancelled) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{order_id}/cancel"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "cancel: {cancelled}");
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["doc_number"].as_i64(), Some(doc_number));
+    assert_eq!(cancelled["cancelled_by"], actor.to_string());
+    assert!(cancelled["cancelled_at"].is_string());
+    assert_eq!(cancelled["confirmed_by"], actor.to_string());
+    assert_eq!(cancelled["confirmed_at"], confirmed_at);
+    assert_eq!(cancelled["supplier_name"], "Cancel Supplier");
+    assert_eq!(cancelled["supplier_tax_id"], "CA-TAX");
+    assert_eq!(cancelled["total"], "20.00");
+    assert_eq!(cancelled["note"], "keep me");
+    assert_eq!(cancelled["items"].as_array().unwrap().len(), 1);
+    assert_eq!(find_item(&cancelled, product)["id"], item_id.as_str());
+
+    // Linked purchase guard: any non-deleted linked purchase blocks cancel.
+    let guarded = create_draft(&pool, &cookie, supplier, product, "1", "10.00").await;
+    let guarded_id = guarded["id"].as_str().unwrap().to_string();
+    let (status, _, guarded_confirmed) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{guarded_id}/confirm"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "guarded confirm: {guarded_confirmed}"
+    );
+    let guarded_number = guarded_confirmed["doc_number"].as_i64().unwrap();
+
+    let linked_purchase = Uuid::now_v7();
+    sqlx::query("INSERT INTO purchases (id, created_by, purchase_order_id) VALUES ($1, $2, $3)")
+        .bind(linked_purchase)
+        .bind(actor)
+        .bind(guarded_id.parse::<Uuid>().unwrap())
+        .execute(&pool)
+        .await
+        .expect("seed linked purchase draft");
+
+    let (status, content_type, blocked) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{guarded_id}/cancel"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "linked cancel: {blocked}");
+    assert!(content_type.starts_with("application/problem+json"));
+    let detail = blocked["detail"].as_str().unwrap_or("");
+    assert!(detail.contains("linked"), "linked detail: {blocked}");
+    assert!(detail.contains("discard"), "discard hint: {blocked}");
+    let (_, _, still_confirmed) = send(
+        &pool,
+        "GET",
+        &format!("/api/v1/purchase-orders/{guarded_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(still_confirmed["status"], "confirmed");
+    assert_eq!(still_confirmed["doc_number"].as_i64(), Some(guarded_number));
+    assert_eq!(still_confirmed["cancelled_at"], Value::Null);
+
+    // Discarding the linked purchase draft frees the order for cancellation.
+    let (status, _, discarded) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchases/{linked_purchase}/cancel"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "discard purchase: {discarded}"
+    );
+    let (status, _, released) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{guarded_id}/cancel"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "cancel after release: {released}");
+    assert_eq!(released["status"], "cancelled");
+    assert_eq!(released["doc_number"].as_i64(), Some(guarded_number));
+}
+
+#[sqlx::test]
+async fn pending_tracks_draft_and_confirmed_but_not_cancelled_without_stock_writes(pool: PgPool) {
+    let (_actor, password) = seed_user_with_password(&pool, "pending_owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "pending_owner", &password).await;
+    let supplier = seed_supplier(&pool, "Pending Lifecycle Supplier", None).await;
+    let product = seed_product(
+        &pool,
+        "Pending Lifecycle Product",
+        None,
+        Some(dec!(10.00)),
+        Some(dec!(5)),
+        Some(dec!(10)),
+    )
+    .await;
+    add_stock(&pool, product, dec!(2)).await;
+
+    let (_, _, movements_before, entries_before) = counts(&pool).await;
+
+    let preview_pending = |body: &Value| -> (String, String) {
+        let lines = body["lines"].as_array().expect("preview lines");
+        let line = find_line(lines, product);
+        (
+            line["pending_quantity"].as_str().unwrap().to_string(),
+            line["suggested_quantity"].as_str().unwrap().to_string(),
+        )
+    };
+
+    let draft = create_draft(&pool, &cookie, supplier, product, "3", "10.00").await;
+    let order_id = draft["id"].as_str().unwrap().to_string();
+    let (status, _, preview) = send(
+        &pool,
+        "GET",
+        "/api/v1/purchase-orders/generation-preview",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview_pending(&preview), ("3".into(), "5".into()));
+
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{order_id}/confirm"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, preview) = send(
+        &pool,
+        "GET",
+        "/api/v1/purchase-orders/generation-preview",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview_pending(&preview), ("3".into(), "5".into()));
+
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/purchase-orders/{order_id}/cancel"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, preview) = send(
+        &pool,
+        "GET",
+        "/api/v1/purchase-orders/generation-preview",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview_pending(&preview), ("0".into(), "8".into()));
+
+    let stock: Decimal = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(quantity), 0)::numeric(12, 3) FROM stock_movements WHERE product_id = $1",
+    )
+    .bind(product)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stock, dec!(2));
+    let (_, _, movements_after, entries_after) = counts(&pool).await;
+    assert_eq!(movements_after, movements_before);
+    assert_eq!(entries_after, entries_before);
 }

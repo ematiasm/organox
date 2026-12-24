@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE purchase_order_items\n        SET quantity = $3, unit_cost = $4\n        WHERE id = $1 AND purchase_order_id = $2\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Numeric",
+        "Numeric"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f601d83aae968d2354abcbd9c5f086c0d46a48844b94a881f2a6b52cca6842c3"
+}
