@@ -173,7 +173,8 @@ async function pickProduct(page, name, sku) {
 				name: FREE,
 				kind: 'product',
 				price: '0.00',
-				min_stock: '0.00'
+				min_stock: '0.00',
+				max_stock: '0.00'
 			})
 		);
 		mustCreate(
@@ -192,7 +193,8 @@ async function pickProduct(page, name, sku) {
 				name: GOODS,
 				kind: 'product',
 				price: '100.00',
-				min_stock: '0.00'
+				min_stock: '0.00',
+				max_stock: '0.00'
 			})
 		);
 		mustCreate(
