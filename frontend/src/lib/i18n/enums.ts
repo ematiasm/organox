@@ -76,6 +76,25 @@ export const ACTIVE_LABEL = {
 	false: 'enums.inactive'
 } as const satisfies Record<string, MessagesKey>;
 
+/** Purchase-order lifecycle statuses shown in `/operations/orders`. */
+export const PURCHASE_ORDER_STATUS_LABEL = {
+	draft: 'enums.purchaseOrderStatus.draft',
+	confirmed: 'enums.purchaseOrderStatus.confirmed',
+	converted: 'enums.purchaseOrderStatus.converted',
+	cancelled: 'enums.purchaseOrderStatus.cancelled'
+} as const satisfies Record<string, MessagesKey>;
+
+/** Why the generation preview resolved or skipped a supplier for a line. */
+export const SUPPLIER_RESOLUTION_REASON_LABEL = {
+	preferred: 'enums.supplierResolutionReason.preferred',
+	only_active_supplier: 'enums.supplierResolutionReason.onlyActiveSupplier',
+	last_supplier: 'enums.supplierResolutionReason.lastSupplier',
+	lowest_cost: 'enums.supplierResolutionReason.lowestCost',
+	manual: 'enums.supplierResolutionReason.manual',
+	no_active_supplier: 'enums.supplierResolutionReason.noActiveSupplier',
+	tie: 'enums.supplierResolutionReason.tie'
+} as const satisfies Record<string, MessagesKey>;
+
 /** The label key for a wire value, or `null` when the catalog has none. */
 export function labelKey(map: Record<string, MessagesKey>, value: string): MessagesKey | null {
 	return map[value] ?? null;

@@ -59,6 +59,19 @@ export type CostChangeDirection = components['schemas']['CostChangeDirection'];
 /** Group metadata for a purchase cost change, naming both `share_cost` and `share_price`. */
 export type PurchaseCostChangeGroupSync = components['schemas']['PurchaseCostChangeGroupSync'];
 export type PurchasePayment = components['schemas']['PurchasePaymentRequest'];
+export type PurchaseOrder = components['schemas']['PurchaseOrderResponse'];
+export type PurchaseOrderItem = components['schemas']['PurchaseOrderItemResponse'];
+export type PurchaseOrderList = components['schemas']['PurchaseOrderListResponse'];
+export type PurchaseOrderStatus = components['schemas']['PurchaseOrderStatus'];
+export type GenerationPreviewLine = components['schemas']['GenerationPreviewLineResponse'];
+export type GenerationPreview = components['schemas']['GenerationPreviewResponse'];
+export type SupplierResolutionReason = components['schemas']['SupplierResolutionReason'];
+export type CreatePurchaseOrderLineRequest =
+	components['schemas']['CreatePurchaseOrderLineRequest'];
+export type CreatePurchaseOrdersResponse = components['schemas']['CreatePurchaseOrdersResponse'];
+export type AddPurchaseOrderItemRequest = components['schemas']['AddPurchaseOrderItemRequest'];
+export type UpdatePurchaseOrderItemRequest =
+	components['schemas']['UpdatePurchaseOrderItemRequest'];
 export type PurchaseReturnsSummary = components['schemas']['PurchaseReturnsSummaryResponse'];
 export type PurchaseReturn = components['schemas']['PurchaseReturnResponse'];
 export type ReturnablePurchaseLine = components['schemas']['ReturnablePurchaseLineResponse'];
@@ -775,6 +788,74 @@ export const api = {
 
 	cancelPurchase: (purchaseId: string) =>
 		request<void>(`/api/v1/purchases/${encodeURIComponent(purchaseId)}/cancel`, {
+			method: 'POST'
+		}),
+
+	// --- Purchase orders (Pedidos) ---
+	//
+	// Pedidos are their own document, separate from purchases. Decimals travel
+	// as strings; every item mutation returns the recalculated full order.
+
+	getPurchaseOrderGenerationPreview: () =>
+		request<GenerationPreview>('/api/v1/purchase-orders/generation-preview'),
+
+	listPurchaseOrders: (params: { limit?: number; offset?: number } = {}) =>
+		request<PurchaseOrderList>('/api/v1/purchase-orders', {
+			query: { limit: params.limit, offset: params.offset }
+		}),
+
+	getPurchaseOrder: (id: string) =>
+		request<PurchaseOrder>(`/api/v1/purchase-orders/${encodeURIComponent(id)}`),
+
+	createPurchaseOrders: (lines: CreatePurchaseOrderLineRequest[]) =>
+		request<CreatePurchaseOrdersResponse>('/api/v1/purchase-orders', {
+			method: 'POST',
+			body: { lines }
+		}),
+
+	updatePurchaseOrderNote: (id: string, note: string | null) =>
+		request<PurchaseOrder>(`/api/v1/purchase-orders/${encodeURIComponent(id)}`, {
+			method: 'PATCH',
+			body: { note }
+		}),
+
+	addPurchaseOrderItem: (id: string, body: AddPurchaseOrderItemRequest) =>
+		request<PurchaseOrder>(`/api/v1/purchase-orders/${encodeURIComponent(id)}/items`, {
+			method: 'POST',
+			body
+		}),
+
+	updatePurchaseOrderItem: (
+		id: string,
+		itemId: string,
+		body: UpdatePurchaseOrderItemRequest
+	) =>
+		request<PurchaseOrder>(
+			`/api/v1/purchase-orders/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}`,
+			{ method: 'PATCH', body }
+		),
+
+	removePurchaseOrderItem: (id: string, itemId: string) =>
+		request<PurchaseOrder>(
+			`/api/v1/purchase-orders/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}`,
+			{ method: 'DELETE' }
+		),
+
+	confirmPurchaseOrder: (id: string) =>
+		request<PurchaseOrder>(`/api/v1/purchase-orders/${encodeURIComponent(id)}/confirm`, {
+			method: 'POST'
+		}),
+
+	discardPurchaseOrder: (id: string) =>
+		request<void>(`/api/v1/purchase-orders/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+	cancelPurchaseOrder: (id: string) =>
+		request<PurchaseOrder>(`/api/v1/purchase-orders/${encodeURIComponent(id)}/cancel`, {
+			method: 'POST'
+		}),
+
+	convertPurchaseOrder: (id: string) =>
+		request<PurchaseOrder>(`/api/v1/purchase-orders/${encodeURIComponent(id)}/convert`, {
 			method: 'POST'
 		}),
 

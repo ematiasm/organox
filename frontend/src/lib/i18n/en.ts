@@ -108,6 +108,7 @@ export const en = {
 			sale: 'Sale',
 			sales: 'Sales',
 			purchases: 'Purchases',
+			purchaseOrders: 'Purchase orders',
 			operationalPayments: 'Payments',
 			products: 'Products',
 			customers: 'Customers',
@@ -310,6 +311,21 @@ export const en = {
 		paymentDirection: {
 			inflow: 'Inflow',
 			outflow: 'Outflow'
+		},
+		purchaseOrderStatus: {
+			draft: 'Draft',
+			confirmed: 'Confirmed',
+			converted: 'Converted',
+			cancelled: 'Cancelled'
+		},
+		supplierResolutionReason: {
+			preferred: 'Preferred supplier',
+			onlyActiveSupplier: 'Only active supplier',
+			lastSupplier: 'Last supplier',
+			lowestCost: 'Lowest cost',
+			manual: 'Manual selection',
+			noActiveSupplier: 'No active supplier',
+			tie: 'Tie — choose supplier'
 		}
 	},
 	reversal: {
@@ -977,6 +993,103 @@ export const en = {
 		refreshFailed:
 			'The credit note was issued, but the lists could not be refreshed. Reload the page to see the updated notes and returnable quantities.',
 		refundPayment: 'Payment'
+	},
+	purchaseOrders: {
+		title: 'Purchase orders',
+		description:
+			'Generate draft purchase orders from stock bounds, then confirm, cancel or convert them into purchases.',
+		generate: 'Generate orders',
+		loading: 'Loading orders…',
+		empty: 'No purchase orders yet. Use Generate orders to create drafts from low stock.',
+		emptyFiltered: 'No purchase orders match this filter.',
+		filterAria: 'Filter purchase orders by status',
+		filters: {
+			all: 'All'
+		},
+		supplier: 'Supplier',
+		dates: 'Dates',
+		docNumber: '#{number}',
+		draftTitle: 'Draft order',
+		selectOrder: 'Select an order to view its details.',
+		createdAt: 'Created {date}',
+		confirmedAt: 'Confirmed {date}',
+		cancelledAt: 'Cancelled {date}',
+		convertedAt: 'Converted {date}',
+		supplierTaxId: 'Tax ID: {taxId}',
+		notePlaceholder: 'Internal note (optional)',
+		noteHint: 'Up to {max} characters. Leave blank to clear the note.',
+		saveNote: 'Save note',
+		addLine: 'Add line',
+		selectProductFirst: 'Select a product first.',
+		unitCostPlaceholder: 'Automatic',
+		unitCostHint: 'Leave empty to use the supplier or catalog cost.',
+		emptyDraft: 'No lines in this draft yet. Add a product below.',
+		noItems: 'No lines.',
+		confirm: 'Confirm',
+		confirmRequiresLine: 'Add at least one line before confirming.',
+		discard: 'Discard',
+		cancel: 'Cancel order',
+		convert: 'Convert to purchase',
+		linkedPurchase: 'Linked purchase',
+		openLinkedPurchase: 'Open linked purchase draft',
+		createdNotice_one: 'Created {count} draft order.',
+		createdNotice_other: 'Created {count} draft orders.',
+		confirmedNotice: 'Order confirmed.',
+		discardedNotice: 'Draft discarded.',
+		cancelledNotice: 'Order cancelled.',
+		confirmTitle: 'Confirm order',
+		confirmDescription:
+			'Confirming assigns the document number and locks the lines. The order cannot be edited afterwards.',
+		confirmAction: 'Confirm order',
+		discardTitle: 'Discard draft',
+		discardDescription: 'This permanently deletes the draft order and its lines.',
+		discardAction: 'Discard draft',
+		cancelTitle: 'Cancel order',
+		cancelDescription:
+			'The order keeps its document number and is marked cancelled. It cannot be reopened.',
+		cancelAction: 'Cancel order',
+		convertTitle: 'Convert to purchase',
+		convertDescription:
+			'Creates a linked draft purchase with the same supplier and lines. The order stays confirmed until that purchase is completed.',
+		convertAction: 'Convert to purchase',
+		errors: {
+			quantityRequired: 'Enter a quantity.',
+			quantityDecimal: 'Enter a valid quantity with at most 3 decimals.',
+			quantityPositive: 'Quantity must be greater than zero.',
+			quantityWhole: 'Quantity must be a whole number for unit {unit}.',
+			costRequired: 'Enter a positive estimated cost.',
+			costDecimal: 'Enter a valid cost with at most 2 decimals.',
+			costPositive: 'Cost must be greater than zero.',
+			supplierRequired: 'Choose an active supplier or exclude the line.',
+			supplierInactive: 'Choose an active supplier.'
+		},
+		preview: {
+			title: 'Generate orders',
+			description:
+				'Review eligible products, adjust quantities, suppliers and estimated costs, then create draft orders grouped by supplier.',
+			loading: 'Loading preview…',
+			empty: 'No products need replenishment right now.',
+			retry: 'Retry',
+			create: 'Create drafts',
+			creating: 'Creating drafts…',
+			groupSummaryTitle: 'Draft orders to create',
+			groupLines_one: '{count} line',
+			groupLines_other: '{count} lines',
+			includeLine: 'Include {product}',
+			include: 'Include',
+			chooseSupplier: 'Choose supplier…',
+			stock: 'Stock',
+			min: 'Min',
+			max: 'Max',
+			pending: 'Pending',
+			suggested: 'Suggested',
+			estimatedCost: 'Est. cost',
+			lineTotal: 'Line total',
+			readyCount_one: '{count} line ready',
+			readyCount_other: '{count} lines ready',
+			invalidCount_one: '{count} line needs attention',
+			invalidCount_other: '{count} lines need attention'
+		}
 	},
 	purchases: {
 		title: 'Purchases',

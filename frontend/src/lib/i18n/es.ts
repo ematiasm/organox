@@ -104,6 +104,7 @@ export const es = {
 			sale: 'Venta',
 			sales: 'Ventas',
 			purchases: 'Compras',
+			purchaseOrders: 'Pedidos',
 			operationalPayments: 'Pagos',
 			products: 'Productos',
 			customers: 'Clientes',
@@ -309,6 +310,21 @@ export const es = {
 		paymentDirection: {
 			inflow: 'Ingreso',
 			outflow: 'Egreso'
+		},
+		purchaseOrderStatus: {
+			draft: 'Borrador',
+			confirmed: 'Confirmado',
+			converted: 'Convertido',
+			cancelled: 'Cancelado'
+		},
+		supplierResolutionReason: {
+			preferred: 'Proveedor preferido',
+			onlyActiveSupplier: 'Único proveedor activo',
+			lastSupplier: 'Último proveedor',
+			lowestCost: 'Menor costo',
+			manual: 'Selección manual',
+			noActiveSupplier: 'Sin proveedor activo',
+			tie: 'Empate — elegir proveedor'
 		}
 	},
 	reversal: {
@@ -981,6 +997,104 @@ export const es = {
 		refreshFailed:
 			'La nota de crédito se emitió, pero no se pudieron actualizar las listas. Recarga la página para ver las notas y las cantidades devolvibles actualizadas.',
 		refundPayment: 'Pago'
+	},
+	purchaseOrders: {
+		title: 'Pedidos',
+		description:
+			'Genera pedidos de compra en borrador a partir de los límites de stock y luego confírmalos, cancélalos o conviértelos en compras.',
+		generate: 'Generar pedidos',
+		loading: 'Cargando pedidos…',
+		empty:
+			'Aún no hay pedidos. Usa Generar pedidos para crear borradores a partir del stock bajo.',
+		emptyFiltered: 'Ningún pedido coincide con este filtro.',
+		filterAria: 'Filtrar pedidos por estado',
+		filters: {
+			all: 'Todos'
+		},
+		supplier: 'Proveedor',
+		dates: 'Fechas',
+		docNumber: 'N.º {number}',
+		draftTitle: 'Pedido en borrador',
+		selectOrder: 'Elige un pedido para ver su detalle.',
+		createdAt: 'Creado el {date}',
+		confirmedAt: 'Confirmado el {date}',
+		cancelledAt: 'Cancelado el {date}',
+		convertedAt: 'Convertido el {date}',
+		supplierTaxId: 'Identificación fiscal: {taxId}',
+		notePlaceholder: 'Nota interna (opcional)',
+		noteHint: 'Hasta {max} caracteres. Déjalo vacío para borrar la nota.',
+		saveNote: 'Guardar nota',
+		addLine: 'Agregar línea',
+		selectProductFirst: 'Elige un producto primero.',
+		unitCostPlaceholder: 'Automático',
+		unitCostHint: 'Déjalo vacío para usar el costo del proveedor o del catálogo.',
+		emptyDraft: 'Este borrador aún no tiene líneas. Agrega un producto abajo.',
+		noItems: 'Sin líneas.',
+		confirm: 'Confirmar',
+		confirmRequiresLine: 'Agrega al menos una línea antes de confirmar.',
+		discard: 'Descartar',
+		cancel: 'Cancelar pedido',
+		convert: 'Convertir a compra',
+		linkedPurchase: 'Compra vinculada',
+		openLinkedPurchase: 'Abrir borrador de compra vinculado',
+		createdNotice_one: 'Se creó {count} pedido en borrador.',
+		createdNotice_other: 'Se crearon {count} pedidos en borrador.',
+		confirmedNotice: 'Pedido confirmado.',
+		discardedNotice: 'Borrador descartado.',
+		cancelledNotice: 'Pedido cancelado.',
+		confirmTitle: 'Confirmar pedido',
+		confirmDescription:
+			'Al confirmar se asigna el número de documento y se bloquean las líneas. El pedido ya no se podrá editar.',
+		confirmAction: 'Confirmar pedido',
+		discardTitle: 'Descartar borrador',
+		discardDescription: 'Esto elimina permanentemente el pedido en borrador y sus líneas.',
+		discardAction: 'Descartar borrador',
+		cancelTitle: 'Cancelar pedido',
+		cancelDescription:
+			'El pedido conserva su número de documento y queda cancelado. No se puede reabrir.',
+		cancelAction: 'Cancelar pedido',
+		convertTitle: 'Convertir a compra',
+		convertDescription:
+			'Crea una compra en borrador vinculada con el mismo proveedor y las mismas líneas. El pedido sigue confirmado hasta que esa compra se complete.',
+		convertAction: 'Convertir a compra',
+		errors: {
+			quantityRequired: 'Ingresa una cantidad.',
+			quantityDecimal: 'Ingresa una cantidad válida con hasta 3 decimales.',
+			quantityPositive: 'La cantidad debe ser mayor que cero.',
+			quantityWhole: 'La cantidad debe ser un número entero para la unidad {unit}.',
+			costRequired: 'Ingresa un costo estimado positivo.',
+			costDecimal: 'Ingresa un costo válido con hasta 2 decimales.',
+			costPositive: 'El costo debe ser mayor que cero.',
+			supplierRequired: 'Elige un proveedor activo o excluye la línea.',
+			supplierInactive: 'Elige un proveedor activo.'
+		},
+		preview: {
+			title: 'Generar pedidos',
+			description:
+				'Revisa los productos elegibles, ajusta cantidades, proveedores y costos estimados, y crea pedidos en borrador agrupados por proveedor.',
+			loading: 'Cargando vista previa…',
+			empty: 'No hay productos que necesiten reposición ahora.',
+			retry: 'Reintentar',
+			create: 'Crear borradores',
+			creating: 'Creando borradores…',
+			groupSummaryTitle: 'Pedidos en borrador a crear',
+			groupLines_one: '{count} línea',
+			groupLines_other: '{count} líneas',
+			includeLine: 'Incluir {product}',
+			include: 'Incluir',
+			chooseSupplier: 'Elige un proveedor…',
+			stock: 'Stock',
+			min: 'Mín.',
+			max: 'Máx.',
+			pending: 'Pendiente',
+			suggested: 'Sugerida',
+			estimatedCost: 'Costo est.',
+			lineTotal: 'Total de línea',
+			readyCount_one: '{count} línea lista',
+			readyCount_other: '{count} líneas listas',
+			invalidCount_one: '{count} línea requiere atención',
+			invalidCount_other: '{count} líneas requieren atención'
+		}
 	},
 	purchases: {
 		title: 'Compras',
