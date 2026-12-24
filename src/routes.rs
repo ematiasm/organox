@@ -221,6 +221,7 @@ fn api_v1(state: AppState, limits: HttpLimits) -> Router<AppState> {
         .merge(crate::suppliers::handlers::router())
         .merge(crate::supplier_accounts::handlers::router())
         .merge(crate::purchase_returns::handlers::router())
+        .merge(crate::purchase_orders::handlers::router())
         .merge(crate::purchases::handlers::router())
 }
 
