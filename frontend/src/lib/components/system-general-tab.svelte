@@ -20,6 +20,7 @@
 		locale: 'en',
 		time_format: 'auto',
 		allow_out_of_stock_sales: false,
+		order_supplier_fallback: 'last_supplier',
 		updated_at: ''
 	});
 	let timezone = $state('UTC');
