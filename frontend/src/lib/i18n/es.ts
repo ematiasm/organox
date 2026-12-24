@@ -1200,6 +1200,13 @@ export const es = {
 		clearFilters: 'Limpiar filtros',
 		draftHelper:
 			'Arma los artículos, define la fecha de compra, asigna cuenta del proveedor o billeteras y confirma para ingresar stock.',
+		linkedDraftUnavailableTitle: 'Borrador de compra vinculado no disponible',
+		linkedDraftUnavailableNotFound:
+			'No se encontró el borrador de compra vinculado solicitado. Puede que se haya completado, descartado o eliminado.',
+		linkedDraftUnavailableNotDraft:
+			'La compra vinculada solicitada ya no es un borrador, por lo que no se puede editar aquí.',
+		linkedDraftUnavailableInvalid: 'El enlace de la compra vinculada no es válido.',
+		openManualDraft: 'Abrir borrador manual',
 		supplierAndReference: 'Proveedor y referencia',
 		externalReferenceOptional: 'Comprobante externo (opcional)',
 		externalReferencePlaceholder: 'Ej. Factura A 001-000456',

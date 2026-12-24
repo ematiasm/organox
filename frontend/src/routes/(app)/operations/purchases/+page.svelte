@@ -82,11 +82,11 @@
 
 	let { data } = $props();
 
-	let draft = $state<Purchase>(untrack(() => data.draft));
+	let draft = $state<Purchase | null>(untrack(() => data.draft));
 	let selectedSupplier = $state<Supplier | null>(untrack(() => data.selectedSupplier));
-	let purchaseDateInput = $state(untrack(() => data.draft.purchase_date));
-	let dueDateInput = $state(untrack(() => data.draft.due_date ?? ''));
-	let externalReferenceInput = $state(untrack(() => data.draft.external_reference ?? ''));
+	let purchaseDateInput = $state(untrack(() => data.draft?.purchase_date ?? ''));
+	let dueDateInput = $state(untrack(() => data.draft?.due_date ?? ''));
+	let externalReferenceInput = $state(untrack(() => data.draft?.external_reference ?? ''));
 	let busy = $state(false);
 	let updatingDueDate = $state(false);
 	let error = $state<string | null>(null);
@@ -141,14 +141,14 @@
 
 	$effect(() => {
 		void [
-			draft.id,
-			draft.items,
-			draft.total,
-			draft.supplier_id,
-			draft.supplier_name,
-			draft.purchase_date,
-			draft.due_date,
-			draft.external_reference,
+			draft?.id,
+			draft?.items,
+			draft?.total,
+			draft?.supplier_id,
+			draft?.supplier_name,
+			draft?.purchase_date,
+			draft?.due_date,
+			draft?.external_reference,
 			paymentRows.map((row) => [
 				row.key,
 				row.paymentMethodId,
@@ -199,9 +199,9 @@
 	$effect(() => {
 		draft = data.draft;
 		selectedSupplier = data.selectedSupplier;
-		purchaseDateInput = data.draft.purchase_date;
-		dueDateInput = data.draft.due_date ?? '';
-		externalReferenceInput = data.draft.external_reference ?? '';
+		purchaseDateInput = data.draft?.purchase_date ?? '';
+		dueDateInput = data.draft?.due_date ?? '';
+		externalReferenceInput = data.draft?.external_reference ?? '';
 	});
 
 	// Sync URL-backed search inputs on navigation without clobbering active typing.
@@ -219,11 +219,11 @@
 	});
 
 	const supplierName = $derived(
-		draft.supplier_name ?? selectedSupplier?.name ?? t('purchases.inactiveSupplierName')
+		draft?.supplier_name ?? selectedSupplier?.name ?? t('purchases.inactiveSupplierName')
 	);
 	const supplierInactive = $derived(selectedSupplier !== null && !selectedSupplier.is_active);
 	const supplierChoice = $derived(
-		draft.supplier_id
+		draft?.supplier_id
 			? {
 					id: draft.supplier_id,
 					name: supplierInactive
@@ -234,10 +234,10 @@
 	);
 
 	// --- On-account & payment preview (exact integer cents) ---
-	const totalCents = $derived(parseCents(draft.total) ?? 0n);
+	const totalCents = $derived(parseCents(draft?.total ?? '0.00') ?? 0n);
 	const onAccountTrimmed = $derived(onAccountInput.trim());
 	const onAccountNormalized = $derived(
-		!draft.supplier_id || !selectedSupplier || onAccountTrimmed === ''
+		!draft?.supplier_id || !selectedSupplier || onAccountTrimmed === ''
 			? null
 			: normalizeDecimalInput(onAccountTrimmed, 2)
 	);
@@ -245,7 +245,7 @@
 		onAccountNormalized === null ? null : parseCents(onAccountNormalized)
 	);
 	const onAccountError = $derived.by(() => {
-		if (!draft.supplier_id || !selectedSupplier || onAccountTrimmed === '') return null;
+		if (!draft?.supplier_id || !selectedSupplier || onAccountTrimmed === '') return null;
 		if (onAccountNormalized === null) return t('validation.decimal', { decimals: 2 });
 		const cents = parseCents(onAccountNormalized) ?? 0n;
 		if (cents < 0n) return t('purchases.amountNegative');
@@ -328,7 +328,11 @@
 	);
 
 	const draftShortDate = $derived(
-		formatIsoDate(purchaseDateInput || draft.purchase_date, currentLocale(), { includeYear: false })
+		draft
+			? formatIsoDate(purchaseDateInput || draft.purchase_date, currentLocale(), {
+					includeYear: false
+				})
+			: ''
 	);
 
 	const historyCounter = $derived.by(() => {
@@ -422,12 +426,14 @@
 	}
 
 	async function onSupplierPick(supplierId: string | null) {
+		const activeDraft = draft;
+		if (!activeDraft) return;
 		busy = true;
 		error = null;
 		try {
-			await api.setPurchaseSupplier(draft.id, supplierId);
+			await api.setPurchaseSupplier(activeDraft.id, supplierId);
 			const [nextDraft, nextSupplier] = await Promise.all([
-				api.getPurchase(draft.id),
+				api.getPurchase(activeDraft.id),
 				supplierId ? api.getSupplier(supplierId) : Promise.resolve(null)
 			]);
 			draft = nextDraft;
@@ -450,16 +456,18 @@
 	}
 
 	async function onPurchaseDateChange(event: Event) {
+		const activeDraft = draft;
+		if (!activeDraft) return;
 		const target = event.currentTarget as HTMLInputElement;
 		const nextDate = target.value.trim();
 		if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return;
-		const previousDate = draft.purchase_date;
+		const previousDate = activeDraft.purchase_date;
 		purchaseDateInput = nextDate;
 		busy = true;
 		error = null;
 		try {
-			await api.setPurchaseDate(draft.id, nextDate);
-			const nextDraft = await api.getPurchase(draft.id);
+			await api.setPurchaseDate(activeDraft.id, nextDate);
+			const nextDraft = await api.getPurchase(activeDraft.id);
 			draft = nextDraft;
 			purchaseDateInput = nextDraft.purchase_date;
 			dueDateInput = nextDraft.due_date ?? '';
@@ -472,14 +480,16 @@
 	}
 
 	async function commitDueDate(nextDueDate: string | null) {
-		const previousDueDate = draft.due_date ?? null;
+		const activeDraft = draft;
+		if (!activeDraft) return;
+		const previousDueDate = activeDraft.due_date ?? null;
 		if (nextDueDate === previousDueDate) return;
 		dueDateInput = nextDueDate ?? '';
 		updatingDueDate = true;
 		error = null;
 		try {
-			await api.setPurchaseDueDate(draft.id, nextDueDate);
-			draft = { ...draft, due_date: nextDueDate };
+			await api.setPurchaseDueDate(activeDraft.id, nextDueDate);
+			draft = { ...activeDraft, due_date: nextDueDate };
 		} catch (err) {
 			dueDateInput = previousDueDate ?? '';
 			error = failure(err, t('purchases.dueDateUpdateFailed'));
@@ -504,15 +514,16 @@
 	 * both land here, and an unchanged (or only re-spaced) value writes nothing.
 	 */
 	async function commitExternalReference() {
-		if (busy) return;
-		const previousReference = draft.external_reference ?? null;
+		const activeDraft = draft;
+		if (!activeDraft || busy) return;
+		const previousReference = activeDraft.external_reference ?? null;
 		const nextReference = normalizeExternalReference(externalReferenceInput);
 		if (nextReference === previousReference) return;
 		busy = true;
 		error = null;
 		try {
-			await api.setPurchaseExternalReference(draft.id, nextReference);
-			draft = { ...draft, external_reference: nextReference };
+			await api.setPurchaseExternalReference(activeDraft.id, nextReference);
+			draft = { ...activeDraft, external_reference: nextReference };
 		} catch (err) {
 			externalReferenceInput = previousReference ?? '';
 			error = failure(err, t('purchases.externalReferenceUpdateFailed'));
@@ -574,7 +585,7 @@
 	 * value the operator already typed are ignored.
 	 */
 	async function fillSupplierLastCost(product: Product, seq: number) {
-		const supplierId = draft.supplier_id;
+		const supplierId = draft?.supplier_id;
 		if (!supplierId) return;
 		try {
 			const costs = await api.listProductSupplierCosts(product.id);
@@ -607,6 +618,8 @@
 
 	async function onAddItem(event: Event) {
 		event.preventDefault();
+		const activeDraft = draft;
+		if (!activeDraft) return;
 		const product = selectedProduct;
 		if (!product) {
 			error = t('purchases.selectProductFirst');
@@ -624,7 +637,7 @@
 		costReviewOpen = false;
 		let added = false;
 		try {
-			draft = await api.addPurchaseItem(draft.id, product.id, quantity, unitCost);
+			draft = await api.addPurchaseItem(activeDraft.id, product.id, quantity, unitCost);
 			supplierCostLookup += 1;
 			selectedProduct = null;
 			addQuantity = '1';
@@ -651,6 +664,8 @@
 	}
 
 	async function saveEditLine(productId: string) {
+		const activeDraft = draft;
+		if (!activeDraft) return;
 		const quantity = normalizeDecimalInput(editQuantity, 3);
 		const unitCost = normalizeDecimalInput(editUnitCost, 2);
 		if (quantity === null || unitCost === null) {
@@ -660,7 +675,7 @@
 		busy = true;
 		error = null;
 		try {
-			draft = await api.setPurchaseItem(draft.id, productId, quantity, unitCost);
+			draft = await api.setPurchaseItem(activeDraft.id, productId, quantity, unitCost);
 			editingProductId = null;
 		} catch (err) {
 			error = failure(err, t('purchases.updateItemFailed'));
@@ -670,10 +685,12 @@
 	}
 
 	async function removeLine(productId: string) {
+		const activeDraft = draft;
+		if (!activeDraft) return;
 		busy = true;
 		error = null;
 		try {
-			draft = await api.removePurchaseItem(draft.id, productId);
+			draft = await api.removePurchaseItem(activeDraft.id, productId);
 			if (editingProductId === productId) editingProductId = null;
 		} catch (err) {
 			error = failure(err, t('purchases.removeItemFailed'));
@@ -683,7 +700,7 @@
 	}
 
 	function syncOnAccountFromPayments(rows: PaymentRow[]) {
-		if (!draft.supplier_id || !selectedSupplier || totalCents <= 0n) return;
+		if (!draft?.supplier_id || !selectedSupplier || totalCents <= 0n) return;
 		const next = autoOnAccountFromPayments(
 			totalCents,
 			rows.map((row) => row.amount),
@@ -765,6 +782,7 @@
 	}
 
 	function setFullOnAccount() {
+		if (!draft) return;
 		onAccountInput = draft.total;
 		resetPaymentRows();
 	}
@@ -775,7 +793,8 @@
 	}
 
 	async function completePurchase() {
-		if (onAccountError !== null) return;
+		const activeDraft = draft;
+		if (!activeDraft || onAccountError !== null) return;
 		if (paymentAmountError) {
 			error = t('validation.decimal', { decimals: 2 });
 			return;
@@ -806,12 +825,12 @@
 			// omits the field so the draft keeps the reference it already stores.
 			const externalReferenceParam = externalReferenceOverrideForComplete(
 				externalReferenceInput,
-				draft.external_reference
+				activeDraft.external_reference
 			);
-			const dueDateParam = dueDateOverrideForComplete(dueDateInput, draft.due_date);
+			const dueDateParam = dueDateOverrideForComplete(dueDateInput, activeDraft.due_date);
 			completionIdempotencyKey ??= newIdempotencyKey();
 			const result = await api.completePurchase(
-				draft.id,
+				activeDraft.id,
 				payments,
 				completionNote.trim() || undefined,
 				onAccountParam,
@@ -852,10 +871,12 @@
 	}
 
 	async function cancelDraft() {
+		const activeDraft = draft;
+		if (!activeDraft) return;
 		busy = true;
 		error = null;
 		try {
-			await api.cancelPurchase(draft.id);
+			await api.cancelPurchase(activeDraft.id);
 			onAccountInput = '';
 			completionNote = '';
 			dueDateInput = '';
@@ -952,6 +973,7 @@
 				{t('purchases.activeWorkspace')}
 			</div>
 
+			{#if draft}
 			<button
 				type="button"
 				class={cn(
@@ -995,6 +1017,24 @@
 					</div>
 				{/if}
 			</button>
+			{:else if data.linkedDraftUnavailable}
+			<div
+				class="w-full rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-left"
+				role="status"
+			>
+				<div class="text-sm font-semibold">{t('purchases.linkedDraftUnavailableTitle')}</div>
+				<p class="mt-1 text-xs text-muted-foreground">
+					{data.linkedDraftUnavailable.reason === 'not_draft'
+						? t('purchases.linkedDraftUnavailableNotDraft')
+						: data.linkedDraftUnavailable.reason === 'invalid'
+							? t('purchases.linkedDraftUnavailableInvalid')
+							: t('purchases.linkedDraftUnavailableNotFound')}
+				</p>
+				<div class="mt-1 truncate font-mono text-[0.72rem] text-muted-foreground">
+					{data.linkedDraftUnavailable.requestedId}
+				</div>
+			</div>
+			{/if}
 
 			<div class="flex items-center justify-between gap-2 px-1.5 pt-2 pb-0.5">
 				<span
@@ -1299,6 +1339,7 @@
 			</div>
 		{/if}
 
+		{#if draft}
 		<header
 			class="mb-5 flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4"
 		>
@@ -1927,6 +1968,32 @@
 				<p class="text-sm text-destructive" role="alert">{error}</p>
 			{/if}
 		</section>
+		{:else if data.linkedDraftUnavailable}
+			<section
+				class="rounded-xl border border-destructive/40 bg-destructive/5 p-5"
+				role="alert"
+				data-slot="linked-draft-unavailable"
+			>
+				<h2 class="text-[1.15rem] font-semibold tracking-tight">
+					{t('purchases.linkedDraftUnavailableTitle')}
+				</h2>
+				<p class="mt-2 text-sm text-muted-foreground">
+					{data.linkedDraftUnavailable.reason === 'not_draft'
+						? t('purchases.linkedDraftUnavailableNotDraft')
+						: data.linkedDraftUnavailable.reason === 'invalid'
+							? t('purchases.linkedDraftUnavailableInvalid')
+							: t('purchases.linkedDraftUnavailableNotFound')}
+				</p>
+				<p class="mt-2 font-mono text-xs text-muted-foreground">
+					{data.linkedDraftUnavailable.requestedId}
+				</p>
+				<div class="mt-4">
+					<Button type="button" size="sm" onclick={() => goto(ledgerUrl())}>
+						{t('purchases.openManualDraft')}
+					</Button>
+				</div>
+			</section>
+		{/if}
 	</div>
 </div>
 

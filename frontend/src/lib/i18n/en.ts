@@ -1193,6 +1193,13 @@ export const en = {
 		clearFilters: 'Clear filters',
 		draftHelper:
 			'Build line items, set the purchase date, allocate supplier account or wallets, and confirm to enter stock.',
+		linkedDraftUnavailableTitle: 'Linked purchase draft unavailable',
+		linkedDraftUnavailableNotFound:
+			'The requested linked purchase draft could not be found. It may have been completed, discarded or deleted.',
+		linkedDraftUnavailableNotDraft:
+			'The requested linked purchase is no longer a draft, so it cannot be edited here.',
+		linkedDraftUnavailableInvalid: 'The linked purchase link is invalid.',
+		openManualDraft: 'Open manual draft',
 		supplierAndReference: 'Supplier & invoice reference',
 		externalReferenceOptional: 'External reference (optional)',
 		externalReferencePlaceholder: 'e.g. Invoice A 001-000456',
