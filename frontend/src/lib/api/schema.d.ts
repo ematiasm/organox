@@ -5092,8 +5092,9 @@ export interface components {
         };
         UpdatePurchaseOrderNoteRequest: {
             /**
-             * @description New note, or `null` to clear it. Trimmed and bounded to 500 characters;
-             *     a blank string also clears it.
+             * @description New note, or `null` to clear it; omitted is rejected. Trimmed and
+             *     bounded to 500 characters; a blank string also clears it.
+             * @example Invoice #1042
              */
             note?: string | null;
         };
