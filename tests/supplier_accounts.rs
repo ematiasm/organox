@@ -189,6 +189,7 @@ async fn seed_good(pool: &PgPool, name: &str) -> Uuid {
             price: Some(dec!(100.00)),
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
         },
     )
     .await

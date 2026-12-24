@@ -2914,7 +2914,7 @@
           "catalog"
         ],
         "summary": "Create a product or service.",
-        "description": "A service does not track stock: `min_stock` is rejected with 422.",
+        "description": "A service does not track stock: `min_stock` and `max_stock` are rejected\nwith 422. For a product they are a paired setting: both null or both\npresent, with `max_stock >= min_stock >= 0`.",
         "operationId": "catalog_create_product",
         "requestBody": {
           "content": {
@@ -3489,6 +3489,89 @@
           },
           "404": {
             "description": "Product not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/products/{id}/supplier-costs/{supplier_id}": {
+      "patch": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Explicitly set or clear the preferred supplier flag for one product-supplier\ncost row. Setting `true` atomically clears any other preferred row for the\nproduct, preserving the one-preferred-supplier invariant. `404` when the\nproduct-supplier cost row does not exist.",
+        "operationId": "catalog_set_product_supplier_cost_preferred",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "supplier_id",
+            "in": "path",
+            "description": "Supplier ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetProductSupplierCostPreferredRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated per-supplier cost preference",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSupplierCostResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product-supplier cost row not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8128,6 +8211,14 @@
             "description": "The other way to state the sale price: `price = cost * (1 + markup/100)`.\nSending both `price` and `markup_percent` is 422.",
             "example": "35.50"
           },
+          "max_stock": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Paired upper stock bound: send both `min_stock` and `max_stock` or omit\nboth. Must be >= `min_stock >= 0` and a whole number when the product's\nunit does not allow fractions.",
+            "example": "20"
+          },
           "min_stock": {
             "type": [
               "string",
@@ -10152,6 +10243,13 @@
             ],
             "description": "Derived from `cost` and `price` on read, never stored. `null` when either\nis missing or the cost is zero, because there is no basis for a margin."
           },
+          "max_stock": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Paired upper stock bound: present exactly when `min_stock` is."
+          },
           "min_stock": {
             "type": [
               "string",
@@ -10202,6 +10300,7 @@
           "supplier_id",
           "supplier_name",
           "supplier_is_active",
+          "is_preferred",
           "current_cost",
           "current_cost_updated_at",
           "last_purchase_id"
@@ -10223,6 +10322,10 @@
           "current_cost_updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "is_preferred": {
+            "type": "boolean",
+            "description": "Explicitly chosen default supplier for purchase orders, at most one per\nproduct. Cleared/set only through this product's supplier-costs action."
           },
           "last_purchase_id": {
             "type": "string",
@@ -12032,6 +12135,18 @@
           "completed"
         ]
       },
+      "SetProductSupplierCostPreferredRequest": {
+        "type": "object",
+        "required": [
+          "is_preferred"
+        ],
+        "properties": {
+          "is_preferred": {
+            "type": "boolean",
+            "description": "`true` makes this supplier the product's preferred one (clearing any\nother preferred row atomically); `false` clears this row's flag."
+          }
+        }
+      },
       "SetPurchaseDateRequest": {
         "type": "object",
         "description": "Updates the business/invoice date on a draft purchase.",
@@ -12850,6 +12965,7 @@
           "product_id",
           "product_name",
           "product_is_active",
+          "is_preferred",
           "current_cost",
           "current_cost_updated_at",
           "last_purchase_id"
@@ -12871,6 +12987,10 @@
           "current_cost_updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "is_preferred": {
+            "type": "boolean",
+            "description": "Explicitly chosen default supplier for this product's purchase orders."
           },
           "last_purchase_id": {
             "type": "string",
@@ -13339,11 +13459,20 @@
             "description": "Recomputes `price` from the stored (or newly sent) `cost`.",
             "example": "35.50"
           },
+          "max_stock": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Tri-state maximum stock paired with `min_stock` (>= `min_stock >= 0`).",
+            "example": "20"
+          },
           "min_stock": {
             "type": [
               "string",
               "null"
             ],
+            "description": "Tri-state minimum stock: omitted leaves both bounds unchanged; send\nboth `min_stock` and `max_stock` values to set them, or set both to\n`null` to clear the pair. Sending one side alone is `422`.",
             "example": "10"
           },
           "name": {

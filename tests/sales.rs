@@ -47,6 +47,7 @@ async fn seed_product(pool: &PgPool, name: &str, price: Decimal) -> Uuid {
             price: Some(price),
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
         },
     )
     .await
@@ -66,6 +67,7 @@ async fn seed_service(pool: &PgPool, name: &str, price: Decimal) -> Uuid {
             price: Some(price),
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
         },
     )
     .await
@@ -308,6 +310,7 @@ async fn price_change_does_not_alter_an_open_draft(pool: PgPool) {
             price: Some(dec!(999)),
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
             is_active: None,
         },
     )
@@ -4305,6 +4308,7 @@ async fn seed_product_with_sku(
             price: Some(price),
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
         },
     )
     .await
@@ -4324,6 +4328,7 @@ async fn update_product_identity(pool: &PgPool, id: Uuid, name: Option<&str>, sk
             price: None,
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
             is_active: None,
         },
     )

@@ -150,7 +150,7 @@ One catalog, two types:
 | | `product` | `service` |
 |---|---|---|
 | Stock | calculated | `null` (**not** `0`) |
-| `min_stock` | allowed | forbidden (DB `CHECK`) |
+| `min_stock` / `max_stock` | paired bounds allowed | both forbidden (DB `CHECK`) |
 | `unit_id` | required; decides whether quantities may be fractional | required, display only — a service never records a quantity |
 | Movements | allowed | rejected by the database |
 
@@ -164,6 +164,26 @@ the database now refuses them too: one trigger function on `stock_movements`
 naming a service, so direct SQL cannot slip a movement past the API. Turning a
 product with rows in any of the five quantity tables into a `service` is
 rejected the same way at the database level.
+
+## Stock bounds (`min_stock` / `max_stock`)
+
+`products.min_stock` and `products.max_stock` are one paired setting:
+
+- Both are `null` (disabled) or both are present; a create or `PATCH` naming
+  only one side is `422`.
+- `max_stock >= min_stock >= 0`, both fit `numeric(12,3)` up to the quantity
+  ceiling, and both must be whole numbers when the product's unit does not
+  allow fractions (`minimum/maximum stock must be a whole number in {unit}`).
+- Services keep both `null` (`a service does not track stock`); the database
+  enforces the pairing, bounds, service rule and unit integrality as backstops.
+- On `PATCH /api/v1/products/{id}`, bounds are tri-state as a pair: omitting
+  both leaves them untouched, sending both values replaces them, and sending
+  both `null` clears them. Partial or mixed requests (one side absent, or one
+  cleared and the other set) are rejected with `422`.
+
+`low_stock` still compares calculated stock against `min_stock` only. Product
+reads expose `max_stock` wherever `min_stock` is exposed (detail, list,
+search/group members).
 
 ## Units of measure
 
@@ -216,7 +236,7 @@ to a product afterwards is `422`.
 The unit decides the shape of quantities. A product whose unit does not allow
 fractions takes whole quantities only — in a manual movement, on a sale or
 purchase line, on a credit-note or purchase-return line — and its `min_stock`
-must be whole too. The service answers `422` at the moment the quantity is
+and `max_stock` must be whole too. The service answers `422` at the moment the quantity is
 entered (`docs/sales.md`, `docs/purchases.md`); the same rules are database
 triggers, and a `23514` that slips past the service checks (a concurrent commit
 in between) is answered `409` with a fixed message, never a `500`. Moving a
@@ -295,7 +315,7 @@ catalog deletion cannot be undone by definition.
 
 `product_groups` sits **above** `products`, one group to N products. `products`
 stays the atomic sellable/stockable SKU: every variant keeps its own row, SKU,
-stock ledger and `min_stock`, and `stock_movements`, `sale_items`,
+stock ledger and stock bounds (`min_stock`/`max_stock`), and `stock_movements`, `sale_items`,
 `purchase_items`, `credit_note_items` and `purchase_return_items` are untouched.
 The group only names the relationship and states its policies: `share_cost`,
 `share_price` and `share_category` keep the corresponding member values in step
@@ -473,7 +493,7 @@ That is exactly four cases: a product edit that supplies a `cost`, `price` or
 `markup_percent`, a product edit that supplies `category_id`, a product edit
 that assigns or moves `group_id`, and `PATCH /api/v1/product-groups/{id}` (the
 policy patch). Any other product edit — a rename, a SKU, a barcode, a
-description, or a `min_stock` or `is_active` toggle — locks only its own
+description, or a stock-bounds (`min_stock`/`max_stock`) or `is_active` toggle — locks only its own
 `products` row. It has no shared-cost, shared-price or shared-category decision
 to take, so it never queues behind an in-flight shared write of its group.
 
@@ -618,7 +638,7 @@ Format by type:
 - **money** (`price`, `cost`, `unit_cost`, `last_purchase_unit_cost`): always 2
   decimal places → `"1500.50"`
 - **percents** (`markup_percent`): always 2 decimal places → `"35.00"`
-- **quantities** (`stock`, `quantity`, `min_stock`): no trailing zeros → `"12.5"`
+- **quantities** (`stock`, `quantity`, `min_stock`, `max_stock`): no trailing zeros → `"12.5"`
 
 The column is `numeric(12,3)`, so `SUM` returns `"12.500"` without normalization;
 applying it at the boundary avoids leaking a storage detail into the HTTP
@@ -638,7 +658,8 @@ operational work: `owner` and `manager` can do it.
 | GET | `/api/v1/products/{id}` | Details with stock |
 | PATCH | `/api/v1/products/{id}` | Updates only the fields supplied |
 | POST | `/api/v1/products/{id}/deactivate` | Soft-deactivate, idempotent |
-| GET | `/api/v1/products/{id}/supplier-costs` | Read-only per-supplier cost history (`previous_cost`, `current_cost`, `change_percent`, `current_cost_updated_at`, `last_purchase_id`, supplier name/status) recorded from completed purchases with `unit_cost > 0` |
+| GET | `/api/v1/products/{id}/supplier-costs` | Read-only per-supplier cost history (`previous_cost`, `current_cost`, `change_percent`, `current_cost_updated_at`, `last_purchase_id`, `is_preferred`, supplier name/status) recorded from completed purchases with `unit_cost > 0` |
+| PATCH | `/api/v1/products/{id}/supplier-costs/{supplier_id}` | Explicitly sets the product-supplier `is_preferred` flag (`{"is_preferred": true\|false}`); `true` atomically clears any other preferred row for the product, returns `200` with the updated `ProductSupplierCostResponse`, `404` for a missing relation, `422` for invalid input |
 | GET | `/api/v1/products/{id}/movements` | History, newest first; each `MovementResponse` carries `operator: { id, display_name } \| null` (`ActorRef`, preserved if deactivated; `null` only when `created_by` is `NULL`, never because a referenced user was deleted) instead of a raw `created_by` UUID, and `source` naming the document that originated the movement (`null` for manual `adjustment`/`loss`) |
 | POST | `/api/v1/products/{id}/movements` | Records a movement |
 | GET | `/api/v1/product-units` | The whole unit collection with product counts (`include_inactive`); no pagination, search or `total` |
@@ -687,7 +708,7 @@ Example of creation and stock entry:
 ```bash
 curl -b jar.txt -X POST localhost:3000/api/v1/products \
   -H 'content-type: application/json' \
-  -d '{"kind":"product","name":"Flour 000","sku":"HAR-001","barcode":"7790895000997","cost":"1200.00","markup_percent":"25","min_stock":"10"}'
+  -d '{"kind":"product","name":"Flour 000","sku":"HAR-001","barcode":"7790895000997","cost":"1200.00","markup_percent":"25","min_stock":"10","max_stock":"20"}'
 
 curl -b jar.txt -X POST localhost:3000/api/v1/products/<id>/movements \
   -H 'content-type: application/json' \
@@ -705,7 +726,8 @@ curl -b jar.txt -X POST localhost:3000/api/v1/products/<id>/movements \
 | `cost` | ≥ 0, ≤ 2 decimal places | service + `CHECK` |
 | `markup_percent` | ≥ 0, ≤ 2 decimal places, ≤ 1 000 000 | service |
 | `quantity` | > 0, ≤ 3 decimal places; whole when the product's unit does not allow fractions (`the quantity must be a whole number: this product is measured in {unit}`, `422` at add time; a database `23514` that slips past is `409` with a fixed message) | service + `CHECK` + DB trigger |
-| `min_stock` | as above, but whole: `minimum stock must be a whole number in {unit}` (`422`) when the unit does not allow fractions | service + DB trigger |
+| `min_stock` | ≥ 0, ≤ 3 decimal places, ≤ quantity ceiling; paired with `max_stock`; whole when the unit does not allow fractions: `minimum stock must be a whole number in {unit}` (`422`) | service + `CHECK` + DB trigger |
+| `max_stock` | paired with `min_stock`, `max_stock >= min_stock`; otherwise same numeric and whole-number rules as `min_stock` (`maximum stock must be a whole number in {unit}`, `422`) | service + `CHECK` + DB trigger |
 | `unit_id` | optional on create (omitted assigns the seeded `unit` fallback); unknown or inactive is `422`. On `PATCH` it is tri-state: omitted preserves, `null` is `422` (a product always has a unit), a value must be active or the unit the product already carries. Moving to a non-fractional unit with fractional history is `409` | service + FK (`ON DELETE RESTRICT`) + DB trigger |
 | `unit.code` | nonempty, ≤ 16 chars, trimmed, unique case-insensitively across active and inactive rows (`409` when taken); fixed at creation — sending it on `PATCH` is `422` | service + `CHECK` + unique index + DB trigger |
 | `unit.name` | nonempty, trimmed, unique case-insensitively across active and inactive rows (`409` when taken) | service + `CHECK` + unique index |
@@ -721,6 +743,20 @@ ways to say "none": both unique indexes are partial (`WHERE sku IS NOT NULL`,
 `PATCH /api/v1/products/{id}`, `barcode` is tri-state: omitting it leaves the
 stored value untouched, while `null` or a blank string clears it and releases
 its unique slot.
+
+## Preferred supplier flag
+
+Every `product_supplier_costs` row carries `is_preferred` (boolean, default
+`false`), and at most one row per product may be preferred (partial unique
+index). `GET /api/v1/products/{id}/supplier-costs` and
+`GET /api/v1/suppliers/{id}/product-costs` both return the flag on each row.
+Only the explicit `PATCH /api/v1/products/{id}/supplier-costs/{supplier_id}`
+changes it: `true` atomically clears any other preferred supplier for that
+product and marks the target preferred; `false` clears the target. A missing
+product-supplier relation is `404`, and a missing/wrongly typed body is the
+shared `422` validation response (malformed/absent JSON follows the extractor
+problem+json convention). The action uses the same session authorization as
+the other catalog routes.
 
 ## What is missing
 

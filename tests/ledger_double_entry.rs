@@ -145,6 +145,7 @@ async fn seed_product(
             price: Some(price),
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
         },
     )
     .await

@@ -7,7 +7,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::catalog::model::{self, MovementReason, ProductKind};
-use crate::catalog::repository::MovementRow;
+use crate::catalog::repository::{MovementRow, ProductSupplierCostRow};
 use crate::catalog::service::{
     self, BulkPricingItemInput, CatalogError, CreateCategoryInput, CreateGroupInput,
     CreateProductInput, CreateUnitInput, RecordMovementInput, UpdateCategoryInput,
@@ -43,6 +43,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/products/{id}/supplier-costs",
             get(list_product_supplier_costs),
+        )
+        .route(
+            "/products/{id}/supplier-costs/{supplier_id}",
+            patch(set_product_supplier_cost_preferred),
         )
         .route(
             "/product-groups",
@@ -93,6 +97,8 @@ pub struct ProductResponse {
     /// is missing or the cost is zero, because there is no basis for a margin.
     pub markup_percent: Option<String>,
     pub min_stock: Option<String>,
+    /// Paired upper stock bound: present exactly when `min_stock` is.
+    pub max_stock: Option<String>,
     /// `null` for services: not zero, but "not applicable".
     pub stock: Option<String>,
     /// `null` when not applicable (service) or no threshold is configured.
@@ -248,6 +254,11 @@ pub struct CreateProductRequest {
     pub cost: Option<Decimal>,
     #[schema(value_type = Option<String>, example = "10")]
     pub min_stock: Option<Decimal>,
+    /// Paired upper stock bound: send both `min_stock` and `max_stock` or omit
+    /// both. Must be >= `min_stock >= 0` and a whole number when the product's
+    /// unit does not allow fractions.
+    #[schema(value_type = Option<String>, example = "20")]
+    pub max_stock: Option<Decimal>,
     /// Group the new product joins. A service cannot belong to a group and an
     /// inactive or unknown group is rejected: both are 422.
     pub group_id: Option<Uuid>,
@@ -277,8 +288,16 @@ pub struct UpdateProductRequest {
     /// Recomputes `price` so the item keeps the margin it already had.
     #[schema(value_type = Option<String>, example = "1000.00")]
     pub cost: Option<Decimal>,
+    /// Tri-state minimum stock: omitted leaves both bounds unchanged; send
+    /// both `min_stock` and `max_stock` values to set them, or set both to
+    /// `null` to clear the pair. Sending one side alone is `422`.
+    #[serde(default, deserialize_with = "crate::http::present_option")]
     #[schema(value_type = Option<String>, example = "10")]
-    pub min_stock: Option<Decimal>,
+    pub min_stock: Option<Option<Decimal>>,
+    /// Tri-state maximum stock paired with `min_stock` (>= `min_stock >= 0`).
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<String>, example = "20")]
+    pub max_stock: Option<Option<Decimal>>,
     pub is_active: Option<bool>,
     /// Tri-state membership: omitted leaves it as stored, `null` removes the
     /// product from its group, a uuid assigns it or moves it to that group.
@@ -363,6 +382,9 @@ pub struct ProductSupplierCostResponse {
     pub supplier_id: Uuid,
     pub supplier_name: String,
     pub supplier_is_active: bool,
+    /// Explicitly chosen default supplier for purchase orders, at most one per
+    /// product. Cleared/set only through this product's supplier-costs action.
+    pub is_preferred: bool,
     /// Most recent positive unit cost paid to this supplier for this product.
     #[schema(example = "1200.00")]
     pub current_cost: String,
@@ -374,6 +396,13 @@ pub struct ProductSupplierCostResponse {
     pub change_percent: Option<String>,
     pub current_cost_updated_at: DateTime<Utc>,
     pub last_purchase_id: Uuid,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct SetProductSupplierCostPreferredRequest {
+    /// `true` makes this supplier the product's preferred one (clearing any
+    /// other preferred row atomically); `false` clears this row's flag.
+    pub is_preferred: bool,
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -666,7 +695,9 @@ async fn search_products(
 
 /// Create a product or service.
 ///
-/// A service does not track stock: `min_stock` is rejected with 422.
+/// A service does not track stock: `min_stock` and `max_stock` are rejected
+/// with 422. For a product they are a paired setting: both null or both
+/// present, with `max_stock >= min_stock >= 0`.
 #[utoipa::path(
     post,
     operation_id = "catalog_create_product",
@@ -700,6 +731,7 @@ async fn create_product(
             price: body.price,
             markup_percent: body.markup_percent,
             min_stock: body.min_stock,
+            max_stock: body.max_stock,
         },
         body.group_id,
         body.category_id,
@@ -790,6 +822,7 @@ async fn update_product(
             price: body.price,
             markup_percent: body.markup_percent,
             min_stock: body.min_stock,
+            max_stock: body.max_stock,
             is_active: body.is_active,
         },
         body.group_id,
@@ -951,24 +984,49 @@ async fn list_product_supplier_costs(
     let rows = service::list_product_supplier_costs(&state.pool, id).await?;
     let items = rows
         .into_iter()
-        .map(|row| {
-            let change_percent = row
-                .previous_cost
-                .and_then(|prev| cost_change_percent(prev, row.current_cost))
-                .map(format_percent);
-            ProductSupplierCostResponse {
-                supplier_id: row.supplier_id,
-                supplier_name: row.supplier_name,
-                supplier_is_active: row.supplier_is_active,
-                current_cost: format_money(row.current_cost),
-                previous_cost: row.previous_cost.map(format_money),
-                change_percent,
-                current_cost_updated_at: row.current_cost_updated_at,
-                last_purchase_id: row.last_purchase_id,
-            }
-        })
+        .map(to_product_supplier_cost_response)
         .collect();
     Ok(Json(items))
+}
+
+/// Explicitly set or clear the preferred supplier flag for one product-supplier
+/// cost row. Setting `true` atomically clears any other preferred row for the
+/// product, preserving the one-preferred-supplier invariant. `404` when the
+/// product-supplier cost row does not exist.
+#[utoipa::path(
+    patch,
+    operation_id = "catalog_set_product_supplier_cost_preferred",
+    path = "/api/v1/products/{id}/supplier-costs/{supplier_id}",
+    tag = "catalog",
+    params(
+        ("id" = Uuid, Path, description = "Product ID"),
+        ("supplier_id" = Uuid, Path, description = "Supplier ID"),
+    ),
+    request_body = SetProductSupplierCostPreferredRequest,
+    responses(
+        (status = 200, description = "Updated per-supplier cost preference", body = ProductSupplierCostResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Product-supplier cost row not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid input", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn set_product_supplier_cost_preferred(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath((id, supplier_id)): AppPath<(Uuid, Uuid)>,
+    AppJson(body): AppJson<SetProductSupplierCostPreferredRequest>,
+) -> Result<Json<ProductSupplierCostResponse>, AppError> {
+    let row = service::set_product_supplier_cost_preferred(
+        &state.pool,
+        id,
+        supplier_id,
+        body.is_preferred,
+    )
+    .await?;
+    Ok(Json(to_product_supplier_cost_response(row)))
 }
 
 /// Movement history, newest first.
@@ -1557,6 +1615,7 @@ fn to_response(item: model::ProductWithStock) -> ProductResponse {
         price: item.product.price.map(format_money),
         markup_percent: markup_percent.map(format_percent),
         min_stock: item.product.min_stock.map(format_quantity),
+        max_stock: item.product.max_stock.map(format_quantity),
         stock: item.stock.map(format_quantity),
         low_stock,
         last_purchase_unit_cost: item.last_purchase_unit_cost.map(format_money),
@@ -1569,6 +1628,24 @@ fn to_response(item: model::ProductWithStock) -> ProductResponse {
         is_active: item.product.is_active,
         created_at: item.product.created_at,
         updated_at: item.product.updated_at,
+    }
+}
+
+fn to_product_supplier_cost_response(row: ProductSupplierCostRow) -> ProductSupplierCostResponse {
+    let change_percent = row
+        .previous_cost
+        .and_then(|prev| cost_change_percent(prev, row.current_cost))
+        .map(format_percent);
+    ProductSupplierCostResponse {
+        supplier_id: row.supplier_id,
+        supplier_name: row.supplier_name,
+        supplier_is_active: row.supplier_is_active,
+        is_preferred: row.is_preferred,
+        current_cost: format_money(row.current_cost),
+        previous_cost: row.previous_cost.map(format_money),
+        change_percent,
+        current_cost_updated_at: row.current_cost_updated_at,
+        last_purchase_id: row.last_purchase_id,
     }
 }
 

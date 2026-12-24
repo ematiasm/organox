@@ -186,6 +186,7 @@ async fn create_product_with_stock(
             "kind": "product",
             "price": price,
             "min_stock": "0.00",
+            "max_stock": "0.00",
         })),
     )
     .await;

@@ -12,7 +12,7 @@
 //! Decimals are **strings** in both directions:
 //!
 //! - **Output**: `price`, `cost`, `markup_percent`, `last_purchase_unit_cost`,
-//!   `stock`, `min_stock`, `quantity`, `unit_cost` are `String` in DTOs. An
+//!   `stock`, `min_stock`, `max_stock`, `quantity`, `unit_cost` are `String` in DTOs. An
 //!   `f64` in JSON loses monetary precision.
 //! - **Input**: the server *also* accepts numbers (`rust_decimal` deserializes
 //!   them), but the spec documents **only strings** because that is the
@@ -90,6 +90,7 @@ pub struct Problem {
         crate::catalog::handlers::list_movements,
         crate::catalog::handlers::record_movement,
         crate::catalog::handlers::list_product_supplier_costs,
+        crate::catalog::handlers::set_product_supplier_cost_preferred,
         crate::catalog::handlers::list_product_groups,
         crate::catalog::handlers::create_product_group,
         crate::catalog::handlers::get_product_group,
@@ -202,6 +203,7 @@ pub struct Problem {
         crate::catalog::handlers::BulkUpdatePricingRequest,
         crate::catalog::handlers::BulkUpdatePricingResponse,
         crate::catalog::handlers::ProductSupplierCostResponse,
+        crate::catalog::handlers::SetProductSupplierCostPreferredRequest,
         crate::catalog::handlers::CreateProductRequest,
         crate::catalog::handlers::UpdateProductRequest,
         crate::catalog::handlers::RecordMovementRequest,
@@ -378,6 +380,7 @@ mod tests {
             "last_purchase_unit_cost",
             "stock",
             "min_stock",
+            "max_stock",
         ] {
             let schema = serde_json::to_string(&product[field]).unwrap();
             assert!(
@@ -396,7 +399,7 @@ mod tests {
         let doc = json();
         let create = &doc["components"]["schemas"]["CreateProductRequest"]["properties"];
 
-        for field in ["price", "cost", "markup_percent", "min_stock"] {
+        for field in ["price", "cost", "markup_percent", "min_stock", "max_stock"] {
             let schema = serde_json::to_string(&create[field]).unwrap();
             assert!(
                 schema.contains("\"string\""),
@@ -483,6 +486,7 @@ mod tests {
                     "last_purchase_unit_cost",
                     "stock",
                     "min_stock",
+                    "max_stock",
                 ],
             ),
             (
@@ -491,11 +495,11 @@ mod tests {
             ),
             (
                 "CreateProductRequest",
-                &["price", "cost", "markup_percent", "min_stock"],
+                &["price", "cost", "markup_percent", "min_stock", "max_stock"],
             ),
             (
                 "UpdateProductRequest",
-                &["price", "cost", "markup_percent", "min_stock"],
+                &["price", "cost", "markup_percent", "min_stock", "max_stock"],
             ),
             ("RecordMovementRequest", &["quantity", "unit_cost"]),
             (

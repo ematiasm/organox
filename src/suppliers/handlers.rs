@@ -78,6 +78,8 @@ pub struct SupplierProductCostResponse {
     pub product_name: String,
     pub product_sku: Option<String>,
     pub product_is_active: bool,
+    /// Explicitly chosen default supplier for this product's purchase orders.
+    pub is_preferred: bool,
     /// Most recent positive unit cost paid to this supplier for this product.
     #[schema(example = "1200.00")]
     pub current_cost: String,
@@ -360,6 +362,7 @@ async fn list_product_costs(
                 product_name: row.product_name,
                 product_sku: row.product_sku,
                 product_is_active: row.product_is_active,
+                is_preferred: row.is_preferred,
                 current_cost: format_money(row.current_cost),
                 previous_cost: row.previous_cost.map(format_money),
                 change_percent,

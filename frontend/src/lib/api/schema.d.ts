@@ -754,7 +754,9 @@ export interface paths {
         put?: never;
         /**
          * Create a product or service.
-         * @description A service does not track stock: `min_stock` is rejected with 422.
+         * @description A service does not track stock: `min_stock` and `max_stock` are rejected
+         *     with 422. For a product they are a paired setting: both null or both
+         *     present, with `max_stock >= min_stock >= 0`.
          */
         post: operations["catalog_create_product"];
         delete?: never;
@@ -927,6 +929,28 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/products/{id}/supplier-costs/{supplier_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Explicitly set or clear the preferred supplier flag for one product-supplier
+         *     cost row. Setting `true` atomically clears any other preferred row for the
+         *     product, preserving the one-preferred-supplier invariant. `404` when the
+         *     product-supplier cost row does not exist.
+         */
+        patch: operations["catalog_set_product_supplier_cost_preferred"];
         trace?: never;
     };
     "/api/v1/purchase-returns/{id}/reverse": {
@@ -2318,6 +2342,13 @@ export interface components {
              * @example 35.50
              */
             markup_percent?: string | null;
+            /**
+             * @description Paired upper stock bound: send both `min_stock` and `max_stock` or omit
+             *     both. Must be >= `min_stock >= 0` and a whole number when the product's
+             *     unit does not allow fractions.
+             * @example 20
+             */
+            max_stock?: string | null;
             /** @example 10 */
             min_stock?: string | null;
             name: string;
@@ -3190,6 +3221,8 @@ export interface components {
              *     is missing or the cost is zero, because there is no basis for a margin.
              */
             markup_percent?: string | null;
+            /** @description Paired upper stock bound: present exactly when `min_stock` is. */
+            max_stock?: string | null;
             min_stock?: string | null;
             name: string;
             /**
@@ -3226,6 +3259,11 @@ export interface components {
             current_cost: string;
             /** Format: date-time */
             current_cost_updated_at: string;
+            /**
+             * @description Explicitly chosen default supplier for purchase orders, at most one per
+             *     product. Cleared/set only through this product's supplier-costs action.
+             */
+            is_preferred: boolean;
             /** Format: uuid */
             last_purchase_id: string;
             /**
@@ -4064,6 +4102,13 @@ export interface components {
         };
         /** @enum {string} */
         SaleStatus: "draft" | "completed";
+        SetProductSupplierCostPreferredRequest: {
+            /**
+             * @description `true` makes this supplier the product's preferred one (clearing any
+             *     other preferred row atomically); `false` clears this row's flag.
+             */
+            is_preferred: boolean;
+        };
         /** @description Updates the business/invoice date on a draft purchase. */
         SetPurchaseDateRequest: {
             /**
@@ -4506,6 +4551,8 @@ export interface components {
             current_cost: string;
             /** Format: date-time */
             current_cost_updated_at: string;
+            /** @description Explicitly chosen default supplier for this product's purchase orders. */
+            is_preferred: boolean;
             /** Format: uuid */
             last_purchase_id: string;
             /**
@@ -4713,7 +4760,17 @@ export interface components {
              * @example 35.50
              */
             markup_percent?: string | null;
-            /** @example 10 */
+            /**
+             * @description Tri-state maximum stock paired with `min_stock` (>= `min_stock >= 0`).
+             * @example 20
+             */
+            max_stock?: string | null;
+            /**
+             * @description Tri-state minimum stock: omitted leaves both bounds unchanged; send
+             *     both `min_stock` and `max_stock` values to set them, or set both to
+             *     `null` to clear the pair. Sending one side alone is `422`.
+             * @example 10
+             */
             min_stock?: string | null;
             name?: string | null;
             /** @example 1500.50 */
@@ -7475,6 +7532,62 @@ export interface operations {
             };
             /** @description Product not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    catalog_set_product_supplier_cost_preferred: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product ID */
+                id: string;
+                /** @description Supplier ID */
+                supplier_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetProductSupplierCostPreferredRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated per-supplier cost preference */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSupplierCostResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Product-supplier cost row not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
