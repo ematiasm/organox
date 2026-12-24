@@ -8,7 +8,7 @@ sources:
   - migrations/0001_init.sql
   - migrations/0003_purchase_orders.sql
   - tests/catalog.rs
-verified: d0153bf
+verified: 48087a6
 status: current
 ---
 

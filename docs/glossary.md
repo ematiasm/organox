@@ -7,7 +7,7 @@ sources:
   - migrations/0003_purchase_orders.sql
   - migrations/0004_purchase_order_conversion.sql
   - docs/adr/0015-unified-double-entry-sub-ledger.md
-verified: d0153bf
+verified: 48087a6
 status: current
 ---
 
