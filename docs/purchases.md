@@ -11,6 +11,23 @@ status: current
 
 # Purchases
 
+## Purchase-order supplier fallback setting
+
+Purchase orders resolve a product's supplier by preferring its explicit
+preferred supplier, then its sole active supplier, and otherwise falling back
+to the store-wide `order_supplier_fallback` setting (`GET`/`PATCH
+/api/v1/settings`, owner-only updates; `Settings → Pedidos` in the UI):
+
+- `last_supplier` (default): the active supplier of the latest completed
+  purchase; an exact tie leaves the supplier unassigned.
+- `lowest_cost`: the active supplier with the lowest `current_cost`; a tie
+  leaves the supplier unassigned.
+- `manual`: leave the line unassigned for the operator to choose.
+
+The setting is stored in `app_settings.order_supplier_fallback`, validated by
+both the API (`422` for any other value) and the database, and only affects
+generations started after it changes.
+
 ## The central decision: the purchase draft lives on the server
 
 Just like `sales`, a purchase in progress does **not** live only in the browser.

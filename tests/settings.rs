@@ -380,6 +380,155 @@ async fn setup_without_timezone_or_locale_keeps_defaults(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn order_supplier_fallback_defaults_updates_and_is_owner_only(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let (_, manager_pw) = seed_user_with_password(&pool, "manager", Role::Manager).await;
+    let owner_cookie = login_cookie(&pool, "owner", &owner_pw).await;
+    let manager_cookie = login_cookie(&pool, "manager", &manager_pw).await;
+
+    // The seeded default is exposed to every authenticated role through GET.
+    for cookie in [&owner_cookie, &manager_cookie] {
+        let (status, _, body) = send(
+            app(pool.clone()),
+            "GET",
+            "/api/v1/settings",
+            Some(cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["order_supplier_fallback"], "last_supplier");
+    }
+
+    // Managers can read but never update the fallback mode.
+    let (status, content_type, _) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/settings",
+        Some(&manager_cookie),
+        Some(json!({ "order_supplier_fallback": "manual" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(content_type.starts_with("application/problem+json"));
+    let (_, _, readback) = send(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/settings",
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(readback["order_supplier_fallback"], "last_supplier");
+
+    // Owners can persist each supported mode and every role reads it back.
+    for mode in ["lowest_cost", "manual", "last_supplier"] {
+        let (status, _, body) = send(
+            app(pool.clone()),
+            "PATCH",
+            "/api/v1/settings",
+            Some(&owner_cookie),
+            Some(json!({ "order_supplier_fallback": mode })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "mode {mode} must be accepted");
+        assert_eq!(body["order_supplier_fallback"], mode);
+
+        let (status, _, readback) = send(
+            app(pool.clone()),
+            "GET",
+            "/api/v1/settings",
+            Some(&manager_cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(readback["order_supplier_fallback"], mode);
+    }
+
+    // Omitting the field in a partial PATCH leaves it unchanged.
+    let (status, _, _) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/settings",
+        Some(&owner_cookie),
+        Some(json!({ "order_supplier_fallback": "manual" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, body) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/settings",
+        Some(&owner_cookie),
+        Some(json!({ "timezone": "America/Argentina/Buenos_Aires" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["timezone"], "America/Argentina/Buenos_Aires");
+    assert_eq!(body["order_supplier_fallback"], "manual");
+
+    let (status, _, noop) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/settings",
+        Some(&owner_cookie),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(noop["order_supplier_fallback"], "manual");
+    assert_eq!(noop["updated_at"], body["updated_at"]);
+}
+
+#[sqlx::test]
+async fn patch_rejects_invalid_order_supplier_fallback_with_422(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let owner_cookie = login_cookie(&pool, "owner", &owner_pw).await;
+
+    let (status, _, baseline) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/settings",
+        Some(&owner_cookie),
+        Some(json!({ "order_supplier_fallback": "manual" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(baseline["order_supplier_fallback"], "manual");
+
+    for bad in ["", "   ", "cheapest", "last", "lowest", "automatic"] {
+        let (status, content_type, body) = send(
+            app(pool.clone()),
+            "PATCH",
+            "/api/v1/settings",
+            Some(&owner_cookie),
+            Some(json!({ "order_supplier_fallback": bad })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "bad fallback {bad:?} must return 422, got {body}"
+        );
+        assert!(content_type.starts_with("application/problem+json"));
+
+        let (status, _, readback) = send(
+            app(pool.clone()),
+            "GET",
+            "/api/v1/settings",
+            Some(&owner_cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(readback["order_supplier_fallback"], "manual");
+        assert_eq!(readback["updated_at"], baseline["updated_at"]);
+    }
+}
+
+#[sqlx::test]
 async fn business_today_reflects_configured_timezone(pool: PgPool) {
     // Pacific/Kiritimati (UTC+14) and Pacific/Niue (UTC-11) are 25 hours apart,
     // so their local calendar dates always differ by at least 1 day.

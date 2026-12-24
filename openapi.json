@@ -5521,7 +5521,7 @@
         "tags": [
           "settings"
         ],
-        "summary": "Read general store settings (business timezone, default locale, hour\nformat and the out-of-stock sales policy).",
+        "summary": "Read general store settings (business timezone, default locale, hour\nformat, the out-of-stock sales policy and the purchase-order supplier\nfallback).",
         "description": "Available to any authenticated user so the client can format timestamps and\ncompute the store's local calendar day.",
         "operationId": "get_settings",
         "responses": {
@@ -5595,7 +5595,7 @@
             }
           },
           "422": {
-            "description": "Invalid timezone, locale or hour format",
+            "description": "Invalid timezone, locale, hour format or order supplier fallback",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9649,6 +9649,15 @@
           }
         }
       },
+      "OrderSupplierFallback": {
+        "type": "string",
+        "description": "Supplier fallback mode used when generating purchase orders for a product\nwithout a preferred supplier (and with more than one active supplier).",
+        "enum": [
+          "last_supplier",
+          "lowest_cost",
+          "manual"
+        ]
+      },
       "OutstandingPurchaseResponse": {
         "type": "object",
         "description": "One completed purchase that still has an open payable on the supplier's\naccount.",
@@ -12266,6 +12275,7 @@
           "locale",
           "time_format",
           "allow_out_of_stock_sales",
+          "order_supplier_fallback",
           "updated_at"
         ],
         "properties": {
@@ -12276,6 +12286,10 @@
           "locale": {
             "$ref": "#/components/schemas/AppLocale",
             "description": "Default store UI locale (`en` or `es`)."
+          },
+          "order_supplier_fallback": {
+            "$ref": "#/components/schemas/OrderSupplierFallback",
+            "description": "Supplier fallback mode for purchase-order generation: `last_supplier`\n(default), `lowest_cost` or `manual`."
           },
           "time_format": {
             "$ref": "#/components/schemas/AppTimeFormat",
@@ -13558,6 +13572,17 @@
               }
             ]
           },
+          "order_supplier_fallback": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OrderSupplierFallback",
+                "description": "Purchase-order supplier fallback (`last_supplier`, `lowest_cost` or\n`manual`). Omitted keeps the current value."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "time_format": {
             "oneOf": [
               {
@@ -13881,7 +13906,7 @@
     },
     {
       "name": "settings",
-      "description": "General store configuration (timezone, default locale and hour format)"
+      "description": "General store configuration (timezone, default locale, hour format and order supplier fallback)"
     },
     {
       "name": "business_profile",

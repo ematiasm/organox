@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT timezone, locale, time_format, allow_out_of_stock_sales, updated_at\n        FROM app_settings\n        WHERE id = true\n        ",
+  "query": "\n        UPDATE app_settings\n        SET timezone = COALESCE($1, timezone),\n            locale = COALESCE($2, locale),\n            time_format = COALESCE($3, time_format),\n            allow_out_of_stock_sales = COALESCE($4, allow_out_of_stock_sales),\n            order_supplier_fallback = COALESCE($5, order_supplier_fallback)\n        WHERE id = true\n        RETURNING timezone, locale, time_format, allow_out_of_stock_sales,\n                  order_supplier_fallback, updated_at\n        ",
   "describe": {
     "columns": [
       {
@@ -49,6 +49,17 @@
       },
       {
         "ordinal": 4,
+        "name": "order_supplier_fallback",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_settings",
+            "name": "order_supplier_fallback"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -60,9 +71,16 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Bool",
+        "Text"
+      ]
     },
     "nullable": [
+      false,
       false,
       false,
       false,
@@ -70,5 +88,5 @@
       false
     ]
   },
-  "hash": "4b617aec33de907fba88a6dd657026e1d42fc631fb2c6df18e77ed73bc614f4d"
+  "hash": "96756a2b420eb84d9db6cce7cfd6f5d85a5eeca0a4b7688c9905435fff03302c"
 }

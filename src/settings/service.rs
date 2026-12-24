@@ -5,7 +5,7 @@ use std::str::FromStr;
 use sqlx::{PgExecutor, PgPool};
 
 use crate::auth::model::Role;
-use crate::settings::model::{AppLocale, AppSettings, AppTimeFormat};
+use crate::settings::model::{AppLocale, AppSettings, AppTimeFormat, OrderSupplierFallback};
 use crate::settings::repository;
 
 /// Maximum accepted length for an IANA timezone name (longest tzdata name is ~32 chars).
@@ -22,6 +22,9 @@ pub enum SettingsError {
     #[error("invalid time format: {0}")]
     InvalidTimeFormat(String),
 
+    #[error("invalid order supplier fallback: {0}")]
+    InvalidOrderSupplierFallback(String),
+
     #[error("the user does not have permission for this operation")]
     Forbidden,
 
@@ -37,6 +40,12 @@ pub fn parse_locale(raw: &str) -> Result<AppLocale, SettingsError> {
 /// Parse and validate an hour format (`"auto"`, `"h12"` or `"h23"`).
 pub fn parse_time_format(raw: &str) -> Result<AppTimeFormat, SettingsError> {
     AppTimeFormat::from_str(raw).map_err(SettingsError::InvalidTimeFormat)
+}
+
+/// Parse and validate a purchase-order supplier fallback mode
+/// (`"last_supplier"`, `"lowest_cost"` or `"manual"`).
+pub fn parse_order_supplier_fallback(raw: &str) -> Result<OrderSupplierFallback, SettingsError> {
+    OrderSupplierFallback::from_str(raw).map_err(SettingsError::InvalidOrderSupplierFallback)
 }
 
 /// Trim and validate an IANA timezone name against Postgres `pg_timezone_names`.
@@ -77,6 +86,7 @@ pub async fn update_settings(
     locale: Option<&str>,
     time_format: Option<&str>,
     allow_out_of_stock_sales: Option<bool>,
+    order_supplier_fallback: Option<&str>,
 ) -> Result<AppSettings, SettingsError> {
     if !actor_role.can_manage_settings() {
         return Err(SettingsError::Forbidden);
@@ -94,22 +104,28 @@ pub async fn update_settings(
         Some(raw) => Some(parse_time_format(raw)?),
         None => None,
     };
+    let validated_order_supplier_fallback = match order_supplier_fallback {
+        Some(raw) => Some(parse_order_supplier_fallback(raw)?),
+        None => None,
+    };
 
     if validated_timezone.is_none()
         && validated_locale.is_none()
         && validated_time_format.is_none()
         && allow_out_of_stock_sales.is_none()
+        && validated_order_supplier_fallback.is_none()
     {
         return Ok(repository::get(pool).await?);
     }
 
     let mut tx = pool.begin().await?;
-    let updated = repository::update(
+    let updated = repository::update_with_order_supplier_fallback(
         &mut *tx,
         validated_timezone.as_deref(),
         validated_locale,
         validated_time_format,
         allow_out_of_stock_sales,
+        validated_order_supplier_fallback,
     )
     .await?;
     tx.commit().await?;
