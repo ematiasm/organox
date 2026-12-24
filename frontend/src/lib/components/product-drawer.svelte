@@ -46,6 +46,8 @@
 	import { MOVEMENT_REASON_LABEL, PRODUCT_KIND_LABEL, activeLabelKey, labelKey } from '$lib/i18n/enums.ts';
 	import { formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { groupSyncConfirmation, type GroupSyncPending } from '$lib/product-groups.ts';
+	import { resolveStockBounds, type StockBoundsError } from './product-stock-bounds.ts';
+	import { applyPreferredProductSupplierCost } from './supplier-preferred.ts';
 	import { cn } from '$lib/utils';
 
 	/** The select value for "belongs to no group". A uuid never equals it. */
@@ -128,6 +130,7 @@
 		price: string;
 		markup: string;
 		min_stock: string;
+		max_stock: string;
 		/** The group the product belongs to, or `NO_GROUP`. */
 		group_id: string;
 		/** The category the product or service belongs to, or `NO_CATEGORY`. */
@@ -153,6 +156,9 @@
 	/** Per-supplier cost history loaded for physical products, keyed by product id. */
 	let loadedSupplierCosts = $state<{ productId: string; rows: ProductSupplierCost[] } | null>(null);
 	let supplierCostsFailed = $state(false);
+	/** The supplier row currently saving its preferred flag, or `null` while idle. */
+	let preferredSavingSupplierId = $state<string | null>(null);
+	let preferredError = $state<string | null>(null);
 	/** Every unit, inactive included, fetched when the drawer opens: the loader
 	 * page does not carry them, and a shop manages a handful of rows. */
 	let loadedUnits = $state<ProductUnit[]>([]);
@@ -180,6 +186,7 @@
 			price: '',
 			markup: '',
 			min_stock: '',
+			max_stock: '',
 			group_id: NO_GROUP,
 			category_id: NO_CATEGORY,
 			unit_id: ''
@@ -198,6 +205,7 @@
 			price: product.price ?? '',
 			markup: product.markup_percent ?? '',
 			min_stock: product.min_stock ?? '',
+			max_stock: product.max_stock ?? '',
 			group_id: product.group_id ?? NO_GROUP,
 			category_id: product.category_id ?? NO_CATEGORY,
 			unit_id: product.unit_id ?? product.unit?.id ?? ''
@@ -213,6 +221,8 @@
 		confirmDeactivate = false;
 		pendingGroupSync = null;
 		formError = null;
+		preferredError = null;
+		preferredSavingSupplierId = null;
 		form = product && !creating ? seededForm(product) : emptyForm();
 		clearPricingTouches();
 	});
@@ -456,14 +466,38 @@
 		};
 	}
 
+	/** Translate a stock-bounds rule failure into the catalog message shown in the form. */
+	function stockBoundsMessage(error: StockBoundsError): string {
+		switch (error) {
+			case 'paired':
+				return t('products.stockBoundsPaired');
+			case 'decimal':
+				return t('validation.decimal', { decimals: 3 });
+			case 'negative':
+				return t('products.stockBoundsNegative');
+			case 'order':
+				return t('products.stockBoundsOrder');
+		}
+	}
+
 	/**
-	 * The minimum stock the request names, canonicalized to a dot decimal. A
-	 * service tracks none and an empty input leaves the row unchanged; `null`
-	 * means the operator typed something that is not a three-decimal quantity.
+	 * The stock bounds the request names, resolved as one paired tri-state:
+	 * omitted when unchanged, both `null` when cleared, both values when set.
+	 * A service tracks none and always omits both.
 	 */
-	function minStock(kind: ProductKind): string | undefined | null {
-		if (kind === 'service' || !form.min_stock) return undefined;
-		return normalizeDecimalInput(form.min_stock, 3) ?? rejectDecimal(3);
+	function stockBounds(
+		kind: ProductKind,
+		stored?: { min_stock?: string | null; max_stock?: string | null }
+	) {
+		const result = resolveStockBounds(
+			{ kind, min: form.min_stock, max: form.max_stock },
+			stored
+		);
+		if (!result.ok) {
+			formError = stockBoundsMessage(result.error);
+			return null;
+		}
+		return result.patch;
 	}
 
 	/**
@@ -680,8 +714,11 @@
 		formError = null;
 		const prices = pricing();
 		if (prices === null) return;
-		const minStockValue = minStock(product.kind);
-		if (minStockValue === null) return;
+		const bounds = stockBounds(product.kind, {
+			min_stock: product.min_stock ?? null,
+			max_stock: product.max_stock ?? null
+		});
+		if (bounds === null) return;
 		const membership = groupMembership(product.kind);
 		const category = categoryAssignment();
 
@@ -720,11 +757,10 @@
 				// server releases the unique slot, or send the trimmed value.
 				...(trimmedBarcode !== initialBarcode ? { barcode: trimmedBarcode || null } : {}),
 				description: form.description,
-				// The API cannot clear a price, a cost or a min stock (COALESCE on
-				// PATCH): an empty input leaves them unchanged instead of pretending
-				// to clear.
+				// The API cannot clear a price or a cost (COALESCE on PATCH): an
+				// empty input leaves them unchanged instead of pretending to clear.
 				...prices,
-				min_stock: minStockValue,
+				...bounds,
 				group_id: membership,
 				category_id: category,
 				// Tri-state without the `null`: omitted when unchanged, the new
@@ -747,8 +783,8 @@
 		formError = null;
 		const prices = pricing();
 		if (prices === null) return;
-		const minStockValue = minStock(form.kind);
-		if (minStockValue === null) return;
+		const bounds = stockBounds(form.kind);
+		if (bounds === null) return;
 		saving = true;
 		try {
 			const { id } = await api.createProduct({
@@ -758,7 +794,7 @@
 				barcode: form.barcode.trim() || undefined,
 				description: form.description || undefined,
 				...prices,
-				min_stock: minStockValue,
+				...bounds,
 				// A create has no stored membership to preserve: omitting the field is
 				// "standalone", and a service never names a group.
 				group_id: form.kind === 'service' || form.group_id === NO_GROUP ? undefined : form.group_id,
@@ -772,6 +808,31 @@
 			formError = failure(error);
 		} finally {
 			saving = false;
+		}
+	}
+
+	/** Explicit toggle: never auto-saved; one request at a time per drawer. */
+	async function togglePreferredSupplier(row: ProductSupplierCost) {
+		if (!product || preferredSavingSupplierId !== null) return;
+		const productId = product.id;
+		preferredSavingSupplierId = row.supplier_id;
+		preferredError = null;
+		try {
+			const updated = await api.setProductSupplierCostPreferred(
+				productId,
+				row.supplier_id,
+				!row.is_preferred
+			);
+			if (loadedSupplierCosts && loadedSupplierCosts.productId === productId) {
+				loadedSupplierCosts = {
+					productId,
+					rows: applyPreferredProductSupplierCost(loadedSupplierCosts.rows, updated)
+				};
+			}
+		} catch (error) {
+			if (product?.id === productId) preferredError = failure(error);
+		} finally {
+			if (product?.id === productId) preferredSavingSupplierId = null;
 		}
 	}
 
@@ -1027,21 +1088,39 @@
 					</h3>
 
 					{#if tracksStock}
-						<div class="grid gap-2">
-							<Label for="min_stock"
-								>{selectedUnitName
-									? t('products.minStockWithUnit', { unit: selectedUnitName })
-									: t('products.minStock')}</Label
-							>
-							<Input
-								id="min_stock"
-								bind:value={form.min_stock}
-								inputmode="decimal"
-								placeholder={creating
-									? t('products.optionalMinStock')
-									: t('common.unchangedWhenEmpty')}
-							/>
+						<div class="grid grid-cols-2 gap-3">
+							<div class="grid gap-2">
+								<Label for="min_stock"
+									>{selectedUnitName
+										? t('products.minStockWithUnit', { unit: selectedUnitName })
+										: t('products.minStock')}</Label
+								>
+								<Input
+									id="min_stock"
+									bind:value={form.min_stock}
+									inputmode="decimal"
+									placeholder={creating
+										? t('products.optionalMinStock')
+										: t('products.stockBoundsPlaceholder')}
+								/>
+							</div>
+							<div class="grid gap-2">
+								<Label for="max_stock"
+									>{selectedUnitName
+										? t('products.maxStockWithUnit', { unit: selectedUnitName })
+										: t('products.maxStock')}</Label
+								>
+								<Input
+									id="max_stock"
+									bind:value={form.max_stock}
+									inputmode="decimal"
+									placeholder={creating
+										? t('products.optionalMaxStock')
+										: t('products.stockBoundsPlaceholder')}
+								/>
+							</div>
 						</div>
+						<p class="text-xs text-muted-foreground">{t('products.stockBoundsHint')}</p>
 					{:else}
 						<p class="text-xs text-muted-foreground">{t('products.servicesNoStock')}</p>
 					{/if}
@@ -1298,6 +1377,14 @@
 										>
 									<dd class="truncate tabular-nums">{product.min_stock ?? t('common.none')}</dd>
 								</div>
+								<div class="min-w-0">
+									<dt class="text-[11px] text-muted-foreground"
+										>{product.unit
+											? t('products.maxStockWithUnit', { unit: product.unit.name })
+											: t('products.maxStock')}</dt
+										>
+									<dd class="truncate tabular-nums">{product.max_stock ?? t('common.none')}</dd>
+								</div>
 							</dl>
 						</div>
 
@@ -1378,6 +1465,14 @@
 					<h2 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
 						{t('products.supplierCosts')}
 					</h2>
+					{#if preferredError}
+						<p
+							role="alert"
+							class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+						>
+							{preferredError}
+						</p>
+					{/if}
 					{#if supplierCostsFailed}
 						<div class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
 							{t('common.serverUnreachable')}
@@ -1400,6 +1495,7 @@
 										<TableHead class="text-right">{t('products.currentCost')}</TableHead>
 										<TableHead class="text-right">{t('products.costChange')}</TableHead>
 										<TableHead class="text-right">{t('products.costUpdatedAt')}</TableHead>
+										<TableHead class="text-right">{t('common.actions')}</TableHead>
 									</TableRow>
 								</TableHeader>
 								<TableBody>
@@ -1411,6 +1507,11 @@
 													{#if !row.supplier_is_active}
 														<Badge variant="secondary" class="text-[10px]">
 															{t(activeLabelKey(false))}
+														</Badge>
+													{/if}
+													{#if row.is_preferred}
+														<Badge variant="outline" class="text-[10px] uppercase">
+															{t('products.preferred')}
 														</Badge>
 													{/if}
 												</div>
@@ -1435,6 +1536,26 @@
 											</TableCell>
 											<TableCell class="text-right text-xs text-muted-foreground tabular-nums">
 												{formatDateTime(row.current_cost_updated_at)}
+											</TableCell>
+											<TableCell class="text-right">
+												<Button
+													variant={row.is_preferred ? 'outline' : 'secondary'}
+													size="xs"
+													disabled={preferredSavingSupplierId !== null}
+													aria-label={t(
+														row.is_preferred
+															? 'products.unsetPreferredAria'
+															: 'products.setPreferredAria',
+														{ supplier: row.supplier_name }
+													)}
+													onclick={() => togglePreferredSupplier(row)}
+												>
+													{preferredSavingSupplierId === row.supplier_id
+														? t('common.saving')
+														: row.is_preferred
+															? t('products.unsetPreferred')
+															: t('products.setPreferred')}
+												</Button>
 											</TableCell>
 										</TableRow>
 									{/each}

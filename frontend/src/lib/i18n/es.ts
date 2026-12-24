@@ -113,6 +113,7 @@ export const es = {
 			movements: 'Movimientos',
 			payments: 'Billeteras',
 			salesSettings: 'Ventas y stock',
+			ordersSettings: 'Pedidos',
 			users: 'Usuarios',
 			system: 'Sistema',
 			business: 'Negocio'
@@ -375,6 +376,16 @@ export const es = {
 		minStock: 'Stock mínimo',
 		minStockWithUnit: 'Stock mínimo ({unit})',
 		optionalMinStock: 'Umbral de stock bajo opcional',
+		maxStock: 'Stock máximo',
+		maxStockWithUnit: 'Stock máximo ({unit})',
+		optionalMaxStock: 'Objetivo de stock alto opcional',
+		stockBoundsPlaceholder: 'Define ambos límites juntos',
+		stockBoundsHint:
+			'Define mínimo y máximo juntos, o deja ambos vacíos. Guardar con ambos vacíos borra ambos límites. El stock máximo debe ser al menos el stock mínimo.',
+		stockBoundsPaired:
+			'Define el stock mínimo y el stock máximo juntos, o deja ambos vacíos.',
+		stockBoundsNegative: 'Los límites de stock no pueden ser negativos.',
+		stockBoundsOrder: 'El stock máximo debe ser al menos el stock mínimo.',
 		low: 'bajo',
 		pricingHint:
 			'Costo, precio de venta y margen se mantienen sincronizados: escribe en cualquiera de ellos y los otros dos se actualizan.',
@@ -399,6 +410,12 @@ export const es = {
 		currentCost: 'Actual',
 		costChange: 'Variación',
 		costUpdatedAt: 'Actualizado',
+		preferred: 'Preferido',
+		setPreferred: 'Marcar como preferido',
+		unsetPreferred: 'Quitar preferido',
+		setPreferredAria: 'Marcar a {supplier} como proveedor preferido',
+		unsetPreferredAria: 'Quitar a {supplier} como proveedor preferido',
+		preferredUpdateFailed: 'No se pudo actualizar el proveedor preferido.',
 		notFound: 'Producto no encontrado',
 		notFoundDescription: 'Este producto no existe. El enlace puede estar desactualizado.'
 	},
@@ -597,6 +614,8 @@ export const es = {
 		currentCost: 'Actual',
 		costChange: 'Variación',
 		costUpdatedAt: 'Actualizado',
+		setPreferredForProductAria: 'Marcar a este proveedor como preferido para {product}',
+		unsetPreferredForProductAria: 'Quitar a este proveedor como preferido para {product}',
 		notFound: 'Proveedor no encontrado',
 		notFoundDescription: 'Este proveedor no existe. El enlace puede estar desactualizado.'
 	},
@@ -711,6 +730,27 @@ export const es = {
 		saved: 'Configuración de ventas guardada.',
 		saveFailed: 'No se pudo guardar la configuración de ventas.',
 		ownerOnly: 'Solo el rol de propietario puede cambiar la configuración de ventas.'
+	},
+	ordersSettings: {
+		title: 'Pedidos',
+		description: 'Reglas que se aplican al generar pedidos de compra.',
+		fallbackTitle: 'Proveedor de respaldo',
+		fallbackHint:
+			'Se usa solo cuando un producto no tiene proveedor preferido y tiene más de un proveedor activo. La elección se aplica a los pedidos futuros y nunca guarda un proveedor preferido.',
+		modes: {
+			lastSupplier: 'Último proveedor',
+			lastSupplierHint: 'Usa el proveedor de la última compra completada.',
+			lowestCost: 'Menor costo actual',
+			lowestCostHint: 'Usa el proveedor activo con el menor costo actual.',
+			manual: 'Elegir manualmente',
+			manualHint:
+				'Deja la línea sin asignar para elegir el proveedor en la vista previa de generación.'
+		},
+		save: 'Guardar',
+		saving: 'Guardando…',
+		saved: 'Configuración de pedidos guardada.',
+		saveFailed: 'No se pudo guardar la configuración de pedidos.',
+		ownerOnly: 'Solo el rol de propietario puede cambiar la configuración de pedidos.'
 	},
 	users: {
 		title: 'Usuarios',

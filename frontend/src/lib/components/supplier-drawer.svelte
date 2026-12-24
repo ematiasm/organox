@@ -29,6 +29,7 @@
 		resolvePaymentTermPatch
 	} from '$lib/payment-terms';
 	import { cn } from '$lib/utils';
+	import { applyPreferredSupplierProductCost } from './supplier-preferred.ts';
 
 	let {
 		open,
@@ -65,6 +66,9 @@
 	let form = $state<Form>(emptyForm());
 	let loadedProductCosts = $state<{ supplierId: string; rows: SupplierProductCost[] } | null>(null);
 	let productCostsFailed = $state(false);
+	/** The product row currently saving its preferred flag, or `null` while idle. */
+	let preferredSavingProductId = $state<string | null>(null);
+	let preferredError = $state<string | null>(null);
 
 	function emptyForm(): Form {
 		return { name: '', tax_id: '', email: '', phone: '', credit_limit: '', payment_term_days: '' };
@@ -89,6 +93,8 @@
 		editing = false;
 		confirmDeactivate = false;
 		formError = null;
+		preferredError = null;
+		preferredSavingProductId = null;
 		form = supplier && !creating ? seededForm(supplier) : emptyForm();
 	});
 
@@ -229,6 +235,35 @@
 			formError = failure(error);
 		} finally {
 			saving = false;
+		}
+	}
+
+	/** Explicit preferred-supplier toggle for this supplier's product row. */
+	async function togglePreferredProduct(row: SupplierProductCost) {
+		if (!supplier || preferredSavingProductId !== null) return;
+		const supplierId = supplier.id;
+		preferredSavingProductId = row.product_id;
+		preferredError = null;
+		try {
+			const updated = await api.setProductSupplierCostPreferred(
+				row.product_id,
+				supplierId,
+				!row.is_preferred
+			);
+			if (loadedProductCosts && loadedProductCosts.supplierId === supplierId) {
+				loadedProductCosts = {
+					supplierId,
+					rows: applyPreferredSupplierProductCost(
+						loadedProductCosts.rows,
+						row.product_id,
+						updated
+					)
+				};
+			}
+		} catch (error) {
+			if (supplier?.id === supplierId) preferredError = failure(error);
+		} finally {
+			if (supplier?.id === supplierId) preferredSavingProductId = null;
 		}
 	}
 
@@ -457,6 +492,14 @@
 				<h2 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
 					{t('suppliers.productCosts')}
 				</h2>
+				{#if preferredError}
+					<p
+						role="alert"
+						class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+					>
+						{preferredError}
+					</p>
+				{/if}
 				{#if productCostsFailed}
 					<div class="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
 						{t('common.serverUnreachable')}
@@ -479,6 +522,7 @@
 									<TableHead class="text-right">{t('suppliers.currentCost')}</TableHead>
 									<TableHead class="text-right">{t('suppliers.costChange')}</TableHead>
 									<TableHead class="text-right">{t('suppliers.costUpdatedAt')}</TableHead>
+									<TableHead class="text-right">{t('common.actions')}</TableHead>
 								</TableRow>
 							</TableHeader>
 							<TableBody>
@@ -490,6 +534,11 @@
 												{#if !row.product_is_active}
 													<Badge variant="secondary" class="text-[10px]">
 														{t(activeLabelKey(false))}
+													</Badge>
+												{/if}
+												{#if row.is_preferred}
+													<Badge variant="outline" class="text-[10px] uppercase">
+														{t('products.preferred')}
 													</Badge>
 												{/if}
 											</div>
@@ -519,6 +568,26 @@
 										</TableCell>
 										<TableCell class="text-right text-xs text-muted-foreground tabular-nums">
 											{formatDateTime(row.current_cost_updated_at)}
+										</TableCell>
+										<TableCell class="text-right">
+											<Button
+												variant={row.is_preferred ? 'outline' : 'secondary'}
+												size="xs"
+												disabled={preferredSavingProductId !== null}
+												aria-label={t(
+													row.is_preferred
+														? 'suppliers.unsetPreferredForProductAria'
+														: 'suppliers.setPreferredForProductAria',
+													{ product: row.product_name }
+												)}
+												onclick={() => togglePreferredProduct(row)}
+											>
+												{preferredSavingProductId === row.product_id
+													? t('common.saving')
+													: row.is_preferred
+														? t('products.unsetPreferred')
+														: t('products.setPreferred')}
+											</Button>
 										</TableCell>
 									</TableRow>
 								{/each}
