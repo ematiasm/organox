@@ -29,6 +29,7 @@ mod ledger_double_entry;
 mod openapi;
 mod payments;
 mod purchase_cost_updates;
+mod purchase_orders_schema;
 mod purchase_returns;
 mod purchases;
 mod ratelimit;

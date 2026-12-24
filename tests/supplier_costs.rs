@@ -110,6 +110,7 @@ async fn seed_product(pool: &PgPool, name: &str, cost: Option<Decimal>) -> Uuid 
             cost,
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
         },
     )
     .await
@@ -455,4 +456,252 @@ async fn supplier_cost_endpoints_require_auth_and_return_404_when_missing(pool: 
             .unwrap();
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
+}
+
+#[sqlx::test]
+async fn preferred_supplier_is_exclusive_and_persists_in_both_cost_lists(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "preferred_owner", Role::Owner).await;
+    let method_id = seed_cash_method(&pool).await;
+    let product_id = seed_product(&pool, "Preferred Product", Some(dec!(100.00))).await;
+    let sup_a = seed_supplier(&pool, "Supplier A").await;
+    let sup_b = seed_supplier(&pool, "Supplier B").await;
+
+    complete_single_line_purchase(&pool, actor, sup_a, product_id, dec!(10.00), method_id).await;
+    complete_single_line_purchase(&pool, actor, sup_b, product_id, dec!(20.00), method_id).await;
+
+    let app = app(pool.clone());
+    let cookie = login_cookie(&app, "preferred_owner", &password).await;
+
+    let get_product_costs = || {
+        app.clone().oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/products/{product_id}/supplier-costs"))
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let patch_preferred = |supplier_id: Uuid, body: Value| {
+        let cookie = cookie.clone();
+        let app = app.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!(
+                        "/api/v1/products/{product_id}/supplier-costs/{supplier_id}"
+                    ))
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    // Both rows start non-preferred in both list endpoints.
+    let res = get_product_costs().await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let items = json_body(res).await;
+    assert_eq!(items.as_array().unwrap().len(), 2);
+    for row in items.as_array().unwrap() {
+        assert_eq!(row["is_preferred"], false);
+    }
+    for supplier in [sup_a, sup_b] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/suppliers/{supplier}/product-costs"))
+                    .header("cookie", &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let items = json_body(res).await;
+        assert_eq!(items[0]["is_preferred"], false);
+    }
+
+    // Setting A preferred returns the updated row.
+    let res = patch_preferred(sup_a, json!({ "is_preferred": true })).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    assert_eq!(body["supplier_id"], sup_a.to_string());
+    assert_eq!(body["is_preferred"], true);
+    assert_eq!(body["current_cost"], "10.00");
+
+    let preferred_row = |items: &Value, supplier: Uuid| {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["supplier_id"] == supplier.to_string())
+            .unwrap()
+            .clone()
+    };
+    let res = get_product_costs().await.unwrap();
+    let items = json_body(res).await;
+    assert_eq!(preferred_row(&items, sup_a)["is_preferred"], true);
+    assert_eq!(preferred_row(&items, sup_b)["is_preferred"], false);
+
+    for (supplier, expected) in [(sup_a, true), (sup_b, false)] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/suppliers/{supplier}/product-costs"))
+                    .header("cookie", &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let items = json_body(res).await;
+        assert_eq!(items[0]["product_id"], product_id.to_string());
+        assert_eq!(items[0]["is_preferred"], expected);
+    }
+
+    // Setting B preferred atomically clears A.
+    let res = patch_preferred(sup_b, json!({ "is_preferred": true })).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["is_preferred"], true);
+    let res = get_product_costs().await.unwrap();
+    let items = json_body(res).await;
+    assert_eq!(preferred_row(&items, sup_a)["is_preferred"], false);
+    assert_eq!(preferred_row(&items, sup_b)["is_preferred"], true);
+
+    // Setting B false leaves no preferred supplier.
+    let res = patch_preferred(sup_b, json!({ "is_preferred": false })).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["is_preferred"], false);
+    let res = get_product_costs().await.unwrap();
+    let items = json_body(res).await;
+    assert_eq!(preferred_row(&items, sup_a)["is_preferred"], false);
+    assert_eq!(preferred_row(&items, sup_b)["is_preferred"], false);
+}
+
+#[sqlx::test]
+async fn preferred_supplier_endpoint_returns_404_and_validates_body(pool: PgPool) {
+    let (actor, password) = seed_user(&pool, "preferred_err_owner", Role::Owner).await;
+    let method_id = seed_cash_method(&pool).await;
+    let product_with_cost = seed_product(&pool, "Has Cost", Some(dec!(100.00))).await;
+    let product_without_cost = seed_product(&pool, "No Cost", Some(dec!(100.00))).await;
+    let supplier = seed_supplier(&pool, "Supplier Present").await;
+    let missing_supplier = Uuid::now_v7();
+    let missing_product = Uuid::now_v7();
+
+    complete_single_line_purchase(
+        &pool,
+        actor,
+        supplier,
+        product_with_cost,
+        dec!(10.00),
+        method_id,
+    )
+    .await;
+
+    let app = app(pool.clone());
+    let cookie = login_cookie(&app, "preferred_err_owner", &password).await;
+    let patch = |product_id: Uuid, supplier_id: Uuid, body: Option<Value>| {
+        let cookie = cookie.clone();
+        let app = app.clone();
+        async move {
+            let mut builder = Request::builder()
+                .method("PATCH")
+                .uri(format!(
+                    "/api/v1/products/{product_id}/supplier-costs/{supplier_id}"
+                ))
+                .header("cookie", &cookie);
+            let body = match body {
+                Some(value) => {
+                    builder = builder.header("content-type", "application/json");
+                    Body::from(value.to_string())
+                }
+                None => Body::empty(),
+            };
+            app.oneshot(builder.body(body).unwrap()).await.unwrap()
+        }
+    };
+
+    // Unknown product, unknown supplier, and a product without that relation are 404.
+    for (product_id, supplier_id) in [
+        (missing_product, supplier),
+        (product_with_cost, missing_supplier),
+        (product_without_cost, supplier),
+    ] {
+        let res = patch(
+            product_id,
+            supplier_id,
+            Some(json!({ "is_preferred": true })),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+
+    // Missing or wrongly typed is_preferred is a 422 problem+json.
+    for body in [json!({}), json!({ "is_preferred": "yes" })] {
+        let res = patch(product_with_cost, supplier, Some(body)).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            res.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("application/problem+json")
+        );
+    }
+
+    // An absent/invalid JSON body uses the shared rejection convention.
+    let res = patch(product_with_cost, supplier, None).await;
+    assert!(
+        res.status() == StatusCode::BAD_REQUEST
+            || res.status() == StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "unexpected empty-body status: {}",
+        res.status()
+    );
+    assert_eq!(
+        res.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("application/problem+json")
+    );
+
+    // Rejections leave the stored row unchanged.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/products/{product_with_cost}/supplier-costs"
+                ))
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let items = json_body(res).await;
+    assert_eq!(items[0]["is_preferred"], false);
+
+    // Unauthenticated PATCH is 401.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!(
+                    "/api/v1/products/{product_with_cost}/supplier-costs/{supplier}"
+                ))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "is_preferred": true }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 }

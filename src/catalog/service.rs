@@ -101,6 +101,7 @@ pub struct CreateProductInput {
     /// States the sale price the other way round. Never stored.
     pub markup_percent: Option<Decimal>,
     pub min_stock: Option<Decimal>,
+    pub max_stock: Option<Decimal>,
 }
 
 pub async fn create_product(
@@ -166,13 +167,15 @@ pub async fn create_product_with_relations_and_unit(
     let mut cost = validation::validate_cost(input.cost)?;
     let markup_percent = validation::validate_markup_percent(input.markup_percent)?;
     let min_stock = validation::validate_min_stock(input.min_stock)?;
+    let max_stock = validation::validate_max_stock(input.max_stock)?;
 
-    // A service cannot have minimum stock: it has no stock. The DB enforces
+    // A service cannot have stock bounds: it has no stock. The DB enforces
     // this with a CHECK, so reject it here to give a useful message rather
     // than leave the engine as the only defense.
-    if input.kind == ProductKind::Service && min_stock.is_some() {
+    if input.kind == ProductKind::Service && (min_stock.is_some() || max_stock.is_some()) {
         return Err(ValidationError::ServiceHasNoStock.into());
     }
+    let (min_stock, max_stock) = validation::validate_stock_bounds(min_stock, max_stock)?;
 
     let mut tx = pool.begin().await.map_err(RepoError::Database)?;
 
@@ -257,8 +260,9 @@ pub async fn create_product_with_relations_and_unit(
             .map_err(map_repo_error)?
             .ok_or(ValidationError::UnitNotFound)?,
     };
-    validation::validate_whole_min_stock(
+    validation::validate_whole_stock_bounds(
         min_stock,
+        max_stock,
         &unit_assignment.code,
         unit_assignment.allows_fractional,
     )?;
@@ -282,6 +286,7 @@ pub async fn create_product_with_relations_and_unit(
             cost,
             price,
             min_stock,
+            max_stock,
             group_id,
             category_id,
             unit_id,
@@ -429,7 +434,11 @@ pub struct UpdateProductInput {
     pub price: Option<Decimal>,
     /// States the sale price the other way round. Never stored.
     pub markup_percent: Option<Decimal>,
-    pub min_stock: Option<Decimal>,
+    /// Tri-state minimum stock paired with `max_stock`: `None` leaves both
+    /// untouched, `Some(Some(value))` sets both, and `Some(None)` with a
+    /// matching `max_stock` clears both.
+    pub min_stock: Option<Option<Decimal>>,
+    pub max_stock: Option<Option<Decimal>>,
     pub is_active: Option<bool>,
 }
 
@@ -553,14 +562,19 @@ pub async fn update_product_with_relations_and_unit(
     let input_price = validation::validate_price(input.price)?;
     let input_cost = validation::validate_cost(input.cost)?;
     let input_markup = validation::validate_markup_percent(input.markup_percent)?;
-    let min_stock = validation::validate_min_stock(input.min_stock)?;
+    let stock_bounds = validation::validate_stock_bounds_update(input.min_stock, input.max_stock)?;
 
     // The kind this write ends with is the stored kind (`PATCH` never changes
-    // it), and the min_stock it ends with: a service must not strand a stored
-    // minimum, and joining a group is judged on that stored kind.
+    // it), and the stock bounds it ends with: a service must not strand stored
+    // bounds, and joining a group is judged on that stored kind.
     let effective_kind = preview.kind;
-    let effective_min_stock = min_stock.or(preview.min_stock);
-    if effective_kind == ProductKind::Service && effective_min_stock.is_some() {
+    let (effective_min_stock, effective_max_stock) = match stock_bounds {
+        Some((min, max)) => (min, max),
+        None => (preview.min_stock, preview.max_stock),
+    };
+    if effective_kind == ProductKind::Service
+        && (effective_min_stock.is_some() || effective_max_stock.is_some())
+    {
         return Err(ValidationError::ServiceHasNoStock.into());
     }
 
@@ -673,14 +687,19 @@ pub async fn update_product_with_relations_and_unit(
 
     // The unit this write ends with: the locked target's summary when the
     // request states a different unit, else the stored one the locked row
-    // already carries. `min_stock` is judged against it, and the blocked
+    // already carries. Stock bounds are judged against it, and the blocked
     // unit transition is pre-checked against the locked history below.
     let (effective_unit_code, effective_unit_allows_fractional) = match &target_unit {
         Some(assignment) => (assignment.code.clone(), assignment.allows_fractional),
         None => (locked.unit_code.clone(), locked.unit_allows_fractional),
     };
-    validation::validate_whole_min_stock(
-        min_stock.or(locked.min_stock),
+    let (effective_min_stock, effective_max_stock) = match stock_bounds {
+        Some((min, max)) => (min, max),
+        None => (locked.min_stock, locked.max_stock),
+    };
+    validation::validate_whole_stock_bounds(
+        effective_min_stock,
+        effective_max_stock,
         &effective_unit_code,
         effective_unit_allows_fractional,
     )?;
@@ -931,7 +950,9 @@ pub async fn update_product_with_relations_and_unit(
             description: input.description.as_deref(),
             cost,
             price,
-            min_stock,
+            stock_bounds_changed: stock_bounds.is_some(),
+            min_stock: stock_bounds.and_then(|(min, _)| min),
+            max_stock: stock_bounds.and_then(|(_, max)| max),
             is_active: input.is_active,
             group_id_changed: assigning,
             group_id_value: new_group_id,
@@ -1120,7 +1141,9 @@ async fn propagate_group_cost(
                 description: None,
                 cost: Some(target_cost),
                 price,
+                stock_bounds_changed: false,
                 min_stock: None,
+                max_stock: None,
                 is_active: None,
                 group_id_changed: false,
                 group_id_value: None,
@@ -1228,7 +1251,9 @@ async fn propagate_group_price(
                 description: None,
                 cost: None,
                 price: Some(target_price),
+                stock_bounds_changed: false,
                 min_stock: None,
+                max_stock: None,
                 is_active: None,
                 group_id_changed: false,
                 group_id_value: None,
@@ -1274,7 +1299,9 @@ async fn propagate_group_category(
                 description: None,
                 cost: None,
                 price: None,
+                stock_bounds_changed: false,
                 min_stock: None,
+                max_stock: None,
                 is_active: None,
                 group_id_changed: false,
                 group_id_value: None,
@@ -1371,6 +1398,19 @@ pub async fn list_product_supplier_costs(
     product_id: Uuid,
 ) -> Result<Vec<repository::ProductSupplierCostRow>, CatalogError> {
     repository::list_product_supplier_costs(pool, product_id)
+        .await
+        .map_err(map_repo_error)
+}
+
+/// Explicitly set or clear the preferred supplier flag for one product-supplier
+/// cost row.
+pub async fn set_product_supplier_cost_preferred(
+    pool: &PgPool,
+    product_id: Uuid,
+    supplier_id: Uuid,
+    is_preferred: bool,
+) -> Result<repository::ProductSupplierCostRow, CatalogError> {
+    repository::set_product_supplier_cost_preferred(pool, product_id, supplier_id, is_preferred)
         .await
         .map_err(map_repo_error)
 }
@@ -1670,7 +1710,9 @@ pub async fn bulk_update_pricing(
                 description: None,
                 cost,
                 price,
+                stock_bounds_changed: false,
                 min_stock: None,
+                max_stock: None,
                 is_active: None,
                 group_id_changed: false,
                 group_id_value: None,
@@ -1721,7 +1763,9 @@ pub async fn bulk_update_pricing(
                     description: None,
                     cost: Some(target_cost),
                     price,
+                    stock_bounds_changed: false,
                     min_stock: None,
+                    max_stock: None,
                     is_active: None,
                     group_id_changed: false,
                     group_id_value: None,
@@ -1751,7 +1795,9 @@ pub async fn bulk_update_pricing(
                     description: None,
                     cost: None,
                     price: Some(target_price),
+                    stock_bounds_changed: false,
                     min_stock: None,
+                    max_stock: None,
                     is_active: None,
                     group_id_changed: false,
                     group_id_value: None,

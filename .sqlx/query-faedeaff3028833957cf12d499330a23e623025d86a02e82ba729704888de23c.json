@@ -1,49 +1,49 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            psc.product_id,\n            p.name AS product_name,\n            p.sku AS product_sku,\n            p.is_active AS product_is_active,\n            psc.current_cost,\n            psc.previous_cost,\n            psc.current_cost_updated_at,\n            psc.last_purchase_id\n        FROM product_supplier_costs psc\n        JOIN products p ON p.id = psc.product_id\n        WHERE psc.supplier_id = $1\n        ORDER BY psc.current_cost_updated_at DESC, p.name ASC, psc.product_id ASC\n        ",
+  "query": "\n        SELECT\n            psc.supplier_id,\n            s.name AS supplier_name,\n            s.is_active AS supplier_is_active,\n            psc.is_preferred,\n            psc.current_cost,\n            psc.previous_cost,\n            psc.current_cost_updated_at,\n            psc.last_purchase_id\n        FROM product_supplier_costs psc\n        JOIN suppliers s ON s.id = psc.supplier_id\n        WHERE psc.product_id = $1\n        ORDER BY psc.current_cost_updated_at DESC, s.name ASC, psc.supplier_id ASC\n        ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "product_id",
+        "name": "supplier_id",
         "type_info": "Uuid",
         "origin": {
           "Table": {
             "table": "product_supplier_costs",
-            "name": "product_id"
+            "name": "supplier_id"
           }
         }
       },
       {
         "ordinal": 1,
-        "name": "product_name",
+        "name": "supplier_name",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "products",
+            "table": "suppliers",
             "name": "name"
           }
         }
       },
       {
         "ordinal": 2,
-        "name": "product_sku",
-        "type_info": "Text",
+        "name": "supplier_is_active",
+        "type_info": "Bool",
         "origin": {
           "Table": {
-            "table": "products",
-            "name": "sku"
+            "table": "suppliers",
+            "name": "is_active"
           }
         }
       },
       {
         "ordinal": 3,
-        "name": "product_is_active",
+        "name": "is_preferred",
         "type_info": "Bool",
         "origin": {
           "Table": {
-            "table": "products",
-            "name": "is_active"
+            "table": "product_supplier_costs",
+            "name": "is_preferred"
           }
         }
       },
@@ -100,7 +100,7 @@
     "nullable": [
       false,
       false,
-      true,
+      false,
       false,
       false,
       true,
@@ -108,5 +108,5 @@
       false
     ]
   },
-  "hash": "98485fe6889d44dd42d390f74557822be8c3e6fe9ae7f529f9ea5e23dbdcfec0"
+  "hash": "faedeaff3028833957cf12d499330a23e623025d86a02e82ba729704888de23c"
 }

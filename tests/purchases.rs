@@ -103,6 +103,7 @@ async fn seed_good(pool: &PgPool, name: &str) -> Uuid {
             price: Some(dec!(500.00)),
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
         },
     )
     .await
@@ -134,6 +135,7 @@ async fn seed_service_product(pool: &PgPool, name: &str) -> Uuid {
             price: Some(dec!(500.00)),
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
         },
     )
     .await
@@ -2486,6 +2488,7 @@ async fn http_purchase_list_supplier_and_product_sku_search(pool: PgPool) {
             price: Some(dec!(500.00)),
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
         },
     )
     .await
@@ -2502,6 +2505,7 @@ async fn http_purchase_list_supplier_and_product_sku_search(pool: PgPool) {
             price: Some(dec!(200.00)),
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
         },
     )
     .await
@@ -3885,6 +3889,7 @@ async fn seed_product_with_sku(pool: &PgPool, name: &str, sku: Option<&str>) -> 
             price: Some(dec!(100.00)),
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
         },
     )
     .await
@@ -3904,6 +3909,7 @@ async fn update_product_identity(pool: &PgPool, id: Uuid, name: Option<&str>, sk
             price: None,
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
             is_active: None,
         },
     )

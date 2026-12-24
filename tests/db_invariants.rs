@@ -2096,8 +2096,8 @@ async fn a_product_with_quantity_history_cannot_become_a_service(pool: PgPool) {
 async fn fractional_min_stock_is_refused_on_a_unit_product(pool: PgPool) {
     let id = Uuid::now_v7();
     let err = sqlx::query(
-        "INSERT INTO products (id, kind, name, price, min_stock)
-         VALUES ($1, 'product', 'Bottle', 100.00, 2.5)",
+        "INSERT INTO products (id, kind, name, price, min_stock, max_stock)
+         VALUES ($1, 'product', 'Bottle', 100.00, 2.5, 5.0)",
     )
     .bind(id)
     .execute(&pool)
@@ -2112,7 +2112,7 @@ async fn fractional_min_stock_is_refused_on_a_unit_product(pool: PgPool) {
     .execute(&pool)
     .await
     .expect("seed bottle");
-    let err = sqlx::query("UPDATE products SET min_stock = 2.5 WHERE id = $1")
+    let err = sqlx::query("UPDATE products SET min_stock = 2.5, max_stock = 5.0 WHERE id = $1")
         .bind(id)
         .execute(&pool)
         .await
@@ -2121,7 +2121,7 @@ async fn fractional_min_stock_is_refused_on_a_unit_product(pool: PgPool) {
 
     // The same value is fine where fractions are allowed.
     let flour = seed_product_in_unit(&pool, "Flour", "g").await;
-    sqlx::query("UPDATE products SET min_stock = 2.5 WHERE id = $1")
+    sqlx::query("UPDATE products SET min_stock = 2.5, max_stock = 5.0 WHERE id = $1")
         .bind(flour)
         .execute(&pool)
         .await

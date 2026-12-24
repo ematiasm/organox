@@ -392,6 +392,9 @@ pub struct Product {
     pub cost: Option<Decimal>,
     pub price: Option<Decimal>,
     pub min_stock: Option<Decimal>,
+    /// Paired stock upper bound: both `min_stock` and `max_stock` are null or
+    /// both are present, with `max_stock >= min_stock >= 0`.
+    pub max_stock: Option<Decimal>,
     /// The group this variant belongs to. `None` for a standalone product and
     /// for every service: a group never mixes stockable products with services.
     pub group_id: Option<Uuid>,
@@ -566,6 +569,7 @@ mod tests {
             cost: Some(dec!(100)),
             price: Some(dec!(135)),
             min_stock: None,
+            max_stock: None,
             group_id: None,
             category_id: None,
             unit_id: Uuid::now_v7(),
@@ -603,6 +607,7 @@ mod tests {
             cost: Some(dec!(80)),
             price: Some(dec!(100)),
             min_stock: None,
+            max_stock: None,
             group_id: None,
             category_id: None,
             unit_id: Uuid::now_v7(),

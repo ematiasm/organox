@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE products\n        SET sku         = COALESCE($2, sku),\n            barcode     = CASE WHEN $11::bool THEN $12::text ELSE barcode END,\n            name        = COALESCE($3, name),\n            description = COALESCE($4, description),\n            cost        = COALESCE($5, cost),\n            price       = COALESCE($6, price),\n            min_stock   = CASE WHEN $7::bool THEN $8::numeric ELSE min_stock END,\n            max_stock   = CASE WHEN $7::bool THEN $9::numeric ELSE max_stock END,\n            is_active   = COALESCE($10, is_active),\n            group_id    = CASE WHEN $13::bool THEN $14::uuid ELSE group_id END,\n            category_id = CASE WHEN $15::bool THEN $16::uuid ELSE category_id END,\n            unit_id     = CASE WHEN $17::bool THEN $18::uuid ELSE unit_id END\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Numeric",
+        "Numeric",
+        "Bool",
+        "Numeric",
+        "Numeric",
+        "Bool",
+        "Bool",
+        "Text",
+        "Bool",
+        "Uuid",
+        "Bool",
+        "Uuid",
+        "Bool",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2cc2cbdaca09ddafedf4814aaeb5a320db45d986410f623dc52ff3152173ec88"
+}

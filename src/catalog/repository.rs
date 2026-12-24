@@ -59,6 +59,7 @@ struct ProductRow {
     cost: Option<Decimal>,
     price: Option<Decimal>,
     min_stock: Option<Decimal>,
+    max_stock: Option<Decimal>,
     group_id: Option<Uuid>,
     category_id: Option<Uuid>,
     unit_id: Uuid,
@@ -79,6 +80,7 @@ impl From<ProductRow> for Product {
             cost: row.cost,
             price: row.price,
             min_stock: row.min_stock,
+            max_stock: row.max_stock,
             group_id: row.group_id,
             category_id: row.category_id,
             unit_id: row.unit_id,
@@ -143,6 +145,7 @@ pub struct NewProduct<'a> {
     pub cost: Option<Decimal>,
     pub price: Option<Decimal>,
     pub min_stock: Option<Decimal>,
+    pub max_stock: Option<Decimal>,
     pub group_id: Option<Uuid>,
     pub category_id: Option<Uuid>,
     pub unit_id: Uuid,
@@ -158,8 +161,8 @@ where
 
     sqlx::query!(
         r#"
-        INSERT INTO products (id, kind, sku, barcode, name, description, cost, price, min_stock, group_id, category_id, unit_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        INSERT INTO products (id, kind, sku, barcode, name, description, cost, price, min_stock, max_stock, group_id, category_id, unit_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         "#,
         id,
         new.kind as ProductKind,
@@ -170,6 +173,7 @@ where
         new.cost,
         new.price,
         new.min_stock,
+        new.max_stock,
         new.group_id,
         new.category_id,
         new.unit_id,
@@ -261,6 +265,7 @@ pub async fn list_products(
             p.cost,
             p.price,
             p.min_stock,
+            p.max_stock,
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
@@ -367,6 +372,7 @@ pub async fn list_products(
                 cost: r.cost,
                 price: r.price,
                 min_stock: r.min_stock,
+                max_stock: r.max_stock,
                 group_id: r.group_id,
                 category_id: r.category_id,
                 unit_id: r.unit_id,
@@ -601,6 +607,7 @@ pub async fn search_catalog(
             p.cost,
             p.price,
             p.min_stock,
+            p.max_stock,
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
@@ -681,6 +688,7 @@ pub async fn search_catalog(
             cost: row.cost,
             price: row.price,
             min_stock: row.min_stock,
+            max_stock: row.max_stock,
             group_id: row.group_id,
             category_id: row.category_id,
             unit_id: row.unit_id,
@@ -818,6 +826,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             p.cost,
             p.price,
             p.min_stock,
+            p.max_stock,
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
@@ -889,6 +898,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
             cost: r.cost,
             price: r.price,
             min_stock: r.min_stock,
+            max_stock: r.max_stock,
             group_id: r.group_id,
             category_id: r.category_id,
             unit_id: r.unit_id,
@@ -925,6 +935,7 @@ pub struct ProductCostState {
     pub cost: Option<Decimal>,
     pub price: Option<Decimal>,
     pub min_stock: Option<Decimal>,
+    pub max_stock: Option<Decimal>,
     pub group_id: Option<Uuid>,
     pub category_id: Option<Uuid>,
     pub unit_id: Uuid,
@@ -948,7 +959,7 @@ where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let row = sqlx::query!(
-        r#"SELECT p.kind AS "kind: ProductKind", p.cost, p.price, p.min_stock, p.group_id, p.category_id, p.unit_id, u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!" FROM products p JOIN product_units u ON u.id = p.unit_id WHERE p.id = $1"#,
+        r#"SELECT p.kind AS "kind: ProductKind", p.cost, p.price, p.min_stock, p.max_stock, p.group_id, p.category_id, p.unit_id, u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!" FROM products p JOIN product_units u ON u.id = p.unit_id WHERE p.id = $1"#,
         id
     )
     .fetch_optional(executor)
@@ -959,6 +970,7 @@ where
         cost: r.cost,
         price: r.price,
         min_stock: r.min_stock,
+        max_stock: r.max_stock,
         group_id: r.group_id,
         category_id: r.category_id,
         unit_id: r.unit_id,
@@ -980,7 +992,7 @@ where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let row = sqlx::query!(
-        r#"SELECT p.kind AS "kind: ProductKind", p.cost, p.price, p.min_stock, p.group_id, p.category_id, p.unit_id, u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!" FROM products p JOIN product_units u ON u.id = p.unit_id WHERE p.id = $1 FOR UPDATE OF p"#,
+        r#"SELECT p.kind AS "kind: ProductKind", p.cost, p.price, p.min_stock, p.max_stock, p.group_id, p.category_id, p.unit_id, u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!" FROM products p JOIN product_units u ON u.id = p.unit_id WHERE p.id = $1 FOR UPDATE OF p"#,
         id
     )
     .fetch_optional(executor)
@@ -991,6 +1003,7 @@ where
         cost: r.cost,
         price: r.price,
         min_stock: r.min_stock,
+        max_stock: r.max_stock,
         group_id: r.group_id,
         category_id: r.category_id,
         unit_id: r.unit_id,
@@ -1024,7 +1037,7 @@ where
 {
     let rows = sqlx::query!(
         r#"
-        SELECT p.id, p.kind AS "kind: ProductKind", p.cost, p.price, p.min_stock, p.group_id, p.category_id, p.unit_id, u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!"
+        SELECT p.id, p.kind AS "kind: ProductKind", p.cost, p.price, p.min_stock, p.max_stock, p.group_id, p.category_id, p.unit_id, u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!"
         FROM products p
         JOIN product_units u ON u.id = p.unit_id
         WHERE p.id = $1 OR p.group_id = $2
@@ -1045,6 +1058,7 @@ where
             cost: r.cost,
             price: r.price,
             min_stock: r.min_stock,
+            max_stock: r.max_stock,
             group_id: r.group_id,
             category_id: r.category_id,
             unit_id: r.unit_id,
@@ -1065,7 +1079,12 @@ pub struct ProductUpdate<'a> {
     pub description: Option<&'a str>,
     pub cost: Option<Decimal>,
     pub price: Option<Decimal>,
+    /// Whether the request states new stock bounds. Both bounds always move
+    /// together because the DB requires them paired; `false` leaves both as
+    /// stored.
+    pub stock_bounds_changed: bool,
     pub min_stock: Option<Decimal>,
+    pub max_stock: Option<Decimal>,
     pub is_active: Option<bool>,
     /// Whether the request states a new membership at all. `false` leaves the
     /// stored `group_id` untouched, which is what an omitted field means.
@@ -1117,11 +1136,12 @@ where
             description = COALESCE($4, description),
             cost        = COALESCE($5, cost),
             price       = COALESCE($6, price),
-            min_stock   = COALESCE($7, min_stock),
-            is_active   = COALESCE($8, is_active),
-            group_id    = CASE WHEN $9::bool THEN $10::uuid ELSE group_id END,
-            category_id = CASE WHEN $13::bool THEN $14::uuid ELSE category_id END,
-            unit_id     = CASE WHEN $15::bool THEN $16::uuid ELSE unit_id END
+            min_stock   = CASE WHEN $7::bool THEN $8::numeric ELSE min_stock END,
+            max_stock   = CASE WHEN $7::bool THEN $9::numeric ELSE max_stock END,
+            is_active   = COALESCE($10, is_active),
+            group_id    = CASE WHEN $13::bool THEN $14::uuid ELSE group_id END,
+            category_id = CASE WHEN $15::bool THEN $16::uuid ELSE category_id END,
+            unit_id     = CASE WHEN $17::bool THEN $18::uuid ELSE unit_id END
         WHERE id = $1
         "#,
         id,
@@ -1130,12 +1150,14 @@ where
         update.description,
         update.cost,
         update.price,
+        update.stock_bounds_changed,
         update.min_stock,
+        update.max_stock,
         update.is_active,
-        update.group_id_changed,
-        update.group_id_value,
         update.barcode_changed,
         update.barcode_value,
+        update.group_id_changed,
+        update.group_id_value,
         update.category_id_changed,
         update.category_id_value,
         update.unit_id_changed,
@@ -2416,6 +2438,7 @@ pub async fn list_group_members(
             p.cost,
             p.price,
             p.min_stock,
+            p.max_stock,
             p.group_id,
             g.name AS "group_name?",
             g.share_cost AS "group_share_cost?",
@@ -2490,6 +2513,7 @@ pub async fn list_group_members(
                 cost: r.cost,
                 price: r.price,
                 min_stock: r.min_stock,
+                max_stock: r.max_stock,
                 group_id: r.group_id,
                 category_id: r.category_id,
                 unit_id: r.unit_id,
@@ -2647,6 +2671,7 @@ pub struct ProductSupplierCostRow {
     pub supplier_id: Uuid,
     pub supplier_name: String,
     pub supplier_is_active: bool,
+    pub is_preferred: bool,
     pub current_cost: Decimal,
     pub previous_cost: Option<Decimal>,
     pub current_cost_updated_at: DateTime<Utc>,
@@ -2677,6 +2702,7 @@ pub async fn list_product_supplier_costs(
             psc.supplier_id,
             s.name AS supplier_name,
             s.is_active AS supplier_is_active,
+            psc.is_preferred,
             psc.current_cost,
             psc.previous_cost,
             psc.current_cost_updated_at,
@@ -2697,12 +2723,85 @@ pub async fn list_product_supplier_costs(
             supplier_id: row.supplier_id,
             supplier_name: row.supplier_name,
             supplier_is_active: row.supplier_is_active,
+            is_preferred: row.is_preferred,
             current_cost: row.current_cost,
             previous_cost: row.previous_cost,
             current_cost_updated_at: row.current_cost_updated_at,
             last_purchase_id: row.last_purchase_id,
         })
         .collect())
+}
+
+/// Mark exactly one supplier cost row preferred for a product, or unset the
+/// target row. The product's rows are locked in ascending id order so two
+/// concurrent preference changes serialize and the partial unique index can
+/// never observe two preferred rows.
+pub async fn set_product_supplier_cost_preferred(
+    pool: &PgPool,
+    product_id: Uuid,
+    supplier_id: Uuid,
+    is_preferred: bool,
+) -> Result<ProductSupplierCostRow, RepoError> {
+    let mut tx = pool.begin().await?;
+    let supplier_ids = sqlx::query_scalar!(
+        r#"SELECT supplier_id FROM product_supplier_costs WHERE product_id = $1 ORDER BY supplier_id FOR UPDATE"#,
+        product_id
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    if !supplier_ids.contains(&supplier_id) {
+        return Err(RepoError::NotFound);
+    }
+
+    if is_preferred {
+        sqlx::query!(
+            r#"UPDATE product_supplier_costs SET is_preferred = false WHERE product_id = $1 AND is_preferred AND supplier_id <> $2"#,
+            product_id,
+            supplier_id
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let row = sqlx::query!(
+        r#"
+        WITH updated AS (
+            UPDATE product_supplier_costs
+            SET is_preferred = $3
+            WHERE product_id = $1 AND supplier_id = $2
+            RETURNING supplier_id, current_cost, previous_cost,
+                      current_cost_updated_at, last_purchase_id, is_preferred
+        )
+        SELECT
+            u.supplier_id,
+            s.name AS supplier_name,
+            s.is_active AS supplier_is_active,
+            u.is_preferred,
+            u.current_cost,
+            u.previous_cost,
+            u.current_cost_updated_at,
+            u.last_purchase_id
+        FROM updated u
+        JOIN suppliers s ON s.id = u.supplier_id
+        "#,
+        product_id,
+        supplier_id,
+        is_preferred
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(ProductSupplierCostRow {
+        supplier_id: row.supplier_id,
+        supplier_name: row.supplier_name,
+        supplier_is_active: row.supplier_is_active,
+        is_preferred: row.is_preferred,
+        current_cost: row.current_cost,
+        previous_cost: row.previous_cost,
+        current_cost_updated_at: row.current_cost_updated_at,
+        last_purchase_id: row.last_purchase_id,
+    })
 }
 
 /// Ensure a `ValidationError` arrives with its domain variant.

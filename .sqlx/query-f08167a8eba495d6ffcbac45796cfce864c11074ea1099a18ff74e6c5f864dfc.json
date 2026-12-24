@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE product_supplier_costs SET is_preferred = false WHERE product_id = $1 AND is_preferred AND supplier_id <> $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f08167a8eba495d6ffcbac45796cfce864c11074ea1099a18ff74e6c5f864dfc"
+}

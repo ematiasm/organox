@@ -462,6 +462,10 @@ fn purchase_cost_updates_and_supplier_costs_paths_and_schemas_are_documented() {
 
     for (path, method) in [
         ("/api/v1/products/{id}/supplier-costs", "get"),
+        (
+            "/api/v1/products/{id}/supplier-costs/{supplier_id}",
+            "patch",
+        ),
         ("/api/v1/suppliers/{id}/product-costs", "get"),
         ("/api/v1/products/bulk-pricing", "post"),
     ] {
@@ -509,6 +513,15 @@ fn purchase_cost_updates_and_supplier_costs_paths_and_schemas_are_documented() {
                 "{schema_name}.{field} must not be number: {raw}"
             );
         }
+    }
+
+    for schema_name in ["ProductSupplierCostResponse", "SupplierProductCostResponse"] {
+        let raw = serde_json::to_string(&schemas[schema_name]["properties"]["is_preferred"])
+            .unwrap_or_else(|_| panic!("{schema_name}.is_preferred missing"));
+        assert!(
+            raw.contains("\"boolean\""),
+            "{schema_name}.is_preferred must be boolean: {raw}"
+        );
     }
 
     assert!(

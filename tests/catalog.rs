@@ -43,6 +43,7 @@ async fn seed_product(
             price: Some(dec!(1000)),
             markup_percent: None,
             min_stock,
+            max_stock: min_stock,
         },
     )
     .await
@@ -126,6 +127,7 @@ async fn service_cannot_have_min_stock(pool: PgPool) {
             price: None,
             markup_percent: None,
             min_stock: Some(dec!(5)),
+            max_stock: None,
         },
     )
     .await
@@ -154,6 +156,7 @@ async fn duplicate_sku_is_rejected_without_partial_insert(pool: PgPool) {
             price: None,
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
         },
     )
     .await
@@ -171,6 +174,7 @@ async fn duplicate_sku_is_rejected_without_partial_insert(pool: PgPool) {
             price: None,
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
         },
     )
     .await
@@ -417,6 +421,7 @@ async fn update_changes_only_provided_fields(pool: PgPool) {
             price: None,
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
             is_active: None,
         },
     )
@@ -1393,6 +1398,7 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
             price: Some(dec!(1000)),
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
         },
     )
     .await
@@ -1415,7 +1421,9 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
             description: None,
             cost: None,
             price: Some(dec!(1500)),
+            stock_bounds_changed: false,
             min_stock: None,
+            max_stock: None,
             is_active: None,
             group_id_changed: false,
             group_id_value: None,
@@ -1443,6 +1451,7 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
                 price: None,
                 markup_percent: None,
                 min_stock: None,
+                max_stock: None,
                 is_active: None,
             },
         )
@@ -1525,6 +1534,7 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
             price: Some(dec!(3500)),
             markup_percent: Some(dec!(50)),
             min_stock: None,
+            max_stock: None,
             is_active: None,
         },
     )
@@ -1794,7 +1804,8 @@ async fn http_catalog_rejects_values_above_numeric_column_ceilings_with_422(pool
                     json!({
                         "kind": "product",
                         "name": "Too Much Min Stock",
-                        "min_stock": "1000000000"
+                        "min_stock": "1000000000",
+                        "max_stock": "1000000000"
                     })
                     .to_string(),
                 ))
@@ -1818,6 +1829,7 @@ async fn http_catalog_rejects_values_above_numeric_column_ceilings_with_422(pool
                         "name": "Max Boundary Item",
                         "price": "9999999999.99",
                         "min_stock": "999999999.999",
+                        "max_stock": "999999999.999",
                         "unit_id": "22222222-2222-4222-8222-222222222222"
                     })
                     .to_string(),
@@ -1876,10 +1888,10 @@ async fn http_catalog_rejects_values_above_numeric_column_ceilings_with_422(pool
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
-    // PATCH with price or min_stock above column ceilings -> 422 and stored values unchanged.
+    // PATCH with price or stock bounds above column ceilings -> 422 and stored values unchanged.
     for payload in [
         json!({ "price": "10000000000.00" }),
-        json!({ "min_stock": "1000000000" }),
+        json!({ "min_stock": "1000000000", "max_stock": "1000000000" }),
     ] {
         let res = app(pool.clone())
             .oneshot(
@@ -1900,6 +1912,7 @@ async fn http_catalog_rejects_values_above_numeric_column_ceilings_with_422(pool
     let stored = service::get_product(&pool, product_uuid).await.unwrap();
     assert_eq!(stored.product.price, Some(dec!(9_999_999_999.99)));
     assert_eq!(stored.product.min_stock, Some(dec!(999_999_999.999)));
+    assert_eq!(stored.product.max_stock, Some(dec!(999_999_999.999)));
 }
 
 #[sqlx::test]
@@ -2039,7 +2052,8 @@ async fn update_rejects_min_stock_on_a_service(pool: PgPool) {
             cost: None,
             price: None,
             markup_percent: None,
-            min_stock: Some(dec!(5)),
+            min_stock: Some(Some(dec!(5))),
+            max_stock: Some(Some(dec!(10))),
             is_active: None,
         },
     )
@@ -2072,6 +2086,7 @@ async fn update_sku_conflict_is_sku_taken_and_writes_nothing(pool: PgPool) {
             price: None,
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
             is_active: None,
         },
     )
@@ -2090,6 +2105,7 @@ async fn update_sku_conflict_is_sku_taken_and_writes_nothing(pool: PgPool) {
             price: None,
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
             is_active: None,
         },
     )
@@ -2116,6 +2132,7 @@ async fn update_unknown_product_is_not_found(pool: PgPool) {
             price: None,
             markup_percent: None,
             min_stock: None,
+            max_stock: None,
             is_active: None,
         },
     )
@@ -5224,6 +5241,7 @@ async fn concurrent_sibling_cost_edits_serialize_on_the_group_lock(pool: PgPool)
                     price: None,
                     markup_percent: Some(dec!(35)),
                     min_stock: None,
+                    max_stock: None,
                 },
                 Some(gid),
             )
@@ -5274,6 +5292,7 @@ async fn concurrent_sibling_cost_edits_serialize_on_the_group_lock(pool: PgPool)
                     price: None,
                     markup_percent: None,
                     min_stock: None,
+                    max_stock: None,
                     is_active: None,
                 },
                 None,
@@ -5390,6 +5409,7 @@ async fn a_membership_change_during_the_wait_aborts_with_conflict(pool: PgPool) 
             price: None,
             markup_percent: Some(dec!(35)),
             min_stock: None,
+            max_stock: None,
         },
         Some(first.group.id),
     )
@@ -5417,6 +5437,7 @@ async fn a_membership_change_during_the_wait_aborts_with_conflict(pool: PgPool) 
                 price: None,
                 markup_percent: None,
                 min_stock: None,
+                max_stock: None,
                 is_active: None,
             },
             None,
@@ -5660,6 +5681,7 @@ async fn concurrent_sibling_category_edits_leave_one_category(pool: PgPool) {
                     price: Some(dec!(100)),
                     markup_percent: None,
                     min_stock: None,
+                    max_stock: None,
                 },
                 Some(gid),
                 Some(drinks),
@@ -5711,6 +5733,7 @@ async fn concurrent_sibling_category_edits_leave_one_category(pool: PgPool) {
                     price: None,
                     markup_percent: None,
                     min_stock: None,
+                    max_stock: None,
                     is_active: None,
                 },
                 None,
@@ -8466,7 +8489,7 @@ async fn http_fractional_min_stock_on_whole_unit_product_is_422(pool: PgPool) {
                 .header("content-type", "application/json")
                 .header("cookie", format!("session={cookie}"))
                 .body(Body::from(
-                    json!({ "kind": "product", "name": "Bottles", "min_stock": "2.5" }).to_string(),
+                    json!({ "kind": "product", "name": "Bottles", "min_stock": "2.5", "max_stock": "5" }).to_string(),
                 ))
                 .unwrap(),
         )
@@ -8488,7 +8511,9 @@ async fn http_fractional_min_stock_on_whole_unit_product_is_422(pool: PgPool) {
                 .uri(format!("/api/v1/products/{product}"))
                 .header("content-type", "application/json")
                 .header("cookie", format!("session={cookie}"))
-                .body(Body::from(json!({ "min_stock": "2.5" }).to_string()))
+                .body(Body::from(
+                    json!({ "min_stock": "2.5", "max_stock": "5" }).to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -9400,4 +9425,262 @@ async fn multiple_policy_changes_need_one_confirmation_in_cost_price_category_or
         );
         assert_eq!(product_body["category_id"], snacks.to_string());
     }
+}
+
+#[sqlx::test]
+async fn http_max_stock_is_paired_validated_and_exposed_on_every_read(pool: PgPool) {
+    let (_, password) = seed_user_with_password(&pool, "max_owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "max_owner", &password).await;
+
+    let (status, group_body) = request_json(
+        &pool,
+        "POST",
+        "/api/v1/product-groups",
+        &cookie,
+        Some(json!({ "name": "Crates" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "group: {group_body}");
+    let group_id: Uuid = group_body["id"].as_str().unwrap().parse().unwrap();
+
+    // Both bounds or neither; max must be >= min >= 0; services keep both null.
+    for (payload, expected_fragment) in [
+        (
+            json!({ "kind": "product", "name": "Min only", "min_stock": "5" }),
+            "both",
+        ),
+        (
+            json!({ "kind": "product", "name": "Max only", "max_stock": "10" }),
+            "both",
+        ),
+        (
+            json!({
+                "kind": "product",
+                "name": "Inverted",
+                "min_stock": "10",
+                "max_stock": "5"
+            }),
+            "maximum stock cannot be less than minimum stock",
+        ),
+        (
+            json!({
+                "kind": "product",
+                "name": "Negative max",
+                "min_stock": "5",
+                "max_stock": "-1"
+            }),
+            "maximum stock cannot be negative",
+        ),
+        (
+            json!({
+                "kind": "service",
+                "name": "Bounded delivery",
+                "min_stock": "5",
+                "max_stock": "10"
+            }),
+            "service does not track stock",
+        ),
+    ] {
+        let response = post_json(&pool, &cookie, payload).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = body_json(response).await;
+        let detail = body["detail"].as_str().expect("detail");
+        assert!(
+            detail.contains(expected_fragment),
+            "detail {detail:?} missing {expected_fragment:?}"
+        );
+    }
+
+    let product = create_json(
+        &pool,
+        &cookie,
+        json!({
+            "kind": "product",
+            "name": "Crate",
+            "min_stock": "5",
+            "max_stock": "10",
+            "group_id": group_id
+        }),
+    )
+    .await;
+    let standalone = create_json(
+        &pool,
+        &cookie,
+        json!({
+            "kind": "product",
+            "name": "Standalone",
+            "min_stock": "1",
+            "max_stock": "2"
+        }),
+    )
+    .await;
+
+    let detail = get_json(&pool, &cookie, product).await;
+    assert_eq!(detail["min_stock"], "5");
+    assert_eq!(detail["max_stock"], "10");
+
+    let (status, list) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/products?group_id={group_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["items"][0]["id"], product.to_string());
+    assert_eq!(list["items"][0]["max_stock"], "10");
+
+    let (status, search) = request_json(
+        &pool,
+        "GET",
+        "/api/v1/products/search?search=Standalone",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(search["items"][0]["kind"], "product");
+    assert_eq!(search["items"][0]["product"]["id"], standalone.to_string());
+    assert_eq!(search["items"][0]["product"]["max_stock"], "2");
+
+    let (status, group_detail) = request_json(
+        &pool,
+        "GET",
+        &format!("/api/v1/product-groups/{group_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(group_detail["members"][0]["id"], product.to_string());
+    assert_eq!(group_detail["members"][0]["max_stock"], "10");
+}
+
+#[sqlx::test]
+async fn http_max_stock_update_clear_and_fractional_validation(pool: PgPool) {
+    let (_, password) = seed_user_with_password(&pool, "max_patch_owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "max_patch_owner", &password).await;
+
+    let product = create_json(
+        &pool,
+        &cookie,
+        json!({
+            "kind": "product",
+            "name": "Crates",
+            "min_stock": "5",
+            "max_stock": "10"
+        }),
+    )
+    .await;
+
+    // Partial or contradictory bound updates are rejected and leave the pair untouched.
+    for payload in [
+        json!({ "min_stock": "6" }),
+        json!({ "max_stock": "12" }),
+        json!({ "min_stock": "7", "max_stock": null }),
+        json!({ "min_stock": null, "max_stock": "12" }),
+        json!({ "min_stock": "12", "max_stock": "10" }),
+    ] {
+        assert_eq!(
+            patch_json(&pool, &cookie, product, payload).await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    let stored = get_json(&pool, &cookie, product).await;
+    assert_eq!(stored["min_stock"], "5");
+    assert_eq!(stored["max_stock"], "10");
+
+    // Both values update together and both null clears together.
+    assert_eq!(
+        patch_json(
+            &pool,
+            &cookie,
+            product,
+            json!({ "min_stock": "6", "max_stock": "12" })
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    let stored = get_json(&pool, &cookie, product).await;
+    assert_eq!(stored["min_stock"], "6");
+    assert_eq!(stored["max_stock"], "12");
+
+    assert_eq!(
+        patch_json(
+            &pool,
+            &cookie,
+            product,
+            json!({ "min_stock": null, "max_stock": null })
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    let stored = get_json(&pool, &cookie, product).await;
+    assert!(stored["min_stock"].is_null());
+    assert!(stored["max_stock"].is_null());
+
+    assert_eq!(
+        patch_json(
+            &pool,
+            &cookie,
+            product,
+            json!({ "min_stock": "0", "max_stock": "0" })
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    let stored = get_json(&pool, &cookie, product).await;
+    assert_eq!(stored["min_stock"], "0");
+    assert_eq!(stored["max_stock"], "0");
+
+    // Whole-unit products reject fractional min or max on create and update.
+    for (min, max, fragment) in [
+        ("2.5", "5", "minimum stock must be a whole number"),
+        ("2", "5.5", "maximum stock must be a whole number"),
+    ] {
+        let response = post_json(
+            &pool,
+            &cookie,
+            json!({
+                "kind": "product",
+                "name": "Fractional bounds",
+                "min_stock": min,
+                "max_stock": max
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = body_json(response).await;
+        let detail = body["detail"].as_str().expect("detail");
+        assert!(detail.contains(fragment), "detail: {detail}");
+
+        assert_eq!(
+            patch_json(
+                &pool,
+                &cookie,
+                product,
+                json!({ "min_stock": min, "max_stock": max })
+            )
+            .await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+
+    // A fractional unit accepts fractional min and max.
+    let flour = create_json(
+        &pool,
+        &cookie,
+        json!({
+            "kind": "product",
+            "name": "Flour",
+            "min_stock": "2.5",
+            "max_stock": "5.5",
+            "unit_id": "22222222-2222-4222-8222-222222222222"
+        }),
+    )
+    .await;
+    let stored = get_json(&pool, &cookie, flour).await;
+    assert_eq!(stored["min_stock"], "2.5");
+    assert_eq!(stored["max_stock"], "5.5");
 }

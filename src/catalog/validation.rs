@@ -61,11 +61,31 @@ pub enum ValidationError {
     #[error("minimum stock cannot exceed {max}")]
     MinStockTooLarge { max: Decimal },
 
+    #[error("maximum stock cannot be negative")]
+    MaxStockNegative,
+
+    #[error("maximum stock cannot exceed {max}")]
+    MaxStockTooLarge { max: Decimal },
+
+    #[error("minimum stock and maximum stock must both be set or both be null")]
+    StockBoundsPaired,
+
+    #[error("maximum stock cannot be less than minimum stock")]
+    MaxStockBelowMinStock,
+
+    #[error(
+        "send minimum stock and maximum stock together: omit both, send both values, or clear both with null"
+    )]
+    StockBoundsPartial,
+
     #[error("the quantity must be a whole number: this product is measured in {unit}")]
     QuantityNotWhole { unit: String },
 
     #[error("minimum stock must be a whole number in {unit}")]
     MinStockNotWhole { unit: String },
+
+    #[error("maximum stock must be a whole number in {unit}")]
+    MaxStockNotWhole { unit: String },
 
     #[error("the quantity must be greater than zero")]
     QuantityNotPositive,
@@ -371,6 +391,69 @@ pub fn validate_min_stock(raw: Option<Decimal>) -> Result<Option<Decimal>, Valid
     Ok(Some(min))
 }
 
+pub fn validate_max_stock(raw: Option<Decimal>) -> Result<Option<Decimal>, ValidationError> {
+    let Some(max) = raw else { return Ok(None) };
+    if max.is_sign_negative() {
+        return Err(ValidationError::MaxStockNegative);
+    }
+    if max.normalize().scale() > QUANTITY_SCALE {
+        return Err(ValidationError::QuantityPrecision);
+    }
+    if max > crate::money::MAX_QUANTITY {
+        return Err(ValidationError::MaxStockTooLarge {
+            max: crate::money::MAX_QUANTITY,
+        });
+    }
+    Ok(Some(max))
+}
+
+/// Paired `(min_stock, max_stock)` stock bounds.
+pub type StockBounds = (Option<Decimal>, Option<Decimal>);
+
+/// Stock bounds are one paired setting: both null or both present, and
+/// `max_stock >= min_stock >= 0`.
+pub fn validate_stock_bounds(
+    min_stock: Option<Decimal>,
+    max_stock: Option<Decimal>,
+) -> Result<StockBounds, ValidationError> {
+    match (min_stock, max_stock) {
+        (None, None) => Ok((None, None)),
+        (Some(min), Some(max)) => {
+            if max < min {
+                return Err(ValidationError::MaxStockBelowMinStock);
+            }
+            Ok((Some(min), Some(max)))
+        }
+        _ => Err(ValidationError::StockBoundsPaired),
+    }
+}
+
+/// Tri-state bounds update: omitted leaves the pair untouched, both values set
+/// it, and both null clears it. Any partial or mixed request is rejected.
+pub fn validate_stock_bounds_update(
+    min_stock: Option<Option<Decimal>>,
+    max_stock: Option<Option<Decimal>>,
+) -> Result<Option<StockBounds>, ValidationError> {
+    match (min_stock, max_stock) {
+        (None, None) => Ok(None),
+        (Some(min_raw), Some(max_raw)) => {
+            let min = validate_min_stock(min_raw)?;
+            let max = validate_max_stock(max_raw)?;
+            match (min, max) {
+                (None, None) => Ok(Some((None, None))),
+                (Some(min), Some(max)) => {
+                    if max < min {
+                        return Err(ValidationError::MaxStockBelowMinStock);
+                    }
+                    Ok(Some((Some(min), Some(max))))
+                }
+                _ => Err(ValidationError::StockBoundsPartial),
+            }
+        }
+        _ => Err(ValidationError::StockBoundsPartial),
+    }
+}
+
 /// Integrality is `fract().is_zero()`, never `scale() == 0`: `1.000` is a
 /// whole quantity written with trailing zeros, and `scale()` would refuse it.
 pub fn is_whole(value: Decimal) -> bool {
@@ -407,6 +490,33 @@ pub fn validate_whole_min_stock(
         return Err(ValidationError::MinStockNotWhole {
             unit: unit_code.to_string(),
         });
+    }
+    Ok(())
+}
+
+/// Both paired stock bounds follow the same whole-number rule as quantities
+/// when the product's unit does not allow fractions.
+pub fn validate_whole_stock_bounds(
+    min_stock: Option<Decimal>,
+    max_stock: Option<Decimal>,
+    unit_code: &str,
+    allows_fractional: bool,
+) -> Result<(), ValidationError> {
+    if !allows_fractional {
+        if let Some(min) = min_stock
+            && !is_whole(min)
+        {
+            return Err(ValidationError::MinStockNotWhole {
+                unit: unit_code.to_string(),
+            });
+        }
+        if let Some(max) = max_stock
+            && !is_whole(max)
+        {
+            return Err(ValidationError::MaxStockNotWhole {
+                unit: unit_code.to_string(),
+            });
+        }
     }
     Ok(())
 }
