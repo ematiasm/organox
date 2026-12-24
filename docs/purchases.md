@@ -28,6 +28,79 @@ The setting is stored in `app_settings.order_supplier_fallback`, validated by
 both the API (`422` for any other value) and the database, and only affects
 generations started after it changes.
 
+## Purchase orders (Pedidos): generated drafts
+
+A Pedido is its own document (`purchase_orders` / `purchase_order_items`),
+separate from `purchases`. Drafts generated from stock bounds never write
+`stock_movements` or any ledger entry; only completing the linked Compra moves
+stock and the ledger. Any authenticated session may use the Pedidos routes.
+
+### Generation preview
+
+`GET /api/v1/purchase-orders/generation-preview` returns `{ lines: [...] }` for
+active products (`kind = 'product'`) with both `min_stock` and `max_stock` set
+whose current stock (derived from `stock_movements`) is `<= min_stock`.
+
+- `pending_quantity` is the sum of quantities on `purchase_order_items` whose
+  order status is `draft` or `confirmed`, across all suppliers. Converted and
+  cancelled orders are excluded, and purchase drafts never count.
+- `suggested_quantity = max_stock - (current_stock + pending_quantity)`; lines
+  with a non-positive suggestion are omitted.
+- Each line carries product identity/snapshot fields (`product_id`,
+  `product_name`, `product_sku`), `unit_code`, `unit_allows_fractional`,
+  `current_stock`, `min_stock`, `max_stock`, `pending_quantity`,
+  `suggested_quantity`, resolved `supplier_id`/`supplier_name`,
+  `resolution_reason`, and nullable `estimated_unit_cost` (the resolved
+  product-supplier `current_cost` when present, otherwise `products.cost`).
+
+Supplier resolution considers active suppliers that have a
+`product_supplier_costs` row for the product:
+
+1. an active preferred supplier wins (`preferred`);
+2. otherwise a sole active supplier is used (`only_active_supplier`);
+3. otherwise the `order_supplier_fallback` setting applies: `last_supplier`
+   picks the active supplier of the latest completed purchase (an exact
+   `completed_at` tie is unassigned, `tie`), `lowest_cost` picks the active
+   supplier with the minimum `current_cost` (a tie is unassigned, `tie`), and
+   `manual` leaves it unassigned (`manual`).
+
+Lines with no active candidate (or whose latest completed supplier is not an
+active candidate) are kept in the preview with `supplier_id: null` and reason
+`no_active_supplier` so the operator can assign or exclude them before
+creation. Resolution is computed per generation and never writes
+`is_preferred` or master data.
+
+### Creating drafts from the preview
+
+`POST /api/v1/purchase-orders` accepts a list of selected lines — `[{product_id,
+supplier_id, quantity, unit_cost?}]` (a `{ "lines": [...] }` wrapper and
+`unit_cost` omitted are also accepted; decimals are strings):
+
+- Empty lines are rejected (`422`); there is no manual empty Pedido.
+- Lines are grouped by supplier and one `draft` order per supplier is created
+  in one transaction, with `supplier_name` / `supplier_tax_id` snapshots from
+  the supplier, `created_by` from the session, product name/SKU/unit snapshots
+  on each item, `total` as the sum of rounded line subtotals, and `doc_number`
+  left `null`.
+- Validation rejects inactive or missing suppliers/products, services,
+  non-positive or over-precision quantities, fractional quantities for
+  non-fractional units, duplicate products within the same supplier order,
+  non-positive/invalid provided `unit_cost`, and a missing positive estimated
+  cost (derived from the product-supplier `current_cost` for that pair, else
+  `products.cost`).
+- The response is `201` with `{ orders: [...] }`; stock movements, ledger
+  entries, and `purchases` are untouched.
+
+### Reads
+
+`GET /api/v1/purchase-orders` lists orders newest first (`limit`/`offset`,
+returning `{ items, limit, offset, total }`). `GET /api/v1/purchase-orders/{id}`
+returns the full order with its items, supplier snapshot, `status`
+(`draft` | `confirmed` | `converted` | `cancelled`), `doc_number`, `total`,
+audit fields (`created_by/at`, `confirmed_by/at`, `cancelled_by/at`,
+`converted_at`, `updated_at`), and the linked `purchase_id` when converted
+(`404` for an unknown id).
+
 ## The central decision: the purchase draft lives on the server
 
 Just like `sales`, a purchase in progress does **not** live only in the browser.

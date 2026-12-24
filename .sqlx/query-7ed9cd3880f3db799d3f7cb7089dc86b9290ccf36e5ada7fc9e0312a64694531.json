@@ -1,0 +1,228 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            po.id,\n            po.status AS \"status!: PurchaseOrderStatus\",\n            po.doc_number,\n            po.supplier_id,\n            po.supplier_name,\n            po.supplier_tax_id,\n            po.total,\n            po.note,\n            po.created_by,\n            po.confirmed_by,\n            po.cancelled_by,\n            po.created_at,\n            po.updated_at,\n            po.confirmed_at,\n            po.cancelled_at,\n            po.converted_at,\n            pu.id AS \"purchase_id?\",\n            COUNT(*) OVER () AS \"row_total!\"\n        FROM purchase_orders po\n        LEFT JOIN purchases pu ON pu.purchase_order_id = po.id\n        ORDER BY po.created_at DESC, po.id DESC\n        LIMIT $1 OFFSET $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "status!: PurchaseOrderStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "doc_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "supplier_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "supplier_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "supplier_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "supplier_name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "supplier_tax_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "supplier_tax_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "total",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "total"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "created_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "confirmed_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "confirmed_by"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "cancelled_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "cancelled_by"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "confirmed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "confirmed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "cancelled_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "cancelled_at"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "converted_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "converted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "purchase_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "row_total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "7ed9cd3880f3db799d3f7cb7089dc86b9290ccf36e5ada7fc9e0312a64694531"
+}

@@ -982,3 +982,101 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
         "WalletMovementResponse.payment_doc_number must be nullable integer: {wm_doc_raw}"
     );
 }
+
+#[test]
+fn purchase_order_paths_schemas_and_tag_are_documented() {
+    let doc = spec_json();
+    let paths = doc["paths"].as_object().expect("paths object");
+
+    for (path, methods) in [
+        ("/api/v1/purchase-orders/generation-preview", &["get"][..]),
+        ("/api/v1/purchase-orders", &["get", "post"][..]),
+        ("/api/v1/purchase-orders/{id}", &["get"][..]),
+    ] {
+        let entry = paths
+            .get(path)
+            .unwrap_or_else(|| panic!("missing documented path {path}"));
+        for method in methods {
+            assert!(
+                entry.get(*method).is_some(),
+                "missing documented method {method} on {path}"
+            );
+        }
+    }
+
+    let tags = doc["tags"].as_array().expect("tags array");
+    assert!(
+        tags.iter().any(|t| t["name"] == "purchase_orders"),
+        "missing purchase_orders tag"
+    );
+
+    let schemas = &doc["components"]["schemas"];
+    for name in [
+        "PurchaseOrderStatus",
+        "SupplierResolutionReason",
+        "PurchaseOrderItemResponse",
+        "PurchaseOrderResponse",
+        "PurchaseOrderListResponse",
+        "CreatePurchaseOrderLineRequest",
+        "CreatePurchaseOrdersRequest",
+        "CreatePurchaseOrdersResponse",
+        "GenerationPreviewLineResponse",
+        "GenerationPreviewResponse",
+    ] {
+        assert!(!schemas[name].is_null(), "missing OpenAPI schema {name}");
+    }
+
+    assert_eq!(
+        schemas["PurchaseOrderStatus"]["enum"],
+        json!(["draft", "confirmed", "converted", "cancelled"])
+    );
+    assert_eq!(
+        schemas["SupplierResolutionReason"]["enum"],
+        json!([
+            "preferred",
+            "only_active_supplier",
+            "last_supplier",
+            "lowest_cost",
+            "manual",
+            "no_active_supplier",
+            "tie"
+        ])
+    );
+
+    const DECIMAL_FIELDS: &[(&str, &[&str])] = &[
+        ("PurchaseOrderResponse", &["total"]),
+        (
+            "PurchaseOrderItemResponse",
+            &["quantity", "unit_cost", "subtotal"],
+        ),
+        (
+            "GenerationPreviewLineResponse",
+            &[
+                "current_stock",
+                "min_stock",
+                "max_stock",
+                "pending_quantity",
+                "suggested_quantity",
+                "estimated_unit_cost",
+            ],
+        ),
+        ("CreatePurchaseOrderLineRequest", &["quantity", "unit_cost"]),
+    ];
+
+    for (schema_name, fields) in DECIMAL_FIELDS {
+        for field in *fields {
+            let prop = &schemas[schema_name]["properties"][field];
+            assert!(
+                !prop.is_null(),
+                "{schema_name}.{field} missing from OpenAPI schemas"
+            );
+            let raw = serde_json::to_string(prop).unwrap();
+            assert!(
+                raw.contains("\"string\"")
+                    && !raw.contains("\"number\"")
+                    && !raw.contains("\"object\""),
+                "{schema_name}.{field} must be string, was: {raw}"
+            );
+        }
+    }
+}
