@@ -11,7 +11,7 @@ use crate::AppState;
 use crate::auth::extract::AuthUser;
 use crate::error::AppError;
 use crate::extract::AppJson;
-use crate::settings::model::{AppLocale, AppSettings, AppTimeFormat};
+use crate::settings::model::{AppLocale, AppSettings, AppTimeFormat, OrderSupplierFallback};
 use crate::settings::service::{self, SettingsError};
 
 pub fn router() -> Router<AppState> {
@@ -36,6 +36,9 @@ pub struct SettingsResponse {
     /// stock ledger still records the sale and the product balance may go
     /// negative. Defaults to `false`.
     pub allow_out_of_stock_sales: bool,
+    /// Supplier fallback mode for purchase-order generation: `last_supplier`
+    /// (default), `lowest_cost` or `manual`.
+    pub order_supplier_fallback: OrderSupplierFallback,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -46,6 +49,7 @@ impl From<AppSettings> for SettingsResponse {
             locale: settings.locale,
             time_format: settings.time_format,
             allow_out_of_stock_sales: settings.allow_out_of_stock_sales,
+            order_supplier_fallback: settings.order_supplier_fallback,
             updated_at: settings.updated_at,
         }
     }
@@ -67,12 +71,17 @@ pub struct UpdateSettingsRequest {
     /// with 409). Omitted keeps the current value.
     #[schema(example = false)]
     pub allow_out_of_stock_sales: Option<bool>,
+    /// Purchase-order supplier fallback (`last_supplier`, `lowest_cost` or
+    /// `manual`). Omitted keeps the current value.
+    #[schema(value_type = Option<OrderSupplierFallback>, example = "last_supplier")]
+    pub order_supplier_fallback: Option<String>,
 }
 
 // --- Handlers -----------------------------------------------------------
 
 /// Read general store settings (business timezone, default locale, hour
-/// format and the out-of-stock sales policy).
+/// format, the out-of-stock sales policy and the purchase-order supplier
+/// fallback).
 ///
 /// Available to any authenticated user so the client can format timestamps and
 /// compute the store's local calendar day.
@@ -108,7 +117,7 @@ pub async fn get_settings(
          content_type = "application/problem+json"),
         (status = 403, description = "Only owners can update general store settings", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 422, description = "Invalid timezone, locale or hour format", body = crate::openapi::Problem,
+        (status = 422, description = "Invalid timezone, locale, hour format or order supplier fallback", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
     )
 )]
@@ -125,6 +134,7 @@ pub async fn update_settings(
         body.locale.as_deref(),
         body.time_format.as_deref(),
         body.allow_out_of_stock_sales,
+        body.order_supplier_fallback.as_deref(),
     )
     .await?;
     Ok(Json(updated.into()))
@@ -137,7 +147,8 @@ impl From<SettingsError> for AppError {
         match err {
             SettingsError::InvalidTimezone(msg)
             | SettingsError::InvalidLocale(msg)
-            | SettingsError::InvalidTimeFormat(msg) => AppError::Validation(msg),
+            | SettingsError::InvalidTimeFormat(msg)
+            | SettingsError::InvalidOrderSupplierFallback(msg) => AppError::Validation(msg),
             SettingsError::Forbidden => AppError::Forbidden,
             SettingsError::Internal(db_err) => {
                 tracing::error!(error = %db_err, "settings database error");

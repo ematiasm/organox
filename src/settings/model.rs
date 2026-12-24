@@ -81,6 +81,44 @@ impl FromStr for AppTimeFormat {
     }
 }
 
+/// Supplier fallback mode used when generating purchase orders for a product
+/// without a preferred supplier (and with more than one active supplier).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderSupplierFallback {
+    /// Use the active supplier of the latest completed purchase.
+    LastSupplier,
+    /// Use the active supplier with the lowest current cost.
+    LowestCost,
+    /// Never guess; leave the line for the operator to assign.
+    Manual,
+}
+
+impl OrderSupplierFallback {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OrderSupplierFallback::LastSupplier => "last_supplier",
+            OrderSupplierFallback::LowestCost => "lowest_cost",
+            OrderSupplierFallback::Manual => "manual",
+        }
+    }
+}
+
+impl FromStr for OrderSupplierFallback {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "last_supplier" => Ok(OrderSupplierFallback::LastSupplier),
+            "lowest_cost" => Ok(OrderSupplierFallback::LowestCost),
+            "manual" => Ok(OrderSupplierFallback::Manual),
+            other => Err(format!(
+                "invalid order supplier fallback {other:?} (expected \"last_supplier\", \"lowest_cost\" or \"manual\")"
+            )),
+        }
+    }
+}
+
 /// Persisted general store settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppSettings {
@@ -90,5 +128,8 @@ pub struct AppSettings {
     /// Whether a sale may complete without enough stock; the stock balance
     /// may then go negative. Defaults to `false` (the historical behavior).
     pub allow_out_of_stock_sales: bool,
+    /// Supplier fallback mode for purchase-order generation. Defaults to
+    /// `last_supplier`.
+    pub order_supplier_fallback: OrderSupplierFallback,
     pub updated_at: DateTime<Utc>,
 }

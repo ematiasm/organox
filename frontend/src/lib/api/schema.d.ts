@@ -1422,7 +1422,8 @@ export interface paths {
         };
         /**
          * Read general store settings (business timezone, default locale, hour
-         *     format and the out-of-stock sales policy).
+         *     format, the out-of-stock sales policy and the purchase-order supplier
+         *     fallback).
          * @description Available to any authenticated user so the client can format timestamps and
          *     compute the store's local calendar day.
          */
@@ -2928,6 +2929,12 @@ export interface components {
             total: number;
         };
         /**
+         * @description Supplier fallback mode used when generating purchase orders for a product
+         *     without a preferred supplier (and with more than one active supplier).
+         * @enum {string}
+         */
+        OrderSupplierFallback: "last_supplier" | "lowest_cost" | "manual";
+        /**
          * @description One completed purchase that still has an open payable on the supplier's
          *     account.
          */
@@ -4189,6 +4196,11 @@ export interface components {
             /** @description Default store UI locale (`en` or `es`). */
             locale: components["schemas"]["AppLocale"];
             /**
+             * @description Supplier fallback mode for purchase-order generation: `last_supplier`
+             *     (default), `lowest_cost` or `manual`.
+             */
+            order_supplier_fallback: components["schemas"]["OrderSupplierFallback"];
+            /**
              * @description Store-wide hour format for displayed timestamps: `auto` (the locale's own
              *     convention), `h12` (AM/PM) or `h23` (24-hour). Presentation only; wire
              *     timestamps stay ISO 8601.
@@ -4801,6 +4813,7 @@ export interface components {
              */
             allow_out_of_stock_sales?: boolean | null;
             locale?: components["schemas"]["AppLocale"] | null;
+            order_supplier_fallback?: components["schemas"]["OrderSupplierFallback"] | null;
             time_format?: components["schemas"]["AppTimeFormat"] | null;
             /**
              * @description IANA timezone name recognized by PostgreSQL (`pg_timezone_names`).
@@ -9136,7 +9149,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Invalid timezone, locale or hour format */
+            /** @description Invalid timezone, locale, hour format or order supplier fallback */
             422: {
                 headers: {
                     [name: string]: unknown;

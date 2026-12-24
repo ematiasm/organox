@@ -188,6 +188,7 @@ pub struct Problem {
         crate::auth::model::Role,
         crate::settings::model::AppLocale,
         crate::settings::model::AppTimeFormat,
+        crate::settings::model::OrderSupplierFallback,
         crate::settings::handlers::SettingsResponse,
         crate::settings::handlers::UpdateSettingsRequest,
         crate::business_profile::handlers::BusinessProfileResponse,
@@ -337,7 +338,7 @@ pub struct Problem {
     )),
     tags(
         (name = "auth", description = "Sessions and users"),
-        (name = "settings", description = "General store configuration (timezone, default locale and hour format)"),
+        (name = "settings", description = "General store configuration (timezone, default locale, hour format and order supplier fallback)"),
         (name = "business_profile", description = "Store business profile: identity, contact and owner-only bank data"),
         (name = "catalog", description = "Products, services and stock ledger"),
         (name = "customers", description = "Customers and their documents"),

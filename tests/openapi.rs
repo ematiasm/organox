@@ -216,6 +216,7 @@ fn settings_paths_tag_and_setup_fields_are_documented() {
     for name in [
         "AppLocale",
         "AppTimeFormat",
+        "OrderSupplierFallback",
         "SettingsResponse",
         "UpdateSettingsRequest",
     ] {
@@ -236,6 +237,22 @@ fn settings_paths_tag_and_setup_fields_are_documented() {
         schemas["AppTimeFormat"]["enum"],
         json!(["auto", "h12", "h23"]),
         "AppTimeFormat enum must list every accepted value"
+    );
+
+    // The purchase-order supplier fallback reaches the read contract and the
+    // partial update, with its own enum schema.
+    assert!(
+        !schemas["SettingsResponse"]["properties"]["order_supplier_fallback"].is_null(),
+        "SettingsResponse.order_supplier_fallback missing from OpenAPI schemas"
+    );
+    assert!(
+        !schemas["UpdateSettingsRequest"]["properties"]["order_supplier_fallback"].is_null(),
+        "UpdateSettingsRequest.order_supplier_fallback missing from OpenAPI schemas"
+    );
+    assert_eq!(
+        schemas["OrderSupplierFallback"]["enum"],
+        json!(["last_supplier", "lowest_cost", "manual"]),
+        "OrderSupplierFallback enum must list every accepted value"
     );
 
     let setup_props = &schemas["SetupRequest"]["properties"];
