@@ -18,6 +18,27 @@ function parseStatus(raw: string | null): PurchaseStatus | undefined {
 	return 'completed';
 }
 
+/**
+ * Load the purchase draft the workspace edits. `?draft=<uuid>` opens a linked
+ * conversion draft from a confirmed Pedido; otherwise the operator's manual
+ * open draft is reused exactly as before. A linked draft that was completed,
+ * discarded or is stale falls back to the manual draft so reloads never break
+ * the workspace.
+ */
+async function loadWorkspaceDraft(url: URL): Promise<Purchase> {
+	const linkedDraftId = url.searchParams.get('draft')?.trim();
+	if (linkedDraftId) {
+		try {
+			const linked = await api.getPurchase(linkedDraftId);
+			if (linked.status === 'draft') return linked;
+		} catch (error) {
+			if (!(error instanceof ApiError && error.status === 404)) throw error;
+		}
+	}
+	const draftRef = await api.openPurchaseDraft();
+	return api.getPurchase(draftRef.id);
+}
+
 export async function load({ url }: { url: URL }) {
 	const rawStatus = url.searchParams.get('status');
 	const statusFilter = parseStatus(rawStatus);
@@ -26,8 +47,8 @@ export async function load({ url }: { url: URL }) {
 	const productSearch = url.searchParams.get('product_search')?.trim() ?? '';
 	const page = Math.max(1, Number(url.searchParams.get('page') ?? '1') || 1);
 
-	const [draftRef, history, suppliersList, methods] = await Promise.all([
-		api.openPurchaseDraft(),
+	const [draft, history, suppliersList, methods] = await Promise.all([
+		loadWorkspaceDraft(url),
 		api.listPurchases({
 			status: statusFilter,
 			supplierSearch: supplierSearch || undefined,
@@ -38,8 +59,6 @@ export async function load({ url }: { url: URL }) {
 		api.listSuppliers({ includeInactive: false, limit: 200, offset: 0 }),
 		api.listPaymentMethods(false)
 	]);
-
-	const draft = await api.getPurchase(draftRef.id);
 	const total = history.total ?? 0;
 	const historyItems = history.items ?? [];
 

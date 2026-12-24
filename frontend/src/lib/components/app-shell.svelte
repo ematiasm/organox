@@ -81,6 +81,12 @@
 					current: (path) => path.startsWith('/operations/purchases')
 				},
 				{
+					href: '/operations/orders',
+					labelKey: 'nav.items.purchaseOrders',
+					icon: ClipboardListIcon,
+					current: (path) => path.startsWith('/operations/orders')
+				},
+				{
 					href: '/operations/payments',
 					labelKey: 'nav.items.operationalPayments',
 					icon: BanknoteIcon,
