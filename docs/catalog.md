@@ -6,8 +6,9 @@ sources:
   - src/money.rs
   - src/search.rs
   - migrations/0001_init.sql
+  - migrations/0003_purchase_orders.sql
   - tests/catalog.rs
-verified: 2fd0efd
+verified: d0153bf
 status: current
 ---
 
@@ -53,11 +54,14 @@ An entry error is corrected with an `adjustment` movement, exactly as in a real
 warehouse: it leaves a trace of the correction.
 
 `stock_movements.created_by` enforces `REFERENCES public.users(id) ON DELETE
-RESTRICT` (`migrations/0001_init.sql:1450-1451`), matching the other seven
+RESTRICT` (`migrations/0001_init.sql:1450-1451`), matching the other eleven
 operational and ledger actor columns — `sales.created_by`,
 `sales.completed_by`, `purchases.created_by`, `purchases.completed_by`,
-`credit_notes.created_by`, `purchase_returns.created_by`, and
-`journal_entries.created_by` (`migrations/0001_init.sql:1391-1451`). Users are
+`purchase_orders.created_by`, `purchase_orders.confirmed_by`,
+`purchase_orders.cancelled_by`, `credit_notes.created_by`,
+`purchase_returns.created_by`, `journal_entries.created_by`, and
+`payments.created_by` (`migrations/0001_init.sql:1391-1451`,
+`migrations/0003_purchase_orders.sql`). Users are
 soft-deactivated (`users.is_active`) rather than deleted, so attribution stays
 verifiable and immutable ledger history is never rewritten or orphaned.
 `ON DELETE SET NULL` would have to touch historical rows, which the append-only
@@ -160,10 +164,12 @@ showing "out of stock" for a delivery service.
 
 A service cannot receive movements either. The service layer refuses them, and
 the database now refuses them too: one trigger function on `stock_movements`
-(and on the four document-line tables) raises `23514` for any quantity row
-naming a service, so direct SQL cannot slip a movement past the API. Turning a
-product with rows in any of the five quantity tables into a `service` is
-rejected the same way at the database level.
+(and on the five document-line tables: `sale_items`, `purchase_items`,
+`credit_note_items`, `purchase_return_items` and `purchase_order_items`) raises
+`23514` for any quantity row naming a service, so direct SQL cannot slip a
+movement past the API. Turning a product with stock movements or sale, purchase,
+credit-note or purchase-return line history into a `service` is rejected the
+same way at the database level.
 
 ## Stock bounds (`min_stock` / `max_stock`)
 
@@ -175,15 +181,21 @@ rejected the same way at the database level.
   ceiling, and both must be whole numbers when the product's unit does not
   allow fractions (`minimum/maximum stock must be a whole number in {unit}`).
 - Services keep both `null` (`a service does not track stock`); the database
-  enforces the pairing, bounds, service rule and unit integrality as backstops.
+  enforces the pairing (`products_stock_bounds_paired`), bounds
+  (`products_max_stock_not_negative`, `products_max_stock_gte_min_stock`),
+  service rule (`products_service_has_no_max_stock`) and unit integrality as
+  backstops.
+- Migration 0003 backfills every existing product that had `min_stock` set with
+  `max_stock = min_stock` before enforcing the pairing.
 - On `PATCH /api/v1/products/{id}`, bounds are tri-state as a pair: omitting
   both leaves them untouched, sending both values replaces them, and sending
   both `null` clears them. Partial or mixed requests (one side absent, or one
   cleared and the other set) are rejected with `422`.
 
-`low_stock` still compares calculated stock against `min_stock` only. Product
-reads expose `max_stock` wherever `min_stock` is exposed (detail, list,
-search/group members).
+`low_stock` still compares calculated stock against `min_stock` only. Pedido
+generation uses `min_stock` as the reorder flag and targets `max_stock`
+(`docs/purchases.md`). Product reads expose `max_stock` wherever `min_stock` is
+exposed (detail, list, search/group members).
 
 ## Units of measure
 
@@ -747,16 +759,18 @@ its unique slot.
 ## Preferred supplier flag
 
 Every `product_supplier_costs` row carries `is_preferred` (boolean, default
-`false`), and at most one row per product may be preferred (partial unique
-index). `GET /api/v1/products/{id}/supplier-costs` and
-`GET /api/v1/suppliers/{id}/product-costs` both return the flag on each row.
+`false`), and at most one row per product may be preferred (partial unique index
+`product_supplier_costs_one_preferred_per_product` on `(product_id) WHERE
+is_preferred`, migration 0003). `GET /api/v1/products/{id}/supplier-costs`
+and `GET /api/v1/suppliers/{id}/product-costs` both return the flag on each row.
 Only the explicit `PATCH /api/v1/products/{id}/supplier-costs/{supplier_id}`
 changes it: `true` atomically clears any other preferred supplier for that
 product and marks the target preferred; `false` clears the target. A missing
 product-supplier relation is `404`, and a missing/wrongly typed body is the
 shared `422` validation response (malformed/absent JSON follows the extractor
 problem+json convention). The action uses the same session authorization as
-the other catalog routes.
+the other catalog routes. Pedido supplier resolution prefers this flag first,
+while fallback modes are computed per generation and never write it.
 
 ## What is missing
 

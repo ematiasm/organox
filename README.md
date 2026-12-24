@@ -1,6 +1,6 @@
 # organox
 
-Single-tenant business management for an SMB: catalog, stock, POS sales, purchases, customer and supplier accounts, and wallets.
+Single-tenant business management for an SMB: catalog, stock, POS sales, purchases and purchase orders, customer and supplier accounts, and wallets.
 
 Built as a **Rust** backend (Axum + SQLx + PostgreSQL) serving a static **SvelteKit 3 / Svelte 5 / TypeScript 6 / Tailwind v4** SPA from a single origin — no separate frontend server, no CORS.
 
@@ -61,7 +61,7 @@ make e2e PROBE=drawer     # single legacy probe
 - **Auth & security:** revocable DB sessions, `HttpOnly` + `SameSite=Strict` cookies, Argon2id, `owner`/`manager` RBAC, and per-account + per-IP login rate limiting (`429` + `Retry-After`).
 - **Catalog & stock:** products and services, categories, product groups/variants with optional shared cost, shared price and shared category, SKU and barcode lookup, and an append-only stock ledger (stock is always derived, never stored).
 - **Sales & POS:** server-persisted cart with barcode scanning, split till payments, on-account checkout with credit limits and FIFO credit application, and partial/full credit notes.
-- **Purchases & returns:** draft-to-complete purchase workspace, upfront wallet and on-account payments, and partial/full purchase returns settling debt first and refunding wallets or supplier credit.
+- **Purchases & returns:** draft-to-complete purchase workspace, upfront wallet and on-account payments, partial/full purchase returns settling debt first and refunding wallets or supplier credit, and purchase orders (Pedidos) generated from stock min/max with preferred supplier, configurable fallback, confirmation/cancellation and 1:1 conversion into a linked purchase draft.
 - **Accounts & wallets:** append-only customer receivables and supplier payables ledgers, `0–30` / `31–60` / `61–90` / `90+` aging reports, wallets, and payment methods.
 
 ## API & schema
@@ -82,7 +82,7 @@ curl -b jar.txt http://localhost:3000/api/v1/auth/me
 
 | Path | Role |
 |---|---|
-| `src/` | Axum API modules (`auth`, `catalog`, `sales`, `credit_notes`, `purchases`, `purchase_returns`, `customers`, `customer_accounts`, `suppliers`, `supplier_accounts`, `payments`, `ratelimit`, `accounts`) |
+| `src/` | Axum API modules (`auth`, `catalog`, `sales`, `credit_notes`, `purchases`, `purchase_orders`, `purchase_returns`, `customers`, `customer_accounts`, `suppliers`, `supplier_accounts`, `payments`, `ratelimit`, `accounts`) |
 | `src/bin/` | Standalone CLIs: `migrate`, `create-user`, `openapi` |
 | `migrations/` | Immutable versioned SQL migrations (embedded into `migrate` at build time) |
 | `tests/` | Real-Postgres integration tests (`#[sqlx::test]` + in-memory Axum router) and compose/workflow guards |
@@ -134,6 +134,6 @@ See [docs/backup.md](docs/backup.md) for restore procedures, Postgres major-vers
 
 - **Security:** [auth](docs/auth.md) · [ratelimit](docs/ratelimit.md)
 - **Catalog & sales:** [catalog](docs/catalog.md) · [sales](docs/sales.md) · [credit-notes](docs/credit-notes.md)
-- **Purchases:** [purchases](docs/purchases.md) · [purchase-returns](docs/purchase-returns.md)
+- **Purchases:** [purchases & purchase orders](docs/purchases.md) · [purchase-returns](docs/purchase-returns.md)
 - **Accounts & payments:** [customers](docs/customers.md) · [customer-accounts](docs/customer-accounts.md) · [suppliers](docs/suppliers.md) · [supplier-accounts](docs/supplier-accounts.md) · [payments](docs/payments.md)
 - **Operations:** [backup](docs/backup.md)
