@@ -47,6 +47,9 @@ pub enum RepoError {
     #[error("the purchase is already closed and cannot be modified")]
     NotEditable,
 
+    #[error("the linked purchase order is no longer confirmed and cannot be converted")]
+    LinkedPurchaseOrderNotConfirmed,
+
     #[error("this idempotency key was already used by another purchase")]
     IdempotencyKeyConflict,
 
@@ -122,7 +125,9 @@ async fn find_open_draft_for_user(pool: &PgPool, actor: Uuid) -> Result<Option<U
         r#"
         SELECT id
         FROM purchases
-        WHERE created_by = $1 AND status = 'draft'
+        WHERE created_by = $1
+          AND status = 'draft'
+          AND purchase_order_id IS NULL
         ORDER BY created_at DESC, id DESC
         LIMIT 1
         "#,
@@ -157,7 +162,7 @@ pub async fn open_or_find_draft(pool: &PgPool, actor: Uuid) -> Result<(Uuid, boo
                 $2,
                 (NOW() AT TIME ZONE (SELECT timezone FROM app_settings WHERE id = true))::date
             )
-            ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING
+            ON CONFLICT (created_by) WHERE status = 'draft' AND purchase_order_id IS NULL DO NOTHING
             RETURNING id
             "#,
             candidate_id,
@@ -1229,6 +1234,7 @@ struct LockedPurchase {
     total: Option<Decimal>,
     completed_at: Option<DateTime<Utc>>,
     idempotency_key: Option<String>,
+    purchase_order_id: Option<Uuid>,
 }
 
 /// Lock the purchase row and confirm the draft can still be completed.
@@ -1239,7 +1245,7 @@ async fn lock_draft(
     let row = sqlx::query!(
         r#"
         SELECT status AS "status: PurchaseStatus", doc_number, supplier_id, total, completed_at,
-               idempotency_key
+               idempotency_key, purchase_order_id
         FROM purchases
         WHERE id = $1
         FOR UPDATE
@@ -1257,7 +1263,33 @@ async fn lock_draft(
         total: row.total,
         completed_at: row.completed_at,
         idempotency_key: row.idempotency_key,
+        purchase_order_id: row.purchase_order_id,
     })
+}
+
+/// Transition the linked purchase order from confirmed to converted in the
+/// completion transaction. The purchase-order trigger only permits this exact
+/// transition with frozen fields unchanged; any other state rolls back.
+async fn convert_linked_purchase_order(
+    conn: &mut sqlx::PgConnection,
+    purchase_order_id: Uuid,
+) -> Result<(), RepoError> {
+    let result = sqlx::query!(
+        r#"
+        UPDATE purchase_orders
+        SET status = 'converted',
+            converted_at = now()
+        WHERE id = $1 AND status = 'confirmed'
+        "#,
+        purchase_order_id
+    )
+    .execute(&mut *conn)
+    .await?;
+
+    if result.rows_affected() != 1 {
+        return Err(RepoError::LinkedPurchaseOrderNotConfirmed);
+    }
+    Ok(())
 }
 
 /// A line of the draft as completion reads it: how much stock arrives, at
@@ -2124,6 +2156,9 @@ pub async fn complete_with_idempotency(
         }
         Err(err) => return Err(err),
     };
+    if let Some(purchase_order_id) = locked.purchase_order_id {
+        convert_linked_purchase_order(&mut tx, purchase_order_id).await?;
+    }
     let supplier_prev =
         upsert_product_supplier_costs(&mut tx, supplier_id, purchase_id, completed_at, &items)
             .await?;

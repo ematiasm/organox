@@ -1557,3 +1557,85 @@ async fn purchases_link_is_optional_unique_and_restricts_order_delete(pool: PgPo
         .await
         .expect("order deletion succeeds once link is gone");
 }
+
+// --- Manual and linked draft coexistence (migration 0004) --------------
+
+#[sqlx::test]
+async fn manual_and_linked_drafts_coexist_and_manual_index_scopes_to_unlinked(pool: PgPool) {
+    let actor = seed_actor(&pool, "draft-coexist").await;
+    let other_actor = seed_actor(&pool, "draft-coexist-other").await;
+    let supplier = seed_supplier(&pool, "Draft Coexist Mill").await;
+    let order_a = seed_confirmed_order(&pool, supplier, actor).await.0;
+    let order_b = seed_confirmed_order(&pool, supplier, actor).await.0;
+
+    let manual = seed_purchase_link(&pool, actor, None)
+        .await
+        .expect("manual draft");
+    let linked_a = seed_purchase_link(&pool, actor, Some(order_a))
+        .await
+        .expect("linked draft coexists with the operator's manual draft");
+    let linked_b = seed_purchase_link(&pool, actor, Some(order_b))
+        .await
+        .expect("multiple linked drafts for different orders are allowed");
+    assert_ne!(manual, linked_a);
+    assert_ne!(linked_a, linked_b);
+
+    // The per-user open-draft index covers unlinked manual drafts only.
+    let predicate: Option<String> = sqlx::query_scalar(
+        "SELECT pg_get_expr(i.indpred, i.indrelid)
+         FROM pg_index i
+         JOIN pg_class idx ON idx.oid = i.indexrelid
+         WHERE idx.relnamespace = 'public'::regnamespace
+           AND idx.relname = 'purchases_one_open_draft_per_user_idx'
+           AND i.indisunique
+           AND i.indisvalid",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("query manual draft index predicate");
+    let predicate = predicate.expect("purchases_one_open_draft_per_user_idx must exist");
+    assert!(
+        predicate.contains("status = 'draft'"),
+        "index predicate: {predicate}"
+    );
+    assert!(
+        predicate.contains("purchase_order_id IS NULL"),
+        "index predicate must exclude linked drafts: {predicate}"
+    );
+
+    // A second unlinked manual draft for the same actor remains rejected.
+    let err = seed_purchase_link(&pool, actor, None)
+        .await
+        .expect_err("second manual draft must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23505"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("purchases_one_open_draft_per_user_idx"),
+        "{err}"
+    );
+
+    // A second linked draft for the same order remains rejected.
+    let err = seed_purchase_link(&pool, other_actor, Some(order_a))
+        .await
+        .expect_err("second purchase for the same order must be rejected");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23505"), "{err}");
+
+    let linked_drafts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM purchases
+         WHERE created_by = $1 AND status = 'draft' AND purchase_order_id IS NOT NULL",
+    )
+    .bind(actor)
+    .fetch_one(&pool)
+    .await
+    .expect("count linked drafts");
+    assert_eq!(linked_drafts, 2);
+    let manual_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM purchases
+         WHERE id = $1 AND status = 'draft' AND purchase_order_id IS NULL",
+    )
+    .bind(manual)
+    .fetch_one(&pool)
+    .await
+    .expect("manual draft row");
+    assert_eq!(manual_rows, 1);
+}

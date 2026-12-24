@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO purchases\n            (id, status, supplier_id, supplier_name, supplier_tax_id, total,\n             created_by, purchase_date, purchase_order_id)\n        VALUES (\n            $1, 'draft', $2, $3, $4, $5, $6,\n            (NOW() AT TIME ZONE (SELECT timezone FROM app_settings WHERE id = true))::date,\n            $7\n        )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Numeric",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "49f1fcf4b9bfd7c6c045c927b7d6dabbeaa9256c5f13328e0b9782ba144887b6"
+}

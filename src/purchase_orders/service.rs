@@ -81,6 +81,9 @@ pub enum PurchaseOrderError {
     #[error("only a confirmed purchase order can be cancelled")]
     NotConfirmedToCancel,
 
+    #[error("only a confirmed purchase order can be converted to a purchase")]
+    NotConfirmedToConvert,
+
     #[error("at least one line is required to confirm a purchase order")]
     EmptyOrder,
 
@@ -379,6 +382,17 @@ pub async fn cancel(
     get_purchase_order(pool, id).await
 }
 
+pub async fn convert(
+    pool: &PgPool,
+    id: Uuid,
+    actor: Uuid,
+) -> Result<PurchaseOrder, PurchaseOrderError> {
+    repository::convert(pool, id, actor)
+        .await
+        .map_err(map_repo_error)?;
+    get_purchase_order(pool, id).await
+}
+
 fn map_repo_error(err: RepoError) -> PurchaseOrderError {
     match err {
         RepoError::NotFound | RepoError::ItemNotFound => PurchaseOrderError::NotFound,
@@ -396,6 +410,7 @@ fn map_repo_error(err: RepoError) -> PurchaseOrderError {
         RepoError::NotDraftToConfirm => PurchaseOrderError::NotDraftToConfirm,
         RepoError::NotDraftToDiscard => PurchaseOrderError::NotDraftToDiscard,
         RepoError::NotConfirmedToCancel => PurchaseOrderError::NotConfirmedToCancel,
+        RepoError::NotConfirmedToConvert => PurchaseOrderError::NotConfirmedToConvert,
         RepoError::EmptyOrder => PurchaseOrderError::EmptyOrder,
         RepoError::DuplicateProduct => PurchaseOrderError::DuplicateLine,
         RepoError::LinkedPurchaseExists => PurchaseOrderError::LinkedPurchaseExists,

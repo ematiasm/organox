@@ -810,6 +810,7 @@ impl From<PurchaseError> for AppError {
             | PurchaseError::ServiceNotPurchasable
             | PurchaseError::NotEditable
             | PurchaseError::IdempotencyKeyConflict
+            | PurchaseError::LinkedPurchaseOrderNotConfirmed
             | PurchaseError::SupplierInactive
             | PurchaseError::SupplierAccountBusy => AppError::Conflict(err.to_string()),
             PurchaseError::PaymentMismatch {

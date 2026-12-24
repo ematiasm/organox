@@ -149,6 +149,32 @@ half-away-from-zero). Pedidos never write stock movements or ledger entries.
   keeps a line pending and cancellation releases it; neither transition moves
   stock or the ledger.
 
+### Conversion to a purchase
+
+- `POST /api/v1/purchase-orders/{id}/convert` converts only a `confirmed`
+  Pedido (`409` for `draft`, `cancelled`, `converted`, or a missing/unconfirmed
+  order; `404` for an unknown id). It rejects `409` when any linked purchase
+  already exists (`purchases.purchase_order_id` is unique, so concurrent
+  conversions resolve to one link).
+- In one transaction under an order row lock it creates a `draft` purchase
+  with `created_by` from the session, `purchase_order_id` from the order,
+  the order's frozen `supplier_id`/`supplier_name`/`supplier_tax_id` snapshot,
+  the store's current business date, a persisted draft total, and lines copied
+  from `purchase_order_items` (quantity, estimated `unit_cost`, product
+  name/SKU/unit snapshots). It writes no stock movements, ledger entries,
+  payments, or document number. The response is `201` with the updated order
+  detail including `purchase_id`; the Pedido stays `confirmed` and pending.
+- Deleting the linked purchase draft through the normal purchase discard path
+  frees the link and leaves the Pedido `confirmed`, so it can be converted
+  again or cancelled.
+- Completing the linked purchase transitions that Pedido from `confirmed` to
+  `converted` (setting `converted_at`) in the same completion transaction.
+  Any failed completion rolls back both; an idempotent completion replay does
+  not attempt a second transition. Actual purchase quantities/costs may differ
+  from the Pedido and still update `product_supplier_costs` normally without
+  changing the frozen Pedido items or snapshots. After completion the Pedido
+  is no longer pending in the generation preview.
+
 ## The central decision: the purchase draft lives on the server
 
 Just like `sales`, a purchase in progress does **not** live only in the browser.
@@ -575,7 +601,7 @@ stateDiagram-v2
 
 | Transition | Trigger | Guard | Code |
 |---|---|---|---|
-| (none) -> `draft` | `POST /api/v1/purchases/draft` | one open draft per user: partial unique index `purchases_one_open_draft_per_user_idx` with `INSERT ... ON CONFLICT (created_by) WHERE status = 'draft' DO NOTHING` | `src/purchases/repository.rs` `open_or_find_draft`; `migrations/0001_init.sql` |
+| (none) -> `draft` | `POST /api/v1/purchases/draft` | one open **manual** draft per user: partial unique index `purchases_one_open_draft_per_user_idx` scoped to `status = 'draft' AND purchase_order_id IS NULL` (migration 0004) with `INSERT ... ON CONFLICT (created_by) WHERE status = 'draft' AND purchase_order_id IS NULL DO NOTHING`; linked conversion drafts are ignored and may coexist | `src/purchases/repository.rs` `open_or_find_draft`; `migrations/0004_purchase_order_conversion.sql` |
 | `draft` -> `completed` | `POST /api/v1/purchases/{id}/complete` | `purchases FOR UPDATE` + `PurchaseStatus::is_editable()`; closing `UPDATE` repeats `status = 'draft'`; supplier attached; at least one line; every product active and not a service; `Σ payments + on_account == total`; a positive-total purchase takes the supplier `ledger_account_id` advisory lock and `suppliers FOR UPDATE` verifies active supplier on both cash and on-account paths (a zero-total purchase still locks `suppliers FOR UPDATE`) | `src/purchases/repository.rs` (`lock_draft`, `load_draft_lines`, `lock_products_and_compute_total`, `close_purchase`, `complete`) |
 | `draft` -> (deleted) | `POST /api/v1/purchases/{id}/cancel` | `DELETE FROM purchases WHERE id = $1 AND status = 'draft'` (cascades `purchase_items` via `ON DELETE CASCADE`); if 0 rows affected, checks `EXISTS`: existing completed row answers `NotEditable` (`409`), missing row answers `NotFound` (`404`) | `src/purchases/repository.rs` `cancel` |
 | `completed` -> anything | — | refused: trigger `purchases_prevent_closed_mutation` (`purchases_closed_are_immutable`) raises `closed purchases are immutable` on every `UPDATE` and `DELETE` of a non-draft row (firing `BEFORE DELETE` so FK cascade never touches completed `purchase_items`) | `migrations/0001_init.sql` `purchases_closed_are_immutable` |

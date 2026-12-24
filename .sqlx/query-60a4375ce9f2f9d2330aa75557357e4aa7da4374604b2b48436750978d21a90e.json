@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            status AS \"status!: PurchaseOrderStatus\",\n            supplier_id,\n            supplier_name,\n            supplier_tax_id\n        FROM purchase_orders\n        WHERE id = $1\n        FOR UPDATE\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status!: PurchaseOrderStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "supplier_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "supplier_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "supplier_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "supplier_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "supplier_tax_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "supplier_tax_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "60a4375ce9f2f9d2330aa75557357e4aa7da4374604b2b48436750978d21a90e"
+}

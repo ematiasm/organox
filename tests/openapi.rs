@@ -1002,6 +1002,7 @@ fn purchase_order_paths_schemas_and_tag_are_documented() {
         ),
         ("/api/v1/purchase-orders/{id}/confirm", &["post"][..]),
         ("/api/v1/purchase-orders/{id}/cancel", &["post"][..]),
+        ("/api/v1/purchase-orders/{id}/convert", &["post"][..]),
     ] {
         let entry = paths
             .get(path)

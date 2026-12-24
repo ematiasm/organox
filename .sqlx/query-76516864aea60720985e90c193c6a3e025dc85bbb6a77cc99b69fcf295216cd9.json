@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT status AS \"status: PurchaseStatus\", doc_number, supplier_id, total, completed_at,\n               idempotency_key\n        FROM purchases\n        WHERE id = $1\n        FOR UPDATE\n        ",
+  "query": "\n        SELECT status AS \"status: PurchaseStatus\", doc_number, supplier_id, total, completed_at,\n               idempotency_key, purchase_order_id\n        FROM purchases\n        WHERE id = $1\n        FOR UPDATE\n        ",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,17 @@
             "name": "idempotency_key"
           }
         }
+      },
+      {
+        "ordinal": 6,
+        "name": "purchase_order_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "purchase_order_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -81,8 +92,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "e50aae74960d32985e82f86008032d12fe05e62cfe0c72f7af10b1f6eaada4a5"
+  "hash": "76516864aea60720985e90c193c6a3e025dc85bbb6a77cc99b69fcf295216cd9"
 }
