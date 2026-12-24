@@ -18,6 +18,28 @@ export const PURCHASE_ORDER_NOTE_MAX_LENGTH = 500;
 
 export type PurchaseOrderStatusFilter = 'all' | PurchaseOrderStatus;
 
+export type SerialQueue = {
+	enqueue<T>(task: () => Promise<T> | T): Promise<T>;
+};
+
+/**
+ * Run async tasks one at a time in submission order, continuing after a failed
+ * task so one rejected mutation never blocks the rest of the queue.
+ */
+export function createSerialQueue(): SerialQueue {
+	let tail: Promise<void> = Promise.resolve();
+	return {
+		enqueue<T>(task: () => Promise<T> | T): Promise<T> {
+			const run = tail.then(() => task());
+			tail = run.then(
+				() => undefined,
+				() => undefined
+			);
+			return run;
+		}
+	};
+}
+
 export type QuantityValidationError = 'required' | 'decimal' | 'positive' | 'whole';
 export type UnitCostValidationError = 'required' | 'decimal' | 'positive';
 

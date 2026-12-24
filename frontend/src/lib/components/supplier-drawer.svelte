@@ -29,6 +29,7 @@
 		resolvePaymentTermPatch
 	} from '$lib/payment-terms';
 	import { cn } from '$lib/utils';
+	import { PreferredRequestGuard } from './preferred-request-guard.ts';
 	import { applyPreferredSupplierProductCost } from './supplier-preferred.ts';
 
 	let {
@@ -69,6 +70,7 @@
 	/** The product row currently saving its preferred flag, or `null` while idle. */
 	let preferredSavingProductId = $state<string | null>(null);
 	let preferredError = $state<string | null>(null);
+	const preferredRequests = new PreferredRequestGuard();
 
 	function emptyForm(): Form {
 		return { name: '', tax_id: '', email: '', phone: '', credit_limit: '', payment_term_days: '' };
@@ -94,7 +96,8 @@
 		confirmDeactivate = false;
 		formError = null;
 		preferredError = null;
-		preferredSavingProductId = null;
+		preferredSavingProductId =
+			open && supplier && !creating ? preferredRequests.pendingRowId(supplier.id) : null;
 		form = supplier && !creating ? seededForm(supplier) : emptyForm();
 	});
 
@@ -240,8 +243,11 @@
 
 	/** Explicit preferred-supplier toggle for this supplier's product row. */
 	async function togglePreferredProduct(row: SupplierProductCost) {
-		if (!supplier || preferredSavingProductId !== null) return;
+		if (!supplier) return;
 		const supplierId = supplier.id;
+		const request = preferredRequests.begin(supplierId, row.product_id);
+		if (!request) return;
+		const costsScope = loadedProductCosts;
 		preferredSavingProductId = row.product_id;
 		preferredError = null;
 		try {
@@ -250,7 +256,7 @@
 				supplierId,
 				!row.is_preferred
 			);
-			if (loadedProductCosts && loadedProductCosts.supplierId === supplierId) {
+			if (loadedProductCosts === costsScope && loadedProductCosts?.supplierId === supplierId) {
 				loadedProductCosts = {
 					supplierId,
 					rows: applyPreferredSupplierProductCost(
@@ -261,9 +267,12 @@
 				};
 			}
 		} catch (error) {
-			if (supplier?.id === supplierId) preferredError = failure(error);
+			if (preferredRequests.isCurrent(request) && supplier?.id === supplierId) {
+				preferredError = failure(error);
+			}
 		} finally {
-			if (supplier?.id === supplierId) preferredSavingProductId = null;
+			const finished = preferredRequests.finish(request);
+			if (finished && supplier?.id === supplierId) preferredSavingProductId = null;
 		}
 	}
 

@@ -34,6 +34,7 @@
 	import { labelKey, PURCHASE_ORDER_STATUS_LABEL } from '$lib/i18n/enums.ts';
 	import { formatDateTime, formatMoney, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
 	import {
+		createSerialQueue,
 		filterPurchaseOrders,
 		PURCHASE_ORDER_NOTE_MAX_LENGTH,
 		validateQuantityInput,
@@ -55,6 +56,10 @@
 	let detailError = $state<string | null>(null);
 	let notice = $state<string | null>(null);
 	let previewOpen = $state(false);
+
+	// Serialize mutations and list refreshes so an earlier response can never
+	// apply a stale whole-order snapshot after a later mutation committed.
+	const mutationQueue = createSerialQueue();
 
 	// Draft editing state, reset whenever the selected order changes.
 	let noteInput = $state('');
@@ -183,7 +188,7 @@
 			: [updated, ...orders];
 	}
 
-	async function refreshOrders() {
+	async function refreshOrdersNow() {
 		refreshing = true;
 		listError = null;
 		try {
@@ -197,6 +202,10 @@
 		} finally {
 			refreshing = false;
 		}
+	}
+
+	function refreshOrders() {
+		return mutationQueue.enqueue(refreshOrdersNow);
 	}
 
 	function selectOrder(id: string) {
@@ -221,14 +230,17 @@
 
 	async function saveNote() {
 		const order = selectedOrder;
-		if (!order || order.status !== 'draft' || !noteDirty) return;
+		if (!order || order.status !== 'draft' || !noteDirty || noteSaving) return;
 		const orderId = order.id;
+		const note = noteInput.trim() || null;
 		noteSaving = true;
 		detailError = null;
 		try {
-			const updated = await api.updatePurchaseOrderNote(orderId, noteInput.trim() || null);
-			applyOrder(updated);
-			if (selectedId === orderId) noteInput = updated.note ?? '';
+			await mutationQueue.enqueue(async () => {
+				const updated = await api.updatePurchaseOrderNote(orderId, note);
+				applyOrder(updated);
+				if (selectedId === orderId) noteInput = updated.note ?? '';
+			});
 		} catch (cause) {
 			if (selectedId === orderId) detailError = describeError(cause);
 		} finally {
@@ -239,15 +251,16 @@
 	async function addManualItem(event: SubmitEvent) {
 		event.preventDefault();
 		const order = selectedOrder;
-		if (!order || order.status !== 'draft') return;
+		if (!order || order.status !== 'draft' || manualBusy) return;
 		detailError = null;
 		if (!manualProduct) {
 			detailError = t('purchaseOrders.selectProductFirst');
 			return;
 		}
-		const quantity = validateQuantityInput(manualQuantity, manualProduct.unit.allows_fractional);
+		const product = manualProduct;
+		const quantity = validateQuantityInput(manualQuantity, product.unit.allows_fractional);
 		if (!quantity.ok) {
-			detailError = quantityErrorMessage(quantity.error, manualProduct.unit.code);
+			detailError = quantityErrorMessage(quantity.error, product.unit.code);
 			return;
 		}
 		let unitCost: string | undefined;
@@ -260,17 +273,20 @@
 			unitCost = cost.value;
 		}
 
+		const orderId = order.id;
 		manualBusy = true;
 		try {
-			const updated = await api.addPurchaseOrderItem(order.id, {
-				product_id: manualProduct.id,
-				quantity: quantity.value,
-				...(unitCost !== undefined ? { unit_cost: unitCost } : {})
+			await mutationQueue.enqueue(async () => {
+				const updated = await api.addPurchaseOrderItem(orderId, {
+					product_id: product.id,
+					quantity: quantity.value,
+					...(unitCost !== undefined ? { unit_cost: unitCost } : {})
+				});
+				applyOrder(updated);
+				manualProduct = null;
+				manualQuantity = '1';
+				manualUnitCost = '';
 			});
-			applyOrder(updated);
-			manualProduct = null;
-			manualQuantity = '1';
-			manualUnitCost = '';
 		} catch (cause) {
 			detailError = describeError(cause);
 		} finally {
@@ -287,7 +303,7 @@
 
 	async function saveEditItem(item: PurchaseOrderItem) {
 		const order = selectedOrder;
-		if (!order || order.status !== 'draft') return;
+		if (!order || order.status !== 'draft' || itemBusy) return;
 		const quantity = validateQuantityInput(editQuantity, true);
 		if (!quantity.ok) {
 			detailError = quantityErrorMessage(quantity.error, item.unit_code);
@@ -298,15 +314,19 @@
 			detailError = costErrorMessage(cost.error);
 			return;
 		}
+		const orderId = order.id;
+		const itemId = item.id;
 		itemBusy = true;
 		detailError = null;
 		try {
-			const updated = await api.updatePurchaseOrderItem(order.id, item.id, {
-				quantity: quantity.value,
-				unit_cost: cost.value
+			await mutationQueue.enqueue(async () => {
+				const updated = await api.updatePurchaseOrderItem(orderId, itemId, {
+					quantity: quantity.value,
+					unit_cost: cost.value
+				});
+				applyOrder(updated);
+				editingItemId = null;
 			});
-			applyOrder(updated);
-			editingItemId = null;
 		} catch (cause) {
 			detailError = describeError(cause);
 		} finally {
@@ -316,13 +336,17 @@
 
 	async function removeItem(item: PurchaseOrderItem) {
 		const order = selectedOrder;
-		if (!order || order.status !== 'draft') return;
+		if (!order || order.status !== 'draft' || itemBusy) return;
+		const orderId = order.id;
+		const itemId = item.id;
 		itemBusy = true;
 		detailError = null;
 		try {
-			const updated = await api.removePurchaseOrderItem(order.id, item.id);
-			applyOrder(updated);
-			if (editingItemId === item.id) editingItemId = null;
+			await mutationQueue.enqueue(async () => {
+				const updated = await api.removePurchaseOrderItem(orderId, itemId);
+				applyOrder(updated);
+				if (editingItemId === itemId) editingItemId = null;
+			});
 		} catch (cause) {
 			detailError = describeError(cause);
 		} finally {
@@ -393,33 +417,35 @@
 		actionBusy = true;
 		actionError = null;
 		try {
-			if (kind === 'confirm') {
-				const updated = await api.confirmPurchaseOrder(order.id);
-				applyOrder(updated);
-				notice = t('purchaseOrders.confirmedNotice');
-				await refreshOrders();
-			} else if (kind === 'discard') {
-				await api.discardPurchaseOrder(order.id);
-				orders = orders.filter((candidate) => candidate.id !== order.id);
-				if (selectedId === order.id) selectedId = orders[0]?.id ?? null;
-				notice = t('purchaseOrders.discardedNotice');
-				await refreshOrders();
-			} else if (kind === 'cancel') {
-				const updated = await api.cancelPurchaseOrder(order.id);
-				applyOrder(updated);
-				notice = t('purchaseOrders.cancelledNotice');
-				await refreshOrders();
-			} else {
-				const updated = await api.convertPurchaseOrder(order.id);
-				applyOrder(updated);
-				pendingAction = null;
-				if (updated.purchase_id) {
-					await goto(`/operations/purchases?draft=${encodeURIComponent(updated.purchase_id)}`);
-					return;
+			await mutationQueue.enqueue(async () => {
+				if (kind === 'confirm') {
+					const updated = await api.confirmPurchaseOrder(order.id);
+					applyOrder(updated);
+					notice = t('purchaseOrders.confirmedNotice');
+					await refreshOrdersNow();
+				} else if (kind === 'discard') {
+					await api.discardPurchaseOrder(order.id);
+					orders = orders.filter((candidate) => candidate.id !== order.id);
+					if (selectedId === order.id) selectedId = orders[0]?.id ?? null;
+					notice = t('purchaseOrders.discardedNotice');
+					await refreshOrdersNow();
+				} else if (kind === 'cancel') {
+					const updated = await api.cancelPurchaseOrder(order.id);
+					applyOrder(updated);
+					notice = t('purchaseOrders.cancelledNotice');
+					await refreshOrdersNow();
+				} else {
+					const updated = await api.convertPurchaseOrder(order.id);
+					applyOrder(updated);
+					pendingAction = null;
+					if (updated.purchase_id) {
+						await goto(`/operations/purchases?draft=${encodeURIComponent(updated.purchase_id)}`);
+						return;
+					}
+					await refreshOrdersNow();
 				}
-				await refreshOrders();
-			}
-			pendingAction = null;
+				pendingAction = null;
+			});
 		} catch (cause) {
 			actionError = describeError(cause);
 		} finally {
