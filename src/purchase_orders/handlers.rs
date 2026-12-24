@@ -4,7 +4,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, patch, post};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -29,7 +29,22 @@ pub fn router() -> Router<AppState> {
             "/purchase-orders",
             get(list_purchase_orders).post(create_purchase_orders),
         )
-        .route("/purchase-orders/{id}", get(get_purchase_order))
+        .route(
+            "/purchase-orders/{id}",
+            get(get_purchase_order)
+                .patch(update_purchase_order_note)
+                .delete(discard_purchase_order),
+        )
+        .route("/purchase-orders/{id}/items", post(add_purchase_order_item))
+        .route(
+            "/purchase-orders/{id}/items/{item_id}",
+            patch(update_purchase_order_item).delete(remove_purchase_order_item),
+        )
+        .route(
+            "/purchase-orders/{id}/confirm",
+            post(confirm_purchase_order),
+        )
+        .route("/purchase-orders/{id}/cancel", post(cancel_purchase_order))
 }
 
 // --- DTOs ---------------------------------------------------------------
@@ -134,6 +149,40 @@ impl<'de> Deserialize<'de> for CreatePurchaseOrdersRequest {
 #[derive(Serialize, ToSchema)]
 pub struct CreatePurchaseOrdersResponse {
     pub orders: Vec<PurchaseOrderResponse>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct UpdatePurchaseOrderNoteRequest {
+    /// New note, or `null` to clear it; omitted is rejected. Trimmed and
+    /// bounded to 500 characters; a blank string also clears it.
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<String>, example = "Invoice #1042")]
+    pub note: Option<Option<String>>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct AddPurchaseOrderItemRequest {
+    pub product_id: Uuid,
+    #[schema(value_type = String, example = "10")]
+    pub quantity: Decimal,
+    /// Estimated unit cost; omitted derives it from the supplier's recorded
+    /// `current_cost` for this product, else `products.cost`. Must be positive
+    /// when provided.
+    #[serde(default)]
+    #[schema(value_type = Option<String>, example = "12.50")]
+    pub unit_cost: Option<Decimal>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct UpdatePurchaseOrderItemRequest {
+    /// New quantity; omitted keeps the current quantity.
+    #[serde(default)]
+    #[schema(value_type = Option<String>, example = "10")]
+    pub quantity: Option<Decimal>,
+    /// New estimated unit cost; omitted keeps the current cost.
+    #[serde(default)]
+    #[schema(value_type = Option<String>, example = "12.50")]
+    pub unit_cost: Option<Decimal>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -312,6 +361,222 @@ async fn get_purchase_order(
     Ok(Json(to_response(order)))
 }
 
+/// Update or clear the note on a draft purchase order. The supplier header
+/// stays fixed while draft.
+#[utoipa::path(
+    patch,
+    operation_id = "purchase_orders_update_note",
+    path = "/api/v1/purchase-orders/{id}",
+    tag = "purchase_orders",
+    params(("id" = Uuid, Path, description = "Purchase order ID")),
+    request_body = UpdatePurchaseOrderNoteRequest,
+    responses(
+        (status = 200, description = "Updated draft purchase order", body = PurchaseOrderResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Purchase order is not a draft", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn update_purchase_order_note(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<UpdatePurchaseOrderNoteRequest>,
+) -> Result<Json<PurchaseOrderResponse>, AppError> {
+    let Some(note) = body.note else {
+        return Err(AppError::Validation(
+            "note is required; send null or a blank string to clear it".to_string(),
+        ));
+    };
+    let order = service::update_note(&state.pool, id, note.as_deref()).await?;
+    Ok(Json(to_response(order)))
+}
+
+/// Add a manual line to a draft purchase order.
+#[utoipa::path(
+    post,
+    operation_id = "purchase_orders_add_item",
+    path = "/api/v1/purchase-orders/{id}/items",
+    tag = "purchase_orders",
+    params(("id" = Uuid, Path, description = "Purchase order ID")),
+    request_body = AddPurchaseOrderItemRequest,
+    responses(
+        (status = 200, description = "Updated draft purchase order", body = PurchaseOrderResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Purchase order or product not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Purchase order is not a draft, product is inactive or a service, or duplicate product", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid quantity/cost, fractional quantity for a whole unit, or missing estimated cost", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn add_purchase_order_item(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<AddPurchaseOrderItemRequest>,
+) -> Result<Json<PurchaseOrderResponse>, AppError> {
+    let order = service::add_item(
+        &state.pool,
+        id,
+        body.product_id,
+        body.quantity,
+        body.unit_cost,
+    )
+    .await?;
+    Ok(Json(to_response(order)))
+}
+
+/// Partially update quantity and/or estimated unit cost on a draft line.
+#[utoipa::path(
+    patch,
+    operation_id = "purchase_orders_update_item",
+    path = "/api/v1/purchase-orders/{id}/items/{item_id}",
+    tag = "purchase_orders",
+    params(
+        ("id" = Uuid, Path, description = "Purchase order ID"),
+        ("item_id" = Uuid, Path, description = "Purchase order item ID"),
+    ),
+    request_body = UpdatePurchaseOrderItemRequest,
+    responses(
+        (status = 200, description = "Updated draft purchase order", body = PurchaseOrderResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Purchase order or item not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Purchase order is not a draft", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "No fields supplied or invalid quantity/cost", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn update_purchase_order_item(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath((id, item_id)): AppPath<(Uuid, Uuid)>,
+    AppJson(body): AppJson<UpdatePurchaseOrderItemRequest>,
+) -> Result<Json<PurchaseOrderResponse>, AppError> {
+    let order =
+        service::update_item(&state.pool, id, item_id, body.quantity, body.unit_cost).await?;
+    Ok(Json(to_response(order)))
+}
+
+/// Remove a line from a draft purchase order.
+#[utoipa::path(
+    delete,
+    operation_id = "purchase_orders_remove_item",
+    path = "/api/v1/purchase-orders/{id}/items/{item_id}",
+    tag = "purchase_orders",
+    params(
+        ("id" = Uuid, Path, description = "Purchase order ID"),
+        ("item_id" = Uuid, Path, description = "Purchase order item ID"),
+    ),
+    responses(
+        (status = 200, description = "Updated draft purchase order", body = PurchaseOrderResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Purchase order or item not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Purchase order is not a draft", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn remove_purchase_order_item(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath((id, item_id)): AppPath<(Uuid, Uuid)>,
+) -> Result<Json<PurchaseOrderResponse>, AppError> {
+    let order = service::remove_item(&state.pool, id, item_id).await?;
+    Ok(Json(to_response(order)))
+}
+
+/// Confirm a draft purchase order, assigning its document number and freezing
+/// its supplier snapshot, lines and total.
+#[utoipa::path(
+    post,
+    operation_id = "purchase_orders_confirm",
+    path = "/api/v1/purchase-orders/{id}/confirm",
+    tag = "purchase_orders",
+    params(("id" = Uuid, Path, description = "Purchase order ID")),
+    responses(
+        (status = 200, description = "Confirmed purchase order", body = PurchaseOrderResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Purchase order is not a draft or the supplier is inactive", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Purchase order has no lines", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn confirm_purchase_order(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+) -> Result<Json<PurchaseOrderResponse>, AppError> {
+    let order = service::confirm(&state.pool, id, user.id()).await?;
+    Ok(Json(to_response(order)))
+}
+
+/// Discard a draft purchase order by physically deleting it and its lines.
+#[utoipa::path(
+    delete,
+    operation_id = "purchase_orders_discard",
+    path = "/api/v1/purchase-orders/{id}",
+    tag = "purchase_orders",
+    params(("id" = Uuid, Path, description = "Purchase order ID")),
+    responses(
+        (status = 204, description = "Draft purchase order deleted"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Purchase order is not a draft", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn discard_purchase_order(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+) -> Result<StatusCode, AppError> {
+    service::discard_draft(&state.pool, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Cancel a confirmed purchase order, preserving its document number and
+/// freezing immutable fields. Rejected while a linked purchase exists.
+#[utoipa::path(
+    post,
+    operation_id = "purchase_orders_cancel",
+    path = "/api/v1/purchase-orders/{id}/cancel",
+    tag = "purchase_orders",
+    params(("id" = Uuid, Path, description = "Purchase order ID")),
+    responses(
+        (status = 200, description = "Cancelled purchase order", body = PurchaseOrderResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Purchase order is not confirmed or has a linked purchase", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn cancel_purchase_order(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+) -> Result<Json<PurchaseOrderResponse>, AppError> {
+    let order = service::cancel(&state.pool, id, user.id()).await?;
+    Ok(Json(to_response(order)))
+}
+
 fn to_response(order: PurchaseOrder) -> PurchaseOrderResponse {
     let item_count = order.item_count();
     let items = order
@@ -365,9 +630,17 @@ impl From<PurchaseOrderError> for AppError {
             | PurchaseOrderError::ProductNotFound => AppError::NotFound,
             PurchaseOrderError::SupplierInactive
             | PurchaseOrderError::ProductInactive
-            | PurchaseOrderError::ServiceNotPurchasable => AppError::Conflict(err.to_string()),
+            | PurchaseOrderError::ServiceNotPurchasable
+            | PurchaseOrderError::NotEditable
+            | PurchaseOrderError::NotDraftToConfirm
+            | PurchaseOrderError::NotDraftToDiscard
+            | PurchaseOrderError::NotConfirmedToCancel
+            | PurchaseOrderError::DuplicateLine
+            | PurchaseOrderError::LinkedPurchaseExists => AppError::Conflict(err.to_string()),
             PurchaseOrderError::EmptyLines
+            | PurchaseOrderError::EmptyOrder
             | PurchaseOrderError::DuplicateProduct
+            | PurchaseOrderError::NoItemChanges
             | PurchaseOrderError::QuantityNotPositive
             | PurchaseOrderError::QuantityPrecision
             | PurchaseOrderError::QuantityTooLarge

@@ -40,8 +40,36 @@ pub enum RepoError {
     #[error("the purchase order total exceeds the allowed maximum")]
     TotalTooLarge,
 
+    #[error("the purchase order is not a draft and cannot be modified")]
+    NotEditable,
+
+    #[error("only a draft purchase order can be confirmed")]
+    NotDraftToConfirm,
+
+    #[error("only a draft purchase order can be discarded")]
+    NotDraftToDiscard,
+
+    #[error("only a confirmed purchase order can be cancelled")]
+    NotConfirmedToCancel,
+
+    #[error("at least one line is required to confirm a purchase order")]
+    EmptyOrder,
+
+    #[error("purchase order item not found")]
+    ItemNotFound,
+
+    #[error("duplicate product in the same purchase order")]
+    DuplicateProduct,
+
+    #[error("the purchase order has a linked purchase; discard the linked purchase draft first")]
+    LinkedPurchaseExists,
+
     #[error(transparent)]
     Database(#[from] sqlx::Error),
+}
+
+fn is_unique_violation(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db) if db.code().as_deref() == Some("23505"))
 }
 
 impl From<crate::catalog::repository::RepoError> for RepoError {
@@ -677,4 +705,479 @@ pub async fn count_purchase_orders(pool: &PgPool) -> Result<i64, RepoError> {
         .fetch_one(pool)
         .await?;
     Ok(count)
+}
+
+async fn refresh_total(
+    conn: &mut sqlx::PgConnection,
+    order_id: Uuid,
+) -> Result<Decimal, RepoError> {
+    let items = sqlx::query!(
+        r#"
+        SELECT quantity, unit_cost
+        FROM purchase_order_items
+        WHERE purchase_order_id = $1
+        "#,
+        order_id
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let total = crate::money::checked_document_total(
+        items
+            .into_iter()
+            .map(|item| (item.quantity, item.unit_cost)),
+    )
+    .ok_or(RepoError::TotalTooLarge)?;
+
+    sqlx::query!(
+        r#"UPDATE purchase_orders SET total = $2 WHERE id = $1"#,
+        order_id,
+        total
+    )
+    .execute(&mut *conn)
+    .await?;
+
+    Ok(total)
+}
+
+/// Update or clear the note of a draft purchase order. The supplier header
+/// stays fixed; confirmation refreshes its snapshot from the supplier table.
+pub async fn update_note(
+    pool: &PgPool,
+    order_id: Uuid,
+    note: Option<&str>,
+) -> Result<(), RepoError> {
+    let mut tx = pool.begin().await?;
+
+    let status = sqlx::query_scalar!(
+        r#"SELECT status AS "status!: PurchaseOrderStatus" FROM purchase_orders WHERE id = $1 FOR UPDATE"#,
+        order_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::NotFound)?;
+
+    if status != PurchaseOrderStatus::Draft {
+        return Err(RepoError::NotEditable);
+    }
+
+    sqlx::query!(
+        r#"UPDATE purchase_orders SET note = $2 WHERE id = $1"#,
+        order_id,
+        note
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Add a manual line to a draft purchase order. The line uses the order's
+/// current supplier, snapshots the live product presentation, derives the
+/// estimated cost from the supplier cost row or catalog cost when omitted,
+/// and refreshes the draft total.
+pub async fn add_item(
+    pool: &PgPool,
+    order_id: Uuid,
+    product_id: Uuid,
+    quantity: Decimal,
+    unit_cost: Option<Decimal>,
+) -> Result<(), RepoError> {
+    let mut tx = pool.begin().await?;
+
+    let order = sqlx::query!(
+        r#"
+        SELECT status AS "status!: PurchaseOrderStatus", supplier_id
+        FROM purchase_orders
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+        order_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::NotFound)?;
+
+    if order.status != PurchaseOrderStatus::Draft {
+        return Err(RepoError::NotEditable);
+    }
+
+    let product = sqlx::query!(
+        r#"
+        SELECT
+            p.name,
+            p.sku,
+            p.cost,
+            p.kind AS "kind: ProductKind",
+            p.is_active,
+            u.code AS "unit_code!",
+            u.allows_fractional AS "unit_allows_fractional!"
+        FROM products p
+        JOIN product_units u ON u.id = p.unit_id
+        WHERE p.id = $1
+        FOR SHARE OF p
+        "#,
+        product_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::ProductNotFound)?;
+
+    if !product.is_active {
+        return Err(RepoError::ProductInactive);
+    }
+    if !product.kind.tracks_stock() {
+        return Err(RepoError::ProductNotPurchasable);
+    }
+    if !product.unit_allows_fractional && !crate::catalog::validation::is_whole(quantity) {
+        return Err(RepoError::QuantityNotWhole {
+            unit: product.unit_code.clone(),
+        });
+    }
+
+    let duplicate = sqlx::query_scalar!(
+        r#"
+        SELECT EXISTS(
+            SELECT 1 FROM purchase_order_items
+            WHERE purchase_order_id = $1 AND product_id = $2
+        ) AS "exists!"
+        "#,
+        order_id,
+        product_id
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if duplicate {
+        return Err(RepoError::DuplicateProduct);
+    }
+
+    let resolved_cost = match unit_cost {
+        Some(cost) => cost,
+        None => {
+            let pair_cost: Option<Decimal> = sqlx::query_scalar!(
+                r#"
+                SELECT current_cost
+                FROM product_supplier_costs
+                WHERE product_id = $1 AND supplier_id = $2
+                "#,
+                product_id,
+                order.supplier_id
+            )
+            .fetch_optional(&mut *tx)
+            .await?;
+            match pair_cost.or(product.cost) {
+                Some(cost) if cost > Decimal::ZERO => cost,
+                _ => {
+                    return Err(RepoError::MissingEstimatedCost {
+                        product: product.name.clone(),
+                    });
+                }
+            }
+        }
+    };
+
+    let insert_result = sqlx::query!(
+        r#"
+        INSERT INTO purchase_order_items
+            (id, purchase_order_id, product_id, product_name, sku,
+             unit_code, quantity, unit_cost)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        "#,
+        Uuid::now_v7(),
+        order_id,
+        product_id,
+        product.name.as_str(),
+        product.sku.as_deref(),
+        product.unit_code.as_str(),
+        quantity,
+        resolved_cost,
+    )
+    .execute(&mut *tx)
+    .await;
+    if let Err(err) = insert_result {
+        if is_unique_violation(&err) {
+            return Err(RepoError::DuplicateProduct);
+        }
+        return Err(RepoError::Database(err));
+    }
+
+    refresh_total(&mut tx, order_id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Partial update of quantity and/or estimated unit cost on a draft line.
+pub async fn update_item(
+    pool: &PgPool,
+    order_id: Uuid,
+    item_id: Uuid,
+    quantity: Option<Decimal>,
+    unit_cost: Option<Decimal>,
+) -> Result<(), RepoError> {
+    let mut tx = pool.begin().await?;
+
+    let status = sqlx::query_scalar!(
+        r#"SELECT status AS "status!: PurchaseOrderStatus" FROM purchase_orders WHERE id = $1 FOR UPDATE"#,
+        order_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::NotFound)?;
+
+    if status != PurchaseOrderStatus::Draft {
+        return Err(RepoError::NotEditable);
+    }
+
+    let item = sqlx::query!(
+        r#"
+        SELECT product_id, quantity, unit_cost
+        FROM purchase_order_items
+        WHERE id = $1 AND purchase_order_id = $2
+        FOR UPDATE
+        "#,
+        item_id,
+        order_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::ItemNotFound)?;
+
+    let new_quantity = quantity.unwrap_or(item.quantity);
+    let new_cost = unit_cost.unwrap_or(item.unit_cost);
+
+    let unit = sqlx::query!(
+        r#"
+        SELECT u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!"
+        FROM products p
+        JOIN product_units u ON u.id = p.unit_id
+        WHERE p.id = $1
+        "#,
+        item.product_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::ProductNotFound)?;
+    if !unit.unit_allows_fractional && !crate::catalog::validation::is_whole(new_quantity) {
+        return Err(RepoError::QuantityNotWhole {
+            unit: unit.unit_code,
+        });
+    }
+
+    sqlx::query!(
+        r#"
+        UPDATE purchase_order_items
+        SET quantity = $3, unit_cost = $4
+        WHERE id = $1 AND purchase_order_id = $2
+        "#,
+        item_id,
+        order_id,
+        new_quantity,
+        new_cost,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    refresh_total(&mut tx, order_id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Remove a line from a draft purchase order and refresh its total.
+pub async fn remove_item(pool: &PgPool, order_id: Uuid, item_id: Uuid) -> Result<(), RepoError> {
+    let mut tx = pool.begin().await?;
+
+    let status = sqlx::query_scalar!(
+        r#"SELECT status AS "status!: PurchaseOrderStatus" FROM purchase_orders WHERE id = $1 FOR UPDATE"#,
+        order_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::NotFound)?;
+
+    if status != PurchaseOrderStatus::Draft {
+        return Err(RepoError::NotEditable);
+    }
+
+    let result = sqlx::query!(
+        r#"DELETE FROM purchase_order_items WHERE id = $1 AND purchase_order_id = $2"#,
+        item_id,
+        order_id
+    )
+    .execute(&mut *tx)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(RepoError::ItemNotFound);
+    }
+
+    refresh_total(&mut tx, order_id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Confirm a draft purchase order under a row lock: require at least one line
+/// and an active supplier, refresh the supplier snapshot, recompute the total,
+/// allocate the document number, and freeze the document.
+pub async fn confirm(pool: &PgPool, order_id: Uuid, actor: Uuid) -> Result<(), RepoError> {
+    let mut tx = pool.begin().await?;
+
+    let order = sqlx::query!(
+        r#"
+        SELECT status AS "status!: PurchaseOrderStatus", supplier_id
+        FROM purchase_orders
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+        order_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::NotFound)?;
+
+    if order.status != PurchaseOrderStatus::Draft {
+        return Err(RepoError::NotDraftToConfirm);
+    }
+
+    let supplier = sqlx::query!(
+        r#"
+        SELECT name, tax_id, is_active
+        FROM suppliers
+        WHERE id = $1
+        FOR SHARE
+        "#,
+        order.supplier_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::SupplierNotFound)?;
+
+    if !supplier.is_active {
+        return Err(RepoError::SupplierInactive);
+    }
+
+    let items = sqlx::query!(
+        r#"
+        SELECT quantity, unit_cost
+        FROM purchase_order_items
+        WHERE purchase_order_id = $1
+        "#,
+        order_id
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    if items.is_empty() {
+        return Err(RepoError::EmptyOrder);
+    }
+
+    let total = crate::money::checked_document_total(
+        items
+            .into_iter()
+            .map(|item| (item.quantity, item.unit_cost)),
+    )
+    .ok_or(RepoError::TotalTooLarge)?;
+
+    sqlx::query!(
+        r#"
+        UPDATE purchase_orders
+        SET status = 'confirmed',
+            doc_number = nextval('public.purchase_orders_doc_number_seq'),
+            supplier_name = $2,
+            supplier_tax_id = $3,
+            total = $4,
+            confirmed_by = $5,
+            confirmed_at = now()
+        WHERE id = $1
+        "#,
+        order_id,
+        supplier.name.as_str(),
+        supplier.tax_id.as_deref(),
+        total,
+        actor,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Discard a draft purchase order by physically deleting it; its lines cascade.
+pub async fn discard_draft(pool: &PgPool, order_id: Uuid) -> Result<(), RepoError> {
+    let result = sqlx::query!(
+        r#"DELETE FROM purchase_orders WHERE id = $1 AND status = 'draft'"#,
+        order_id
+    )
+    .execute(pool)
+    .await?;
+
+    if result.rows_affected() == 0 {
+        let exists = sqlx::query_scalar!(
+            r#"SELECT EXISTS(SELECT 1 FROM purchase_orders WHERE id = $1) AS "exists!""#,
+            order_id
+        )
+        .fetch_one(pool)
+        .await?;
+        return Err(if exists {
+            RepoError::NotDraftToDiscard
+        } else {
+            RepoError::NotFound
+        });
+    }
+
+    Ok(())
+}
+
+/// Cancel a confirmed purchase order, preserving its number and frozen fields.
+/// Rejects while any linked purchase row exists so the operator discards the
+/// linked purchase draft first.
+pub async fn cancel(pool: &PgPool, order_id: Uuid, actor: Uuid) -> Result<(), RepoError> {
+    let mut tx = pool.begin().await?;
+
+    let status = sqlx::query_scalar!(
+        r#"SELECT status AS "status!: PurchaseOrderStatus" FROM purchase_orders WHERE id = $1 FOR UPDATE"#,
+        order_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::NotFound)?;
+
+    if status != PurchaseOrderStatus::Confirmed {
+        return Err(RepoError::NotConfirmedToCancel);
+    }
+
+    // Only an existing draft link blocks cancellation: discarded drafts are
+    // physically deleted by the purchases cancel path, and completed linked
+    // purchases have already moved the order to converted.
+    let linked = sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT EXISTS(
+            SELECT 1 FROM purchases
+            WHERE purchase_order_id = $1 AND status = 'draft'
+        )
+        "#,
+    )
+    .bind(order_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if linked {
+        return Err(RepoError::LinkedPurchaseExists);
+    }
+
+    sqlx::query!(
+        r#"
+        UPDATE purchase_orders
+        SET status = 'cancelled',
+            cancelled_by = $2,
+            cancelled_at = now()
+        WHERE id = $1
+        "#,
+        order_id,
+        actor,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
 }

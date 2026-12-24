@@ -101,6 +101,54 @@ audit fields (`created_by/at`, `confirmed_by/at`, `cancelled_by/at`,
 `converted_at`, `updated_at`), and the linked `purchase_id` when converted
 (`404` for an unknown id).
 
+### Draft editing and manual lines
+
+Only `draft` purchase orders are editable (`409` on any other status; unknown
+orders or items return `404`). Every mutation returns the full updated order
+detail.
+
+- `PATCH /api/v1/purchase-orders/{id}` updates or clears `note` (trimmed and
+  bounded to 500 characters; explicit `null` or blank clears; an omitted
+  `note` is rejected `422`). The supplier header stays fixed while draft.
+- `POST /api/v1/purchase-orders/{id}/items` adds a manual line for any active
+  product (`kind = 'product'`) using the order's supplier. It snapshots the
+  product name/SKU/unit, requires a positive whole quantity for non-fractional
+  units, and accepts an optional positive `unit_cost` with the same precision
+  and ceiling rules as draft creation. When `unit_cost` is omitted it derives
+  `product_supplier_costs.current_cost` for that supplier and product, else
+  `products.cost`, and otherwise rejects (`422`) requiring a positive manual
+  cost. Adding a product already on the order returns `409`.
+- `PATCH /api/v1/purchase-orders/{id}/items/{item_id}` partially updates
+  `quantity` and/or `unit_cost` with the same validation; at least one field
+  is required.
+- `DELETE /api/v1/purchase-orders/{id}/items/{item_id}` removes the line.
+
+After every item change the draft `total` is recomputed and persisted as the
+sum of per-line rounded subtotals (`ROUND(quantity * unit_cost, 2)`,
+half-away-from-zero). Pedidos never write stock movements or ledger entries.
+
+### Confirmation, discard and cancellation
+
+- `POST /api/v1/purchase-orders/{id}/confirm` requires a `draft` with at least
+  one line and an active supplier (`422` when empty, `409` for non-draft or
+  inactive supplier). Under a row lock it refreshes `supplier_name` and
+  `supplier_tax_id` from the current supplier, recomputes `total`, allocates
+  `doc_number` from `purchase_orders_doc_number_seq`, sets `status =
+  'confirmed'`, `confirmed_by` and `confirmed_at`, and freezes the lines and
+  snapshots. Repeated or failed confirmations consume no number.
+- `DELETE /api/v1/purchase-orders/{id}` discards a `draft` (`204`) by physical
+  delete, cascading its lines; non-draft orders return `409`.
+- `POST /api/v1/purchase-orders/{id}/cancel` cancels a `confirmed` order,
+  preserving `doc_number` and the frozen fields while setting `cancelled_by`
+  and `cancelled_at`. If a linked purchase draft exists through
+  `purchases.purchase_order_id`, it rejects `409` telling the operator to
+  discard that draft first (discarding physically deletes the draft row);
+  completed linked purchases have already converted the order. Drafts use
+  discard instead, and converted/cancelled orders reject cancellation (`409`).
+- Pending quantities count `draft` and `confirmed` orders, so confirmation
+  keeps a line pending and cancellation releases it; neither transition moves
+  stock or the ledger.
+
 ## The central decision: the purchase draft lives on the server
 
 Just like `sales`, a purchase in progress does **not** live only in the browser.

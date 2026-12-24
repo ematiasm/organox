@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE purchase_orders\n        SET status = 'confirmed',\n            doc_number = nextval('public.purchase_orders_doc_number_seq'),\n            supplier_name = $2,\n            supplier_tax_id = $3,\n            total = $4,\n            confirmed_by = $5,\n            confirmed_at = now()\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Numeric",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e097b20ebec10ca695a47c3e669030a7c9c66d8444dfbc6514ff18eb4b355936"
+}

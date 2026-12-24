@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT status AS \"status!: PurchaseOrderStatus\" FROM purchase_orders WHERE id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status!: PurchaseOrderStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "purchase_orders",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "871de20d1c53eb5007ebe53c614cd94de80b0b4ffabda6d0d9dffb02d1ff348d"
+}

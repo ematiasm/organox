@@ -991,7 +991,17 @@ fn purchase_order_paths_schemas_and_tag_are_documented() {
     for (path, methods) in [
         ("/api/v1/purchase-orders/generation-preview", &["get"][..]),
         ("/api/v1/purchase-orders", &["get", "post"][..]),
-        ("/api/v1/purchase-orders/{id}", &["get"][..]),
+        (
+            "/api/v1/purchase-orders/{id}",
+            &["get", "patch", "delete"][..],
+        ),
+        ("/api/v1/purchase-orders/{id}/items", &["post"][..]),
+        (
+            "/api/v1/purchase-orders/{id}/items/{item_id}",
+            &["patch", "delete"][..],
+        ),
+        ("/api/v1/purchase-orders/{id}/confirm", &["post"][..]),
+        ("/api/v1/purchase-orders/{id}/cancel", &["post"][..]),
     ] {
         let entry = paths
             .get(path)
@@ -1022,6 +1032,9 @@ fn purchase_order_paths_schemas_and_tag_are_documented() {
         "CreatePurchaseOrdersResponse",
         "GenerationPreviewLineResponse",
         "GenerationPreviewResponse",
+        "UpdatePurchaseOrderNoteRequest",
+        "AddPurchaseOrderItemRequest",
+        "UpdatePurchaseOrderItemRequest",
     ] {
         assert!(!schemas[name].is_null(), "missing OpenAPI schema {name}");
     }
