@@ -3583,6 +3583,210 @@
         }
       }
     },
+    "/api/v1/purchase-orders": {
+      "get": {
+        "tags": [
+          "purchase_orders"
+        ],
+        "summary": "List purchase orders newest first.",
+        "operationId": "purchase_orders_list",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Purchase order page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurchaseOrderListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "purchase_orders"
+        ],
+        "summary": "Create one draft purchase order per supplier from selected preview lines.",
+        "operationId": "purchase_orders_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePurchaseOrdersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Draft purchase orders created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatePurchaseOrdersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Supplier or product not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Supplier or product is inactive, or product is a service",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Empty lines, duplicate product, invalid quantity/cost, or missing estimated cost",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/purchase-orders/generation-preview": {
+      "get": {
+        "tags": [
+          "purchase_orders"
+        ],
+        "summary": "Preview eligible products and the suggested purchase-order lines.",
+        "operationId": "purchase_orders_generation_preview",
+        "responses": {
+          "200": {
+            "description": "Generation preview lines",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationPreviewResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/purchase-orders/{id}": {
+      "get": {
+        "tags": [
+          "purchase_orders"
+        ],
+        "summary": "Full detail of a purchase order including items and audit fields.",
+        "operationId": "purchase_orders_get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Purchase order ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Purchase order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurchaseOrderResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/purchase-returns/{id}/reverse": {
       "post": {
         "tags": [
@@ -8273,6 +8477,64 @@
           }
         }
       },
+      "CreatePurchaseOrderLineRequest": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "supplier_id",
+          "quantity"
+        ],
+        "properties": {
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "quantity": {
+            "type": "string",
+            "example": "10"
+          },
+          "supplier_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "unit_cost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Estimated unit cost; omitted derives it from the supplier's recorded\n`current_cost` for this product, else `products.cost`. Must be positive\nwhen provided.",
+            "example": "12.50"
+          }
+        }
+      },
+      "CreatePurchaseOrdersRequest": {
+        "type": "object",
+        "required": [
+          "lines"
+        ],
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreatePurchaseOrderLineRequest"
+            }
+          }
+        }
+      },
+      "CreatePurchaseOrdersResponse": {
+        "type": "object",
+        "required": [
+          "orders"
+        ],
+        "properties": {
+          "orders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PurchaseOrderResponse"
+            }
+          }
+        }
+      },
       "CreatePurchaseReturnRequest": {
         "type": "object",
         "description": "Request body for `POST /api/v1/purchases/{id}/returns`.",
@@ -8932,6 +9194,100 @@
           "reused": {
             "type": "boolean",
             "description": "`true` if the existing open draft was reused."
+          }
+        }
+      },
+      "GenerationPreviewLineResponse": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "product_name",
+          "unit_code",
+          "unit_allows_fractional",
+          "current_stock",
+          "min_stock",
+          "max_stock",
+          "pending_quantity",
+          "suggested_quantity",
+          "resolution_reason"
+        ],
+        "properties": {
+          "current_stock": {
+            "type": "string",
+            "example": "2"
+          },
+          "estimated_unit_cost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`product_supplier_costs.current_cost` for the resolved supplier, else\n`products.cost` (nullable).",
+            "example": "12.50"
+          },
+          "max_stock": {
+            "type": "string",
+            "example": "10"
+          },
+          "min_stock": {
+            "type": "string",
+            "example": "5"
+          },
+          "pending_quantity": {
+            "type": "string",
+            "example": "2"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "product_sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolution_reason": {
+            "$ref": "#/components/schemas/SupplierResolutionReason"
+          },
+          "suggested_quantity": {
+            "type": "string",
+            "example": "6"
+          },
+          "supplier_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "supplier_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit_allows_fractional": {
+            "type": "boolean"
+          },
+          "unit_code": {
+            "type": "string"
+          }
+        }
+      },
+      "GenerationPreviewResponse": {
+        "type": "object",
+        "required": [
+          "lines"
+        ],
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GenerationPreviewLineResponse"
+            }
           }
         }
       },
@@ -10631,6 +10987,216 @@
             "format": "int64"
           }
         }
+      },
+      "PurchaseOrderItemResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "product_id",
+          "product_name",
+          "unit_code",
+          "quantity",
+          "unit_cost",
+          "subtotal"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_name": {
+            "type": "string",
+            "description": "Product name snapshot copied when the line is created."
+          },
+          "product_sku": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Product SKU snapshot (`null` when the product had no SKU)."
+          },
+          "quantity": {
+            "type": "string",
+            "example": "10"
+          },
+          "subtotal": {
+            "type": "string",
+            "example": "125.00"
+          },
+          "unit_code": {
+            "type": "string"
+          },
+          "unit_cost": {
+            "type": "string",
+            "example": "12.50"
+          }
+        }
+      },
+      "PurchaseOrderListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "limit",
+          "offset",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PurchaseOrderResponse"
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PurchaseOrderResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "supplier_id",
+          "total",
+          "items",
+          "item_count",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "cancelled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "cancelled_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "confirmed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "confirmed_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "converted_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential document number assigned on confirmation; `null` while draft."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "item_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PurchaseOrderItemResponse"
+            }
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "purchase_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Linked purchase when this order has been converted (`null` otherwise)."
+          },
+          "status": {
+            "$ref": "#/components/schemas/PurchaseOrderStatus"
+          },
+          "supplier_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "supplier_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Supplier name snapshot copied when the order is created."
+          },
+          "supplier_tax_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Supplier tax ID snapshot copied when the order is created."
+          },
+          "total": {
+            "type": "string",
+            "example": "125.00"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PurchaseOrderStatus": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "confirmed",
+          "converted",
+          "cancelled"
+        ]
       },
       "PurchasePaymentRequest": {
         "type": "object",
@@ -13036,6 +13602,19 @@
           }
         }
       },
+      "SupplierResolutionReason": {
+        "type": "string",
+        "description": "Why the generation preview picked (or could not pick) a supplier for a\nproduct. Fallback choices are computed on every generation and never\npersisted as a preferred supplier.",
+        "enum": [
+          "preferred",
+          "only_active_supplier",
+          "last_supplier",
+          "lowest_cost",
+          "manual",
+          "no_active_supplier",
+          "tie"
+        ]
+      },
       "SupplierResponse": {
         "type": "object",
         "required": [
@@ -13947,6 +14526,10 @@
     {
       "name": "purchases",
       "description": "Persisted purchase drafts and cash supplier purchases"
+    },
+    {
+      "name": "purchase_orders",
+      "description": "Generated purchase-order drafts (Pedidos) and their supplier resolution"
     },
     {
       "name": "purchase_returns",

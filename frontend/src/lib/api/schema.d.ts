@@ -953,6 +953,58 @@ export interface paths {
         patch: operations["catalog_set_product_supplier_cost_preferred"];
         trace?: never;
     };
+    "/api/v1/purchase-orders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List purchase orders newest first. */
+        get: operations["purchase_orders_list"];
+        put?: never;
+        /** Create one draft purchase order per supplier from selected preview lines. */
+        post: operations["purchase_orders_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/purchase-orders/generation-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview eligible products and the suggested purchase-order lines. */
+        get: operations["purchase_orders_generation_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/purchase-orders/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Full detail of a purchase order including items and audit fields. */
+        get: operations["purchase_orders_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/purchase-returns/{id}/reverse": {
         parameters: {
             query?: never;
@@ -2375,6 +2427,27 @@ export interface components {
             /** @example Bag */
             name: string;
         };
+        CreatePurchaseOrderLineRequest: {
+            /** Format: uuid */
+            product_id: string;
+            /** @example 10 */
+            quantity: string;
+            /** Format: uuid */
+            supplier_id: string;
+            /**
+             * @description Estimated unit cost; omitted derives it from the supplier's recorded
+             *     `current_cost` for this product, else `products.cost`. Must be positive
+             *     when provided.
+             * @example 12.50
+             */
+            unit_cost?: string | null;
+        };
+        CreatePurchaseOrdersRequest: {
+            lines: components["schemas"]["CreatePurchaseOrderLineRequest"][];
+        };
+        CreatePurchaseOrdersResponse: {
+            orders: components["schemas"]["PurchaseOrderResponse"][];
+        };
         /** @description Request body for `POST /api/v1/purchases/{id}/returns`. */
         CreatePurchaseReturnRequest: {
             /**
@@ -2695,6 +2768,37 @@ export interface components {
             id: string;
             /** @description `true` if the existing open draft was reused. */
             reused: boolean;
+        };
+        GenerationPreviewLineResponse: {
+            /** @example 2 */
+            current_stock: string;
+            /**
+             * @description `product_supplier_costs.current_cost` for the resolved supplier, else
+             *     `products.cost` (nullable).
+             * @example 12.50
+             */
+            estimated_unit_cost?: string | null;
+            /** @example 10 */
+            max_stock: string;
+            /** @example 5 */
+            min_stock: string;
+            /** @example 2 */
+            pending_quantity: string;
+            /** Format: uuid */
+            product_id: string;
+            product_name: string;
+            product_sku?: string | null;
+            resolution_reason: components["schemas"]["SupplierResolutionReason"];
+            /** @example 6 */
+            suggested_quantity: string;
+            /** Format: uuid */
+            supplier_id?: string | null;
+            supplier_name?: string | null;
+            unit_allows_fractional: boolean;
+            unit_code: string;
+        };
+        GenerationPreviewResponse: {
+            lines: components["schemas"]["GenerationPreviewLineResponse"][];
         };
         IdResponse: {
             /** Format: uuid */
@@ -3405,6 +3509,76 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
+        PurchaseOrderItemResponse: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            product_id: string;
+            /** @description Product name snapshot copied when the line is created. */
+            product_name: string;
+            /** @description Product SKU snapshot (`null` when the product had no SKU). */
+            product_sku?: string | null;
+            /** @example 10 */
+            quantity: string;
+            /** @example 125.00 */
+            subtotal: string;
+            unit_code: string;
+            /** @example 12.50 */
+            unit_cost: string;
+        };
+        PurchaseOrderListResponse: {
+            items: components["schemas"]["PurchaseOrderResponse"][];
+            /** Format: int64 */
+            limit: number;
+            /** Format: int64 */
+            offset: number;
+            /** Format: int64 */
+            total: number;
+        };
+        PurchaseOrderResponse: {
+            /** Format: date-time */
+            cancelled_at?: string | null;
+            /** Format: uuid */
+            cancelled_by?: string | null;
+            /** Format: date-time */
+            confirmed_at?: string | null;
+            /** Format: uuid */
+            confirmed_by?: string | null;
+            /** Format: date-time */
+            converted_at?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            created_by: string;
+            /**
+             * Format: int64
+             * @description Sequential document number assigned on confirmation; `null` while draft.
+             */
+            doc_number?: number | null;
+            /** Format: uuid */
+            id: string;
+            item_count: number;
+            items: components["schemas"]["PurchaseOrderItemResponse"][];
+            note?: string | null;
+            /**
+             * Format: uuid
+             * @description Linked purchase when this order has been converted (`null` otherwise).
+             */
+            purchase_id?: string | null;
+            status: components["schemas"]["PurchaseOrderStatus"];
+            /** Format: uuid */
+            supplier_id: string;
+            /** @description Supplier name snapshot copied when the order is created. */
+            supplier_name?: string | null;
+            /** @description Supplier tax ID snapshot copied when the order is created. */
+            supplier_tax_id?: string | null;
+            /** @example 125.00 */
+            total: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @enum {string} */
+        PurchaseOrderStatus: "draft" | "confirmed" | "converted" | "cancelled";
         PurchasePaymentRequest: {
             /** @example 1255.00 */
             amount: string;
@@ -4578,6 +4752,13 @@ export interface components {
             product_name: string;
             product_sku?: string | null;
         };
+        /**
+         * @description Why the generation preview picked (or could not pick) a supplier for a
+         *     product. Fallback choices are computed on every generation and never
+         *     persisted as a preferred supplier.
+         * @enum {string}
+         */
+        SupplierResolutionReason: "preferred" | "only_active_supplier" | "last_supplier" | "lowest_cost" | "manual" | "no_active_supplier" | "tie";
         SupplierResponse: {
             /**
              * @description Money paid to the supplier not yet allocated to a purchase or refunded (`U`).
@@ -7601,6 +7782,168 @@ export interface operations {
             };
             /** @description Invalid input */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchase_orders_list: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Purchase order page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PurchaseOrderListResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchase_orders_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePurchaseOrdersRequest"];
+            };
+        };
+        responses: {
+            /** @description Draft purchase orders created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatePurchaseOrdersResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Supplier or product not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Supplier or product is inactive, or product is a service */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Empty lines, duplicate product, invalid quantity/cost, or missing estimated cost */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchase_orders_generation_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Generation preview lines */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenerationPreviewResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchase_orders_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Purchase order ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Purchase order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PurchaseOrderResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
