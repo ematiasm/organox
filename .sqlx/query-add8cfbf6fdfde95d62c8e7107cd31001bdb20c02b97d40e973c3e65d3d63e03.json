@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH latest AS (\n            SELECT MAX(pu.completed_at) AS completed_at\n            FROM purchases pu\n            JOIN purchase_items pi ON pi.purchase_id = pu.id\n            WHERE pi.product_id = $1\n              AND pu.status = 'completed'\n        )\n        SELECT DISTINCT pu.supplier_id AS \"supplier_id!\"\n        FROM purchases pu\n        JOIN purchase_items pi ON pi.purchase_id = pu.id\n        JOIN latest l ON true\n        WHERE pi.product_id = $1\n          AND pu.status = 'completed'\n          AND pu.completed_at = l.completed_at\n          AND pu.supplier_id IS NOT NULL\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "supplier_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "purchases",
+            "name": "supplier_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "add8cfbf6fdfde95d62c8e7107cd31001bdb20c02b97d40e973c3e65d3d63e03"
+}
