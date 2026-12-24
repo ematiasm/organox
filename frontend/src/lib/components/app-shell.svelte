@@ -35,6 +35,7 @@
 	import StoreIcon from '@lucide/svelte/icons/store';
 	import WalletIcon from '@lucide/svelte/icons/wallet';
 	import BoxesIcon from '@lucide/svelte/icons/boxes';
+	import ClipboardListIcon from '@lucide/svelte/icons/clipboard-list';
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
 	import ChevronUpIcon from '@lucide/svelte/icons/chevron-up';
 	import LogOutIcon from '@lucide/svelte/icons/log-out';
@@ -149,6 +150,14 @@
 					icon: BoxesIcon,
 					ownerOnly: true,
 					current: (path) => path.startsWith('/settings/sales')
+				},
+				{
+					// The purchase-order fallback is owner-only store settings too.
+					href: '/settings/orders',
+					labelKey: 'nav.items.ordersSettings',
+					icon: ClipboardListIcon,
+					ownerOnly: true,
+					current: (path) => path.startsWith('/settings/orders')
 				}
 			]
 		},

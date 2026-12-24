@@ -22,6 +22,7 @@ export type AppLocale = components['schemas']['AppLocale'];
 export type AppTimeFormat = components['schemas']['AppTimeFormat'];
 export type AppSettings = components['schemas']['SettingsResponse'];
 export type UpdateSettingsRequest = components['schemas']['UpdateSettingsRequest'];
+export type OrderSupplierFallback = components['schemas']['OrderSupplierFallback'];
 export type BusinessProfile = components['schemas']['BusinessProfileResponse'];
 export type UpdateBusinessProfileRequest = components['schemas']['UpdateBusinessProfileRequest'];
 export type ProductList = components['schemas']['ProductListResponse'];
@@ -329,6 +330,12 @@ export const api = {
 	listProductSupplierCosts: (id: string) =>
 		request<ProductSupplierCost[]>(`/api/v1/products/${encodeURIComponent(id)}/supplier-costs`),
 
+	setProductSupplierCostPreferred: (productId: string, supplierId: string, isPreferred: boolean) =>
+		request<ProductSupplierCost>(
+			`/api/v1/products/${encodeURIComponent(productId)}/supplier-costs/${encodeURIComponent(supplierId)}`,
+			{ method: 'PATCH', body: { is_preferred: isPreferred } }
+		),
+
 	bulkUpdatePricing: (items: BulkPricingItemRequest[]) =>
 		request<BulkUpdatePricingResponse>('/api/v1/products/bulk-pricing', {
 			method: 'POST',
@@ -339,9 +346,12 @@ export const api = {
 	//
 	// The server is the only validator: the wrappers send raw strings (decimals
 	// stay strings per the API contract) and surface `problem.detail` on failure.
-	// An empty input must arrive as `undefined`, never `''`: for `price`,
-	// `min_stock` and `sku` an omitted field means "unchanged" on PATCH, and an
-	// empty string would either be a no-op (sku) or a deserialization error.
+	// An empty input must arrive as `undefined`, never `''`: for `price`, the
+	// paired `min_stock`/`max_stock` bounds and `sku` an omitted field means
+	// "unchanged" on PATCH, and an empty string would either be a no-op (sku) or
+	// a deserialization error. Stock bounds are tri-state on PATCH: omitted
+	// leaves both unchanged, explicit `null` clears both, and both values set
+	// them together.
 
 	createProduct: (body: {
 		kind: ProductKind;
@@ -352,7 +362,8 @@ export const api = {
 		cost?: string;
 		price?: string;
 		markup_percent?: string;
-		min_stock?: string;
+		min_stock?: string | null;
+		max_stock?: string | null;
 		group_id?: string;
 		category_id?: string;
 		unit_id?: string;
@@ -379,7 +390,8 @@ export const api = {
 			cost?: string;
 			price?: string;
 			markup_percent?: string;
-			min_stock?: string;
+			min_stock?: string | null;
+			max_stock?: string | null;
 			is_active?: boolean;
 			group_id?: string | null;
 			category_id?: string | null;

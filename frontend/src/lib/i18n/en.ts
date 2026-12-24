@@ -117,6 +117,7 @@ export const en = {
 			movements: 'Movements',
 			payments: 'Wallets',
 			salesSettings: 'Sales and stock',
+			ordersSettings: 'Orders',
 			users: 'Users',
 			system: 'System',
 			business: 'Business'
@@ -376,6 +377,15 @@ export const en = {
 		minStock: 'Min stock',
 		minStockWithUnit: 'Min stock ({unit})',
 		optionalMinStock: 'Optional low-stock threshold',
+		maxStock: 'Max stock',
+		maxStockWithUnit: 'Max stock ({unit})',
+		optionalMaxStock: 'Optional high-stock target',
+		stockBoundsPlaceholder: 'Set both bounds together',
+		stockBoundsHint:
+			'Set minimum and maximum together, or leave both empty. Saving with both empty clears both bounds. Maximum stock must be at least minimum stock.',
+		stockBoundsPaired: 'Set both minimum stock and maximum stock, or leave both empty.',
+		stockBoundsNegative: 'Stock bounds cannot be negative.',
+		stockBoundsOrder: 'Maximum stock must be at least minimum stock.',
 		low: 'low',
 		pricingHint:
 			'Cost, sale price and markup stay in sync: type in any of them and the other two follow.',
@@ -400,6 +410,12 @@ export const en = {
 		currentCost: 'Current',
 		costChange: 'Change',
 		costUpdatedAt: 'Updated',
+		preferred: 'Preferred',
+		setPreferred: 'Mark preferred',
+		unsetPreferred: 'Remove preferred',
+		setPreferredAria: 'Mark {supplier} as preferred supplier',
+		unsetPreferredAria: 'Remove {supplier} as preferred supplier',
+		preferredUpdateFailed: 'Could not update the preferred supplier.',
 		notFound: 'Product not found',
 		notFoundDescription: 'This product does not exist. The link may be stale.'
 	},
@@ -596,6 +612,8 @@ export const en = {
 		currentCost: 'Current',
 		costChange: 'Change',
 		costUpdatedAt: 'Updated',
+		setPreferredForProductAria: 'Mark this supplier as preferred for {product}',
+		unsetPreferredForProductAria: 'Remove this supplier as preferred for {product}',
 		notFound: 'Supplier not found',
 		notFoundDescription: 'This supplier does not exist. The link may be stale.'
 	},
@@ -710,6 +728,27 @@ export const en = {
 		saved: 'Sales settings saved.',
 		saveFailed: 'Could not save the sales settings.',
 		ownerOnly: 'Only the owner role can change the sales settings.'
+	},
+	ordersSettings: {
+		title: 'Orders',
+		description: 'Rules that apply when generating purchase orders.',
+		fallbackTitle: 'Supplier fallback',
+		fallbackHint:
+			'Used only when a product has no preferred supplier and has more than one active supplier. The choice applies to future order generations and never saves a preferred supplier.',
+		modes: {
+			lastSupplier: 'Last supplier',
+			lastSupplierHint: 'Use the supplier from the most recent completed purchase.',
+			lowestCost: 'Lowest current cost',
+			lowestCostHint: 'Use the active supplier with the lowest current cost.',
+			manual: 'Manual selection',
+			manualHint:
+				'Leave the line unassigned so you choose the supplier in the generation preview.'
+		},
+		save: 'Save',
+		saving: 'Saving…',
+		saved: 'Order settings saved.',
+		saveFailed: 'Could not save the order settings.',
+		ownerOnly: 'Only the owner role can change the order settings.'
 	},
 	users: {
 		title: 'Users',

@@ -1,8 +1,8 @@
 /**
- * Reactive general store settings (`timezone`, default `locale`, `time_format`
- * and whether sales may complete without stock), loaded once in
- * `(app)/+layout.ts` and updated when the owner saves in System -> General or
- * Administration -> Sales and stock.
+ * Reactive general store settings (`timezone`, default `locale`, `time_format`,
+ * whether sales may complete without stock and the purchase-order supplier
+ * fallback), loaded once in `(app)/+layout.ts` and updated when the owner saves
+ * in System -> General or Administration -> Sales and stock / Orders.
  */
 
 import type { AppSettings, AppTimeFormat } from './api/client';
@@ -12,6 +12,7 @@ let settings = $state<AppSettings>({
 	locale: 'en',
 	time_format: 'auto',
 	allow_out_of_stock_sales: false,
+	order_supplier_fallback: 'last_supplier',
 	updated_at: ''
 });
 
