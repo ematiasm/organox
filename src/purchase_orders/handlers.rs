@@ -45,6 +45,10 @@ pub fn router() -> Router<AppState> {
             post(confirm_purchase_order),
         )
         .route("/purchase-orders/{id}/cancel", post(cancel_purchase_order))
+        .route(
+            "/purchase-orders/{id}/convert",
+            post(convert_purchase_order),
+        )
 }
 
 // --- DTOs ---------------------------------------------------------------
@@ -577,6 +581,33 @@ async fn cancel_purchase_order(
     Ok(Json(to_response(order)))
 }
 
+/// Convert a confirmed purchase order into a linked draft purchase, keeping
+/// the order confirmed and pending until that purchase completes.
+#[utoipa::path(
+    post,
+    operation_id = "purchase_orders_convert",
+    path = "/api/v1/purchase-orders/{id}/convert",
+    tag = "purchase_orders",
+    params(("id" = Uuid, Path, description = "Purchase order ID")),
+    responses(
+        (status = 201, description = "Linked draft purchase created", body = PurchaseOrderResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Purchase order is not confirmed or already has a linked purchase", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn convert_purchase_order(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+) -> Result<(StatusCode, Json<PurchaseOrderResponse>), AppError> {
+    let order = service::convert(&state.pool, id, user.id()).await?;
+    Ok((StatusCode::CREATED, Json(to_response(order))))
+}
+
 fn to_response(order: PurchaseOrder) -> PurchaseOrderResponse {
     let item_count = order.item_count();
     let items = order
@@ -635,6 +666,7 @@ impl From<PurchaseOrderError> for AppError {
             | PurchaseOrderError::NotDraftToConfirm
             | PurchaseOrderError::NotDraftToDiscard
             | PurchaseOrderError::NotConfirmedToCancel
+            | PurchaseOrderError::NotConfirmedToConvert
             | PurchaseOrderError::DuplicateLine
             | PurchaseOrderError::LinkedPurchaseExists => AppError::Conflict(err.to_string()),
             PurchaseOrderError::EmptyLines

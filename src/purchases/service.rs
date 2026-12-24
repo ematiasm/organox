@@ -36,6 +36,9 @@ pub enum PurchaseError {
     #[error("the purchase is already closed and cannot be modified")]
     NotEditable,
 
+    #[error("the linked purchase order is no longer confirmed and cannot be converted")]
+    LinkedPurchaseOrderNotConfirmed,
+
     #[error("this idempotency key was already used by another purchase")]
     IdempotencyKeyConflict,
 
@@ -450,6 +453,9 @@ fn map_repo_error(err: RepoError) -> PurchaseError {
         RepoError::ProductInactive => PurchaseError::ProductInactive,
         RepoError::ProductDoesNotTrackStock => PurchaseError::ServiceNotPurchasable,
         RepoError::NotEditable => PurchaseError::NotEditable,
+        RepoError::LinkedPurchaseOrderNotConfirmed => {
+            PurchaseError::LinkedPurchaseOrderNotConfirmed
+        }
         RepoError::IdempotencyKeyConflict => PurchaseError::IdempotencyKeyConflict,
         RepoError::EmptyPurchase => PurchaseError::EmptyPurchase,
         RepoError::SupplierRequired => PurchaseError::SupplierRequired,

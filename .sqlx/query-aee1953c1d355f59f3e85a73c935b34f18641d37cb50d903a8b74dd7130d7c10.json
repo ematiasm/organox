@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE purchase_orders\n        SET status = 'converted',\n            converted_at = now()\n        WHERE id = $1 AND status = 'confirmed'\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aee1953c1d355f59f3e85a73c935b34f18641d37cb50d903a8b74dd7130d7c10"
+}

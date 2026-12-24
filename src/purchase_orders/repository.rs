@@ -52,6 +52,9 @@ pub enum RepoError {
     #[error("only a confirmed purchase order can be cancelled")]
     NotConfirmedToCancel,
 
+    #[error("only a confirmed purchase order can be converted to a purchase")]
+    NotConfirmedToConvert,
+
     #[error("at least one line is required to confirm a purchase order")]
     EmptyOrder,
 
@@ -1126,6 +1129,119 @@ pub async fn discard_draft(pool: &PgPool, order_id: Uuid) -> Result<(), RepoErro
     }
 
     Ok(())
+}
+
+/// Convert a confirmed purchase order into a linked draft purchase in one
+/// transaction, copying the order's frozen supplier and line snapshots. The
+/// order stays confirmed until that purchase completes; no stock or ledger
+/// entries are written here.
+pub async fn convert(pool: &PgPool, order_id: Uuid, actor: Uuid) -> Result<Uuid, RepoError> {
+    let mut tx = pool.begin().await?;
+
+    let order = sqlx::query!(
+        r#"
+        SELECT
+            status AS "status!: PurchaseOrderStatus",
+            supplier_id,
+            supplier_name,
+            supplier_tax_id
+        FROM purchase_orders
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+        order_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::NotFound)?;
+
+    if order.status != PurchaseOrderStatus::Confirmed {
+        return Err(RepoError::NotConfirmedToConvert);
+    }
+
+    let linked = sqlx::query_scalar!(
+        r#"
+        SELECT EXISTS(
+            SELECT 1 FROM purchases WHERE purchase_order_id = $1
+        ) AS "exists!"
+        "#,
+        order_id
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if linked {
+        return Err(RepoError::LinkedPurchaseExists);
+    }
+
+    let items = sqlx::query!(
+        r#"
+        SELECT product_id, product_name, sku, unit_code, quantity, unit_cost
+        FROM purchase_order_items
+        WHERE purchase_order_id = $1
+        ORDER BY created_at ASC, id ASC
+        "#,
+        order_id
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let total = crate::money::checked_document_total(
+        items.iter().map(|item| (item.quantity, item.unit_cost)),
+    )
+    .ok_or(RepoError::TotalTooLarge)?;
+
+    let purchase_id = Uuid::now_v7();
+    let insert_result = sqlx::query!(
+        r#"
+        INSERT INTO purchases
+            (id, status, supplier_id, supplier_name, supplier_tax_id, total,
+             created_by, purchase_date, purchase_order_id)
+        VALUES (
+            $1, 'draft', $2, $3, $4, $5, $6,
+            (NOW() AT TIME ZONE (SELECT timezone FROM app_settings WHERE id = true))::date,
+            $7
+        )
+        "#,
+        purchase_id,
+        order.supplier_id,
+        order.supplier_name.as_deref(),
+        order.supplier_tax_id.as_deref(),
+        total,
+        actor,
+        order_id,
+    )
+    .execute(&mut *tx)
+    .await;
+    if let Err(err) = insert_result {
+        if is_unique_violation(&err) {
+            return Err(RepoError::LinkedPurchaseExists);
+        }
+        return Err(RepoError::Database(err));
+    }
+
+    for item in items {
+        sqlx::query!(
+            r#"
+            INSERT INTO purchase_items
+                (id, purchase_id, product_id, product_name, sku, unit_code,
+                 quantity, unit_cost)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            "#,
+            Uuid::now_v7(),
+            purchase_id,
+            item.product_id,
+            item.product_name,
+            item.sku.as_deref(),
+            item.unit_code,
+            item.quantity,
+            item.unit_cost,
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(purchase_id)
 }
 
 /// Cancel a confirmed purchase order, preserving its number and frozen fields.

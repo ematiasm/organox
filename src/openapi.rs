@@ -180,6 +180,7 @@ pub struct Problem {
         crate::purchase_orders::handlers::confirm_purchase_order,
         crate::purchase_orders::handlers::discard_purchase_order,
         crate::purchase_orders::handlers::cancel_purchase_order,
+        crate::purchase_orders::handlers::convert_purchase_order,
         crate::ledger::handlers::get_trial_balance,
     ),
     components(schemas(
@@ -481,6 +482,7 @@ mod tests {
             "/api/v1/purchase-orders/{id}/items/{item_id}",
             "/api/v1/purchase-orders/{id}/confirm",
             "/api/v1/purchase-orders/{id}/cancel",
+            "/api/v1/purchase-orders/{id}/convert",
             "/api/v1/purchases/draft",
             "/api/v1/purchases",
             "/api/v1/purchases/{id}",
