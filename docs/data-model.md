@@ -4,17 +4,20 @@ owner: TBD
 sources:
   - README.md
   - migrations/0001_init.sql
+  - migrations/0003_purchase_orders.sql
+  - migrations/0004_purchase_order_conversion.sql
   - docs/adr/0015-unified-double-entry-sub-ledger.md
   - src/ledger/mod.rs
   - src/money.rs
   - src/catalog/service.rs
   - src/sales/service.rs
   - src/purchases/service.rs
+  - src/purchase_orders/service.rs
   - src/customer_accounts/service.rs
   - src/supplier_accounts/service.rs
   - src/payments/service.rs
   - src/auth/service.rs
-verified: 8619aae
+verified: 48087a6
 status: current
 ---
 
@@ -22,12 +25,16 @@ status: current
 
 ## How to read this document
 
-The schema is 29 tables and 2 derived balance views in one Postgres database.
+The schema is 31 tables and 2 derived balance views in one Postgres database.
 `migrations/0001_init.sql` is the single consolidated pre-production baseline
 (including `product_groups.share_price`, the composite return line-item foreign
 keys and ceiling triggers, the operational/ledger actor foreign keys, and the
 unified operational payment tables `payments` and `payment_tenders`); later
 schema changes are new numbered migrations, never edits to an applied migration.
+`migrations/0003_purchase_orders.sql` adds stock maximums, preferred suppliers,
+the order-supplier fallback setting, the purchase-order documents and their
+1:1 link from purchases; `migrations/0004_purchase_order_conversion.sql` scopes
+the manual open-draft uniqueness index to unlinked purchases.
 
 Three mechanisms enforce financial and operational integrity at the database
 layer:
@@ -56,7 +63,12 @@ layer:
   Completed sale and purchase headers also carry an optional completion
   `idempotency_key` (non-blank, completed-only, unique per document table when
   non-null) so a keyed completion retry replays the original result without a
-  second stock or ledger write.
+  second stock or ledger write. Purchase orders (`purchase_orders` and
+  `purchase_order_items`) have their own lifecycle: a draft is editable and
+  discardable, confirmation freezes the supplier/line snapshots, total and
+  `doc_number`, and a confirmed order can only move to `converted` or `cancelled`
+  without changing those frozen fields; their lines are mutable only while the
+  parent order is a draft.
 
 ## Catalog and stock
 
@@ -105,6 +117,7 @@ erDiagram
         numeric cost
         numeric price
         numeric min_stock
+        numeric max_stock
         uuid group_id FK
         uuid category_id FK
         uuid unit_id FK
@@ -129,15 +142,22 @@ erDiagram
 ```
 
 `products` has no stock column. Stock is always the signed sum of
-`stock_movements` (`README.md:62`). A service product has no `min_stock` and no
-`group_id` (`products_service_has_no_min_stock` and
-`products_service_has_no_group`; `migrations/0001_init.sql:696-697`). Every
+`stock_movements` (`README.md:62`). A service product has no `min_stock`,
+`max_stock` or `group_id` (`products_service_has_no_min_stock`,
+`products_service_has_no_max_stock` and `products_service_has_no_group`;
+`migrations/0001_init.sql:696-697`, `migrations/0003_purchase_orders.sql`).
+`min_stock` and `max_stock` are paired: both are `NULL` or both are present,
+`max_stock >= min_stock >= 0` (`products_stock_bounds_paired`,
+`products_max_stock_not_negative`, `products_max_stock_gte_min_stock`), and the
+unit trigger `products_are_consistent_with_their_unit` requires both to be whole
+numbers for non-fractional units. Migration 0003 backfills every existing
+product that had `min_stock` with `max_stock = min_stock`. Every
 product and service has a `unit_id` (`migrations/0001_init.sql:690`),
 defaulting to the seeded whole-number `unit` at `:3124-3130`: a service carries its
 unit for display only, and the unit decides whether quantities may be
 fractional (see [Invariants](#invariants)).
 
-## Sales, purchases, and returns
+## Sales, purchases, purchase orders, and returns
 
 ```mermaid
 erDiagram
@@ -149,6 +169,9 @@ erDiagram
     purchases ||--o{ purchase_items : "has"
     purchases ||--o{ purchase_returns : "returned by"
     purchase_returns ||--o{ purchase_return_items : "has"
+    suppliers ||--o{ purchase_orders : "receives orders"
+    purchase_orders ||--o{ purchase_order_items : "has"
+    purchase_orders ||--o| purchases : "converts to"
     suppliers ||--o{ product_supplier_costs : "supplies at cost"
     products ||--o{ product_supplier_costs : "tracks supplier cost"
     purchases ||--o{ product_supplier_costs : "last updated by"
@@ -156,6 +179,7 @@ erDiagram
     products ||--o{ credit_note_items : "credited as"
     products ||--o{ purchase_items : "bought as"
     products ||--o{ purchase_return_items : "returned as"
+    products ||--o{ purchase_order_items : "ordered as"
 
     customers {
         uuid id PK
@@ -222,12 +246,50 @@ erDiagram
         date due_date
         text external_reference
         text idempotency_key
+        uuid purchase_order_id FK
         uuid created_by FK
         uuid completed_by FK
         text note
         timestamptz created_at
         timestamptz updated_at
         timestamptz completed_at
+    }
+    purchase_orders {
+        uuid id PK
+        text status
+        bigint doc_number
+        uuid supplier_id FK
+        text supplier_name
+        text supplier_tax_id
+        numeric total
+        text note
+        uuid created_by FK
+        uuid confirmed_by FK
+        uuid cancelled_by FK
+        timestamptz created_at
+        timestamptz updated_at
+        timestamptz confirmed_at
+        timestamptz cancelled_at
+        timestamptz converted_at
+    }
+    purchase_order_items {
+        uuid id PK
+        uuid purchase_order_id FK
+        uuid product_id FK
+        text product_name
+        text sku
+        text unit_code
+        numeric quantity
+        numeric unit_cost
+    }
+    product_supplier_costs {
+        uuid product_id PK
+        uuid supplier_id PK
+        numeric current_cost
+        numeric previous_cost
+        uuid last_purchase_id FK
+        timestamptz current_cost_updated_at
+        boolean is_preferred
     }
     credit_notes {
         uuid id PK
@@ -430,6 +492,7 @@ erDiagram
         text locale
         text time_format
         boolean allow_out_of_stock_sales
+        text order_supplier_fallback
         timestamptz updated_at
     }
     business_profile {
@@ -485,9 +548,13 @@ Two SQL views derive live balances from the ledger with zero duplication
 `app_settings` and `business_profile` are singletons (`id boolean PRIMARY KEY
 CHECK (id)`). `app_settings` stores the store `timezone` (validated against
 Postgres `pg_timezone_names`), default `locale` (`en` or `es`), hour
-`time_format` (`auto`, `h12` or `h23`), and `allow_out_of_stock_sales` (default
+`time_format` (`auto`, `h12` or `h23`), `allow_out_of_stock_sales` (default
 `false`: whether a sale may complete without enough stock, letting derived
-stock go negative). `business_profile` stores store identity, contact,
+stock go negative), and `order_supplier_fallback` (`last_supplier` default,
+`lowest_cost` or `manual`: the store-wide supplier fallback used when
+purchase-order generation finds neither a preferred nor a sole active supplier;
+`app_settings_order_supplier_fallback_check` guards the three values).
+`business_profile` stores store identity, contact,
 owner-only bank data, and optional logo bytes (`octet_length(logo_data) <=
 524288`, 512 KiB; `logo_data` and magic-byte-detected `logo_content_type` are
 both `NULL` or both set, with MIME `image/png`, `image/jpeg` or `image/webp`).
@@ -509,11 +576,14 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 - Enum types are Postgres enums (`user_role`, `product_kind`,
   `movement_reason`, `credit_note_surplus_mode`, `purchase_return_surplus_mode`,
   `ledger_account_kind`, `posting_side`, `journal_entry_type`,
-  `journal_line_kind`); `sales.status`, `purchases.status`, `payments.kind`, and
-  `payments.direction` are `text` columns guarded by `CHECK` constraints.
+  `journal_line_kind`); `sales.status`, `purchases.status`, `purchase_orders.status`,
+  `payments.kind`, and `payments.direction` are `text` columns guarded by
+  `CHECK` constraints.
 - Operational and ledger actor columns all enforce `REFERENCES public.users(id)
   ON DELETE RESTRICT`: `sales.created_by`, `sales.completed_by`,
-  `purchases.created_by`, `purchases.completed_by`, `credit_notes.created_by`,
+  `purchases.created_by`, `purchases.completed_by`,
+  `purchase_orders.created_by`, `purchase_orders.confirmed_by`,
+  `purchase_orders.cancelled_by`, `credit_notes.created_by`,
   `purchase_returns.created_by`, `stock_movements.created_by`,
   `journal_entries.created_by`, and `payments.created_by`. Users are
   soft-deactivated (`users.is_active`, ADR 0009), never deleted while referenced,
@@ -525,20 +595,22 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 
 | Table / View | Purpose | Key columns | Written by | Append-only |
 |---|---|---|---|---|
-| `products` | The sellable or stockable unit; the atomic SKU | `id uuid PK`, `kind product_kind`, `sku text` (partial unique), `barcode text` (partial unique), `price numeric(12,2)`, `cost numeric(12,2)`, `min_stock numeric(12,3)`, `group_id`, `category_id`, `unit_id NOT NULL` | `catalog::service` | No — mutable; deactivation is a flag |
+| `products` | The sellable or stockable unit; the atomic SKU | `id uuid PK`, `kind product_kind`, `sku text` (partial unique), `barcode text` (partial unique), `price numeric(12,2)`, `cost numeric(12,2)`, paired `min_stock numeric(12,3)` / `max_stock numeric(12,3)` (`NULL` together, `max_stock >= min_stock >= 0`, services both `NULL`; migration 0003 backfilled `max_stock = min_stock` where `min_stock` was set), `group_id`, `category_id`, `unit_id NOT NULL` | `catalog::service` | No — mutable; deactivation is a flag |
 | `product_units` | Editable units of measure (`unit`, `g`, `kg`, `ml`, `l`, `m`, plus shop-defined); `code` and `allows_fractional` are immutable | `id uuid PK`, `code text`, `name text`, `allows_fractional boolean`, `is_active boolean` | `catalog::service` | No — `name`/`is_active` only |
 | `product_groups` | Named variant groups with `share_cost`, `share_price` and `share_category` flags; `share_price` (in the `migrations/0001_init.sql` baseline, `:629`) means every member carries one sale price, propagated to all members including inactive ones, and the shared price is never stored on the group | `id uuid PK`, `name text`, `description text`, `share_cost boolean`, `share_price boolean`, `share_category boolean`, `is_active boolean` | `catalog::service` | No |
 | `categories` | Flat 1:N taxonomy above products and services | `id uuid PK`, `name text` (case-insensitive unique) | `catalog::service` | No |
 | `stock_movements` | The stock ledger; stock is derived from it, never stored | `id uuid PK`, `product_id`, `reason movement_reason`, `quantity numeric(12,3) > 0`, `unit_cost numeric(12,2)`, `created_by uuid FK`, nullable typed source FKs `sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id` (at most one, matching `reason`) | `catalog`, `sales`, `purchases`, `credit_notes`, `purchase_returns` | **Yes** — `stock_movements_no_update` |
 | `customers` | Counterparty with optional credit limit, optional default payment term, and 1:1 `customer_ar` account | `id uuid PK`, `name text`, `tax_id text`, `credit_limit numeric(14,2)`, `payment_term_days integer` (0 = same day, 1..3650 = +N days, `NULL` = no default), `ledger_account_id uuid UNIQUE` | `customers::service` | No |
 | `suppliers` | Counterparty on the buying side with optional credit limit, optional default payment term, and 1:1 `supplier_ap` account | `id uuid PK`, `name text`, `tax_id text`, `credit_limit numeric(14,2)`, `payment_term_days integer` (0 = same day, 1..3650 = +N days, `NULL` = no default), `ledger_account_id uuid UNIQUE` | `suppliers::service` | No |
-| `product_supplier_costs` | Latest and previous distinct positive unit cost per `(product_id, supplier_id)` | `product_id PK`, `supplier_id PK`, `current_cost`, `previous_cost`, `last_purchase_id` | `purchases::repository::complete` | No — upserted on purchase completion |
+| `product_supplier_costs` | Latest and previous distinct positive unit cost per `(product_id, supplier_id)`, plus the explicit preferred-supplier flag | `product_id PK`, `supplier_id PK`, `current_cost`, `previous_cost`, `last_purchase_id`, `is_preferred boolean NOT NULL DEFAULT false` (partial unique index `product_supplier_costs_one_preferred_per_product` on `(product_id) WHERE is_preferred` allows at most one preferred supplier per product) | `purchases::repository::complete`; `catalog::service` (preferred flag only) | No — upserted on purchase completion; `is_preferred` changes only through its explicit endpoint |
 | `sales` | Sale document (`draft`, `completed`; discarded drafts are physically deleted) | `id uuid PK`, `status text`, `doc_number bigint` (NULL while draft, assigned from `sales_doc_number_seq` on completion, partial unique), `total numeric(14,2)`, `customer_id`, `customer_name`, `customer_tax_id`, `due_date`, `idempotency_key text` (nullable, completed-only, partial unique), `created_by uuid FK`, `completed_by uuid FK` | `sales::service` | Frozen once completed |
 | `sale_items` | Lines of a sale (`ON DELETE CASCADE` from `sales` for draft discard; blocked on completed sales by `BEFORE DELETE` trigger) | `id uuid PK`, `sale_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_price`, `UNIQUE (sale_id, id, product_id)` (`migrations/0001_init.sql:1207`) | `sales::service` | Frozen once completed |
 | `credit_notes` | Partial or full credit against a completed sale | `id uuid PK`, `doc_number bigint NOT NULL UNIQUE` (default from `credit_notes_doc_number_seq`), `sale_id`, `total`, `surplus_mode`, `reason`, `idempotency_key`, `created_by uuid FK`, `UNIQUE (id, sale_id)` (`migrations/0001_init.sql:1063`) | `credit_notes::service` | **Yes** — `credit_notes_no_update` |
 | `credit_note_items` | Lines of a credit note, pinned to the credited sale line | `id uuid PK`, `credit_note_id`, `sale_id`, `sale_item_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_price`, `UNIQUE (credit_note_id, sale_item_id)` (`migrations/0001_init.sql:1047`); composite FKs `(credit_note_id, sale_id) -> credit_notes(id, sale_id)` (`:1263`) and `(sale_id, sale_item_id, product_id) -> sale_items(sale_id, id, product_id)` (`:1271`), both `ON DELETE RESTRICT`; deferred trigger `credit_note_items_fit_sale_line_check` (`:2794-2797`) caps cumulative credited quantity per `sale_item_id` at `sale_items.quantity` and requires the frozen `unit_price`; `product_name`/`sku`/`unit_code` snapshot the parent `sale_items` line at issue time | `credit_notes::service` | **Yes** — `credit_note_items_no_update` |
-| `purchases` | Purchase document (`draft`, `completed`; discarded drafts are physically deleted) | `id uuid PK`, `status text`, `doc_number bigint` (NULL while draft, assigned from `purchases_doc_number_seq` on completion, partial unique), `total`, `supplier_id`, `supplier_name`, `supplier_tax_id`, `purchase_date`, `due_date`, `external_reference`, `idempotency_key text` (nullable, completed-only, partial unique), `created_by uuid FK`, `completed_by uuid FK` | `purchases::service` | Frozen once completed |
+| `purchases` | Purchase document (`draft`, `completed`; discarded drafts are physically deleted) | `id uuid PK`, `status text`, `doc_number bigint` (NULL while draft, assigned from `purchases_doc_number_seq` on completion, partial unique), `total`, `supplier_id`, `supplier_name`, `supplier_tax_id`, `purchase_date`, `due_date`, `external_reference`, `purchase_order_id uuid` (nullable, `ON DELETE RESTRICT`, unique partial index `purchases_one_per_purchase_order` enforces one purchase per Pedido and one Pedido per purchase), `idempotency_key text` (nullable, completed-only, partial unique), `created_by uuid FK`, `completed_by uuid FK` | `purchases::service` | Frozen once completed |
 | `purchase_items` | Lines of a purchase (`ON DELETE CASCADE` from `purchases` for draft discard; blocked on completed purchases by `BEFORE DELETE` trigger) | `id uuid PK`, `purchase_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_cost`, `UNIQUE (purchase_id, id, product_id)` (`migrations/0001_init.sql:1143`) | `purchases::service` | Frozen once completed |
+| `purchase_orders` | Purchase-order (Pedido) header, separate from `purchases` (`draft`, `confirmed`, `converted`, `cancelled`; discarded drafts are physically deleted) | `id uuid PK`, `status text` (`purchase_orders_status_valid`), `doc_number bigint` (`NULL` only while `draft`, assigned from `purchase_orders_doc_number_seq` on confirmation, positive, partial unique), `supplier_id uuid NOT NULL FK`, `supplier_name`, `supplier_tax_id`, `total numeric(14,2) NOT NULL DEFAULT 0`, `note`, `created_by uuid FK`, `confirmed_by uuid FK`, `cancelled_by uuid FK`, `created_at`, `updated_at`, `confirmed_at`, `cancelled_at`, `converted_at`; `purchase_orders_status_audit_consistent` pins which audit fields each status carries | `purchase_orders::service` | Frozen from confirmation: only `confirmed -> converted` (sets `converted_at`) or `confirmed -> cancelled` (sets `cancelled_by/at`) may update, without changing frozen fields; non-drafts cannot be deleted |
+| `purchase_order_items` | Lines of a Pedido (`ON DELETE CASCADE` from `purchase_orders` for draft discard) | `id uuid PK`, `purchase_order_id`, `product_id` (`ON DELETE RESTRICT`), `product_name`, `sku`, `unit_code`, `quantity numeric(12,3) > 0`, `unit_cost numeric(12,2) > 0`, `UNIQUE (purchase_order_id, product_id)`; snapshot not-blank checks and quantity-unit trigger apply | `purchase_orders::service` | Mutable only while parent is `draft`; frozen by trigger once parent leaves `draft` |
 | `purchase_returns` | Partial or full return against a completed purchase | `id uuid PK`, `doc_number bigint NOT NULL UNIQUE` (default from `purchase_returns_doc_number_seq`), `purchase_id`, `total`, `surplus_mode`, `reason`, `idempotency_key`, `created_by uuid FK`, `UNIQUE (id, purchase_id)` (`migrations/0001_init.sql:1175`) | `purchase_returns::service` | **Yes** — `purchase_returns_no_update` |
 | `purchase_return_items` | Lines of a purchase return, pinned to the returned purchase line | `id uuid PK`, `purchase_return_id`, `purchase_id`, `purchase_item_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_cost`, `UNIQUE (purchase_return_id, purchase_item_id)` (`migrations/0001_init.sql:1159`); composite FKs `(purchase_return_id, purchase_id) -> purchase_returns(id, purchase_id)` (`:1375`) and `(purchase_id, purchase_item_id, product_id) -> purchase_items(purchase_id, id, product_id)` (`:1383`), both `ON DELETE RESTRICT`; deferred trigger `purchase_return_items_fit_purchase_line_check` (`:2799-2802`) caps cumulative returned quantity per `purchase_item_id` at `purchase_items.quantity` and requires the frozen `unit_cost`; `product_name`/`sku`/`unit_code` snapshot the parent `purchase_items` line at issue time | `purchase_returns::service` | **Yes** — `purchase_return_items_no_update` |
 | `wallets` | Where cash sits, backed 1:1 by a `wallet` ledger account | `id uuid PK`, `name`, `ledger_account_id uuid UNIQUE`, `is_active` | `payments::service` | No |
@@ -554,7 +626,7 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 | `users` | Login identity, public operator label and role | `id uuid PK`, `username citext`, `display_name`, `email citext`, `password_hash`, `role`, `is_active` | `auth::service` | No — soft deactivation |
 | `sessions` | Live sessions keyed by SHA-256 of cookie token | `token_hash bytea PK`, `user_id`, `user_agent`, `expires_at` | `auth::service` | No |
 | `login_attempts` | Per-username brute-force counter and lockout (no FK to `users`) | `username citext PK`, `failed_count`, `window_start`, `blocked_until` | `ratelimit::AccountLimiter` | No |
-| `app_settings` | Singleton store timezone, default locale, hour format, and out-of-stock sales policy | `id boolean PK`, `timezone text` (validated IANA name, default `UTC`), `locale text` (`en`/`es`, default `en`), `time_format text` (`auto`/`h12`/`h23`, default `auto`), `allow_out_of_stock_sales boolean` (default `false`) | `settings::service` | No |
+| `app_settings` | Singleton store timezone, default locale, hour format, out-of-stock sales policy, and purchase-order supplier fallback | `id boolean PK`, `timezone text` (validated IANA name, default `UTC`), `locale text` (`en`/`es`, default `en`), `time_format text` (`auto`/`h12`/`h23`, default `auto`), `allow_out_of_stock_sales boolean` (default `false`), `order_supplier_fallback text` (`last_supplier` default, `lowest_cost`, `manual`; `app_settings_order_supplier_fallback_check`) | `settings::service` | No |
 | `business_profile` | Singleton store identity, contact, owner-only bank details, and optional logo bytes (PNG/JPEG/WebP, at most 512 KiB, stored with magic-byte-detected MIME type) | `id boolean PK`, `trade_name`, `legal_name`, `address`, `phone`, `email`, `tax_id`, `bank_name`, `bank_account`, `bank_account_holder`, `bank_note`, `logo_data bytea`, `logo_content_type text` | `business_profile::service` | No |
 
 ## Money: types, units and where rounding happens
@@ -564,9 +636,9 @@ by the column definitions:
 
 | Precision | Holds | Examples |
 |---|---|---|
-| `numeric(12,2)` | Unit prices and unit costs | `products.price`, `products.cost`, `product_supplier_costs.*_cost`, `sale_items.unit_price`, `credit_note_items.unit_price`, `purchase_items.unit_cost`, `purchase_return_items.unit_cost` |
-| `numeric(12,3)` | Quantities and minimum stock | `sale_items.quantity`, `stock_movements.quantity`, `products.min_stock` |
-| `numeric(14,2)` | Totals, payments, credit limits, journal lines, allocations | `sales.total`, `purchases.total`, `credit_notes.total`, `payments.total`, `payment_tenders.amount`, `journal_lines.debit`, `journal_lines.credit`, `ledger_allocations.amount`, `customers.credit_limit` |
+| `numeric(12,2)` | Unit prices and unit costs | `products.price`, `products.cost`, `product_supplier_costs.*_cost`, `sale_items.unit_price`, `credit_note_items.unit_price`, `purchase_items.unit_cost`, `purchase_order_items.unit_cost`, `purchase_return_items.unit_cost` |
+| `numeric(12,3)` | Quantities and stock bounds | `sale_items.quantity`, `stock_movements.quantity`, `products.min_stock`, `products.max_stock`, `purchase_order_items.quantity` |
+| `numeric(14,2)` | Totals, payments, credit limits, journal lines, allocations | `sales.total`, `purchases.total`, `purchase_orders.total`, `credit_notes.total`, `payments.total`, `payment_tenders.amount`, `journal_lines.debit`, `journal_lines.credit`, `ledger_allocations.amount`, `customers.credit_limit` |
 
 **Unit.** Every money column is a decimal with two fractional digits, and every
 quantity a decimal with three. Rust uses `rust_decimal::Decimal`, and decimals
@@ -584,7 +656,7 @@ cross HTTP as strings, never floats.
 
 ## Invariants
 
-Completed documents enforce completeness at the schema level:
+Document headers and lines enforce these constraints at the schema level:
 
 | Constraint | Rule |
 |---|---|
@@ -615,6 +687,19 @@ Completed documents enforce completeness at the schema level:
 | `purchase_items_product_name_not_blank` | `btrim(product_name) <> ''` |
 | `purchase_items_sku_not_blank` | `sku IS NULL OR btrim(sku) <> ''` |
 | `purchase_items_unit_code_not_blank` | `btrim(unit_code) <> ''` |
+| `purchase_orders_status_valid` | `status IN ('draft', 'confirmed', 'converted', 'cancelled')` |
+| `purchase_orders_doc_number_matches_status` | `(status = 'draft' AND doc_number IS NULL) OR (status <> 'draft' AND doc_number IS NOT NULL)` |
+| `purchase_orders_doc_number_positive` | `doc_number IS NULL OR doc_number > 0` |
+| `purchase_orders_supplier_name_not_blank` | `supplier_name IS NULL OR btrim(supplier_name) <> ''` |
+| `purchase_orders_supplier_tax_id_not_blank` | `supplier_tax_id IS NULL OR btrim(supplier_tax_id) <> ''` |
+| `purchase_orders_supplier_name_required` | `status = 'draft' OR supplier_name IS NOT NULL` |
+| `purchase_orders_total_not_negative` | `total >= 0` |
+| `purchase_orders_status_audit_consistent` | `draft` has no confirm/cancel/convert audit fields; `confirmed` has `confirmed_at/by` only; `converted` adds `converted_at`; `cancelled` keeps `confirmed_at/by` and has `cancelled_at/by` instead of `converted_at` |
+| `purchase_order_items_product_name_not_blank` | `btrim(product_name) <> ''` |
+| `purchase_order_items_sku_not_blank` | `sku IS NULL OR btrim(sku) <> ''` |
+| `purchase_order_items_unit_code_not_blank` | `btrim(unit_code) <> ''` |
+| `purchase_order_items_quantity_positive` | `quantity > 0` |
+| `purchase_order_items_unit_cost_positive` | `unit_cost > 0` |
 | `credit_notes_doc_number_positive` | `doc_number > 0` |
 | `purchase_returns_doc_number_positive` | `doc_number > 0` |
 | `credit_note_items_product_name_not_blank` | `btrim(product_name) <> ''` |
@@ -703,11 +788,31 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   indexes `credit_note_items_sale_item_idx` (`:1531`) and
   `purchase_return_items_purchase_item_idx` (`:1706`) back the per-line sums and
   lookups.
-- **Actor foreign keys**: all nine operational/ledger actor columns
+- **Purchase-order immutability and 1:1 link**: `purchase_orders_prevent_closed_mutation`
+  (`purchase_orders_closed_are_immutable`) allows `draft -> confirmed` and
+  `draft -> draft` updates, allows a `draft` `DELETE`, and lets a `confirmed`
+  row move only to `converted` or `cancelled` while leaving `id`, `doc_number`,
+  `supplier_id`, supplier snapshots, `total`, `note`, `created_by`, `created_at`,
+  `confirmed_by` and `confirmed_at` unchanged; every other update or non-draft
+  delete raises. `purchase_order_items_prevent_closed_mutation`
+  (`purchase_order_items_closed_order_are_immutable`) takes the parent order
+  `FOR SHARE` and rejects inserts, updates or deletes once the parent is not a
+  `draft`. `purchases.purchase_order_id` is a nullable `ON DELETE RESTRICT` FK
+  with partial unique index `purchases_one_per_purchase_order`, enforcing one
+  purchase per Pedido and one Pedido per purchase. Migration 0004 redefines
+  `purchases_one_open_draft_per_user_idx` as a partial unique index on
+  `created_by` `WHERE status = 'draft' AND purchase_order_id IS NULL`, so the
+  one-open-manual-draft rule ignores linked conversion drafts and both can
+  coexist for the same user. `product_supplier_costs.is_preferred` is guarded by
+  partial unique index `product_supplier_costs_one_preferred_per_product` on
+  `(product_id) WHERE is_preferred`.
+- **Actor foreign keys**: all twelve operational/ledger actor columns
   (`sales.created_by`, `sales.completed_by`, `purchases.created_by`,
-  `purchases.completed_by`, `credit_notes.created_by`,
-  `purchase_returns.created_by`, `stock_movements.created_by`,
-  `journal_entries.created_by`, `payments.created_by`) enforce
+  `purchases.completed_by`, `purchase_orders.created_by`,
+  `purchase_orders.confirmed_by`, `purchase_orders.cancelled_by`,
+  `credit_notes.created_by`, `purchase_returns.created_by`,
+  `stock_movements.created_by`, `journal_entries.created_by`,
+  `payments.created_by`) enforce
   `REFERENCES public.users(id) ON DELETE RESTRICT`, consistent with soft
   deactivation (`users.is_active`); `login_attempts.username` remains
   intentionally unlinked from `users`.
@@ -766,22 +871,26 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   `supplier_payment`, `supplier_credit_refund`) reference a journal entry whose
   lines touch that party's `ledger_account_id`.
 - **Sequential document numbers & UI prefixes**: `sales.doc_number`,
-  `purchases.doc_number`, `credit_notes.doc_number`,
-  `purchase_returns.doc_number`, and `payments.doc_number` store plain positive
-  `bigint` values from independent PostgreSQL sequences
-  (`sales_doc_number_seq`, `purchases_doc_number_seq`,
-  `credit_notes_doc_number_seq`, `purchase_returns_doc_number_seq`,
-  `payments_doc_number_seq`) — `NULL` on open sale/purchase drafts and assigned
-  on completion or issue without zero-padding or stored prefixes. The UI formats
-  them per active locale via `formatDocNumber`
-  (`frontend/src/lib/i18n/core.ts`): `en` uses `S-`, `P-`, `CN-`, `PR-`, `PAY-`;
-  `es` uses `V-`, `C-`, `NC-`, `DP-`, `PAG-`.
+  `purchases.doc_number`, `purchase_orders.doc_number`,
+  `credit_notes.doc_number`, `purchase_returns.doc_number`, and
+  `payments.doc_number` store plain positive `bigint` values from independent
+  PostgreSQL sequences (`sales_doc_number_seq`, `purchases_doc_number_seq`,
+  `purchase_orders_doc_number_seq`, `credit_notes_doc_number_seq`,
+  `purchase_returns_doc_number_seq`, `payments_doc_number_seq`) — `NULL` on
+  open sale, purchase and Pedido drafts and assigned on completion,
+  confirmation or issue without zero-padding or stored prefixes. The UI formats
+  the sale, purchase, return and payment numbers per active locale via
+  `formatDocNumber` (`frontend/src/lib/i18n/core.ts`): `en` uses `S-`, `P-`,
+  `CN-`, `PR-`, `PAY-`; `es` uses `V-`, `C-`, `NC-`, `DP-`, `PAG-`. A Pedido
+  `doc_number` is shown as `#N` in `en` and `N.º N` in `es`, without a
+  localized prefix.
 
 Quantity rules follow the product's unit (`docs/adr/0014-quantity-rules-follow-the-product-unit.md`):
 - **No quantity row for a service** across `stock_movements`, `sale_items`,
-  `purchase_items`, `credit_note_items`, and `purchase_return_items`.
+  `purchase_items`, `purchase_order_items`, `credit_note_items`, and
+  `purchase_return_items`.
 - **Whole quantities for non-fractional units** (`allows_fractional = false`),
-  including `products.min_stock`.
+  including `products.min_stock` and `products.max_stock`.
 - **No unit change or service conversion** that would orphan existing history:
   a product cannot move to a non-fractional unit while fractional quantities
   exist, and cannot become a service while any stock movement or document line

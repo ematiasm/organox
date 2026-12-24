@@ -3,9 +3,12 @@ title: Purchases
 owner: TBD
 sources:
   - src/purchases/**
+  - src/purchase_orders/**
   - src/ledger/**
   - migrations/0001_init.sql
-verified: f53bfa9
+  - migrations/0003_purchase_orders.sql
+  - migrations/0004_purchase_order_conversion.sql
+verified: 48087a6
 status: current
 ---
 
@@ -16,7 +19,8 @@ status: current
 Purchase orders resolve a product's supplier by preferring its explicit
 preferred supplier, then its sole active supplier, and otherwise falling back
 to the store-wide `order_supplier_fallback` setting (`GET`/`PATCH
-/api/v1/settings`, owner-only updates; `Settings → Pedidos` in the UI):
+/api/v1/settings`, owner-only updates; `Settings → Orders` in the UI, labelled
+`Pedidos` in Spanish):
 
 - `last_supplier` (default): the active supplier of the latest completed
   purchase; an exact tie leaves the supplier unassigned.
@@ -33,7 +37,31 @@ generations started after it changes.
 A Pedido is its own document (`purchase_orders` / `purchase_order_items`),
 separate from `purchases`. Drafts generated from stock bounds never write
 `stock_movements` or any ledger entry; only completing the linked Compra moves
-stock and the ledger. Any authenticated session may use the Pedidos routes.
+stock and the ledger. Any authenticated session may use the Pedidos routes; the
+UI workspace is `/operations/orders` (navigation `Purchase orders` / `Pedidos`).
+
+Lifecycle in one place:
+
+```mermaid
+stateDiagram-v2
+    [*] --> draft: POST /api/v1/purchase-orders
+    draft --> confirmed: POST /{id}/confirm (assigns doc_number, freezes snapshots)
+    draft --> [*]: DELETE /{id} (discard)
+    confirmed --> converted: linked purchase completes
+    confirmed --> cancelled: POST /{id}/cancel
+    converted --> [*]
+    cancelled --> [*]
+```
+
+- `draft` is editable (`PATCH` note, add/update/remove lines) and discardable.
+- `confirmed` is frozen and keeps counting as pending; it can be cancelled
+  (keeping its `doc_number`) or converted 1:1 into a linked purchase draft.
+- `converted` happens only when the linked purchase completes; `cancelled`
+  ends a confirmed order that was never converted. Neither state is editable.
+- Manual purchase drafts and linked conversion drafts are separate: migration
+  0004 scopes the one-open-manual-draft uniqueness index to
+  `purchase_order_id IS NULL`, so a user can hold one manual draft and any
+  number of linked conversion drafts at once.
 
 ### Generation preview
 
@@ -43,7 +71,9 @@ whose current stock (derived from `stock_movements`) is `<= min_stock`.
 
 - `pending_quantity` is the sum of quantities on `purchase_order_items` whose
   order status is `draft` or `confirmed`, across all suppliers. Converted and
-  cancelled orders are excluded, and purchase drafts never count.
+  cancelled orders are excluded, and purchase drafts never count. A confirmed
+  order converted to a purchase draft stays pending until that purchase
+  completes.
 - `suggested_quantity = max_stock - (current_stock + pending_quantity)`; lines
   with a non-positive suggestion are omitted.
 - Each line carries product identity/snapshot fields (`product_id`,
@@ -73,8 +103,9 @@ creation. Resolution is computed per generation and never writes
 ### Creating drafts from the preview
 
 `POST /api/v1/purchase-orders` accepts a list of selected lines — `[{product_id,
-supplier_id, quantity, unit_cost?}]` (a `{ "lines": [...] }` wrapper and
-`unit_cost` omitted are also accepted; decimals are strings):
+supplier_id, quantity, unit_cost?}]` (a `{ "lines": [...] }` or
+`{ "items": [...] }` wrapper and `unit_cost` omitted are also accepted; decimals
+are strings):
 
 - Empty lines are rejected (`422`); there is no manual empty Pedido.
 - Lines are grouped by supplier and one `draft` order per supplier is created
@@ -98,8 +129,9 @@ returning `{ items, limit, offset, total }`). `GET /api/v1/purchase-orders/{id}`
 returns the full order with its items, supplier snapshot, `status`
 (`draft` | `confirmed` | `converted` | `cancelled`), `doc_number`, `total`,
 audit fields (`created_by/at`, `confirmed_by/at`, `cancelled_by/at`,
-`converted_at`, `updated_at`), and the linked `purchase_id` when converted
-(`404` for an unknown id).
+`converted_at`, `updated_at`), and the linked `purchase_id` when a linked
+purchase exists (set on conversion, cleared when that purchase draft is
+discarded); an unknown id is `404`.
 
 ### Draft editing and manual lines
 
@@ -166,7 +198,9 @@ half-away-from-zero). Pedidos never write stock movements or ledger entries.
   detail including `purchase_id`; the Pedido stays `confirmed` and pending.
 - Deleting the linked purchase draft through the normal purchase discard path
   frees the link and leaves the Pedido `confirmed`, so it can be converted
-  again or cancelled.
+  again or cancelled. Linked conversion drafts may coexist with the acting
+  user's one open manual purchase draft (the manual uniqueness index ignores
+  rows with `purchase_order_id IS NOT NULL`, migration 0004).
 - Completing the linked purchase transitions that Pedido from `confirmed` to
   `converted` (setting `converted_at`) in the same completion transaction.
   Any failed completion rolls back both; an idempotent completion replay does
@@ -174,6 +208,23 @@ half-away-from-zero). Pedidos never write stock movements or ledger entries.
   from the Pedido and still update `product_supplier_costs` normally without
   changing the frozen Pedido items or snapshots. After completion the Pedido
   is no longer pending in the generation preview.
+
+### Pedidos API summary
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | `/api/v1/purchase-orders/generation-preview` | Eligible low-stock products with pending subtraction, resolved supplier and estimated cost |
+| POST | `/api/v1/purchase-orders` | Create one draft Pedido per supplier from selected lines (`201`) |
+| GET | `/api/v1/purchase-orders` | Paginated list newest first |
+| GET | `/api/v1/purchase-orders/{id}` | Full order with items, snapshots, audit fields and linked `purchase_id` |
+| PATCH | `/api/v1/purchase-orders/{id}` | Update or clear a draft note |
+| DELETE | `/api/v1/purchase-orders/{id}` | Discard a draft (`204`) |
+| POST | `/api/v1/purchase-orders/{id}/items` | Add a manual draft line |
+| PATCH | `/api/v1/purchase-orders/{id}/items/{item_id}` | Update a draft line quantity/cost |
+| DELETE | `/api/v1/purchase-orders/{id}/items/{item_id}` | Remove a draft line |
+| POST | `/api/v1/purchase-orders/{id}/confirm` | Confirm a draft, assign `doc_number`, freeze snapshots |
+| POST | `/api/v1/purchase-orders/{id}/cancel` | Cancel a confirmed order (keeps `doc_number`) |
+| POST | `/api/v1/purchase-orders/{id}/convert` | Create the linked draft purchase 1:1 |
 
 ## The central decision: the purchase draft lives on the server
 
@@ -261,10 +312,11 @@ ledger and are rejected with `409`. Inactive products are rejected both when
 adding lines and again under a row lock at completion.
 
 That refusal now also holds in the database, not only in this service: a
-trigger on `purchase_items` (one function shared by all five quantity tables)
-raises `23514` (`a service does not track stock: only products record
-quantities`) for any quantity row naming a service, so direct SQL cannot put a
-service on a purchase line either.
+trigger on `purchase_items` (one function shared by all six quantity tables:
+`stock_movements`, `sale_items`, `purchase_items`, `purchase_order_items`,
+`credit_note_items` and `purchase_return_items`) raises `23514` (`a service does
+not track stock: only products record quantities`) for any quantity row naming
+a service, so direct SQL cannot put a service on a purchase line either.
 
 ## Whole quantities follow the product's unit
 
@@ -570,7 +622,7 @@ All routes require a session (`401` without a cookie). Errors use
 | POST | `/api/v1/purchases/{id}/items` | Adds a line (if already present, adds quantity and updates `unit_cost`) |
 | PUT | `/api/v1/purchases/{id}/items/{product_id}` | Sets `quantity` (`> 0`) and `unit_cost` |
 | DELETE | `/api/v1/purchases/{id}/items/{product_id}` | Removes the line |
-| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase and assigns `doc_number` from `purchases_doc_number_seq` (`payments` with optional tender `reference_number` <= 120 chars and `note` <= 500 chars; oversized values return `400`, optional `on_account`, optional `note`, optional `purchase_date`, optional `external_reference`, optional tri-state `due_date`, optional `idempotency_key`), writes `stock_movements`, `product_supplier_costs` (for `unit_cost > 0`), a balanced `journal_entry` (Option A `charge` + upfront `payment`/`cash_leg` + automatic `credit_applied`), and an operational `payments` header (`purchase_payment`) + `payment_tenders` when upfront tenders are paid, returning `doc_number`, `payment_id`, `payment_doc_number`, and `cost_changes[]` for lines differing from `products.cost` |
+| POST | `/api/v1/purchases/{id}/complete` | Completes the purchase and assigns `doc_number` from `purchases_doc_number_seq` (`payments` with optional tender `reference_number` <= 120 chars and `note` <= 500 chars; oversized values return `400`, optional `on_account`, optional `note`, optional `purchase_date`, optional `external_reference`, optional tri-state `due_date`, optional `idempotency_key`), writes `stock_movements`, `product_supplier_costs` (for `unit_cost > 0`), a balanced `journal_entry` (Option A `charge` + upfront `payment`/`cash_leg` + automatic `credit_applied`), and an operational `payments` header (`purchase_payment`) + `payment_tenders` when upfront tenders are paid, returning `doc_number`, `payment_id`, `payment_doc_number`, and `cost_changes[]` for lines differing from `products.cost`; when the purchase is linked to a Pedido (`purchase_order_id`), the same transaction marks that Pedido `converted` |
 | POST | `/api/v1/purchases/{id}/cancel` | Discards a `draft` by physically deleting it and its items (`204`, without consuming a `doc_number`); `409` on completed, `404` if missing |
 
 ## What is missing
@@ -605,5 +657,7 @@ stateDiagram-v2
 | `draft` -> `completed` | `POST /api/v1/purchases/{id}/complete` | `purchases FOR UPDATE` + `PurchaseStatus::is_editable()`; closing `UPDATE` repeats `status = 'draft'`; supplier attached; at least one line; every product active and not a service; `Σ payments + on_account == total`; a positive-total purchase takes the supplier `ledger_account_id` advisory lock and `suppliers FOR UPDATE` verifies active supplier on both cash and on-account paths (a zero-total purchase still locks `suppliers FOR UPDATE`) | `src/purchases/repository.rs` (`lock_draft`, `load_draft_lines`, `lock_products_and_compute_total`, `close_purchase`, `complete`) |
 | `draft` -> (deleted) | `POST /api/v1/purchases/{id}/cancel` | `DELETE FROM purchases WHERE id = $1 AND status = 'draft'` (cascades `purchase_items` via `ON DELETE CASCADE`); if 0 rows affected, checks `EXISTS`: existing completed row answers `NotEditable` (`409`), missing row answers `NotFound` (`404`) | `src/purchases/repository.rs` `cancel` |
 | `completed` -> anything | — | refused: trigger `purchases_prevent_closed_mutation` (`purchases_closed_are_immutable`) raises `closed purchases are immutable` on every `UPDATE` and `DELETE` of a non-draft row (firing `BEFORE DELETE` so FK cascade never touches completed `purchase_items`) | `migrations/0001_init.sql` `purchases_closed_are_immutable` |
+
+A `draft` with `purchase_order_id` set is a linked conversion draft: it is created by `POST /api/v1/purchase-orders/{id}/convert`, coexists with the operator's one open manual draft, and on `complete` transitions the Pedido from `confirmed` to `converted` in the same transaction (an idempotent replay does not attempt a second transition).
 
 **Findings.** None found.

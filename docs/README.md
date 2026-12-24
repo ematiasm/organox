@@ -1,6 +1,6 @@
 # organox — documentation
 
-organox is single-tenant business management for one SMB: catalog and stock, point-of-sale sales, purchases, and the customer and supplier accounts that settle them. It is a Rust backend (Axum + SQLx + PostgreSQL) that serves a static SvelteKit SPA from the same origin (`README.md:1-5`).
+organox is single-tenant business management for one SMB: catalog and stock, point-of-sale sales, purchases and purchase orders, and the customer and supplier accounts that settle them. It is a Rust backend (Axum + SQLx + PostgreSQL) that serves a static SvelteKit SPA from the same origin (`README.md:1-5`).
 
 ## Start here
 
@@ -20,7 +20,7 @@ Two conventions, and the reason for the second:
 The 13 feature documents predate this tree, run from 133 to 690 lines each, and are linked from the repository `README.md`; the code is organised by domain module under `src/` (`src/lib.rs:3-30`) with the routes merged under `/api/v1` (`src/routes.rs:196-225`). Moving them into per-feature folders would have split the same facts across a second home for no gain, so each feature keeps one document, and the material that would have been `data.md` / `states.md` / `flows.md` lives in exactly one place:
 
 - **tables, columns, writers and money rules** → [data-model.md](data-model.md);
-- **lifecycles** → a `## Lifecycle` section inside the feature document that owns the state: the `status` column (`text` with `CHECK (status IN ('draft', 'completed'))`) for sales and purchases, and for auth the activity flag plus the session row — `users.is_active` is a `boolean` and a session is live while `expires_at > now()` (`docs/auth.md:331-338`);
+- **lifecycles** → a `## Lifecycle` section inside the feature document that owns the state: the `status` column (`text` with `CHECK (status IN ('draft', 'completed'))`) for sales and purchases, the four-state `purchase_orders.status` (`draft`, `confirmed`, `converted`, `cancelled`), and for auth the activity flag plus the session row — `users.is_active` is a `boolean` and a session is live while `expires_at > now()` (`docs/auth.md:331-338`);
 - **flows** → the sequence the feature document already narrates, quoted against the service functions that perform it.
 
 ## Features
@@ -35,7 +35,8 @@ The 13 feature documents predate this tree, run from 133 to 690 lines each, and 
 | Credit notes | Reversing a completed sale, and where the surplus goes | [credit-notes.md](credit-notes.md) |
 | Customers | Counterparty records, deactivation, search | [customers.md](customers.md) |
 | Customer accounts | Credit sales, receipts, allocations, receivables, aging | [customer-accounts.md](customer-accounts.md) |
-| Purchases | Supplier documents, external reference, completion | [purchases.md](purchases.md) |
+| Purchases | Supplier documents, external reference, completion, linked conversion drafts | [purchases.md](purchases.md) |
+| Purchase orders (Pedidos) | Generated draft orders from stock min/max, preferred/fallback supplier, confirmation, cancellation and 1:1 conversion to a purchase | [purchases.md](purchases.md#purchase-orders-pedidos-generated-drafts) |
 | Purchase returns | Returning goods against a completed purchase | [purchase-returns.md](purchase-returns.md) |
 | Suppliers | Counterparty records and terms | [suppliers.md](suppliers.md) |
 | Supplier accounts | On-account purchases, payments, payables, aging | [supplier-accounts.md](supplier-accounts.md) |
