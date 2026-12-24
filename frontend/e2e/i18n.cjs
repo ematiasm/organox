@@ -81,7 +81,7 @@ async function main() {
 	// Seeded fixture: one product whose price exercises the thousands separator.
 	const created = await api(page, '/api/v1/products', {
 		method: 'POST',
-		body: { kind: 'product', name: PRODUCT, sku: SKU, price: '1500.50', min_stock: '0' }
+		body: { kind: 'product', name: PRODUCT, sku: SKU, price: '1500.50', min_stock: '0', max_stock: '0' }
 	});
 	if (created.status !== 201) {
 		console.error(`could not seed a product: ${created.status} ${JSON.stringify(created.body)}`);
