@@ -139,7 +139,7 @@ pub async fn pending_quantities(pool: &PgPool) -> Result<HashMap<Uuid, Decimal>,
         r#"
         SELECT
             poi.product_id,
-            COALESCE(SUM(poi.quantity), 0)::numeric(12, 3) AS "pending!: Decimal"
+            COALESCE(SUM(poi.quantity), 0) AS "pending!: Decimal"
         FROM purchase_order_items poi
         JOIN purchase_orders po ON po.id = poi.purchase_order_id
         WHERE po.status IN ('draft', 'confirmed')

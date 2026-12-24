@@ -9817,7 +9817,7 @@
               "string",
               "null"
             ],
-            "description": "`product_supplier_costs.current_cost` for the resolved supplier, else\n`products.cost` (nullable).",
+            "description": "Positive `product_supplier_costs.current_cost` for the resolved\nsupplier, else positive `products.cost` when no supplier is resolved;\n`null` when neither is positive.",
             "example": "12.50"
           },
           "max_stock": {

@@ -209,8 +209,9 @@ pub struct GenerationPreviewLineResponse {
     pub supplier_id: Option<Uuid>,
     pub supplier_name: Option<String>,
     pub resolution_reason: SupplierResolutionReason,
-    /// `product_supplier_costs.current_cost` for the resolved supplier, else
-    /// `products.cost` (nullable).
+    /// Positive `product_supplier_costs.current_cost` for the resolved
+    /// supplier, else positive `products.cost` when no supplier is resolved;
+    /// `null` when neither is positive.
     #[schema(value_type = Option<String>, example = "12.50")]
     pub estimated_unit_cost: Option<String>,
 }

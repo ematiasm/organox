@@ -63,6 +63,21 @@ stateDiagram-v2
   `purchase_order_id IS NULL`, so a user can hold one manual draft and any
   number of linked conversion drafts at once.
 
+#### Deployment note: migration 0004 rolling upgrades
+
+`migrations/0004_purchase_order_conversion.sql` drops and recreates
+`purchases_one_open_draft_per_user_idx` with the predicate
+`status = 'draft' AND purchase_order_id IS NULL`, while the previous
+application revision still declares `ON CONFLICT (created_by) WHERE status =
+'draft'`. Once 0004 has run, the stale predicate no longer matches the
+recreated index, so every manual `POST /api/v1/purchases/draft` handled by a
+still-serving old instance fails with PostgreSQL `42P10` (no unique or
+exclusion constraint matching the `ON CONFLICT` specification) and returns a
+5xx until that instance is replaced. Stop old instances before migrating, or
+replace them immediately after 0004 runs, so the mixed-version window does not
+leave manual draft opens failing. Current instances match the recreated index
+and single-version deploy/startup sequences are unaffected.
+
 ### Generation preview
 
 `GET /api/v1/purchase-orders/generation-preview` returns `{ lines: [...] }` for
@@ -80,8 +95,10 @@ whose current stock (derived from `stock_movements`) is `<= min_stock`.
   `product_name`, `product_sku`), `unit_code`, `unit_allows_fractional`,
   `current_stock`, `min_stock`, `max_stock`, `pending_quantity`,
   `suggested_quantity`, resolved `supplier_id`/`supplier_name`,
-  `resolution_reason`, and nullable `estimated_unit_cost` (the resolved
-  product-supplier `current_cost` when present, otherwise `products.cost`).
+  `resolution_reason`, and nullable `estimated_unit_cost` (a positive
+  `product_supplier_costs.current_cost` for the resolved supplier, otherwise a
+  positive `products.cost` when no supplier is resolved; `null` when the
+  applicable cost is non-positive).
 
 Supplier resolution considers active suppliers that have a
 `product_supplier_costs` row for the product:
@@ -117,8 +134,9 @@ are strings):
   non-positive or over-precision quantities, fractional quantities for
   non-fractional units, duplicate products within the same supplier order,
   non-positive/invalid provided `unit_cost`, and a missing positive estimated
-  cost (derived from the product-supplier `current_cost` for that pair, else
-  `products.cost`).
+  cost (derived from the product-supplier `current_cost` for that pair when
+  present — a present non-positive value is rejected without falling back to
+  `products.cost` — else a positive `products.cost`).
 - The response is `201` with `{ orders: [...] }`; stock movements, ledger
   entries, and `purchases` are untouched.
 

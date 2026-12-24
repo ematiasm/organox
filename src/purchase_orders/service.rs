@@ -214,7 +214,10 @@ pub async fn generation_preview(
         };
         let (resolved, reason) =
             resolve_supplier(&active, fallback, &latest_completed_supplier_ids);
-        let estimated_unit_cost = resolved.map(|row| row.current_cost).or(candidate.cost);
+        let estimated_unit_cost = resolved
+            .map(|row| row.current_cost)
+            .or(candidate.cost)
+            .filter(|cost| *cost > Decimal::ZERO);
 
         lines.push(GenerationPreviewLine {
             product_id: candidate.id,

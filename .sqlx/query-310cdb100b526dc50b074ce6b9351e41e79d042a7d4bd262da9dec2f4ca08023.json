@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            poi.product_id,\n            COALESCE(SUM(poi.quantity), 0)::numeric(12, 3) AS \"pending!: Decimal\"\n        FROM purchase_order_items poi\n        JOIN purchase_orders po ON po.id = poi.purchase_order_id\n        WHERE po.status IN ('draft', 'confirmed')\n        GROUP BY poi.product_id\n        ",
+  "query": "\n        SELECT\n            poi.product_id,\n            COALESCE(SUM(poi.quantity), 0) AS \"pending!: Decimal\"\n        FROM purchase_order_items poi\n        JOIN purchase_orders po ON po.id = poi.purchase_order_id\n        WHERE po.status IN ('draft', 'confirmed')\n        GROUP BY poi.product_id\n        ",
   "describe": {
     "columns": [
       {
@@ -29,5 +29,5 @@
       null
     ]
   },
-  "hash": "5febbb3fb6e748340fc0620dc372b79deadd772b06bb330dee7e33f6196d4c3d"
+  "hash": "310cdb100b526dc50b074ce6b9351e41e79d042a7d4bd262da9dec2f4ca08023"
 }
