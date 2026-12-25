@@ -17,7 +17,8 @@
                 "revenue",
                 "purchases",
                 "expense",
-                "adjustment"
+                "adjustment",
+                "expense_payable"
               ]
             }
           }

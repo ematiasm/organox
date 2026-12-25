@@ -82,6 +82,23 @@ impl Role {
     pub fn can_view_trial_balance(self) -> bool {
         matches!(self, Role::Owner)
     }
+
+    /// Expense categories are an owner-managed catalog: managers pick from
+    /// them but cannot create, edit, or deactivate them.
+    pub fn can_manage_expense_categories(self) -> bool {
+        matches!(self, Role::Owner)
+    }
+
+    /// Voiding an expense reverses its accrual and is owner-only.
+    pub fn can_void_expenses(self) -> bool {
+        matches!(self, Role::Owner)
+    }
+
+    /// The consolidated outflows summary exposes store-wide totals and is
+    /// owner-only.
+    pub fn can_view_expenses_summary(self) -> bool {
+        matches!(self, Role::Owner)
+    }
 }
 
 impl fmt::Display for Role {
@@ -151,6 +168,18 @@ impl User {
     pub fn can_view_trial_balance(&self) -> bool {
         self.role.can_view_trial_balance()
     }
+
+    pub fn can_manage_expense_categories(&self) -> bool {
+        self.role.can_manage_expense_categories()
+    }
+
+    pub fn can_void_expenses(&self) -> bool {
+        self.role.can_void_expenses()
+    }
+
+    pub fn can_view_expenses_summary(&self) -> bool {
+        self.role.can_view_expenses_summary()
+    }
 }
 
 /// Session lifetime. Sliding: each valid request extends it.
@@ -171,4 +200,20 @@ pub const SESSION_REFRESH_INTERVAL: Duration = Duration::from_secs(60 * 60); // 
 pub struct Session {
     pub user_id: Uuid,
     pub expires_at: DateTime<Utc>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Role;
+
+    #[test]
+    fn expense_capabilities_are_owner_only() {
+        assert!(Role::Owner.can_manage_expense_categories());
+        assert!(Role::Owner.can_void_expenses());
+        assert!(Role::Owner.can_view_expenses_summary());
+
+        assert!(!Role::Manager.can_manage_expense_categories());
+        assert!(!Role::Manager.can_void_expenses());
+        assert!(!Role::Manager.can_view_expenses_summary());
+    }
 }

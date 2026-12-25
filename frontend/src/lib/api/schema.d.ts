@@ -459,6 +459,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/expense-categories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List expense categories in deterministic alphabetical order. */
+        get: operations["expenses_list_categories"];
+        put?: never;
+        /** Create an expense category (`owner`-only). */
+        post: operations["expenses_create_category"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/expense-categories/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Rename and/or deactivate/reactivate an expense category (`owner`-only). */
+        patch: operations["expenses_update_category"];
+        trace?: never;
+    };
     "/api/v1/ledger/trial-balance": {
         parameters: {
             query?: never;
@@ -2468,6 +2503,9 @@ export interface components {
             /** @description Optional and unique when present. An empty string means "no document". */
             tax_id?: string | null;
         };
+        CreateExpenseCategoryRequest: {
+            name: string;
+        };
         CreatePaymentMethodRequest: {
             name: string;
             /** Format: uuid */
@@ -2882,6 +2920,19 @@ export interface components {
             /** @description `true` if the existing open draft was reused. */
             reused: boolean;
         };
+        ExpenseCategoryListResponse: {
+            items: components["schemas"]["ExpenseCategoryResponse"][];
+        };
+        ExpenseCategoryResponse: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            is_active: boolean;
+            name: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
         GenerationPreviewLineResponse: {
             /** @example 2 */
             current_stock: string;
@@ -2919,7 +2970,7 @@ export interface components {
             id: string;
         };
         /** @enum {string} */
-        LedgerAccountKind: "wallet" | "customer_ar" | "supplier_ap" | "revenue" | "purchases" | "expense" | "adjustment";
+        LedgerAccountKind: "wallet" | "customer_ar" | "supplier_ap" | "revenue" | "purchases" | "expense" | "adjustment" | "expense_payable";
         LoginRequest: {
             password: string;
             /** @example owner */
@@ -4983,6 +5034,10 @@ export interface components {
             /** @description `null` means "leave the document as it is", never "clear it". */
             tax_id?: string | null;
         };
+        UpdateExpenseCategoryRequest: {
+            is_active?: boolean | null;
+            name?: string | null;
+        };
         UpdatePaymentMethodRequest: {
             is_active?: boolean | null;
             name?: string | null;
@@ -6565,6 +6620,170 @@ export interface operations {
             };
             /** @description Unknown customer or receipt */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    expenses_list_categories: {
+        parameters: {
+            query?: {
+                /** @description Include deactivated categories. Absent, only active categories are returned. */
+                include_inactive?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Expense categories */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseCategoryListResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    expenses_create_category: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateExpenseCategoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Expense category created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseCategoryResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can manage expense categories */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense category name already in use */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    expenses_update_category: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Expense category ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateExpenseCategoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Expense category updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseCategoryResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can manage expense categories */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense category name already in use */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
