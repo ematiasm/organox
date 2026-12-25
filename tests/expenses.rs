@@ -1824,3 +1824,423 @@ async fn pay_expense_idempotent_replay_succeeds_after_method_and_wallet_deactiva
     assert!(content_type.starts_with("application/problem+json"));
     assert_eq!(write_counts(&pool).await, after_wallet);
 }
+
+// --- T4b: expense payment reversal, wallet drill-down, and read enrichment --
+
+#[sqlx::test]
+async fn reverse_upfront_expense_payment_restores_wallet_reopens_expense_and_unblocks_void(
+    pool: PgPool,
+) {
+    let (owner, _) = owner_and_manager(&pool).await;
+    let wallet = create_wallet(&pool, &owner, "Cashbox").await;
+    let method = create_method(&pool, &owner, "Cash", wallet).await;
+    let (status, _, seeded) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/wallets/{wallet}/movements"),
+        Some(&owner),
+        Some(json!({ "kind": "adjustment_in", "amount": "500.00", "note": "Opening" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "seed wallet: {seeded}");
+
+    let upfront = payload(
+        UTILITIES,
+        "200.00",
+        vec![json!({ "payment_method_id": method, "amount": "200.00" })],
+    );
+    let (status, _, created) = post_expense(&pool, &owner, upfront).await;
+    assert_eq!(status, StatusCode::CREATED, "create upfront: {created}");
+    let expense_id = created["id"].as_str().unwrap().to_string();
+    let doc_number = created["doc_number"].as_i64().unwrap();
+    assert_eq!(created["status"], "paid");
+    assert_eq!(created["paid_total"], "200.00");
+    assert_eq!(created["outstanding_total"], "0.00");
+    let payment_id = created["payments"][0]["id"].as_str().unwrap().to_string();
+    let payment_doc_number = created["payments"][0]["doc_number"].as_i64().unwrap();
+    assert_eq!(wallet_balance(&pool, wallet).await, "300.00");
+
+    // Operational payment reads expose expense_id and expense_doc_number.
+    let (status, _, detail) =
+        get_json(&pool, &owner, &format!("/api/v1/payments/{payment_id}")).await;
+    assert_eq!(status, StatusCode::OK, "payment detail: {detail}");
+    assert_eq!(detail["kind"], "expense_payment");
+    assert_eq!(detail["expense_id"], expense_id);
+    assert_eq!(detail["expense_doc_number"], doc_number);
+    let (status, _, list) = get_json(&pool, &owner, "/api/v1/payments?kind=expense_payment").await;
+    assert_eq!(status, StatusCode::OK, "payment list: {list}");
+    assert_eq!(list["items"][0]["expense_id"], expense_id);
+    assert_eq!(list["items"][0]["expense_doc_number"], doc_number);
+
+    // Wallet movements expose the expense kind with expense_id on both query branches.
+    let (status, _, movements) = get_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/wallets/{wallet}/movements"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "movements: {movements}");
+    let rows = movements.as_array().unwrap();
+    assert_eq!(rows[0]["kind"], "expense");
+    assert_eq!(rows[0]["expense_id"], expense_id);
+    assert_eq!(rows[0]["payment_id"], payment_id);
+    let expense_move_id = rows[0]["id"].as_str().unwrap().to_string();
+    let (status, _, page2) = get_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/wallets/{wallet}/movements?limit=1&before_id={expense_move_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "movement page2: {page2}");
+    let page2 = page2.as_array().unwrap();
+    assert_eq!(page2.len(), 1);
+    assert_eq!(page2[0]["kind"], "adjustment_in");
+    assert!(page2[0]["expense_id"].is_null());
+
+    // Void is blocked while the upfront payment is active.
+    let void_uri = format!("/api/v1/expenses/{expense_id}/void");
+    let (status, _, blocked) = send(
+        &pool,
+        "POST",
+        &void_uri,
+        Some(&owner),
+        Some(json!({ "reason": "Wrong expense" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "void blocked: {blocked}");
+    assert_eq!(
+        blocked["detail"],
+        "cannot void an expense with active payments; reverse its payments first"
+    );
+
+    // Reverse the upfront payment with idempotency support.
+    let reverse_uri = format!("/api/v1/payments/{payment_id}/reverse");
+    let rev_body = json!({
+        "reason": "  Paid from wrong wallet  ",
+        "idempotency_key": "rev-expense-1"
+    });
+    let (status, _, reversed) = send(
+        &pool,
+        "POST",
+        &reverse_uri,
+        Some(&owner),
+        Some(rev_body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reverse: {reversed}");
+    assert_eq!(reversed["kind"], "expense_payment");
+    assert_eq!(reversed["is_reversed"], true);
+    assert_eq!(reversed["reversal_reason"], "Paid from wrong wallet");
+    assert_eq!(reversed["expense_id"], expense_id);
+    assert_eq!(reversed["expense_doc_number"], doc_number);
+    let reversal_entry_id = reversed["reversal_entry_id"].as_str().unwrap().to_string();
+
+    // Expense balance reopens and the payment is marked reversed in expense detail.
+    let (status, _, reopened) =
+        get_json(&pool, &owner, &format!("/api/v1/expenses/{expense_id}")).await;
+    assert_eq!(status, StatusCode::OK, "reopened: {reopened}");
+    assert_eq!(reopened["status"], "pending");
+    assert_eq!(reopened["paid_total"], "0.00");
+    assert_eq!(reopened["outstanding_total"], "200.00");
+    assert_eq!(reopened["is_voided"], false);
+    assert_eq!(reopened["payments"][0]["is_reversed"], true);
+    assert_eq!(
+        reopened["payments"][0]["reversal_reason"],
+        "Paid from wrong wallet"
+    );
+    assert_eq!(wallet_balance(&pool, wallet).await, "500.00");
+
+    // Wallet movements show reversal_in with expense_id and keyset paging works.
+    let (status, _, movements) = get_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/wallets/{wallet}/movements"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reversed movements: {movements}");
+    let rows = movements.as_array().unwrap();
+    assert_eq!(rows[0]["kind"], "reversal_in");
+    assert_eq!(rows[0]["amount"], "200.00");
+    assert_eq!(rows[0]["signed_amount"], "200.00");
+    assert_eq!(rows[0]["expense_id"], expense_id);
+    assert_eq!(rows[0]["payment_id"], payment_id);
+    assert_eq!(rows[0]["payment_doc_number"], payment_doc_number);
+    let newest_id = rows[0]["id"].as_str().unwrap().to_string();
+    let (status, _, page2) = get_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/wallets/{wallet}/movements?limit=1&before_id={newest_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reversed page2: {page2}");
+    let page2 = page2.as_array().unwrap();
+    assert_eq!(page2.len(), 1);
+    assert_eq!(page2[0]["kind"], "expense");
+    assert_eq!(page2[0]["expense_id"], expense_id);
+    assert_eq!(page2[0]["payment_id"], payment_id);
+
+    // Idempotent replay, payload mismatch, and duplicate reversal contracts.
+    let (status, _, replay) = send(&pool, "POST", &reverse_uri, Some(&owner), Some(rev_body)).await;
+    assert_eq!(status, StatusCode::OK, "replay: {replay}");
+    assert_eq!(replay["reversal_entry_id"], reversal_entry_id);
+    let before_conflicts = write_counts(&pool).await;
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &reverse_uri,
+        Some(&owner),
+        Some(json!({
+            "reason": "Different reason",
+            "idempotency_key": "rev-expense-1"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &reverse_uri,
+        Some(&owner),
+        Some(json!({ "reason": "Paid from wrong wallet" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(write_counts(&pool).await, before_conflicts);
+
+    // Once every active payment is reversed, the owner can void the expense.
+    let (status, _, voided) = send(
+        &pool,
+        "POST",
+        &void_uri,
+        Some(&owner),
+        Some(json!({ "reason": "Wrong expense" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "void after reversal: {voided}");
+    assert_eq!(voided["status"], "voided");
+    assert_eq!(voided["is_voided"], true);
+
+    let (status, _, trial) = get_json(&pool, &owner, "/api/v1/ledger/trial-balance").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(trial["is_balanced"], true);
+}
+
+#[sqlx::test]
+async fn reverse_deferred_expense_payments_reopens_balances_and_unblocks_void(pool: PgPool) {
+    let (owner, manager) = owner_and_manager(&pool).await;
+    let wallet = create_wallet(&pool, &owner, "Cashbox").await;
+    let method = create_method(&pool, &owner, "Cash", wallet).await;
+    let (status, _, created) =
+        post_expense(&pool, &owner, payload(UTILITIES, "150.00", vec![])).await;
+    assert_eq!(status, StatusCode::CREATED, "create deferred: {created}");
+    let expense_id = created["id"].as_str().unwrap().to_string();
+    let doc_number = created["doc_number"].as_i64().unwrap();
+    assert_eq!(created["status"], "pending");
+    let pay_uri = format!("/api/v1/expenses/{expense_id}/payments");
+
+    let (status, _, first_paid) = send(
+        &pool,
+        "POST",
+        &pay_uri,
+        Some(&manager),
+        Some(json!({
+            "payments": [{ "payment_method_id": method, "amount": "50.00" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "pay 50: {first_paid}");
+    assert_eq!(first_paid["status"], "partial");
+    assert_eq!(first_paid["paid_total"], "50.00");
+    let payment1_id = first_paid["payments"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (status, _, second_paid) = send(
+        &pool,
+        "POST",
+        &pay_uri,
+        Some(&owner),
+        Some(json!({
+            "payments": [{ "payment_method_id": method, "amount": "100.00" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "pay 100: {second_paid}");
+    assert_eq!(second_paid["status"], "paid");
+    assert_eq!(second_paid["paid_total"], "150.00");
+    let payment2_id = second_paid["payments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|payment| payment["total"].as_str() == Some("100.00"))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(wallet_balance(&pool, wallet).await, "-150.00");
+
+    let void_uri = format!("/api/v1/expenses/{expense_id}/void");
+    let (status, _, blocked) = send(
+        &pool,
+        "POST",
+        &void_uri,
+        Some(&owner),
+        Some(json!({ "reason": "Wrong expense" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "void blocked: {blocked}");
+
+    // Manager reverses the second payment; replay/mismatch/duplicate contracts hold.
+    let rev2_uri = format!("/api/v1/payments/{payment2_id}/reverse");
+    let rev2_body = json!({
+        "reason": "Second payment bounced",
+        "idempotency_key": "rev-deferred-2"
+    });
+    let (status, _, rev2) = send(
+        &pool,
+        "POST",
+        &rev2_uri,
+        Some(&manager),
+        Some(rev2_body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reverse second: {rev2}");
+    assert_eq!(rev2["is_reversed"], true);
+    assert_eq!(rev2["reversal_reason"], "Second payment bounced");
+    assert_eq!(rev2["expense_id"], expense_id);
+    assert_eq!(rev2["expense_doc_number"], doc_number);
+    let rev2_entry_id = rev2["reversal_entry_id"].as_str().unwrap().to_string();
+    let (status, _, replay) = send(&pool, "POST", &rev2_uri, Some(&manager), Some(rev2_body)).await;
+    assert_eq!(status, StatusCode::OK, "replay second: {replay}");
+    assert_eq!(replay["reversal_entry_id"], rev2_entry_id);
+    let before_conflicts = write_counts(&pool).await;
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &rev2_uri,
+        Some(&manager),
+        Some(json!({
+            "reason": "Different reason",
+            "idempotency_key": "rev-deferred-2"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &rev2_uri,
+        Some(&manager),
+        Some(json!({ "reason": "Second payment bounced" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(write_counts(&pool).await, before_conflicts);
+
+    let (status, _, partial_again) =
+        get_json(&pool, &owner, &format!("/api/v1/expenses/{expense_id}")).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "partial after first reverse: {partial_again}"
+    );
+    assert_eq!(partial_again["status"], "partial");
+    assert_eq!(partial_again["paid_total"], "50.00");
+    assert_eq!(partial_again["outstanding_total"], "100.00");
+    let payments = partial_again["payments"].as_array().unwrap();
+    let payment2 = payments
+        .iter()
+        .find(|payment| payment["id"].as_str() == Some(payment2_id.as_str()))
+        .unwrap();
+    assert_eq!(payment2["is_reversed"], true);
+    assert_eq!(payment2["reversal_reason"], "Second payment bounced");
+    let payment1 = payments
+        .iter()
+        .find(|payment| payment["id"].as_str() == Some(payment1_id.as_str()))
+        .unwrap();
+    assert_eq!(payment1["is_reversed"], false);
+    assert_eq!(wallet_balance(&pool, wallet).await, "-50.00");
+
+    // Owner reverses the first payment; the expense returns to pending.
+    let rev1_uri = format!("/api/v1/payments/{payment1_id}/reverse");
+    let (status, _, rev1) = send(
+        &pool,
+        "POST",
+        &rev1_uri,
+        Some(&owner),
+        Some(json!({ "reason": "First payment bounced" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reverse first: {rev1}");
+    assert_eq!(rev1["is_reversed"], true);
+    let (status, _, pending_again) =
+        get_json(&pool, &owner, &format!("/api/v1/expenses/{expense_id}")).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "pending after reverses: {pending_again}"
+    );
+    assert_eq!(pending_again["status"], "pending");
+    assert_eq!(pending_again["paid_total"], "0.00");
+    assert_eq!(pending_again["outstanding_total"], "150.00");
+    for payment in pending_again["payments"].as_array().unwrap() {
+        assert_eq!(payment["is_reversed"], true);
+    }
+    assert_eq!(wallet_balance(&pool, wallet).await, "0.00");
+
+    // Operational payment list enriches both payments with expense_id and doc number.
+    let (status, _, list) = get_json(&pool, &owner, "/api/v1/payments?kind=expense_payment").await;
+    assert_eq!(status, StatusCode::OK, "payment list: {list}");
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    for item in items {
+        assert_eq!(item["expense_id"], expense_id);
+        assert_eq!(item["expense_doc_number"], doc_number);
+        assert_eq!(item["is_reversed"], true);
+    }
+
+    // Wallet movements: two reversal_in rows then two expense rows via keyset paging.
+    let (status, _, page1) = get_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/wallets/{wallet}/movements?limit=2"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "movement page1: {page1}");
+    let page1 = page1.as_array().unwrap();
+    assert_eq!(page1.len(), 2);
+    for movement in page1 {
+        assert_eq!(movement["kind"], "reversal_in");
+        assert_eq!(movement["expense_id"], expense_id);
+    }
+    assert_eq!(page1[0]["payment_id"], payment1_id);
+    assert_eq!(page1[1]["payment_id"], payment2_id);
+    let last_page1_id = page1[1]["id"].as_str().unwrap();
+    let (status, _, page2) = get_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/wallets/{wallet}/movements?limit=2&before_id={last_page1_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "movement page2: {page2}");
+    let page2 = page2.as_array().unwrap();
+    assert_eq!(page2.len(), 2);
+    for movement in page2 {
+        assert_eq!(movement["kind"], "expense");
+        assert_eq!(movement["expense_id"], expense_id);
+    }
+
+    // All active payments are now reversed, so owner void succeeds.
+    let (status, _, voided) = send(
+        &pool,
+        "POST",
+        &void_uri,
+        Some(&owner),
+        Some(json!({ "reason": "Wrong expense" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "void after reverses: {voided}");
+    assert_eq!(voided["status"], "voided");
+    assert_eq!(voided["is_voided"], true);
+}

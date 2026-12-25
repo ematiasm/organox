@@ -44,6 +44,8 @@ pub enum WalletMovementKind {
     /// Money received back from a supplier against unapplied advance/credit,
     /// written only by `POST /suppliers/{id}/credit-refunds`, never by hand.
     SupplierAccountRefund,
+    /// Money spent on an expense document, written only by the Expenses module,
+    /// never by hand.
     Expense,
     AdjustmentIn,
     AdjustmentOut,
@@ -54,9 +56,14 @@ pub enum WalletMovementKind {
 }
 
 impl WalletMovementKind {
-    /// Derive the movement kind from its double-entry journal entry type and
-    /// posting side on the wallet account (`debit > 0` = inflow).
-    pub fn from_journal(entry_type: crate::ledger::JournalEntryType, is_debit: bool) -> Self {
+    /// Derive the movement kind from its double-entry journal entry type,
+    /// posting side on the wallet account (`debit > 0` = inflow), and whether
+    /// the movement is linked to an expense document.
+    pub fn from_journal(
+        entry_type: crate::ledger::JournalEntryType,
+        is_debit: bool,
+        has_expense: bool,
+    ) -> Self {
         use crate::ledger::JournalEntryType;
         match (entry_type, is_debit) {
             (JournalEntryType::SaleCompletion, _) => Self::SalePayment,
@@ -66,6 +73,7 @@ impl WalletMovementKind {
             (JournalEntryType::CreditRefund, true) => Self::SupplierAccountRefund,
             (JournalEntryType::PurchaseCompletion, _) => Self::PurchasePayment,
             (JournalEntryType::PurchaseReturn, _) => Self::PurchaseRefund,
+            (JournalEntryType::Payment, _) if has_expense => Self::Expense,
             (JournalEntryType::Payment, _) => Self::SupplierAccountPayment,
             (JournalEntryType::Expense, _) => Self::Expense,
             (JournalEntryType::WalletAdjustment, true) => Self::AdjustmentIn,
@@ -159,9 +167,10 @@ impl WalletMovementKind {
             WalletMovementKind::ReversalIn | WalletMovementKind::ReversalOut => Some(
                 "a reversal movement is recorded by reversing a document or payment, not by hand",
             ),
-            WalletMovementKind::Expense
-            | WalletMovementKind::AdjustmentIn
-            | WalletMovementKind::AdjustmentOut => None,
+            WalletMovementKind::Expense => {
+                Some("an expense is recorded in the Expenses module, not by hand")
+            }
+            WalletMovementKind::AdjustmentIn | WalletMovementKind::AdjustmentOut => None,
         }
     }
 }
@@ -248,6 +257,7 @@ pub struct WalletMovement {
     pub payment_method_id: Option<Uuid>,
     pub payment_id: Option<Uuid>,
     pub payment_doc_number: Option<i64>,
+    pub expense_id: Option<Uuid>,
     pub reference_number: Option<String>,
     pub note: Option<String>,
     pub created_by: Option<Uuid>,
@@ -338,7 +348,7 @@ mod tests {
         assert!(!WalletMovementKind::SupplierAccountRefund.is_manual());
         assert!(!WalletMovementKind::ReversalIn.is_manual());
         assert!(!WalletMovementKind::ReversalOut.is_manual());
-        assert!(WalletMovementKind::Expense.is_manual());
+        assert!(!WalletMovementKind::Expense.is_manual());
         assert!(WalletMovementKind::AdjustmentIn.is_manual());
         assert!(WalletMovementKind::AdjustmentOut.is_manual());
     }
@@ -400,7 +410,10 @@ mod tests {
                     "a reversal movement is recorded by reversing a document or payment, not by hand",
                 ),
             ),
-            (WalletMovementKind::Expense, None),
+            (
+                WalletMovementKind::Expense,
+                Some("an expense is recorded in the Expenses module, not by hand"),
+            ),
             (WalletMovementKind::AdjustmentIn, None),
             (WalletMovementKind::AdjustmentOut, None),
         ];
@@ -434,12 +447,40 @@ mod tests {
         }
 
         assert_eq!(
-            WalletMovementKind::from_journal(crate::ledger::JournalEntryType::Reversal, true),
+            WalletMovementKind::from_journal(
+                crate::ledger::JournalEntryType::Reversal,
+                true,
+                false
+            ),
             WalletMovementKind::ReversalIn
         );
         assert_eq!(
-            WalletMovementKind::from_journal(crate::ledger::JournalEntryType::Reversal, false),
+            WalletMovementKind::from_journal(
+                crate::ledger::JournalEntryType::Reversal,
+                false,
+                false
+            ),
             WalletMovementKind::ReversalOut
+        );
+        assert_eq!(
+            WalletMovementKind::from_journal(
+                crate::ledger::JournalEntryType::Payment,
+                false,
+                false
+            ),
+            WalletMovementKind::SupplierAccountPayment
+        );
+        assert_eq!(
+            WalletMovementKind::from_journal(crate::ledger::JournalEntryType::Payment, false, true),
+            WalletMovementKind::Expense
+        );
+        assert_eq!(
+            WalletMovementKind::from_journal(
+                crate::ledger::JournalEntryType::Expense,
+                false,
+                false
+            ),
+            WalletMovementKind::Expense
         );
     }
 }

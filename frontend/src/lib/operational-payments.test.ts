@@ -141,12 +141,13 @@ test('account statement entry kinds map to the right localized document prefixes
 	assert.equal(formatDocNumber(supplierStatementDocKind('credit_refund'), 31, 'es'), 'PAG-31');
 });
 
-test('only standalone account payment kinds are reversible once active', () => {
+test('only standalone account and expense payment kinds are reversible once active', () => {
 	for (const kind of [
 		'customer_receipt',
 		'customer_credit_refund',
 		'supplier_payment',
-		'supplier_credit_refund'
+		'supplier_credit_refund',
+		'expense_payment'
 	] as const) {
 		assert.equal(isReversibleOperationalPaymentKind(kind), true, kind);
 		assert.equal(canReverseOperationalPayment({ kind, is_reversed: false }), true, kind);
@@ -156,8 +157,7 @@ test('only standalone account payment kinds are reversible once active', () => {
 		'sale_payment',
 		'purchase_payment',
 		'credit_note_refund',
-		'purchase_return_refund',
-		'expense_payment'
+		'purchase_return_refund'
 	] as const) {
 		assert.equal(isReversibleOperationalPaymentKind(kind), false, kind);
 		assert.equal(canReverseOperationalPayment({ kind, is_reversed: false }), false, kind);

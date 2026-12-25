@@ -63,15 +63,16 @@ export function buildTenderPayload(input: {
 	};
 }
 
-/** Standalone account payment kinds that may be reversed by contra-entry. */
+/** Operational payment kinds that may be reversed by contra-entry. */
 export const REVERSIBLE_OPERATIONAL_PAYMENT_KINDS = [
 	'customer_receipt',
 	'customer_credit_refund',
 	'supplier_payment',
-	'supplier_credit_refund'
+	'supplier_credit_refund',
+	'expense_payment'
 ] as const satisfies readonly OperationalPaymentKind[];
 
-/** Whether an operational payment kind is a standalone account payment (not document-coupled). */
+/** Whether an operational payment kind may be reversed by contra-entry. */
 export function isReversibleOperationalPaymentKind(kind: OperationalPaymentKind): boolean {
 	return (REVERSIBLE_OPERATIONAL_PAYMENT_KINDS as readonly string[]).includes(kind);
 }

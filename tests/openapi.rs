@@ -936,6 +936,8 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
         "kind",
         "direction",
         "total",
+        "expense_id",
+        "expense_doc_number",
         "tenders_count",
         "payment_method_names",
         "wallet_names",
@@ -960,7 +962,12 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
         );
     }
 
-    for field in ["journal_entry_id", "tenders"] {
+    for field in [
+        "journal_entry_id",
+        "expense_id",
+        "expense_doc_number",
+        "tenders",
+    ] {
         assert!(
             schemas["OperationalPaymentDetailResponse"]["properties"]
                 .get(field)
@@ -968,10 +975,26 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
             "OperationalPaymentDetailResponse.{field} missing"
         );
     }
+    for schema_name in [
+        "OperationalPaymentListItemResponse",
+        "OperationalPaymentDetailResponse",
+    ] {
+        let raw = serde_json::to_string(&schemas[schema_name]["properties"]["expense_doc_number"])
+            .unwrap_or_else(|_| panic!("{schema_name}.expense_doc_number missing"));
+        assert!(
+            raw.contains("\"integer\"") && raw.contains("\"null\""),
+            "{schema_name}.expense_doc_number must be nullable integer: {raw}"
+        );
+    }
 
     // WalletMovementResponse carries optional operational payment enrichment.
     let wm_props = &schemas["WalletMovementResponse"]["properties"];
-    for field in ["payment_id", "payment_doc_number", "reference_number"] {
+    for field in [
+        "payment_id",
+        "payment_doc_number",
+        "expense_id",
+        "reference_number",
+    ] {
         assert!(
             wm_props.get(field).is_some(),
             "WalletMovementResponse.{field} missing"

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id,\n            p.doc_number,\n            p.kind,\n            p.direction,\n            p.total,\n            p.journal_entry_id,\n            p.customer_id,\n            c.name AS \"customer_name?\",\n            p.supplier_id,\n            sup.name AS \"supplier_name?\",\n            p.sale_id,\n            s.doc_number AS \"sale_doc_number?\",\n            p.purchase_id,\n            pur.doc_number AS \"purchase_doc_number?\",\n            p.credit_note_id,\n            cn.doc_number AS \"credit_note_doc_number?\",\n            p.purchase_return_id,\n            pr.doc_number AS \"purchase_return_doc_number?\",\n            p.expense_id,\n            p.note,\n            (rev.id IS NOT NULL) AS \"is_reversed!\",\n            rev.id AS \"reversal_entry_id?\",\n            rev.posted_at AS \"reversed_at?\",\n            rev.note AS \"reversal_reason?\",\n            u.id AS \"operator_id?\",\n            u.display_name AS \"operator_display_name?\",\n            p.created_at\n        FROM payments p\n        LEFT JOIN journal_entries rev ON rev.reverses_entry_id = p.journal_entry_id\n        LEFT JOIN customers c ON c.id = p.customer_id\n        LEFT JOIN suppliers sup ON sup.id = p.supplier_id\n        LEFT JOIN sales s ON s.id = p.sale_id\n        LEFT JOIN purchases pur ON pur.id = p.purchase_id\n        LEFT JOIN credit_notes cn ON cn.id = p.credit_note_id\n        LEFT JOIN purchase_returns pr ON pr.id = p.purchase_return_id\n        LEFT JOIN users u ON u.id = p.created_by\n        WHERE p.id = $1\n        ",
+  "query": "\n        SELECT\n            p.id,\n            p.doc_number,\n            p.kind,\n            p.direction,\n            p.total,\n            p.journal_entry_id,\n            p.customer_id,\n            c.name AS \"customer_name?\",\n            p.supplier_id,\n            sup.name AS \"supplier_name?\",\n            p.sale_id,\n            s.doc_number AS \"sale_doc_number?\",\n            p.purchase_id,\n            pur.doc_number AS \"purchase_doc_number?\",\n            p.credit_note_id,\n            cn.doc_number AS \"credit_note_doc_number?\",\n            p.purchase_return_id,\n            pr.doc_number AS \"purchase_return_doc_number?\",\n            p.expense_id,\n            e.doc_number AS \"expense_doc_number?\",\n            p.note,\n            (rev.id IS NOT NULL) AS \"is_reversed!\",\n            rev.id AS \"reversal_entry_id?\",\n            rev.posted_at AS \"reversed_at?\",\n            rev.note AS \"reversal_reason?\",\n            u.id AS \"operator_id?\",\n            u.display_name AS \"operator_display_name?\",\n            p.created_at\n        FROM payments p\n        LEFT JOIN journal_entries rev ON rev.reverses_entry_id = p.journal_entry_id\n        LEFT JOIN customers c ON c.id = p.customer_id\n        LEFT JOIN suppliers sup ON sup.id = p.supplier_id\n        LEFT JOIN sales s ON s.id = p.sale_id\n        LEFT JOIN purchases pur ON pur.id = p.purchase_id\n        LEFT JOIN credit_notes cn ON cn.id = p.credit_note_id\n        LEFT JOIN purchase_returns pr ON pr.id = p.purchase_return_id\n        LEFT JOIN expenses e ON e.id = p.expense_id\n        LEFT JOIN users u ON u.id = p.created_by\n        WHERE p.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -214,6 +214,17 @@
       },
       {
         "ordinal": 19,
+        "name": "expense_doc_number?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
         "name": "note",
         "type_info": "Text",
         "origin": {
@@ -224,13 +235,13 @@
         }
       },
       {
-        "ordinal": 20,
+        "ordinal": 21,
         "name": "is_reversed!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 21,
+        "ordinal": 22,
         "name": "reversal_entry_id?",
         "type_info": "Uuid",
         "origin": {
@@ -241,7 +252,7 @@
         }
       },
       {
-        "ordinal": 22,
+        "ordinal": 23,
         "name": "reversed_at?",
         "type_info": "Timestamptz",
         "origin": {
@@ -252,7 +263,7 @@
         }
       },
       {
-        "ordinal": 23,
+        "ordinal": 24,
         "name": "reversal_reason?",
         "type_info": "Text",
         "origin": {
@@ -263,7 +274,7 @@
         }
       },
       {
-        "ordinal": 24,
+        "ordinal": 25,
         "name": "operator_id?",
         "type_info": "Uuid",
         "origin": {
@@ -274,7 +285,7 @@
         }
       },
       {
-        "ordinal": 25,
+        "ordinal": 26,
         "name": "operator_display_name?",
         "type_info": "Text",
         "origin": {
@@ -285,7 +296,7 @@
         }
       },
       {
-        "ordinal": 26,
+        "ordinal": 27,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -322,6 +333,7 @@
       true,
       true,
       true,
+      true,
       null,
       true,
       true,
@@ -331,5 +343,5 @@
       false
     ]
   },
-  "hash": "3f0dd6d283f7ecf0a6aeaf4ce6bd4bc9d276595126f0a10f3f176bfa652d776d"
+  "hash": "98f09d46c456cc432b7d2ebebee9e329bb422e36ba7afc5c0d67193f1ddca83a"
 }

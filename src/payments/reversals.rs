@@ -1,11 +1,12 @@
 //! Transactional contra-entry reversal for standalone operational account
 //! payments (`customer_receipt`, `customer_credit_refund`, `supplier_payment`,
-//! `supplier_credit_refund`).
+//! `supplier_credit_refund`) and expense payments (`expense_payment`).
 //!
 //! # Lock order
 //!
-//! Acquires the counterparty AR/AP `ledger_account_id` advisory lock (via
-//! [`crate::ledger::lock_account`] with `SET LOCAL lock_timeout = '5s'`) before
+//! Acquires the counterparty AR/AP or `expenses_payable` `ledger_account_id`
+//! advisory lock (via [`crate::ledger::lock_account`] with
+//! `SET LOCAL lock_timeout = '5s'`) before
 //! checking idempotency, safety guards, and locking the target
 //! `journal_entries` row `FOR UPDATE` inside [`crate::ledger::post_reversal`].
 //! This strictly matches the global lock hierarchy
@@ -72,7 +73,8 @@ fn ensure_reversible_kind(kind: OperationalPaymentKind) -> Result<(), &'static s
         OperationalPaymentKind::CustomerReceipt
         | OperationalPaymentKind::CustomerCreditRefund
         | OperationalPaymentKind::SupplierPayment
-        | OperationalPaymentKind::SupplierCreditRefund => Ok(()),
+        | OperationalPaymentKind::SupplierCreditRefund
+        | OperationalPaymentKind::ExpensePayment => Ok(()),
         OperationalPaymentKind::SalePayment => Err(
             "sale payments cannot be reversed directly; issue a credit note to correct a completed sale",
         ),
@@ -85,9 +87,6 @@ fn ensure_reversible_kind(kind: OperationalPaymentKind) -> Result<(), &'static s
         OperationalPaymentKind::PurchaseReturnRefund => Err(
             "purchase return refunds cannot be reversed directly; reverse the purchase return instead",
         ),
-        OperationalPaymentKind::ExpensePayment => {
-            Err("expense payments are not directly reversible yet")
-        }
     }
 }
 
@@ -271,11 +270,14 @@ pub async fn reverse_operational_payment(
         .map_err(|err| PaymentReversalError::Internal(RepoError::InvalidPaymentData(err)))?;
     ensure_reversible_kind(kind).map_err(PaymentReversalError::PaymentNotReversible)?;
 
-    let party_account_id = payment.party_account_id.ok_or_else(|| {
-        PaymentReversalError::Internal(RepoError::Database(sqlx::Error::Protocol(format!(
-            "standalone operational payment {payment_id} has no counterparty ledger account"
-        ))))
-    })?;
+    let party_account_id = match kind {
+        OperationalPaymentKind::ExpensePayment => crate::ledger::EXPENSES_PAYABLE_ACCOUNT_ID,
+        _ => payment.party_account_id.ok_or_else(|| {
+            PaymentReversalError::Internal(RepoError::Database(sqlx::Error::Protocol(format!(
+                "standalone operational payment {payment_id} has no counterparty ledger account"
+            ))))
+        })?,
+    };
 
     sqlx::query!("SET LOCAL lock_timeout = '5s'")
         .execute(&mut *tx)
@@ -386,6 +388,7 @@ mod tests {
             OperationalPaymentKind::CustomerCreditRefund,
             OperationalPaymentKind::SupplierPayment,
             OperationalPaymentKind::SupplierCreditRefund,
+            OperationalPaymentKind::ExpensePayment,
         ] {
             assert!(
                 ensure_reversible_kind(allowed).is_ok(),
@@ -398,7 +401,6 @@ mod tests {
             OperationalPaymentKind::PurchasePayment,
             OperationalPaymentKind::CreditNoteRefund,
             OperationalPaymentKind::PurchaseReturnRefund,
-            OperationalPaymentKind::ExpensePayment,
         ] {
             assert!(
                 ensure_reversible_kind(rejected).is_err(),

@@ -2911,8 +2911,8 @@
         "tags": [
           "payments"
         ],
-        "summary": "Reverse a standalone operational account payment via an auditable contra-entry.",
-        "description": "Allowed only for standalone counterparty payments (`customer_receipt`,\n`customer_credit_refund`, `supplier_payment`, `supplier_credit_refund`).\nDocument-coupled payments (`sale_payment`, `purchase_payment`,\n`credit_note_refund`, `purchase_return_refund`) are rejected with\n`409 Conflict`.",
+        "summary": "Reverse a standalone operational payment via an auditable contra-entry.",
+        "description": "Allowed only for standalone counterparty payments and documented expense\npayments (`customer_receipt`, `customer_credit_refund`, `supplier_payment`,\n`supplier_credit_refund`, `expense_payment`). Document-coupled payments\n(`sale_payment`, `purchase_payment`, `credit_note_refund`,\n`purchase_return_refund`) are rejected with `409 Conflict`.",
         "operationId": "payments_reverse_payment",
         "parameters": [
           {
@@ -8626,7 +8626,7 @@
           "payments"
         ],
         "summary": "Record money leaving or entering a wallet by hand.",
-        "description": "All ten system-owned kinds — `sale_payment`, `sale_refund`,\n`account_payment`, `account_payment_refund`, `purchase_payment`,\n`purchase_refund`, `supplier_account_payment`, `supplier_account_refund`,\n`reversal_in`, and `reversal_out` — are rejected with 422: money that\nbelongs to a sale, a purchase, a return, an account, or a contra-entry\nreversal enters or leaves the ledger only through the flow that also writes\nits counterpart, never by hand.",
+        "description": "All eleven system-owned kinds — `sale_payment`, `sale_refund`,\n`account_payment`, `account_payment_refund`, `purchase_payment`,\n`purchase_refund`, `supplier_account_payment`, `supplier_account_refund`,\n`expense`, `reversal_in`, and `reversal_out` — are rejected with 422:\nan expense is recorded in the Expenses module, and money that belongs to a\nsale, a purchase, a return, an account, or a contra-entry reversal enters\nor leaves the ledger only through the flow that also writes its counterpart,\nnever by hand.",
         "operationId": "payments_record_manual_movement",
         "parameters": [
           {
@@ -11310,7 +11310,7 @@
           },
           "kind": {
             "$ref": "#/components/schemas/WalletMovementKind",
-            "description": "`expense`, `adjustment_in` or `adjustment_out`. The system-owned kinds\n`sale_payment`, `sale_refund`, `account_payment`,\n`account_payment_refund`, `purchase_payment`, `purchase_refund`,\n`supplier_account_payment`, `supplier_account_refund`, `reversal_in`,\nand `reversal_out` are rejected: that money is recorded by charging or\nreturning a sale, collecting or refunding a customer's account,\ncompleting a purchase, recording a purchase return, paying or refunding\na supplier's account, or reversing a document or payment — never by\nhand."
+            "description": "`adjustment_in` or `adjustment_out`. The retired `expense` kind and the\nsystem-owned kinds `sale_payment`, `sale_refund`, `account_payment`,\n`account_payment_refund`, `purchase_payment`, `purchase_refund`,\n`supplier_account_payment`, `supplier_account_refund`, `reversal_in`,\nand `reversal_out` are rejected: an expense is recorded in the Expenses\nmodule, and other money is recorded by charging or returning a sale,\ncollecting or refunding a customer's account, completing a purchase,\nrecording a purchase return, paying or refunding a supplier's account,\nor reversing a document or payment — never by hand."
           },
           "note": {
             "type": [
@@ -11542,6 +11542,13 @@
             "type": "integer",
             "format": "int64"
           },
+          "expense_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
           "expense_id": {
             "type": [
               "string",
@@ -11739,6 +11746,13 @@
           },
           "doc_number": {
             "type": "integer",
+            "format": "int64"
+          },
+          "expense_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "expense_id": {
@@ -16457,6 +16471,14 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "expense_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Expense document id (`expenses.id`) when this movement belongs to an\nexpense accrual, payment, or reversal; `null` otherwise."
           },
           "id": {
             "type": "string",

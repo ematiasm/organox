@@ -49,9 +49,10 @@
 
 	let { data } = $props();
 
-	// `sale_payment` and `sale_refund` are deliberately absent: that money only
-	// moves by charging a sale or returning one. The server rejects them here,
-	// and the form does not offer them.
+	// `sale_payment`, `sale_refund`, and `expense` are deliberately absent:
+	// that money moves by charging a sale, returning one, or recording an
+	// expense in the Expenses module. The server rejects them here, and the
+	// form does not offer them.
 	type ManualKind = Exclude<
 		WalletMovementKind,
 		| 'sale_payment'
@@ -62,11 +63,11 @@
 		| 'purchase_refund'
 		| 'supplier_account_payment'
 		| 'supplier_account_refund'
+		| 'expense'
 		| 'reversal_in'
 		| 'reversal_out'
 	>;
 	const MANUAL_KINDS: { value: ManualKind; labelKey: MessagesKey }[] = [
-		{ value: 'expense', labelKey: 'enums.walletMovementKind.expense' },
 		{ value: 'adjustment_in', labelKey: 'enums.walletMovementKind.adjustmentIn' },
 		{ value: 'adjustment_out', labelKey: 'enums.walletMovementKind.adjustmentOut' }
 	];
@@ -104,7 +105,7 @@
 	function manualKindLabel(): string {
 		return t(
 			MANUAL_KINDS.find((kind) => kind.value === movementKind)?.labelKey ??
-				'enums.walletMovementKind.expense'
+				'enums.walletMovementKind.adjustmentOut'
 		);
 	}
 
@@ -145,7 +146,7 @@
 	let movementsLoading = $state(false);
 	let movementsError = $state<string | null>(null);
 	let movementOpen = $state(false);
-	let movementKind = $state<ManualKind>('expense');
+	let movementKind = $state<ManualKind>('adjustment_out');
 	let movementAmount = $state('');
 	let movementNote = $state('');
 	let movementError = $state<string | null>(null);
@@ -357,7 +358,7 @@
 		movementOpen = false;
 		movementAmount = '';
 		movementNote = '';
-		movementKind = 'expense';
+		movementKind = 'adjustment_out';
 		void loadMovements(wallet.id);
 	}
 

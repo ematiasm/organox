@@ -671,12 +671,12 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Reverse a standalone operational account payment via an auditable contra-entry.
-         * @description Allowed only for standalone counterparty payments (`customer_receipt`,
-         *     `customer_credit_refund`, `supplier_payment`, `supplier_credit_refund`).
-         *     Document-coupled payments (`sale_payment`, `purchase_payment`,
-         *     `credit_note_refund`, `purchase_return_refund`) are rejected with
-         *     `409 Conflict`.
+         * Reverse a standalone operational payment via an auditable contra-entry.
+         * @description Allowed only for standalone counterparty payments and documented expense
+         *     payments (`customer_receipt`, `customer_credit_refund`, `supplier_payment`,
+         *     `supplier_credit_refund`, `expense_payment`). Document-coupled payments
+         *     (`sale_payment`, `purchase_payment`, `credit_note_refund`,
+         *     `purchase_return_refund`) are rejected with `409 Conflict`.
          */
         post: operations["payments_reverse_payment"];
         delete?: never;
@@ -2031,13 +2031,14 @@ export interface paths {
         put?: never;
         /**
          * Record money leaving or entering a wallet by hand.
-         * @description All ten system-owned kinds — `sale_payment`, `sale_refund`,
+         * @description All eleven system-owned kinds — `sale_payment`, `sale_refund`,
          *     `account_payment`, `account_payment_refund`, `purchase_payment`,
          *     `purchase_refund`, `supplier_account_payment`, `supplier_account_refund`,
-         *     `reversal_in`, and `reversal_out` — are rejected with 422: money that
-         *     belongs to a sale, a purchase, a return, an account, or a contra-entry
-         *     reversal enters or leaves the ledger only through the flow that also writes
-         *     its counterpart, never by hand.
+         *     `expense`, `reversal_in`, and `reversal_out` — are rejected with 422:
+         *     an expense is recorded in the Expenses module, and money that belongs to a
+         *     sale, a purchase, a return, an account, or a contra-entry reversal enters
+         *     or leaves the ledger only through the flow that also writes its counterpart,
+         *     never by hand.
          */
         post: operations["payments_record_manual_movement"];
         delete?: never;
@@ -3231,15 +3232,15 @@ export interface components {
             /** @example 1200.00 */
             amount: string;
             /**
-             * @description `expense`, `adjustment_in` or `adjustment_out`. The system-owned kinds
-             *     `sale_payment`, `sale_refund`, `account_payment`,
+             * @description `adjustment_in` or `adjustment_out`. The retired `expense` kind and the
+             *     system-owned kinds `sale_payment`, `sale_refund`, `account_payment`,
              *     `account_payment_refund`, `purchase_payment`, `purchase_refund`,
              *     `supplier_account_payment`, `supplier_account_refund`, `reversal_in`,
-             *     and `reversal_out` are rejected: that money is recorded by charging or
-             *     returning a sale, collecting or refunding a customer's account,
-             *     completing a purchase, recording a purchase return, paying or refunding
-             *     a supplier's account, or reversing a document or payment — never by
-             *     hand.
+             *     and `reversal_out` are rejected: an expense is recorded in the Expenses
+             *     module, and other money is recorded by charging or returning a sale,
+             *     collecting or refunding a customer's account, completing a purchase,
+             *     recording a purchase return, paying or refunding a supplier's account,
+             *     or reversing a document or payment — never by hand.
              */
             kind: components["schemas"]["WalletMovementKind"];
             note?: string | null;
@@ -3313,6 +3314,8 @@ export interface components {
             direction: components["schemas"]["PaymentDirection"];
             /** Format: int64 */
             doc_number: number;
+            /** Format: int64 */
+            expense_doc_number?: number | null;
             /** Format: uuid */
             expense_id?: string | null;
             /** Format: uuid */
@@ -3374,6 +3377,8 @@ export interface components {
             direction: components["schemas"]["PaymentDirection"];
             /** Format: int64 */
             doc_number: number;
+            /** Format: int64 */
+            expense_doc_number?: number | null;
             /** Format: uuid */
             expense_id?: string | null;
             /** Format: uuid */
@@ -5557,6 +5562,12 @@ export interface components {
             amount: string;
             /** Format: date-time */
             created_at: string;
+            /**
+             * Format: uuid
+             * @description Expense document id (`expenses.id`) when this movement belongs to an
+             *     expense accrual, payment, or reversal; `null` otherwise.
+             */
+            expense_id?: string | null;
             /** Format: uuid */
             id: string;
             kind: components["schemas"]["WalletMovementKind"];

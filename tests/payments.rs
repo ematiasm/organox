@@ -291,7 +291,7 @@ async fn an_unknown_wallet_is_not_found(pool: PgPool) {
         &cookie,
         "POST",
         &format!("/api/v1/wallets/{missing}/movements"),
-        Some(json!({ "kind": "expense", "amount": "10.00" })),
+        Some(json!({ "kind": "adjustment_out", "amount": "10.00" })),
     )
     .await;
     assert_eq!(movement_status, StatusCode::NOT_FOUND);
@@ -327,7 +327,7 @@ async fn balance_is_the_signed_sum_of_the_movements(pool: PgPool) {
         StatusCode::CREATED
     );
     assert_eq!(
-        record(&pool, &cookie, wallet, "expense", "100.00").await,
+        record(&pool, &cookie, wallet, "adjustment_out", "100.00").await,
         StatusCode::CREATED
     );
 
@@ -344,7 +344,7 @@ async fn balance_is_the_signed_sum_of_the_movements(pool: PgPool) {
     let rows = movements.as_array().unwrap();
     assert_eq!(rows.len(), 2);
     // Newest first, with the sign already applied for the client.
-    assert_eq!(rows[0]["kind"], "expense");
+    assert_eq!(rows[0]["kind"], "adjustment_out");
     assert_eq!(rows[0]["amount"], "100.00");
     assert_eq!(rows[0]["signed_amount"], "-100.00");
     assert_eq!(rows[1]["signed_amount"], "250.00");
@@ -364,7 +364,7 @@ async fn wallet_movements_page_with_before_id_and_reject_unknown_wallet(pool: Pg
         StatusCode::CREATED
     );
     assert_eq!(
-        record(&pool, &cookie, wallet, "expense", "25.00").await,
+        record(&pool, &cookie, wallet, "adjustment_out", "25.00").await,
         StatusCode::CREATED
     );
     assert_eq!(
@@ -400,7 +400,7 @@ async fn wallet_movements_page_with_before_id_and_reject_unknown_wallet(pool: Pg
     assert_eq!(s1, StatusCode::OK);
     let page1 = page1.as_array().unwrap();
     assert_eq!(page1.len(), 1);
-    assert_eq!(page1[0]["kind"], "expense");
+    assert_eq!(page1[0]["kind"], "adjustment_out");
     assert_eq!(page1[0]["amount"], "25.00");
     let middle: Uuid = Uuid::parse_str(page1[0]["id"].as_str().unwrap()).unwrap();
     assert_ne!(
@@ -592,20 +592,50 @@ async fn list_movements_service_clamps_limit(pool: PgPool) {
     assert_eq!(neg_limit.len(), 1);
 }
 
-/// Recording what happened is not the same as allowing it: an expense is
-/// accepted even if the wallet does not hold that much, and the negative
+/// Recording what happened is not the same as allowing it: a manual outflow
+/// is accepted even if the wallet does not hold that much, and the negative
 /// balance is the honest answer.
 #[sqlx::test]
-async fn an_expense_can_leave_a_wallet_negative(pool: PgPool) {
+async fn a_manual_outflow_can_leave_a_wallet_negative(pool: PgPool) {
     let cookie = login(&pool).await;
     let wallet = create_wallet(&pool, &cookie, "Caja").await;
 
     assert_eq!(
-        record(&pool, &cookie, wallet, "expense", "50.00").await,
+        record(&pool, &cookie, wallet, "adjustment_out", "50.00").await,
         StatusCode::CREATED
     );
 
     assert_eq!(balance(&pool, &cookie, wallet).await, "-50.00");
+}
+
+/// Expenses carry a document and a category in the Expenses module, so the
+/// old unlinked manual movement kind is rejected with zero writes.
+#[sqlx::test]
+async fn a_manual_expense_cannot_be_typed_by_hand(pool: PgPool) {
+    let cookie = login(&pool).await;
+    let wallet = create_wallet(&pool, &cookie, "Caja").await;
+
+    let (status, body) = call(
+        &pool,
+        &cookie,
+        "POST",
+        &format!("/api/v1/wallets/{wallet}/movements"),
+        Some(json!({ "kind": "expense", "amount": "100.00", "note": "Supplies" })),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body["detail"],
+        "an expense is recorded in the Expenses module, not by hand"
+    );
+    assert_eq!(movement_count(&pool, wallet).await, 0);
+    assert_eq!(balance(&pool, &cookie, wallet).await, "0.00");
+    let entries: i64 = sqlx::query_scalar("SELECT count(*) FROM journal_entries")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(entries, 0);
 }
 
 /// A collection enters the ledger only by charging a sale: that is the only
@@ -664,11 +694,11 @@ async fn a_zero_amount_is_rejected_and_nothing_is_written(pool: PgPool) {
     let wallet = create_wallet(&pool, &cookie, "Caja").await;
 
     assert_eq!(
-        record(&pool, &cookie, wallet, "expense", "0.00").await,
+        record(&pool, &cookie, wallet, "adjustment_out", "0.00").await,
         StatusCode::UNPROCESSABLE_ENTITY
     );
     assert_eq!(
-        record(&pool, &cookie, wallet, "expense", "-5.00").await,
+        record(&pool, &cookie, wallet, "adjustment_out", "-5.00").await,
         StatusCode::UNPROCESSABLE_ENTITY
     );
     assert_eq!(movement_count(&pool, wallet).await, 0);
@@ -820,7 +850,7 @@ async fn wallet_movements_cannot_be_rewritten(pool: PgPool) {
     let cookie = login(&pool).await;
     let wallet = create_wallet(&pool, &cookie, "Caja").await;
     assert_eq!(
-        record(&pool, &cookie, wallet, "expense", "10.00").await,
+        record(&pool, &cookie, wallet, "adjustment_out", "10.00").await,
         StatusCode::CREATED
     );
 
@@ -848,7 +878,7 @@ async fn an_amount_with_more_than_two_decimals_is_rejected(pool: PgPool) {
         &cookie,
         "POST",
         &format!("/api/v1/wallets/{wallet}/movements"),
-        Some(json!({ "kind": "expense", "amount": "10.005" })),
+        Some(json!({ "kind": "adjustment_out", "amount": "10.005" })),
     )
     .await;
 
@@ -898,7 +928,6 @@ async fn every_kind_is_counted_with_its_own_sign(pool: PgPool) {
 
     let cookie = login(&pool).await;
     for (kind, expected) in [
-        ("expense", dec!(-10.00)),
         ("adjustment_in", dec!(10.00)),
         ("adjustment_out", dec!(-10.00)),
     ] {
@@ -989,7 +1018,7 @@ async fn manual_movement_on_inactive_wallet_returns_422(pool: PgPool) {
     .await;
     assert_eq!(patch_status, StatusCode::NO_CONTENT);
 
-    for kind in ["expense", "adjustment_in", "adjustment_out"] {
+    for kind in ["adjustment_in", "adjustment_out"] {
         let (status, _) = call(
             &pool,
             &cookie,
@@ -1016,7 +1045,7 @@ async fn manual_movement_on_inactive_wallet_returns_422(pool: PgPool) {
         &cookie,
         "POST",
         &format!("/api/v1/wallets/{}/movements", Uuid::now_v7()),
-        Some(json!({ "kind": "expense", "amount": "50.00" })),
+        Some(json!({ "kind": "adjustment_out", "amount": "50.00" })),
     )
     .await;
     assert_eq!(missing_status, StatusCode::NOT_FOUND);
@@ -1037,7 +1066,7 @@ async fn manual_movement_on_inactive_wallet_returns_422(pool: PgPool) {
         &cookie,
         "POST",
         &format!("/api/v1/wallets/{wallet}/movements"),
-        Some(json!({ "kind": "expense", "amount": "50.00" })),
+        Some(json!({ "kind": "adjustment_out", "amount": "50.00" })),
     )
     .await;
     assert_eq!(ok_status, StatusCode::CREATED);
@@ -1877,9 +1906,9 @@ async fn wallet_movements_enrich_operational_payments_and_preserve_manual_and_le
     let sale_payment_id = completed["payment_id"].as_str().unwrap().to_string();
     let sale_payment_doc_number = completed["payment_doc_number"].as_i64().unwrap();
 
-    // 4. Manual expense movement (newest; no payments row).
+    // 4. Manual outflow movement (newest; no payments row).
     assert_eq!(
-        record(&pool, &cookie, wallet, "expense", "10.00").await,
+        record(&pool, &cookie, wallet, "adjustment_out", "10.00").await,
         StatusCode::CREATED
     );
 
@@ -1893,10 +1922,11 @@ async fn wallet_movements_enrich_operational_payments_and_preserve_manual_and_le
     let rows = body.as_array().unwrap();
     assert_eq!(rows.len(), 4);
 
-    // Row 0: manual expense -> nulls.
-    assert_eq!(rows[0]["kind"], "expense");
+    // Row 0: manual outflow -> nulls.
+    assert_eq!(rows[0]["kind"], "adjustment_out");
     assert!(rows[0]["payment_id"].is_null());
     assert!(rows[0]["payment_doc_number"].is_null());
+    assert!(rows[0]["expense_id"].is_null());
     assert!(rows[0]["reference_number"].is_null());
 
     // Row 1: operational sale payment -> enriched.
