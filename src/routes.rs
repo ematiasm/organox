@@ -212,6 +212,7 @@ fn api_v1(state: AppState, limits: HttpLimits) -> Router<AppState> {
         .merge(crate::settings::handlers::router())
         .merge(crate::business_profile::handlers::router())
         .merge(crate::catalog::handlers::router())
+        .merge(crate::expenses::handlers::router())
         .merge(crate::customers::handlers::router())
         .merge(crate::customer_accounts::handlers::router())
         .merge(crate::payments::handlers::router())

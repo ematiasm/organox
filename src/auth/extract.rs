@@ -120,6 +120,33 @@ impl AuthUser {
             Err(AppError::Forbidden)
         }
     }
+
+    /// Authorization: 403 if the role cannot manage expense categories.
+    pub fn require_expense_category_management(&self) -> Result<(), AppError> {
+        if self.role().can_manage_expense_categories() {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden)
+        }
+    }
+
+    /// Authorization: 403 if the role cannot void expenses.
+    pub fn require_expense_void(&self) -> Result<(), AppError> {
+        if self.role().can_void_expenses() {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden)
+        }
+    }
+
+    /// Authorization: 403 if the role cannot view the expenses summary.
+    pub fn require_expenses_summary_access(&self) -> Result<(), AppError> {
+        if self.role().can_view_expenses_summary() {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden)
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for AuthUser {

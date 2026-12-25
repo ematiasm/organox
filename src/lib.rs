@@ -10,6 +10,7 @@ pub mod customer_accounts;
 pub mod customers;
 pub mod db;
 pub mod error;
+pub mod expenses;
 pub mod extract;
 pub mod http;
 pub mod ledger;
