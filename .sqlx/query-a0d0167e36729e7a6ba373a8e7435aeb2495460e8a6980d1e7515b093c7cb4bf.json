@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO journal_entries\n            (id, entry_type, sale_id, purchase_id, credit_note_id, purchase_return_id,\n             reverses_entry_id, idempotency_scope, idempotency_key, idempotency_hash, note,\n             created_by)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)\n        RETURNING seq, posted_at\n        ",
+  "query": "\n        INSERT INTO journal_entries\n            (id, entry_type, sale_id, purchase_id, credit_note_id, purchase_return_id, expense_id,\n             reverses_entry_id, idempotency_scope, idempotency_key, idempotency_hash, note,\n             created_by)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)\n        RETURNING seq, posted_at\n        ",
   "describe": {
     "columns": [
       {
@@ -54,6 +54,7 @@
         "Uuid",
         "Uuid",
         "Uuid",
+        "Uuid",
         "Text",
         "Text",
         "Text",
@@ -65,5 +66,5 @@
       false
     ]
   },
-  "hash": "0ff752d7ccceb71bc2f3c94b02567e560764374763debb65db936ab598a97d2e"
+  "hash": "a0d0167e36729e7a6ba373a8e7435aeb2495460e8a6980d1e7515b093c7cb4bf"
 }

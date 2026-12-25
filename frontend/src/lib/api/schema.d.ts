@@ -2919,7 +2919,7 @@ export interface components {
             id: string;
         };
         /** @enum {string} */
-        LedgerAccountKind: "wallet" | "customer_ar" | "supplier_ap" | "revenue" | "purchases" | "expense" | "adjustment";
+        LedgerAccountKind: "wallet" | "customer_ar" | "supplier_ap" | "revenue" | "purchases" | "expense" | "adjustment" | "expense_payable";
         LoginRequest: {
             password: string;
             /** @example owner */

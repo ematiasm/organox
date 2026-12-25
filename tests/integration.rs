@@ -22,6 +22,7 @@ mod customers;
 mod db_invariants;
 mod deploy;
 mod e2e_workflow;
+mod expenses_schema;
 mod health;
 mod http_errors;
 mod http_limits;

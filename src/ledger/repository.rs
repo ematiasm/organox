@@ -65,21 +65,23 @@ pub async fn post_entry(
     conn: &mut PgConnection,
     entry: NewJournalEntry<'_>,
 ) -> Result<PostedEntry, sqlx::Error> {
-    let (sale_id, purchase_id, credit_note_id, purchase_return_id) = match entry.source {
-        JournalEntrySource::None => (None, None, None, None),
-        JournalEntrySource::Sale(id) => (Some(id), None, None, None),
-        JournalEntrySource::Purchase(id) => (None, Some(id), None, None),
-        JournalEntrySource::CreditNote(id) => (None, None, Some(id), None),
-        JournalEntrySource::PurchaseReturn(id) => (None, None, None, Some(id)),
+    let (sale_id, purchase_id, credit_note_id, purchase_return_id, expense_id) = match entry.source
+    {
+        JournalEntrySource::None => (None, None, None, None, None),
+        JournalEntrySource::Sale(id) => (Some(id), None, None, None, None),
+        JournalEntrySource::Purchase(id) => (None, Some(id), None, None, None),
+        JournalEntrySource::CreditNote(id) => (None, None, Some(id), None, None),
+        JournalEntrySource::PurchaseReturn(id) => (None, None, None, Some(id), None),
+        JournalEntrySource::Expense(id) => (None, None, None, None, Some(id)),
     };
 
     let header = sqlx::query!(
         r#"
         INSERT INTO journal_entries
-            (id, entry_type, sale_id, purchase_id, credit_note_id, purchase_return_id,
+            (id, entry_type, sale_id, purchase_id, credit_note_id, purchase_return_id, expense_id,
              reverses_entry_id, idempotency_scope, idempotency_key, idempotency_hash, note,
              created_by)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         RETURNING seq, posted_at
         "#,
         entry.id,
@@ -88,6 +90,7 @@ pub async fn post_entry(
         purchase_id,
         credit_note_id,
         purchase_return_id,
+        expense_id,
         entry.reverses_entry_id,
         entry.idempotency_scope,
         entry.idempotency_key,
