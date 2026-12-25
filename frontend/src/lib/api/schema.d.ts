@@ -2886,8 +2886,9 @@ export interface components {
             /** @example 2 */
             current_stock: string;
             /**
-             * @description `product_supplier_costs.current_cost` for the resolved supplier, else
-             *     `products.cost` (nullable).
+             * @description Positive `product_supplier_costs.current_cost` for the resolved
+             *     supplier, else positive `products.cost` when no supplier is resolved;
+             *     `null` when neither is positive.
              * @example 12.50
              */
             estimated_unit_cost?: string | null;

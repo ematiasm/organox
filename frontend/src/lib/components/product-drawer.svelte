@@ -47,6 +47,7 @@
 	import { formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { groupSyncConfirmation, type GroupSyncPending } from '$lib/product-groups.ts';
 	import { resolveStockBounds, type StockBoundsError } from './product-stock-bounds.ts';
+	import { PreferredRequestGuard } from './preferred-request-guard.ts';
 	import { applyPreferredProductSupplierCost } from './supplier-preferred.ts';
 	import { cn } from '$lib/utils';
 
@@ -159,6 +160,7 @@
 	/** The supplier row currently saving its preferred flag, or `null` while idle. */
 	let preferredSavingSupplierId = $state<string | null>(null);
 	let preferredError = $state<string | null>(null);
+	const preferredRequests = new PreferredRequestGuard();
 	/** Every unit, inactive included, fetched when the drawer opens: the loader
 	 * page does not carry them, and a shop manages a handful of rows. */
 	let loadedUnits = $state<ProductUnit[]>([]);
@@ -222,7 +224,8 @@
 		pendingGroupSync = null;
 		formError = null;
 		preferredError = null;
-		preferredSavingSupplierId = null;
+		preferredSavingSupplierId =
+			open && product && !creating ? preferredRequests.pendingRowId(product.id) : null;
 		form = product && !creating ? seededForm(product) : emptyForm();
 		clearPricingTouches();
 	});
@@ -811,10 +814,13 @@
 		}
 	}
 
-	/** Explicit toggle: never auto-saved; one request at a time per drawer. */
+	/** Explicit toggle: never auto-saved; one request at a time per product. */
 	async function togglePreferredSupplier(row: ProductSupplierCost) {
-		if (!product || preferredSavingSupplierId !== null) return;
+		if (!product) return;
 		const productId = product.id;
+		const request = preferredRequests.begin(productId, row.supplier_id);
+		if (!request) return;
+		const costsScope = loadedSupplierCosts;
 		preferredSavingSupplierId = row.supplier_id;
 		preferredError = null;
 		try {
@@ -823,16 +829,19 @@
 				row.supplier_id,
 				!row.is_preferred
 			);
-			if (loadedSupplierCosts && loadedSupplierCosts.productId === productId) {
+			if (loadedSupplierCosts === costsScope && loadedSupplierCosts?.productId === productId) {
 				loadedSupplierCosts = {
 					productId,
 					rows: applyPreferredProductSupplierCost(loadedSupplierCosts.rows, updated)
 				};
 			}
 		} catch (error) {
-			if (product?.id === productId) preferredError = failure(error);
+			if (preferredRequests.isCurrent(request) && product?.id === productId) {
+				preferredError = failure(error);
+			}
 		} finally {
-			if (product?.id === productId) preferredSavingSupplierId = null;
+			const finished = preferredRequests.finish(request);
+			if (finished && product?.id === productId) preferredSavingSupplierId = null;
 		}
 	}
 

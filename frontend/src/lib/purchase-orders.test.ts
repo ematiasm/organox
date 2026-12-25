@@ -16,6 +16,7 @@ import type {
 	PurchaseOrderStatus
 } from './api/client.ts';
 import {
+	createSerialQueue,
 	defaultPreviewSelection,
 	evaluatePreviewLine,
 	filterPurchaseOrders,
@@ -189,6 +190,43 @@ test('preview grouping counts lines and sums rounded line subtotals by supplier'
 		{ supplierId: 's1', supplierName: 'Alpha', lineCount: 1, totalCents: 1450n },
 		{ supplierId: 's2', supplierName: 'Beta', lineCount: 2, totalCents: 1833n }
 	]);
+});
+
+test('serial queue runs mutations in order and keeps going after a failure', async () => {
+	const queue = createSerialQueue();
+	const events: string[] = [];
+	let markStarted!: () => void;
+	const started = new Promise<void>((resolve) => {
+		markStarted = resolve;
+	});
+	let releaseFirst!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		releaseFirst = resolve;
+	});
+
+	const first = queue.enqueue(async () => {
+		events.push('first:start');
+		markStarted();
+		await gate;
+		events.push('first:end');
+		return 'one';
+	});
+	const second = queue.enqueue(async () => {
+		events.push('second:start');
+		throw new Error('boom');
+	});
+	const third = queue.enqueue(async () => {
+		events.push('third:start');
+		return 'three';
+	});
+
+	await started;
+	assert.deepEqual(events, ['first:start'], 'later mutations wait for the active one');
+	releaseFirst();
+	assert.equal(await first, 'one');
+	await assert.rejects(second, /boom/);
+	assert.equal(await third, 'three');
+	assert.deepEqual(events, ['first:start', 'first:end', 'second:start', 'third:start']);
 });
 
 test('purchase order filtering keeps all or matches one status', () => {

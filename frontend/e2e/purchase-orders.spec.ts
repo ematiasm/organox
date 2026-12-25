@@ -290,6 +290,16 @@ test('generates, confirms and converts a Pedido into a linked purchase', async (
 	expect(completedPurchase.doc_number).toBeGreaterThan(0);
 	expect(completedPurchase.total).toBe('30.00');
 	await expect(page.getByText(/Purchase completed/)).toBeVisible();
+	// The URL still names the linked draft, which is now completed; the
+	// workspace must show that explicitly instead of silently opening a manual draft.
+	await expect(page.locator('[data-slot="linked-draft-unavailable"]')).toContainText(
+		'Linked purchase draft unavailable'
+	);
+	await page.getByRole('button', { name: 'Open manual draft', exact: true }).click();
+	await page.waitForURL(
+		(url) => url.pathname === '/operations/purchases' && !url.searchParams.has('draft')
+	);
+	await expect(page.locator('#draft-supplier')).toBeVisible();
 
 	await page.goto('/operations/orders');
 	await expect(page.getByRole('heading', { name: `#${docNumber}`, level: 2 })).toBeVisible();

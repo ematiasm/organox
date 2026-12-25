@@ -9,6 +9,10 @@ import {
 	type Supplier
 } from '$lib/api/client';
 import { ledgerReturnsByPurchaseId, ledgerSummariesByPurchaseId } from '$lib/purchases-ledger';
+import {
+	resolveWorkspaceDraft,
+	type LinkedDraftUnavailable
+} from './draft-workspace.ts';
 
 const PAGE_SIZE = 25;
 
@@ -21,22 +25,20 @@ function parseStatus(raw: string | null): PurchaseStatus | undefined {
 /**
  * Load the purchase draft the workspace edits. `?draft=<uuid>` opens a linked
  * conversion draft from a confirmed Pedido; otherwise the operator's manual
- * open draft is reused exactly as before. A linked draft that was completed,
- * discarded or is stale falls back to the manual draft so reloads never break
- * the workspace.
+ * open draft is reused exactly as before. A requested linked draft that is
+ * missing, invalid or no longer a draft returns an explicit unavailable state
+ * instead of silently substituting the manual draft.
  */
-async function loadWorkspaceDraft(url: URL): Promise<Purchase> {
-	const linkedDraftId = url.searchParams.get('draft')?.trim();
-	if (linkedDraftId) {
-		try {
-			const linked = await api.getPurchase(linkedDraftId);
-			if (linked.status === 'draft') return linked;
-		} catch (error) {
-			if (!(error instanceof ApiError && error.status === 404)) throw error;
-		}
-	}
-	const draftRef = await api.openPurchaseDraft();
-	return api.getPurchase(draftRef.id);
+async function loadWorkspaceDraft(url: URL) {
+	return resolveWorkspaceDraft(url.searchParams.get('draft'), {
+		getPurchase: (id) => api.getPurchase(id),
+		openManualDraft: async () => {
+			const draftRef = await api.openPurchaseDraft();
+			return api.getPurchase(draftRef.id);
+		},
+		isInvalidRequest: (error) => error instanceof ApiError && error.status === 400,
+		isNotFound: (error) => error instanceof ApiError && error.status === 404
+	});
 }
 
 export async function load({ url }: { url: URL }) {
@@ -47,7 +49,7 @@ export async function load({ url }: { url: URL }) {
 	const productSearch = url.searchParams.get('product_search')?.trim() ?? '';
 	const page = Math.max(1, Number(url.searchParams.get('page') ?? '1') || 1);
 
-	const [draft, history, suppliersList, methods] = await Promise.all([
+	const [workspaceDraft, history, suppliersList, methods] = await Promise.all([
 		loadWorkspaceDraft(url),
 		api.listPurchases({
 			status: statusFilter,
@@ -73,8 +75,9 @@ export async function load({ url }: { url: URL }) {
 	const returnsByPurchaseId = ledgerReturnsByPurchaseId(returnResults);
 	const summariesByPurchaseId = ledgerSummariesByPurchaseId(returnResults);
 
+	const draft = workspaceDraft.draft;
 	let selectedSupplier: Supplier | null = null;
-	if (draft.supplier_id) {
+	if (draft?.supplier_id) {
 		selectedSupplier = suppliersList.items.find((s) => s.id === draft.supplier_id) ?? null;
 		if (!selectedSupplier) {
 			try {
@@ -87,6 +90,7 @@ export async function load({ url }: { url: URL }) {
 
 	return {
 		draft,
+		linkedDraftUnavailable: workspaceDraft.unavailable,
 		selectedSupplier,
 		statusTab,
 		supplierSearch,
@@ -102,7 +106,8 @@ export async function load({ url }: { url: URL }) {
 		suppliers: suppliersList.items ?? [],
 		methods: methods.filter((method) => method.is_active && method.wallet_is_active)
 	} satisfies {
-		draft: Purchase;
+		draft: Purchase | null;
+		linkedDraftUnavailable: LinkedDraftUnavailable | null;
 		selectedSupplier: Supplier | null;
 		statusTab: string;
 		supplierSearch: string;

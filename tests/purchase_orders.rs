@@ -721,6 +721,208 @@ async fn preview_eligibility_stock_and_pending_subtraction(pool: PgPool) {
     assert_eq!((movements, entries), (now_movements, now_entries));
 }
 
+#[sqlx::test]
+async fn preview_allows_pending_quantity_sum_beyond_numeric_12_3(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "overflow_owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "overflow_owner", &password).await;
+    let supplier = seed_supplier(&pool, "Overflow Supplier", None).await;
+    let other_supplier = seed_supplier(&pool, "Other Overflow Supplier", None).await;
+
+    let overflow_product = seed_product(
+        &pool,
+        "Overflow Pending Product",
+        None,
+        Some(dec!(10.00)),
+        Some(dec!(5)),
+        Some(dec!(10)),
+    )
+    .await;
+    // Fractional unit so the maximum numeric(12,3) quantity is accepted.
+    assign_unit_and_bounds(&pool, overflow_product, "g", Some(dec!(5)), Some(dec!(10))).await;
+    let visible_product = seed_product(
+        &pool,
+        "Visible Pending Product",
+        None,
+        Some(dec!(10.00)),
+        Some(dec!(5)),
+        Some(dec!(10)),
+    )
+    .await;
+
+    // Two valid numeric(12,3) quantities sum to 1999999999.998, beyond the
+    // numeric(12,3) ceiling of 999999999.999.
+    for (order_supplier, status) in [(supplier, "draft"), (other_supplier, "confirmed")] {
+        seed_order_with_item(
+            &pool,
+            actor,
+            order_supplier,
+            overflow_product,
+            "Overflow Pending Product",
+            dec!(999999999.999),
+            status,
+        )
+        .await;
+    }
+
+    let (status, _, body) = send(
+        &pool,
+        "GET",
+        "/api/v1/purchase-orders/generation-preview",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "preview failed: {body}");
+    let lines = body["lines"].as_array().expect("preview lines");
+    let visible = find_line(lines, visible_product);
+    assert_eq!(visible["pending_quantity"], "0");
+    assert_eq!(visible["suggested_quantity"], "10");
+    assert!(
+        lines
+            .iter()
+            .all(|line| line["product_id"] != overflow_product.to_string()),
+        "huge pending sum must fully cover the product and omit it"
+    );
+}
+
+#[sqlx::test]
+async fn preview_omits_non_positive_estimated_cost_matching_creation(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cost_preview_owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "cost_preview_owner", &password).await;
+    let supplier = seed_supplier(&pool, "Cost Preview Supplier", None).await;
+    let product = seed_product(
+        &pool,
+        "Cost Preview Product",
+        None,
+        Some(dec!(50.00)),
+        Some(dec!(5)),
+        Some(dec!(10)),
+    )
+    .await;
+    let zero_catalog_cost = seed_product(
+        &pool,
+        "Zero Catalog Cost Product",
+        None,
+        Some(dec!(0.00)),
+        Some(dec!(5)),
+        Some(dec!(10)),
+    )
+    .await;
+    let t1 = Utc.with_ymd_and_hms(2026, 4, 1, 9, 0, 0).unwrap();
+
+    // The schema normally forbids non-positive supplier costs; temporarily
+    // lift the check in this isolated test to cover preview behavior for such
+    // a row and prove it matches creation's rejection without product fallback.
+    sqlx::query(
+        "ALTER TABLE product_supplier_costs
+         DROP CONSTRAINT product_supplier_costs_current_cost_check",
+    )
+    .execute(&pool)
+    .await
+    .expect("drop current_cost check for fixture");
+    link_supplier_cost(
+        &pool,
+        actor,
+        product,
+        "Cost Preview Product",
+        supplier,
+        "Cost Preview Supplier",
+        dec!(0.00),
+        false,
+        t1,
+    )
+    .await;
+
+    let before = counts(&pool).await;
+    for cost in [dec!(0.00), dec!(-5.00)] {
+        sqlx::query(
+            "UPDATE product_supplier_costs SET current_cost = $1
+             WHERE product_id = $2 AND supplier_id = $3",
+        )
+        .bind(cost)
+        .bind(product)
+        .bind(supplier)
+        .execute(&pool)
+        .await
+        .expect("set non-positive supplier cost");
+
+        let (status, _, body) = send(
+            &pool,
+            "GET",
+            "/api/v1/purchase-orders/generation-preview",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "preview failed: {body}");
+        let lines = body["lines"].as_array().expect("preview lines");
+        let line = find_line(lines, product);
+        assert_eq!(line["supplier_id"], supplier.to_string());
+        assert_eq!(line["resolution_reason"], "only_active_supplier");
+        assert_eq!(
+            line["estimated_unit_cost"],
+            Value::Null,
+            "non-positive supplier cost {cost} must not be published"
+        );
+        let zero_line = find_line(lines, zero_catalog_cost);
+        assert_eq!(
+            zero_line["estimated_unit_cost"],
+            Value::Null,
+            "non-positive catalog cost must not be published"
+        );
+
+        let (status, _, rejected) = send(
+            &pool,
+            "POST",
+            "/api/v1/purchase-orders",
+            Some(&cookie),
+            Some(json!([{
+                "product_id": product,
+                "supplier_id": supplier,
+                "quantity": "1"
+            }])),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "creation must reject omitted cost for non-positive pair cost {cost}: {rejected}"
+        );
+        assert!(
+            rejected["detail"]
+                .as_str()
+                .unwrap_or("")
+                .contains("estimated cost"),
+            "detail: {rejected}"
+        );
+        assert_eq!(
+            before,
+            counts(&pool).await,
+            "rejected creation must leave stored data unchanged"
+        );
+    }
+
+    let (status, _, created) = send(
+        &pool,
+        "POST",
+        "/api/v1/purchase-orders",
+        Some(&cookie),
+        Some(json!([{
+            "product_id": product,
+            "supplier_id": supplier,
+            "quantity": "1",
+            "unit_cost": "5.00"
+        }])),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "explicit positive unit_cost must still create: {created}"
+    );
+    assert_eq!(created["orders"][0]["items"][0]["unit_cost"], "5.00");
+}
+
 // --- Supplier resolver --------------------------------------------------
 
 #[sqlx::test]
