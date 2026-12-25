@@ -4,7 +4,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, patch};
+use axum::routing::{get, patch, post};
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -19,8 +19,8 @@ use crate::expenses::model::{
     ExpenseStatus,
 };
 use crate::expenses::service::{
-    self, CreateExpenseInput, ExpenseError, ExpenseTenderInput, ListExpensesInput,
-    UpdateExpenseMetadataInput,
+    self, CreateExpenseInput, ExpenseError, ExpenseTenderInput, ListExpensesInput, PayExpenseInput,
+    UpdateExpenseMetadataInput, VoidExpenseInput,
 };
 use crate::extract::{AppJson, AppPath, AppQuery};
 use crate::money::format_money;
@@ -34,6 +34,8 @@ pub fn router() -> Router<AppState> {
         .route("/expense-categories/{id}", patch(update_expense_category))
         .route("/expenses", get(list_expenses).post(create_expense))
         .route("/expenses/{id}", get(get_expense).patch(update_expense))
+        .route("/expenses/{id}/payments", post(pay_expense))
+        .route("/expenses/{id}/void", post(void_expense))
 }
 
 // --- DTOs ---------------------------------------------------------------
@@ -114,6 +116,36 @@ pub struct CreateExpenseRequest {
     /// whole expense stays payable later.
     #[serde(default)]
     pub payments: Vec<ExpenseTenderRequest>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct PayExpenseRequest {
+    /// Wallet tenders for this payment; at least one and at most 20. Their sum
+    /// must be `<=` the expense's remaining balance.
+    pub payments: Vec<ExpenseTenderRequest>,
+    /// Optional payment header note. Trimmed; blank strings normalize to
+    /// `null`; max 500 characters.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Optional idempotency key. Trimmed; blank strings or a key longer than
+    /// 100 characters are rejected with 422. Repeating the same key with an
+    /// identical normalized payload replays the recorded payment with 200; a
+    /// different payload returns 409.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct VoidExpenseRequest {
+    /// Why this expense is being voided. Required, non-blank after trimming,
+    /// at most 500 characters.
+    #[schema(min_length = 1, max_length = 500)]
+    pub reason: String,
+    /// Optional retry key (trimmed, 1..=100 characters). Re-sending the same
+    /// key with the same reason returns `200 OK` with the voided expense.
+    #[serde(default)]
+    #[schema(max_length = 100)]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -531,6 +563,108 @@ async fn update_expense(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Record a payment (partial or full) against a pending or partial expense.
+#[utoipa::path(
+    post,
+    operation_id = "expenses_pay_expense",
+    path = "/api/v1/expenses/{id}/payments",
+    tag = "expenses",
+    params(("id" = Uuid, Path, description = "Expense ID")),
+    request_body = PayExpenseRequest,
+    responses(
+        (status = 200, description = "Idempotent replay of the recorded payment", body = ExpenseResponse),
+        (status = 201, description = "Payment recorded", body = ExpenseResponse),
+        (status = 400, description = "Tender reference_number or note exceeds max length", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Expense not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Expense is voided, already fully paid, or idempotency key conflict", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid input, inactive payment method, or payment exceeding the remaining balance", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn pay_expense(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<PayExpenseRequest>,
+) -> Result<(StatusCode, Json<ExpenseResponse>), AppError> {
+    let payments = body
+        .payments
+        .into_iter()
+        .map(|payment| ExpenseTenderInput {
+            payment_method_id: payment.payment_method_id,
+            amount: payment.amount,
+            reference_number: payment.reference_number,
+            note: payment.note,
+        })
+        .collect();
+
+    let (expense, created) = service::pay_expense(
+        &state.pool,
+        user.id(),
+        id,
+        PayExpenseInput {
+            payments,
+            note: body.note,
+            idempotency_key: body.idempotency_key,
+        },
+    )
+    .await?;
+
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(to_expense_response(expense))))
+}
+
+/// Void an expense by posting a contra-entry against its accrual (`owner`-only).
+#[utoipa::path(
+    post,
+    operation_id = "expenses_void_expense",
+    path = "/api/v1/expenses/{id}/void",
+    tag = "expenses",
+    params(("id" = Uuid, Path, description = "Expense ID")),
+    request_body = VoidExpenseRequest,
+    responses(
+        (status = 200, description = "Expense voided (or idempotent replay)", body = ExpenseResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 403, description = "Only owners can void expenses", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Expense not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Expense already voided, has active payments, or idempotency conflict", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Blank, oversized, or disallowed reason or invalid idempotency key", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn void_expense(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<VoidExpenseRequest>,
+) -> Result<Json<ExpenseResponse>, AppError> {
+    user.require_expense_void()?;
+    let expense = service::void_expense(
+        &state.pool,
+        user.id(),
+        id,
+        VoidExpenseInput {
+            reason: body.reason,
+            idempotency_key: body.idempotency_key,
+        },
+    )
+    .await?;
+    Ok(Json(to_expense_response(expense)))
+}
+
 // --- Conversions --------------------------------------------------------
 
 fn to_category_response(category: ExpenseCategory) -> ExpenseCategoryResponse {
@@ -655,8 +789,14 @@ impl From<ExpenseError> for AppError {
             ExpenseError::CategoryNotFound
             | ExpenseError::CategoryInactive
             | ExpenseError::PaymentMethodUnavailable => AppError::Validation(err.to_string()),
-            ExpenseError::ExpenseVoided => AppError::Conflict(err.to_string()),
-            ExpenseError::IdempotencyConflict => AppError::Conflict(err.to_string()),
+            ExpenseError::ExpenseVoided
+            | ExpenseError::ExpenseVoidedForPayment
+            | ExpenseError::ExpenseAlreadyPaid
+            | ExpenseError::ExpenseAlreadyVoided
+            | ExpenseError::ExpenseHasActivePayments
+            | ExpenseError::IdempotencyConflict
+            | ExpenseError::PaymentIdempotencyConflict
+            | ExpenseError::VoidIdempotencyConflict => AppError::Conflict(err.to_string()),
             ExpenseError::Internal(repo) => AppError::Internal(repo.to_string()),
         }
     }

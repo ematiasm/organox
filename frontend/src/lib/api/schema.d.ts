@@ -530,6 +530,40 @@ export interface paths {
         patch: operations["expenses_update_expense"];
         trace?: never;
     };
+    "/api/v1/expenses/{id}/payments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record a payment (partial or full) against a pending or partial expense. */
+        post: operations["expenses_pay_expense"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/expenses/{id}/void": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Void an expense by posting a contra-entry against its accrual (`owner`-only). */
+        post: operations["expenses_void_expense"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ledger/trial-balance": {
         parameters: {
             query?: never;
@@ -3472,6 +3506,25 @@ export interface components {
             /** Format: uuid */
             sale_id: string;
         };
+        PayExpenseRequest: {
+            /**
+             * @description Optional idempotency key. Trimmed; blank strings or a key longer than
+             *     100 characters are rejected with 422. Repeating the same key with an
+             *     identical normalized payload replays the recorded payment with 200; a
+             *     different payload returns 409.
+             */
+            idempotency_key?: string | null;
+            /**
+             * @description Optional payment header note. Trimmed; blank strings normalize to
+             *     `null`; max 500 characters.
+             */
+            note?: string | null;
+            /**
+             * @description Wallet tenders for this payment; at least one and at most 20. Their sum
+             *     must be `<=` the expense's remaining balance.
+             */
+            payments: components["schemas"]["ExpenseTenderRequest"][];
+        };
         /**
          * @description One supplier with an open account position (`balance != 0` or
          *     `available_credit != 0`).
@@ -5479,6 +5532,18 @@ export interface components {
             role: components["schemas"]["Role"];
             username: string;
         };
+        VoidExpenseRequest: {
+            /**
+             * @description Optional retry key (trimmed, 1..=100 characters). Re-sending the same
+             *     key with the same reason returns `200 OK` with the voided expense.
+             */
+            idempotency_key?: string | null;
+            /**
+             * @description Why this expense is being voided. Required, non-blank after trimming,
+             *     at most 500 characters.
+             */
+            reason: string;
+        };
         /**
          * @description Why money moved.
          *
@@ -7268,6 +7333,159 @@ export interface operations {
                 };
             };
             /** @description Empty patch, invalid text, or due_date before expense_date */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    expenses_pay_expense: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Expense ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PayExpenseRequest"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay of the recorded payment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseResponse"];
+                };
+            };
+            /** @description Payment recorded */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseResponse"];
+                };
+            };
+            /** @description Tender reference_number or note exceeds max length */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense is voided, already fully paid, or idempotency key conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input, inactive payment method, or payment exceeding the remaining balance */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    expenses_void_expense: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Expense ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VoidExpenseRequest"];
+            };
+        };
+        responses: {
+            /** @description Expense voided (or idempotent replay) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can void expenses */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense already voided, has active payments, or idempotency conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Blank, oversized, or disallowed reason or invalid idempotency key */
             422: {
                 headers: {
                     [name: string]: unknown;

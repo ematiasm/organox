@@ -108,6 +108,8 @@ pub struct Problem {
         crate::expenses::handlers::list_expenses,
         crate::expenses::handlers::get_expense,
         crate::expenses::handlers::update_expense,
+        crate::expenses::handlers::pay_expense,
+        crate::expenses::handlers::void_expense,
         crate::catalog::handlers::list_product_units,
         crate::catalog::handlers::create_product_unit,
         crate::catalog::handlers::get_product_unit,
@@ -250,6 +252,8 @@ pub struct Problem {
         crate::expenses::handlers::ExpenseTenderRequest,
         crate::expenses::handlers::CreateExpenseRequest,
         crate::expenses::handlers::UpdateExpenseRequest,
+        crate::expenses::handlers::PayExpenseRequest,
+        crate::expenses::handlers::VoidExpenseRequest,
         crate::expenses::handlers::ExpensePaymentTenderResponse,
         crate::expenses::handlers::ExpensePaymentResponse,
         crate::expenses::handlers::ExpenseListItemResponse,
@@ -522,6 +526,8 @@ mod tests {
             "/api/v1/payments/{id}/reverse",
             "/api/v1/expenses",
             "/api/v1/expenses/{id}",
+            "/api/v1/expenses/{id}/payments",
+            "/api/v1/expenses/{id}/void",
         ] {
             assert!(
                 paths.contains_key(expected),

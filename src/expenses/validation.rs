@@ -110,6 +110,12 @@ pub enum ValidationError {
     #[error("an expense cannot have more than {max} upfront payments")]
     TooManyPayments { max: usize },
 
+    #[error("at least one payment tender is required")]
+    PaymentsRequired,
+
+    #[error("the payment exceeds the expense's remaining balance")]
+    PaymentExceedsOutstanding,
+
     #[error("the due date cannot be before the expense date")]
     DueDateBeforeExpenseDate,
 

@@ -15,8 +15,10 @@ use crate::auth::ActorRef;
 use crate::db::violated_constraint;
 use crate::ledger::{
     self, EXPENSES_PAYABLE_ACCOUNT_ID, JournalEntrySource, JournalEntryType, JournalLineKind,
-    NewAllocation, NewJournalEntry, NewJournalLine, OPERATING_EXPENSES_ACCOUNT_ID,
+    NewAllocation, NewJournalEntry, NewJournalLine, NewReversal, OPERATING_EXPENSES_ACCOUNT_ID,
+    ReversalError,
 };
+use crate::money::checked_add_amount;
 use crate::payments::operational::{
     NewOperationalPayment, NewPaymentTender, OperationalPaymentError, OperationalPaymentKind,
     PaymentDirection, PaymentTextError, insert_operational_payment,
@@ -45,6 +47,21 @@ pub enum RepoError {
     #[error("the expense is voided and cannot be edited")]
     ExpenseVoided,
 
+    #[error("cannot pay a voided expense")]
+    ExpenseVoidedForPayment,
+
+    #[error("expense is already fully paid")]
+    ExpenseAlreadyPaid,
+
+    #[error("expense is already voided")]
+    ExpenseAlreadyVoided,
+
+    #[error("cannot void an expense with active payments; reverse its payments first")]
+    ExpenseHasActivePayments,
+
+    #[error("the payment exceeds the expense's remaining balance")]
+    PaymentExceedsOutstanding,
+
     #[error("the due date cannot be before the expense date")]
     DueDateBeforeExpenseDate,
 
@@ -56,6 +73,12 @@ pub enum RepoError {
 
     #[error("this idempotency key was already used with a different expense payload")]
     IdempotencyConflict,
+
+    #[error("this idempotency key was already used with a different payment payload")]
+    PaymentIdempotencyConflict,
+
+    #[error("this idempotency key was already used with a different void reason")]
+    VoidIdempotencyConflict,
 
     #[error("idempotency key already taken")]
     IdempotencyKeyTaken,
@@ -535,9 +558,13 @@ fn matches_request(expense: &Expense, input: &NewExpense<'_>) -> bool {
         return false;
     }
 
+    // Only the payment posted in the creation transaction belongs to the
+    // create payload; later deferred payments must not break an idempotent
+    // recreate after the expense has received additional payments.
     let stored_tenders: Vec<&ExpensePaymentTender> = expense
         .payments
         .iter()
+        .filter(|payment| payment.created_at == expense.created_at)
         .flat_map(|payment| payment.tenders.iter())
         .collect();
     if stored_tenders.len() != input.payments.len() {
@@ -843,6 +870,353 @@ async fn create_expense_inner(pool: &PgPool, input: &NewExpense<'_>) -> Result<U
 
     tx.commit().await?;
     Ok(expense_id)
+}
+
+pub struct NewExpensePayment<'a> {
+    pub tenders: &'a [NewExpenseTender],
+    pub note: Option<&'a str>,
+    pub idempotency_key: Option<&'a str>,
+    pub idempotency_hash: Option<&'a str>,
+    pub created_by: Uuid,
+}
+
+pub struct ExpensePaymentOutcome {
+    pub expense_id: Uuid,
+    pub replayed: bool,
+}
+
+pub async fn pay_expense(
+    pool: &PgPool,
+    expense_id: Uuid,
+    input: NewExpensePayment<'_>,
+) -> Result<ExpensePaymentOutcome, RepoError> {
+    match pay_expense_inner(pool, expense_id, &input).await {
+        Ok(outcome) => Ok(outcome),
+        Err(RepoError::IdempotencyKeyTaken) => {
+            let key = input
+                .idempotency_key
+                .ok_or(RepoError::PaymentIdempotencyConflict)?;
+            let mut conn = pool.acquire().await?;
+            let existing = ledger::find_idempotent_entry(
+                &mut conn,
+                expense_id,
+                JournalEntryType::Payment,
+                key,
+            )
+            .await?;
+            match existing {
+                Some(entry) if entry.idempotency_hash.as_deref() == input.idempotency_hash => {
+                    Ok(ExpensePaymentOutcome {
+                        expense_id,
+                        replayed: true,
+                    })
+                }
+                _ => Err(RepoError::PaymentIdempotencyConflict),
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn pay_expense_inner(
+    pool: &PgPool,
+    expense_id: Uuid,
+    input: &NewExpensePayment<'_>,
+) -> Result<ExpensePaymentOutcome, RepoError> {
+    let mut tx = pool.begin().await?;
+
+    if let Some(key) = input.idempotency_key
+        && let Some(existing) =
+            ledger::find_idempotent_entry(&mut tx, expense_id, JournalEntryType::Payment, key)
+                .await?
+    {
+        if existing.idempotency_hash.as_deref() != input.idempotency_hash {
+            return Err(RepoError::PaymentIdempotencyConflict);
+        }
+        tx.commit().await?;
+        return Ok(ExpensePaymentOutcome {
+            expense_id,
+            replayed: true,
+        });
+    }
+
+    let mut all_available = true;
+    let mut resolved = Vec::with_capacity(input.tenders.len());
+    for payment in input.tenders {
+        let method = crate::payments::repository::find_method(&mut *tx, payment.payment_method_id)
+            .await
+            .map_err(map_payment_lookup_error)?
+            .ok_or(RepoError::PaymentMethodUnavailable)?;
+        if !method.is_active || !method.wallet_is_active {
+            all_available = false;
+        }
+        resolved.push(ResolvedTender {
+            payment_method_id: method.id,
+            wallet_id: method.wallet_id,
+            wallet_account_id: method.wallet_account_id,
+            amount: payment.amount,
+            reference_number: payment.reference_number.clone(),
+            note: payment.note.clone(),
+        });
+    }
+
+    let mut account_ids = Vec::with_capacity(1 + resolved.len());
+    account_ids.push(EXPENSES_PAYABLE_ACCOUNT_ID);
+    for tender in &resolved {
+        account_ids.push(tender.wallet_account_id);
+    }
+    account_ids.sort();
+    account_ids.dedup();
+    let mut _locks = Vec::with_capacity(account_ids.len());
+    for account_id in account_ids {
+        _locks.push(ledger::lock_account(&mut tx, account_id).await?);
+    }
+
+    if let Some(key) = input.idempotency_key
+        && let Some(existing) =
+            ledger::find_idempotent_entry(&mut tx, expense_id, JournalEntryType::Payment, key)
+                .await?
+    {
+        if existing.idempotency_hash.as_deref() != input.idempotency_hash {
+            return Err(RepoError::PaymentIdempotencyConflict);
+        }
+        tx.commit().await?;
+        return Ok(ExpensePaymentOutcome {
+            expense_id,
+            replayed: true,
+        });
+    }
+
+    if !all_available {
+        return Err(RepoError::PaymentMethodUnavailable);
+    }
+
+    let row = sqlx::query!(
+        r#"
+        SELECT e.doc_number,
+               b.is_voided AS "is_voided!",
+               b.outstanding_total AS "outstanding_total!: Decimal",
+               b.charge_line_id
+        FROM expenses e
+        JOIN ledger_expense_balances b ON b.expense_id = e.id
+        WHERE e.id = $1
+        FOR UPDATE OF e
+        "#,
+        expense_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::ExpenseNotFound)?;
+
+    if row.is_voided {
+        return Err(RepoError::ExpenseVoidedForPayment);
+    }
+    if row.outstanding_total <= Decimal::ZERO {
+        return Err(RepoError::ExpenseAlreadyPaid);
+    }
+
+    let mut total = Decimal::ZERO;
+    for tender in &resolved {
+        total =
+            checked_add_amount(total, tender.amount).ok_or(RepoError::PaymentExceedsOutstanding)?;
+    }
+    if total > row.outstanding_total {
+        return Err(RepoError::PaymentExceedsOutstanding);
+    }
+    let charge_line_id = row.charge_line_id.ok_or_else(|| {
+        RepoError::InvalidData(format!("expense {expense_id} has no accrual charge line"))
+    })?;
+
+    let payment_entry_id = Uuid::now_v7();
+    let mut lines = Vec::with_capacity(resolved.len() * 2);
+    let mut allocations = Vec::with_capacity(resolved.len());
+    let mut tenders = Vec::with_capacity(resolved.len());
+    for tender in &resolved {
+        let cash_line = NewJournalLine::credit(
+            tender.wallet_account_id,
+            JournalLineKind::CashLeg,
+            tender.amount,
+        )
+        .with_payment_method(Some(tender.payment_method_id));
+        let payment_line = NewJournalLine::debit(
+            EXPENSES_PAYABLE_ACCOUNT_ID,
+            JournalLineKind::Payment,
+            tender.amount,
+        )
+        .with_counterpart(cash_line.id);
+        allocations.push(NewAllocation {
+            source_line_id: payment_line.id,
+            target_line_id: charge_line_id,
+            amount: tender.amount,
+        });
+        tenders.push(NewPaymentTender {
+            payment_method_id: tender.payment_method_id,
+            wallet_id: tender.wallet_id,
+            amount: tender.amount,
+            journal_line_id: cash_line.id,
+            reference_number: tender.reference_number.clone(),
+            note: tender.note.clone(),
+        });
+        lines.push(cash_line);
+        lines.push(payment_line);
+    }
+
+    let ledger_note = format!("Expense EXP-{:06}", row.doc_number);
+    if let Err(err) = ledger::post_entry(
+        &mut tx,
+        NewJournalEntry {
+            id: payment_entry_id,
+            entry_type: JournalEntryType::Payment,
+            source: JournalEntrySource::Expense(expense_id),
+            reverses_entry_id: None,
+            idempotency_scope: input.idempotency_key.map(|_| expense_id),
+            idempotency_key: input.idempotency_key,
+            idempotency_hash: input.idempotency_hash,
+            note: Some(&ledger_note),
+            created_by: input.created_by,
+            lines,
+        },
+    )
+    .await
+    {
+        if violated_constraint(&err) == Some("journal_entries_idempotency_uniq") {
+            tx.rollback().await?;
+            return Err(RepoError::IdempotencyKeyTaken);
+        }
+        return Err(RepoError::Database(err));
+    }
+
+    ledger::insert_allocations(&mut tx, &allocations).await?;
+
+    insert_operational_payment(
+        &mut tx,
+        NewOperationalPayment {
+            kind: OperationalPaymentKind::ExpensePayment,
+            journal_entry_id: payment_entry_id,
+            customer_id: None,
+            supplier_id: None,
+            sale_id: None,
+            purchase_id: None,
+            credit_note_id: None,
+            purchase_return_id: None,
+            expense_id: Some(expense_id),
+            note: input.note.map(str::to_string),
+            created_by: input.created_by,
+            tenders,
+        },
+    )
+    .await
+    .map_err(map_operational_payment_error)?;
+
+    tx.commit().await?;
+    Ok(ExpensePaymentOutcome {
+        expense_id,
+        replayed: false,
+    })
+}
+
+pub struct ExpenseVoidOutcome {
+    pub expense_id: Uuid,
+    pub replayed: bool,
+}
+
+fn map_reversal_error(err: ReversalError) -> RepoError {
+    match err {
+        ReversalError::AlreadyReversed(_) => RepoError::ExpenseAlreadyVoided,
+        ReversalError::IdempotencyConflict => RepoError::VoidIdempotencyConflict,
+        ReversalError::Database(sql) => {
+            if sql
+                .to_string()
+                .contains("active expense payment allocations")
+            {
+                RepoError::ExpenseHasActivePayments
+            } else {
+                RepoError::Database(sql)
+            }
+        }
+        ReversalError::TargetNotFound(_) | ReversalError::TargetIsReversal(_) => {
+            RepoError::InvalidData(err.to_string())
+        }
+    }
+}
+
+pub async fn void_expense(
+    pool: &PgPool,
+    expense_id: Uuid,
+    reason: &str,
+    idempotency_key: Option<&str>,
+    created_by: Uuid,
+) -> Result<ExpenseVoidOutcome, RepoError> {
+    let mut tx = pool.begin().await?;
+    let _lock = ledger::lock_account(&mut tx, EXPENSES_PAYABLE_ACCOUNT_ID).await?;
+
+    let row = sqlx::query!(
+        r#"
+        SELECT b.accrual_entry_id,
+               b.is_voided AS "is_voided!",
+               b.paid_total AS "paid_total!: Decimal"
+        FROM expenses e
+        JOIN ledger_expense_balances b ON b.expense_id = e.id
+        WHERE e.id = $1
+        FOR UPDATE OF e
+        "#,
+        expense_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::ExpenseNotFound)?;
+
+    let accrual_entry_id = row.accrual_entry_id.ok_or_else(|| {
+        RepoError::InvalidData(format!("expense {expense_id} has no accrual entry"))
+    })?;
+    let idempotency_hash =
+        idempotency_key.map(|_| ledger::reversal_idempotency_hash(accrual_entry_id, reason));
+
+    if let Some(key) = idempotency_key
+        && let Some(existing) = ledger::find_idempotent_entry(
+            &mut tx,
+            accrual_entry_id,
+            JournalEntryType::Reversal,
+            key,
+        )
+        .await?
+    {
+        if existing.idempotency_hash.as_deref() != idempotency_hash.as_deref() {
+            return Err(RepoError::VoidIdempotencyConflict);
+        }
+        tx.commit().await?;
+        return Ok(ExpenseVoidOutcome {
+            expense_id,
+            replayed: true,
+        });
+    }
+
+    if row.is_voided {
+        return Err(RepoError::ExpenseAlreadyVoided);
+    }
+    if row.paid_total > Decimal::ZERO {
+        return Err(RepoError::ExpenseHasActivePayments);
+    }
+
+    ledger::post_reversal(
+        &mut tx,
+        NewReversal {
+            reverses_entry_id: accrual_entry_id,
+            idempotency_scope: idempotency_key.map(|_| accrual_entry_id),
+            idempotency_key,
+            idempotency_hash: idempotency_hash.as_deref(),
+            note: Some(reason),
+            created_by,
+        },
+    )
+    .await
+    .map_err(map_reversal_error)?;
+
+    tx.commit().await?;
+    Ok(ExpenseVoidOutcome {
+        expense_id,
+        replayed: false,
+    })
 }
 
 pub async fn list_expenses(

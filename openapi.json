@@ -2273,6 +2273,202 @@
         }
       }
     },
+    "/api/v1/expenses/{id}/payments": {
+      "post": {
+        "tags": [
+          "expenses"
+        ],
+        "summary": "Record a payment (partial or full) against a pending or partial expense.",
+        "operationId": "expenses_pay_expense",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Expense ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PayExpenseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent replay of the recorded payment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpenseResponse"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Payment recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpenseResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Tender reference_number or note exceeds max length",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Expense not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Expense is voided, already fully paid, or idempotency key conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input, inactive payment method, or payment exceeding the remaining balance",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/expenses/{id}/void": {
+      "post": {
+        "tags": [
+          "expenses"
+        ],
+        "summary": "Void an expense by posting a contra-entry against its accrual (`owner`-only).",
+        "operationId": "expenses_void_expense",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Expense ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoidExpenseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Expense voided (or idempotent replay)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpenseResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can void expenses",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Expense not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Expense already voided, has active payments, or idempotency conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Blank, oversized, or disallowed reason or invalid idempotency key",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/ledger/trial-balance": {
       "get": {
         "tags": [
@@ -11891,6 +12087,35 @@
           }
         }
       },
+      "PayExpenseRequest": {
+        "type": "object",
+        "required": [
+          "payments"
+        ],
+        "properties": {
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional idempotency key. Trimmed; blank strings or a key longer than\n100 characters are rejected with 422. Repeating the same key with an\nidentical normalized payload replays the recorded payment with 200; a\ndifferent payload returns 409."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional payment header note. Trimmed; blank strings normalize to\n`null`; max 500 characters."
+          },
+          "payments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpenseTenderRequest"
+            },
+            "description": "Wallet tenders for this payment; at least one and at most 20. Their sum\nmust be `<=` the expense's remaining balance."
+          }
+        }
+      },
       "PayableSupplierResponse": {
         "type": "object",
         "description": "One supplier with an open account position (`balance != 0` or\n`available_credit != 0`).",
@@ -16171,6 +16396,28 @@
           },
           "username": {
             "type": "string"
+          }
+        }
+      },
+      "VoidExpenseRequest": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional retry key (trimmed, 1..=100 characters). Re-sending the same\nkey with the same reason returns `200 OK` with the voided expense.",
+            "maxLength": 100
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why this expense is being voided. Required, non-blank after trimming,\nat most 500 characters.",
+            "maxLength": 500,
+            "minLength": 1
           }
         }
       },

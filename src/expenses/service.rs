@@ -50,8 +50,26 @@ pub enum ExpenseError {
     #[error("the expense is voided and cannot be edited")]
     ExpenseVoided,
 
+    #[error("cannot pay a voided expense")]
+    ExpenseVoidedForPayment,
+
+    #[error("expense is already fully paid")]
+    ExpenseAlreadyPaid,
+
+    #[error("expense is already voided")]
+    ExpenseAlreadyVoided,
+
+    #[error("cannot void an expense with active payments; reverse its payments first")]
+    ExpenseHasActivePayments,
+
     #[error("this idempotency key was already used with a different expense payload")]
     IdempotencyConflict,
+
+    #[error("this idempotency key was already used with a different payment payload")]
+    PaymentIdempotencyConflict,
+
+    #[error("this idempotency key was already used with a different void reason")]
+    VoidIdempotencyConflict,
 
     #[error("internal expenses error")]
     Internal(#[from] RepoError),
@@ -73,7 +91,16 @@ fn map_expense_repo_error(err: RepoError) -> ExpenseError {
         RepoError::SupplierNotFound => ExpenseError::SupplierNotFound,
         RepoError::PaymentMethodUnavailable => ExpenseError::PaymentMethodUnavailable,
         RepoError::ExpenseVoided => ExpenseError::ExpenseVoided,
+        RepoError::ExpenseVoidedForPayment => ExpenseError::ExpenseVoidedForPayment,
+        RepoError::ExpenseAlreadyPaid => ExpenseError::ExpenseAlreadyPaid,
+        RepoError::ExpenseAlreadyVoided => ExpenseError::ExpenseAlreadyVoided,
+        RepoError::ExpenseHasActivePayments => ExpenseError::ExpenseHasActivePayments,
         RepoError::IdempotencyConflict => ExpenseError::IdempotencyConflict,
+        RepoError::PaymentIdempotencyConflict => ExpenseError::PaymentIdempotencyConflict,
+        RepoError::VoidIdempotencyConflict => ExpenseError::VoidIdempotencyConflict,
+        RepoError::PaymentExceedsOutstanding => {
+            ExpenseError::Validation(ValidationError::PaymentExceedsOutstanding)
+        }
         RepoError::InvalidPaymentText(text) => ExpenseError::InvalidPaymentText(text),
         RepoError::DueDateBeforeExpenseDate => {
             ExpenseError::Validation(ValidationError::DueDateBeforeExpenseDate)
@@ -321,4 +348,118 @@ pub async fn update_expense_metadata(
     )
     .await
     .map_err(map_expense_repo_error)
+}
+
+pub struct PayExpenseInput {
+    pub payments: Vec<ExpenseTenderInput>,
+    pub note: Option<String>,
+    pub idempotency_key: Option<String>,
+}
+
+fn expense_payment_idempotency_hash(tenders: &[NewExpenseTender], note: Option<&str>) -> String {
+    use sha2::{Digest, Sha256};
+
+    let payload = serde_json::json!({
+        "note": note,
+        "tenders": tenders
+            .iter()
+            .map(|tender| {
+                serde_json::json!({
+                    "payment_method_id": tender.payment_method_id.to_string(),
+                    "amount": crate::money::format_money(tender.amount),
+                    "reference_number": tender.reference_number.as_deref(),
+                    "note": tender.note.as_deref(),
+                })
+            })
+            .collect::<Vec<_>>(),
+    })
+    .to_string();
+    let digest = Sha256::digest(payload.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+pub async fn pay_expense(
+    pool: &PgPool,
+    actor_id: Uuid,
+    expense_id: Uuid,
+    input: PayExpenseInput,
+) -> Result<(Expense, bool), ExpenseError> {
+    if input.payments.is_empty() {
+        return Err(ValidationError::PaymentsRequired.into());
+    }
+    validation::validate_tender_count(input.payments.len())?;
+
+    let mut tenders = Vec::with_capacity(input.payments.len());
+    for payment in input.payments {
+        validation::validate_payment_amount(payment.amount)?;
+        let reference_number = normalize_reference_number(payment.reference_number.as_deref())?;
+        validation::reject_disallowed_text("reference_number", reference_number.as_deref())?;
+        let note = normalize_tender_note(payment.note.as_deref())?;
+        validation::reject_disallowed_text("note", note.as_deref())?;
+        tenders.push(NewExpenseTender {
+            payment_method_id: payment.payment_method_id,
+            amount: payment.amount,
+            reference_number,
+            note,
+        });
+    }
+
+    let note = validation::validate_optional_text(
+        "note",
+        input.note.as_deref(),
+        Some(MAX_EXPENSE_NOTE_LEN),
+    )?;
+    let idempotency_key = validation::validate_idempotency_key(input.idempotency_key.as_deref())?;
+    let idempotency_hash = idempotency_key
+        .as_deref()
+        .map(|_| expense_payment_idempotency_hash(&tenders, note.as_deref()));
+
+    let outcome = repository::pay_expense(
+        pool,
+        expense_id,
+        repository::NewExpensePayment {
+            tenders: &tenders,
+            note: note.as_deref(),
+            idempotency_key: idempotency_key.as_deref(),
+            idempotency_hash: idempotency_hash.as_deref(),
+            created_by: actor_id,
+        },
+    )
+    .await
+    .map_err(map_expense_repo_error)?;
+
+    let expense = get_expense(pool, outcome.expense_id).await?;
+    Ok((expense, !outcome.replayed))
+}
+
+pub struct VoidExpenseInput {
+    pub reason: String,
+    pub idempotency_key: Option<String>,
+}
+
+pub async fn void_expense(
+    pool: &PgPool,
+    actor_id: Uuid,
+    expense_id: Uuid,
+    input: VoidExpenseInput,
+) -> Result<Expense, ExpenseError> {
+    let reason =
+        validation::validate_required_text("reason", &input.reason, Some(MAX_EXPENSE_NOTE_LEN))?;
+    let idempotency_key = validation::validate_idempotency_key(input.idempotency_key.as_deref())?;
+
+    let outcome = repository::void_expense(
+        pool,
+        expense_id,
+        &reason,
+        idempotency_key.as_deref(),
+        actor_id,
+    )
+    .await
+    .map_err(map_expense_repo_error)?;
+    get_expense(pool, outcome.expense_id).await
 }

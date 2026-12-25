@@ -169,6 +169,14 @@ async fn wallet_balance(pool: &PgPool, id: Uuid) -> String {
     scalar(pool, sql, id).await
 }
 
+async fn reversal_count(pool: &PgPool, accrual_entry_id: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM journal_entries WHERE reverses_entry_id = $1")
+        .bind(accrual_entry_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 #[sqlx::test]
 async fn existing_customer_receipt_payment_still_roundtrips_with_null_expense_link(pool: PgPool) {
     let (owner, _) = owner_and_manager(&pool).await;
@@ -1104,4 +1112,715 @@ async fn create_enforces_text_length_and_tender_count_bounds(pool: PgPool) {
         post_expense(&pool, &owner, payload(&unknown, "100.00", vec![])).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(problem["detail"], "the expense category was not found");
+}
+
+// --- T4a: deferred payments and owner-only void -------------------------
+
+#[sqlx::test]
+async fn expense_payment_and_void_endpoints_require_a_session(pool: PgPool) {
+    let id = Uuid::now_v7();
+    let requests = [
+        (
+            format!("/api/v1/expenses/{id}/payments"),
+            json!({ "payments": [] }),
+        ),
+        (
+            format!("/api/v1/expenses/{id}/void"),
+            json!({ "reason": "Duplicate" }),
+        ),
+    ];
+    for (uri, body) in requests {
+        let (status, content_type, _) = send(&pool, "POST", &uri, None, Some(body)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        assert!(content_type.starts_with("application/problem+json"));
+    }
+}
+
+#[sqlx::test]
+async fn deferred_payment_lifecycle_rbac_and_idempotency(pool: PgPool) {
+    let (owner, manager) = owner_and_manager(&pool).await;
+    let cash_wallet = create_wallet(&pool, &owner, "Cashbox").await;
+    let cash = create_method(&pool, &owner, "Cash", cash_wallet).await;
+    let bank_wallet = create_wallet(&pool, &owner, "Bank").await;
+    let transfer = create_method(&pool, &owner, "Transfer", bank_wallet).await;
+
+    let mut create_body = payload(UTILITIES, "150.00", vec![]);
+    create_body["idempotency_key"] = json!("expense-create-key-1");
+    let (status, _, created) = post_expense(&pool, &owner, create_body.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "create: {created}");
+    let expense_id = created["id"].as_str().unwrap().to_string();
+    let payable_uri = format!("/api/v1/expenses/{expense_id}/payments");
+    let void_uri = format!("/api/v1/expenses/{expense_id}/void");
+    let accrual_entry_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM journal_entries WHERE expense_id = $1 AND entry_type = 'expense'",
+    )
+    .bind(Uuid::parse_str(&expense_id).unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // Manager cannot void; zero reversal entries are written.
+    let (status, content_type, _) = send(
+        &pool,
+        "POST",
+        &void_uri,
+        Some(&manager),
+        Some(json!({ "reason": "Wrong document" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(content_type.starts_with("application/problem+json"));
+    let reversals: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM journal_entries WHERE reverses_entry_id = $1")
+            .bind(accrual_entry_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(reversals, 0);
+
+    // Manager pays a partial amount split across two wallets.
+    let partial_payload = json!({
+        "payments": [
+            {
+                "payment_method_id": cash, "amount": "60.00",
+                "reference_number": "  TRF-9  ", "note": "  first drawer  "
+            },
+            { "payment_method_id": transfer, "amount": "40.00" }
+        ],
+        "note": "  Partial payment  ",
+        "idempotency_key": "  pay-key-1  "
+    });
+    let (status, _, paid) = send(
+        &pool,
+        "POST",
+        &payable_uri,
+        Some(&manager),
+        Some(partial_payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "partial pay: {paid}");
+    assert_eq!(paid["total"], "150.00");
+    assert_eq!(paid["paid_total"], "100.00");
+    assert_eq!(paid["outstanding_total"], "50.00");
+    assert_eq!(paid["status"], "partial");
+    assert_eq!(paid["is_voided"], false);
+    assert_eq!(paid["payments"].as_array().unwrap().len(), 1);
+    let first_payment = &paid["payments"][0];
+    assert_eq!(first_payment["kind"], "expense_payment");
+    assert_eq!(first_payment["direction"], "outflow");
+    assert_eq!(first_payment["total"], "100.00");
+    assert_eq!(first_payment["note"], "Partial payment");
+    assert_eq!(first_payment["operator"]["display_name"], "manager");
+    let tenders = first_payment["tenders"].as_array().unwrap();
+    assert_eq!(tenders.len(), 2);
+    assert_eq!(tenders[0]["amount"], "60.00");
+    assert_eq!(tenders[0]["reference_number"], "TRF-9");
+    assert_eq!(tenders[0]["note"], "first drawer");
+    assert_eq!(tenders[1]["amount"], "40.00");
+    let payment_id = first_payment["id"].as_str().unwrap().to_string();
+
+    assert_eq!(wallet_balance(&pool, cash_wallet).await, "-60.00");
+    assert_eq!(wallet_balance(&pool, bank_wallet).await, "-40.00");
+
+    // Operational payment read exposes the expense link.
+    let (status, _, payment_detail) =
+        get_json(&pool, &owner, &format!("/api/v1/payments/{payment_id}")).await;
+    assert_eq!(status, StatusCode::OK, "payment detail: {payment_detail}");
+    assert_eq!(payment_detail["kind"], "expense_payment");
+    assert_eq!(payment_detail["expense_id"], expense_id);
+
+    // Global trial balance remains zero.
+    let (status, _, trial) = get_json(&pool, &owner, "/api/v1/ledger/trial-balance").await;
+    assert_eq!(status, StatusCode::OK, "trial balance: {trial}");
+    assert_eq!(trial["is_balanced"], true);
+    assert_eq!(trial["total_debit"], trial["total_credit"]);
+
+    // Same key and identical normalized payload replays 200 with no new writes.
+    let after_first = write_counts(&pool).await;
+    let (status, _, replay) = send(
+        &pool,
+        "POST",
+        &payable_uri,
+        Some(&manager),
+        Some(partial_payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "replay: {replay}");
+    assert_eq!(replay["paid_total"], "100.00");
+    assert_eq!(replay["payments"].as_array().unwrap().len(), 1);
+    assert_eq!(write_counts(&pool).await, after_first);
+    assert_eq!(wallet_balance(&pool, cash_wallet).await, "-60.00");
+
+    // Same key with a different payload conflicts and writes nothing.
+    let mut changed_payload = partial_payload.clone();
+    changed_payload["note"] = json!("Changed note");
+    let (status, content_type, _) = send(
+        &pool,
+        "POST",
+        &payable_uri,
+        Some(&manager),
+        Some(changed_payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(content_type.starts_with("application/problem+json"));
+    assert_eq!(write_counts(&pool).await, after_first);
+    assert_eq!(wallet_balance(&pool, cash_wallet).await, "-60.00");
+
+    // Overpayment beyond the remaining balance is rejected with zero writes.
+    let overpay = json!({
+        "payments": [{ "payment_method_id": cash, "amount": "50.01" }]
+    });
+    let (status, content_type, problem) =
+        send(&pool, "POST", &payable_uri, Some(&manager), Some(overpay)).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "overpay: {problem}"
+    );
+    assert!(content_type.starts_with("application/problem+json"));
+    assert_eq!(
+        problem["detail"],
+        "the payment exceeds the expense's remaining balance"
+    );
+    assert_eq!(write_counts(&pool).await, after_first);
+    assert_eq!(wallet_balance(&pool, cash_wallet).await, "-60.00");
+
+    // Pay the remaining balance: expense reaches paid.
+    let remaining = json!({
+        "payments": [{ "payment_method_id": cash, "amount": "50.00" }]
+    });
+    let (status, _, settled) =
+        send(&pool, "POST", &payable_uri, Some(&owner), Some(remaining)).await;
+    assert_eq!(status, StatusCode::CREATED, "settle: {settled}");
+    assert_eq!(settled["paid_total"], "150.00");
+    assert_eq!(settled["outstanding_total"], "0.00");
+    assert_eq!(settled["status"], "paid");
+    assert_eq!(settled["payments"].as_array().unwrap().len(), 2);
+    assert_eq!(wallet_balance(&pool, cash_wallet).await, "-110.00");
+    let after_settled = write_counts(&pool).await;
+
+    // Idempotent retry of the first payment still returns 200 even though the
+    // expense is now fully paid.
+    let (status, _, replay_paid) = send(
+        &pool,
+        "POST",
+        &payable_uri,
+        Some(&manager),
+        Some(partial_payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "replay after paid: {replay_paid}");
+    assert_eq!(replay_paid["status"], "paid");
+    assert_eq!(replay_paid["paid_total"], "150.00");
+    assert_eq!(replay_paid["payments"].as_array().unwrap().len(), 2);
+    assert_eq!(write_counts(&pool).await, after_settled);
+
+    // Replaying the original create key still matches the upfront (empty)
+    // tenders even after deferred payments were recorded against the expense.
+    let (status, _, replayed_create) = post_expense(&pool, &owner, create_body).await;
+    assert_eq!(status, StatusCode::OK, "replay create: {replayed_create}");
+    assert_eq!(replayed_create["id"], expense_id);
+    assert_eq!(replayed_create["status"], "paid");
+    assert_eq!(write_counts(&pool).await, after_settled);
+
+    // Paying an already-paid expense without a matching idempotency key is 409.
+    let (status, content_type, _) = send(
+        &pool,
+        "POST",
+        &payable_uri,
+        Some(&owner),
+        Some(json!({ "payments": [{ "payment_method_id": cash, "amount": "1.00" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(content_type.starts_with("application/problem+json"));
+    assert_eq!(write_counts(&pool).await, after_settled);
+}
+
+#[sqlx::test]
+async fn deferred_payment_validation_errors_and_unknown_expense(pool: PgPool) {
+    let (owner, manager) = owner_and_manager(&pool).await;
+    let wallet = create_wallet(&pool, &owner, "Cashbox").await;
+    let method = create_method(&pool, &owner, "Cash", wallet).await;
+    let inactive_method = create_method(&pool, &owner, "Old Card", wallet).await;
+    let (s, _, _) = patch_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/payment-methods/{inactive_method}"),
+        json!({ "is_active": false }),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let inactive_wallet = create_wallet(&pool, &owner, "Closed Drawer").await;
+    let inactive_wallet_method = create_method(&pool, &owner, "Closed Cash", inactive_wallet).await;
+    let (s, _, _) = patch_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/wallets/{inactive_wallet}"),
+        json!({ "is_active": false }),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    let (status, _, created) =
+        post_expense(&pool, &owner, payload(UTILITIES, "100.00", vec![])).await;
+    assert_eq!(status, StatusCode::CREATED, "create: {created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    let uri = format!("/api/v1/expenses/{id}/payments");
+    let tender = |amount: &str| json!({ "payment_method_id": method, "amount": amount });
+    let before = write_counts(&pool).await;
+
+    async fn expect_status(
+        pool: &PgPool,
+        cookie: &str,
+        uri: &str,
+        body: Value,
+        expected: StatusCode,
+        label: &str,
+    ) {
+        let (status, content_type, response) =
+            send(pool, "POST", uri, Some(cookie), Some(body)).await;
+        assert_eq!(status, expected, "{label}: {response}");
+        assert!(content_type.starts_with("application/problem+json"));
+    }
+
+    expect_status(
+        &pool,
+        &manager,
+        &uri,
+        json!({ "payments": [] }),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "empty tenders",
+    )
+    .await;
+    let too_many: Vec<Value> = (0..21).map(|_| tender("0.01")).collect();
+    expect_status(
+        &pool,
+        &manager,
+        &uri,
+        json!({ "payments": too_many }),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "too many tenders",
+    )
+    .await;
+    for amount in ["0.00", "-1.00", "10.005", "1000000000000.00"] {
+        expect_status(
+            &pool,
+            &manager,
+            &uri,
+            json!({ "payments": [tender(amount)] }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid amount",
+        )
+        .await;
+    }
+    for bad in ["B\u{0007}d", "B\u{200B}d", "B\u{2028}d", "B\u{2029}d"] {
+        let mut t = tender("10.00");
+        t["reference_number"] = json!(bad);
+        expect_status(
+            &pool,
+            &manager,
+            &uri,
+            json!({ "payments": [t.clone()] }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "bad tender reference",
+        )
+        .await;
+        let mut t = tender("10.00");
+        t["note"] = json!(bad);
+        expect_status(
+            &pool,
+            &manager,
+            &uri,
+            json!({ "payments": [t] }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "bad tender note",
+        )
+        .await;
+    }
+    expect_status(
+        &pool,
+        &manager,
+        &uri,
+        json!({ "payments": [tender("10.00")], "note": "bad\u{200B}note" }),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "bad header note",
+    )
+    .await;
+    expect_status(
+        &pool,
+        &manager,
+        &uri,
+        json!({ "payments": [tender("10.00")], "note": "n".repeat(501) }),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "overlong header note",
+    )
+    .await;
+    for key in [json!("   "), json!("k".repeat(101))] {
+        expect_status(
+            &pool,
+            &manager,
+            &uri,
+            json!({ "payments": [tender("10.00")], "idempotency_key": key }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid idempotency key",
+        )
+        .await;
+    }
+    for unavailable in [inactive_method, inactive_wallet_method, Uuid::now_v7()] {
+        expect_status(
+            &pool,
+            &manager,
+            &uri,
+            json!({
+                "payments": [{ "payment_method_id": unavailable, "amount": "10.00" }]
+            }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unavailable method",
+        )
+        .await;
+    }
+    expect_status(
+        &pool,
+        &manager,
+        &uri,
+        json!({ "payments": [tender("100.01")] }),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "overpayment",
+    )
+    .await;
+    expect_status(
+        &pool,
+        &owner,
+        &format!("/api/v1/expenses/{}/payments", Uuid::now_v7()),
+        json!({ "payments": [tender("10.00")] }),
+        StatusCode::NOT_FOUND,
+        "unknown expense",
+    )
+    .await;
+    assert_eq!(write_counts(&pool).await, before);
+    assert_eq!(wallet_balance(&pool, wallet).await, "0.00");
+}
+
+#[sqlx::test]
+async fn owner_void_lifecycle_replay_conflict_and_validation(pool: PgPool) {
+    let (owner, manager) = owner_and_manager(&pool).await;
+    let (status, _, created) =
+        post_expense(&pool, &owner, payload(UTILITIES, "100.00", vec![])).await;
+    assert_eq!(status, StatusCode::CREATED, "create: {created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    let void_uri = format!("/api/v1/expenses/{id}/void");
+    let expense_uuid = Uuid::parse_str(&id).unwrap();
+    let accrual_entry_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM journal_entries WHERE expense_id = $1 AND entry_type = 'expense'",
+    )
+    .bind(expense_uuid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(reversal_count(&pool, accrual_entry_id).await, 0);
+
+    // Manager is forbidden; zero reversal entries.
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &void_uri,
+        Some(&manager),
+        Some(json!({ "reason": "Duplicate invoice" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(reversal_count(&pool, accrual_entry_id).await, 0);
+
+    // Validation rejects blank, overlong, and disallowed reason characters.
+    let before_invalid = write_counts(&pool).await;
+    for reason in [
+        "".to_string(),
+        "  \t\n ".to_string(),
+        "r".repeat(501),
+        "B\u{0007}d".to_string(),
+        "B\u{200B}d".to_string(),
+        "B\u{2028}d".to_string(),
+        "B\u{2029}d".to_string(),
+    ] {
+        let (status, content_type, _) = send(
+            &pool,
+            "POST",
+            &void_uri,
+            Some(&owner),
+            Some(json!({ "reason": reason })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "reason {reason:?}"
+        );
+        assert!(content_type.starts_with("application/problem+json"));
+    }
+    for key in [json!("   "), json!("k".repeat(101))] {
+        let (status, _, _) = send(
+            &pool,
+            "POST",
+            &void_uri,
+            Some(&owner),
+            Some(json!({ "reason": "Valid", "idempotency_key": key })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert_eq!(write_counts(&pool).await, before_invalid);
+    assert_eq!(reversal_count(&pool, accrual_entry_id).await, 0);
+
+    // Owner voids with a trimmed reason and idempotency key.
+    let void_body =
+        json!({ "reason": "  Duplicate invoice  ", "idempotency_key": "  void-key-1  " });
+    let (status, _, voided) = send(
+        &pool,
+        "POST",
+        &void_uri,
+        Some(&owner),
+        Some(void_body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "void: {voided}");
+    assert_eq!(voided["id"], id);
+    assert_eq!(voided["is_voided"], true);
+    assert_eq!(voided["status"], "voided");
+    assert_eq!(voided["paid_total"], "0.00");
+    assert_eq!(voided["outstanding_total"], "0.00");
+    assert_eq!(reversal_count(&pool, accrual_entry_id).await, 1);
+    assert_eq!(write_counts(&pool).await, {
+        let mut counts = before_invalid;
+        counts.2 += 1;
+        counts.3 += 2;
+        counts
+    });
+    let reversal_note: String =
+        sqlx::query_scalar("SELECT note FROM journal_entries WHERE reverses_entry_id = $1")
+            .bind(accrual_entry_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(reversal_note, "Duplicate invoice");
+    let reversal_totals: (String, String) = sqlx::query_as(
+        "SELECT COALESCE(SUM(debit), 0)::text, COALESCE(SUM(credit), 0)::text
+         FROM journal_lines jl JOIN journal_entries je ON je.id = jl.entry_id
+         WHERE je.reverses_entry_id = $1",
+    )
+    .bind(accrual_entry_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(reversal_totals, ("100.00".into(), "100.00".into()));
+
+    // Identical retry replays 200 without new writes.
+    let after_void = write_counts(&pool).await;
+    let (status, _, replay) = send(&pool, "POST", &void_uri, Some(&owner), Some(void_body)).await;
+    assert_eq!(status, StatusCode::OK, "void replay: {replay}");
+    assert_eq!(replay["status"], "voided");
+    assert_eq!(write_counts(&pool).await, after_void);
+    assert_eq!(reversal_count(&pool, accrual_entry_id).await, 1);
+
+    // Same key, different reason conflicts with zero writes.
+    let (status, content_type, _) = send(
+        &pool,
+        "POST",
+        &void_uri,
+        Some(&owner),
+        Some(json!({ "reason": "Another reason", "idempotency_key": "void-key-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(content_type.starts_with("application/problem+json"));
+    assert_eq!(write_counts(&pool).await, after_void);
+    assert_eq!(reversal_count(&pool, accrual_entry_id).await, 1);
+
+    // Voiding an already-voided expense without a matching key is 409.
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &void_uri,
+        Some(&owner),
+        Some(json!({ "reason": "Duplicate invoice" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Voiding an expense with an active payment is rejected with zero writes.
+    let (status, _, paid_expense) =
+        post_expense(&pool, &owner, payload(UTILITIES, "50.00", vec![])).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let paid_id = paid_expense["id"].as_str().unwrap();
+    let wallet = create_wallet(&pool, &owner, "Cashbox").await;
+    let method = create_method(&pool, &owner, "Cash", wallet).await;
+    let (status, _, paid) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/expenses/{paid_id}/payments"),
+        Some(&owner),
+        Some(json!({
+            "payments": [{ "payment_method_id": method, "amount": "20.00" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "pay: {paid}");
+    let paid_uuid = Uuid::parse_str(paid_id).unwrap();
+    let paid_accrual: Uuid = sqlx::query_scalar(
+        "SELECT id FROM journal_entries WHERE expense_id = $1 AND entry_type = 'expense'",
+    )
+    .bind(paid_uuid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let before_blocked_void = write_counts(&pool).await;
+    let (status, content_type, problem) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/expenses/{paid_id}/void"),
+        Some(&owner),
+        Some(json!({ "reason": "Try to void paid expense" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "void with active payment: {problem}"
+    );
+    assert!(content_type.starts_with("application/problem+json"));
+    assert_eq!(
+        problem["detail"],
+        "cannot void an expense with active payments; reverse its payments first"
+    );
+    assert_eq!(write_counts(&pool).await, before_blocked_void);
+    assert_eq!(reversal_count(&pool, paid_accrual).await, 0);
+    let status_after: String =
+        sqlx::query_scalar("SELECT status FROM ledger_expense_balances WHERE expense_id = $1")
+            .bind(paid_uuid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status_after, "partial");
+
+    // Paying a voided expense is 409.
+    let (status, content_type, _) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/expenses/{id}/payments"),
+        Some(&owner),
+        Some(json!({
+            "payments": [{ "payment_method_id": method, "amount": "1.00" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(content_type.starts_with("application/problem+json"));
+    assert_eq!(write_counts(&pool).await, before_blocked_void);
+
+    // Voiding an unknown expense is 404.
+    let (status, content_type, _) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/expenses/{}/void", Uuid::now_v7()),
+        Some(&owner),
+        Some(json!({ "reason": "Unknown" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(content_type.starts_with("application/problem+json"));
+}
+
+#[sqlx::test]
+async fn pay_expense_idempotent_replay_succeeds_after_method_and_wallet_deactivation(pool: PgPool) {
+    let (owner, manager) = owner_and_manager(&pool).await;
+    let cash_wallet = create_wallet(&pool, &owner, "Cashbox").await;
+    let cash = create_method(&pool, &owner, "Cash", cash_wallet).await;
+    let bank_wallet = create_wallet(&pool, &owner, "Bank").await;
+    let transfer = create_method(&pool, &owner, "Transfer", bank_wallet).await;
+    let (status, _, created) =
+        post_expense(&pool, &owner, payload(UTILITIES, "100.00", vec![])).await;
+    assert_eq!(status, StatusCode::CREATED, "create: {created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    let uri = format!("/api/v1/expenses/{id}/payments");
+
+    // Pay with the first method, then deactivate it.
+    let method_payment = json!({
+        "payments": [{ "payment_method_id": cash, "amount": "30.00" }],
+        "idempotency_key": "pay-key-method"
+    });
+    let (status, _, paid) = send(
+        &pool,
+        "POST",
+        &uri,
+        Some(&manager),
+        Some(method_payment.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "pay method: {paid}");
+    assert_eq!(paid["paid_total"], "30.00");
+    assert_eq!(paid["outstanding_total"], "70.00");
+    let after_method = write_counts(&pool).await;
+    let (status, _, _) = patch_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/payment-methods/{cash}"),
+        json!({ "is_active": false }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Exact replay returns 200 and writes nothing; changed amount conflicts.
+    let (status, _, replay) = send(&pool, "POST", &uri, Some(&manager), Some(method_payment)).await;
+    assert_eq!(status, StatusCode::OK, "method replay: {replay}");
+    assert_eq!(replay["paid_total"], "30.00");
+    assert_eq!(replay["outstanding_total"], "70.00");
+    assert_eq!(replay["payments"].as_array().unwrap().len(), 1);
+    assert_eq!(write_counts(&pool).await, after_method);
+    let changed = json!({
+        "payments": [{ "payment_method_id": cash, "amount": "31.00" }],
+        "idempotency_key": "pay-key-method"
+    });
+    let (status, content_type, _) = send(&pool, "POST", &uri, Some(&manager), Some(changed)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "method conflict");
+    assert!(content_type.starts_with("application/problem+json"));
+    assert_eq!(write_counts(&pool).await, after_method);
+
+    // Pay with a second method on another wallet, then deactivate that wallet.
+    let wallet_payment = json!({
+        "payments": [{ "payment_method_id": transfer, "amount": "20.00" }],
+        "idempotency_key": "pay-key-wallet"
+    });
+    let (status, _, paid) = send(
+        &pool,
+        "POST",
+        &uri,
+        Some(&manager),
+        Some(wallet_payment.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "pay wallet: {paid}");
+    let after_wallet = write_counts(&pool).await;
+    let (status, _, _) = patch_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/wallets/{bank_wallet}"),
+        json!({ "is_active": false }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, replay) = send(&pool, "POST", &uri, Some(&manager), Some(wallet_payment)).await;
+    assert_eq!(status, StatusCode::OK, "wallet replay: {replay}");
+    assert_eq!(replay["payments"].as_array().unwrap().len(), 2);
+    assert_eq!(write_counts(&pool).await, after_wallet);
+
+    // A fresh payment on the deactivated wallet is still rejected with 422.
+    let fresh = json!({
+        "payments": [{ "payment_method_id": transfer, "amount": "5.00" }],
+        "idempotency_key": "pay-key-fresh"
+    });
+    let (status, content_type, _) = send(&pool, "POST", &uri, Some(&manager), Some(fresh)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(content_type.starts_with("application/problem+json"));
+    assert_eq!(write_counts(&pool).await, after_wallet);
 }
