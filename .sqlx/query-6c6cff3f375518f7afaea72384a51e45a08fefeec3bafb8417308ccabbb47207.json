@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO expenses\n            (id, doc_number, category_id, supplier_id, payee_name, document_type,\n             external_reference, description, note, expense_date, due_date, total,\n             idempotency_key, created_by)\n        VALUES\n            ($1, nextval('public.expenses_doc_number_seq'), $2, $3, $4, $5,\n             $6, $7, $8, $9, $10, $11, $12, $13)\n        RETURNING doc_number\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "doc_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "doc_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Date",
+        "Date",
+        "Numeric",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6c6cff3f375518f7afaea72384a51e45a08fefeec3bafb8417308ccabbb47207"
+}

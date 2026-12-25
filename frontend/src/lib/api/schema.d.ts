@@ -494,6 +494,40 @@ export interface paths {
         patch: operations["expenses_update_category"];
         trace?: never;
     };
+    "/api/v1/expenses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create an expense document, optionally with upfront wallet tenders. */
+        post: operations["expenses_create_expense"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/expenses/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one expense with its balances and operational payments. */
+        get: operations["expenses_get_expense"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ledger/trial-balance": {
         parameters: {
             query?: never;
@@ -2506,6 +2540,38 @@ export interface components {
         CreateExpenseCategoryRequest: {
             name: string;
         };
+        CreateExpenseRequest: {
+            /** Format: uuid */
+            category_id: string;
+            description: string;
+            document_type: components["schemas"]["ExpenseDocumentType"];
+            /** Format: date */
+            due_date?: string | null;
+            /** Format: date */
+            expense_date: string;
+            external_reference?: string | null;
+            /**
+             * @description Optional idempotency key. Trimmed; blank strings or a key longer than
+             *     100 characters are rejected with 422. Repeating the same key with an
+             *     identical normalized payload replays the existing expense with 200;
+             *     a different payload returns 409.
+             */
+            idempotency_key?: string | null;
+            note?: string | null;
+            payee_name: string;
+            /**
+             * @description Upfront wallet tenders; their sum must be `<= total`. Empty means the
+             *     whole expense stays payable later.
+             */
+            payments?: components["schemas"]["ExpenseTenderRequest"][];
+            /**
+             * Format: uuid
+             * @description Informational supplier link: it never touches `supplier_ap`.
+             */
+            supplier_id?: string | null;
+            /** @example 150.00 */
+            total: string;
+        };
         CreatePaymentMethodRequest: {
             name: string;
             /** Format: uuid */
@@ -2932,6 +2998,109 @@ export interface components {
             name: string;
             /** Format: date-time */
             updated_at: string;
+        };
+        /**
+         * @description Kind of supporting document recorded for an expense.
+         * @enum {string}
+         */
+        ExpenseDocumentType: "invoice" | "receipt" | "ticket" | "tax_bill" | "other";
+        ExpensePaymentResponse: {
+            /** Format: date-time */
+            created_at: string;
+            direction: components["schemas"]["PaymentDirection"];
+            /** Format: int64 */
+            doc_number: number;
+            /** Format: uuid */
+            id: string;
+            is_reversed: boolean;
+            /** Format: uuid */
+            journal_entry_id: string;
+            kind: components["schemas"]["OperationalPaymentKind"];
+            note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
+            /** Format: uuid */
+            reversal_entry_id?: string | null;
+            reversal_reason?: string | null;
+            /** Format: date-time */
+            reversed_at?: string | null;
+            tenders: components["schemas"]["ExpensePaymentTenderResponse"][];
+            /** @example 100.00 */
+            total: string;
+        };
+        ExpensePaymentTenderResponse: {
+            /** @example 40.00 */
+            amount: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            line_no: number;
+            note?: string | null;
+            /** Format: uuid */
+            payment_method_id: string;
+            payment_method_name: string;
+            reference_number?: string | null;
+            /** Format: uuid */
+            wallet_id: string;
+            wallet_name: string;
+        };
+        ExpenseResponse: {
+            /** Format: uuid */
+            category_id: string;
+            category_name: string;
+            /** Format: date-time */
+            created_at: string;
+            description: string;
+            /** Format: int64 */
+            doc_number: number;
+            document_type: components["schemas"]["ExpenseDocumentType"];
+            /** Format: date */
+            due_date?: string | null;
+            /** Format: date */
+            expense_date: string;
+            external_reference?: string | null;
+            /** Format: uuid */
+            id: string;
+            is_overdue: boolean;
+            is_voided: boolean;
+            note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
+            /** @example 110.00 */
+            outstanding_total: string;
+            /** @example 40.00 */
+            paid_total: string;
+            payee_name: string;
+            payments: components["schemas"]["ExpensePaymentResponse"][];
+            status: components["schemas"]["ExpenseStatus"];
+            /** Format: uuid */
+            supplier_id?: string | null;
+            supplier_name?: string | null;
+            /** @example 150.00 */
+            total: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /**
+         * @description Derived lifecycle status read from `ledger_expense_balances.status`.
+         * @enum {string}
+         */
+        ExpenseStatus: "pending" | "partial" | "paid" | "voided";
+        ExpenseTenderRequest: {
+            /** @example 40.00 */
+            amount: string;
+            /**
+             * @description Optional tender-level note. Trimmed; blank strings normalize to `null`;
+             *     max 500 characters.
+             */
+            note?: string | null;
+            /** Format: uuid */
+            payment_method_id: string;
+            /**
+             * @description Optional external payment reference (transfer ID, check number, receipt).
+             *     Trimmed; blank strings normalize to `null`; max 120 characters.
+             */
+            reference_number?: string | null;
         };
         GenerationPreviewLineResponse: {
             /** @example 2 */
@@ -6797,6 +6966,125 @@ export interface operations {
             };
             /** @description Invalid input */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    expenses_create_expense: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateExpenseRequest"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay of the existing expense */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseResponse"];
+                };
+            };
+            /** @description Expense created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseResponse"];
+                };
+            };
+            /** @description Tender reference_number or note exceeds max length */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Supplier not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Idempotency key already used with a different payload */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input, inactive category, inactive payment method, or payments exceeding total */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    expenses_get_expense: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Expense ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Expense detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
