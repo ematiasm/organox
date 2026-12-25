@@ -11,6 +11,15 @@ use crate::text::MAX_NOTE_LEN;
 /// Longest expense category name accepted.
 pub const MAX_CATEGORY_NAME_LEN: usize = 200;
 
+/// Longest expense payee name accepted.
+pub const MAX_EXPENSE_PAYEE_NAME_LEN: usize = 200;
+
+/// Longest expense description accepted.
+pub const MAX_EXPENSE_DESCRIPTION_LEN: usize = 500;
+
+/// Maximum number of upfront wallet tenders accepted on one expense.
+pub const MAX_EXPENSE_TENDERS: usize = 20;
+
 /// Returns `true` for Unicode General_Category=Format (`Cf`) characters.
 ///
 /// These invisible code points (zero-width space, BOM, bidi overrides, soft
@@ -65,6 +74,9 @@ pub enum ValidationError {
     #[error("send at least one of name or is_active")]
     EmptyUpdate,
 
+    #[error("send at least one of due_date, external_reference, or note")]
+    EmptyPatch,
+
     #[error("the {field} cannot be blank")]
     FieldBlank { field: &'static str },
 
@@ -95,8 +107,17 @@ pub enum ValidationError {
     #[error("the payments exceed the expense total")]
     PaymentsExceedTotal,
 
+    #[error("an expense cannot have more than {max} upfront payments")]
+    TooManyPayments { max: usize },
+
     #[error("the due date cannot be before the expense date")]
     DueDateBeforeExpenseDate,
+
+    #[error("date_from cannot be after date_to")]
+    InvalidDateRange,
+
+    #[error("the before_id cursor does not match any expense")]
+    UnknownCursor,
 
     #[error("an idempotency key cannot be blank")]
     IdempotencyKeyMissing,
@@ -233,6 +254,27 @@ pub fn validate_due_date(
     Ok(())
 }
 
+pub fn validate_date_range(
+    date_from: Option<NaiveDate>,
+    date_to: Option<NaiveDate>,
+) -> Result<(), ValidationError> {
+    if let (Some(from), Some(to)) = (date_from, date_to)
+        && from > to
+    {
+        return Err(ValidationError::InvalidDateRange);
+    }
+    Ok(())
+}
+
+pub fn validate_tender_count(count: usize) -> Result<(), ValidationError> {
+    if count > MAX_EXPENSE_TENDERS {
+        return Err(ValidationError::TooManyPayments {
+            max: MAX_EXPENSE_TENDERS,
+        });
+    }
+    Ok(())
+}
+
 pub fn validate_idempotency_key(raw: Option<&str>) -> Result<Option<String>, ValidationError> {
     normalize_idempotency_key(raw)
         .map(|key| key.map(str::to_string))
@@ -355,6 +397,21 @@ mod tests {
             Err(E::DueDateBeforeExpenseDate)
         );
         assert_eq!(validate_due_date(date, Some(date)), Ok(()));
+        assert_eq!(
+            validate_date_range(
+                NaiveDate::from_ymd_opt(2026, 3, 1),
+                NaiveDate::from_ymd_opt(2026, 2, 1)
+            ),
+            Err(E::InvalidDateRange)
+        );
+        assert_eq!(validate_date_range(None, Some(date)), Ok(()));
+        assert_eq!(validate_tender_count(MAX_EXPENSE_TENDERS), Ok(()));
+        assert_eq!(
+            validate_tender_count(MAX_EXPENSE_TENDERS + 1),
+            Err(E::TooManyPayments {
+                max: MAX_EXPENSE_TENDERS
+            })
+        );
         assert_eq!(validate_idempotency_key(None), Ok(None));
         assert_eq!(
             validate_idempotency_key(Some("  key  ")),

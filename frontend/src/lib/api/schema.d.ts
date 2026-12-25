@@ -501,7 +501,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** List expenses with filters and keyset pagination. */
+        get: operations["expenses_list_expenses"];
         put?: never;
         /** Create an expense document, optionally with upfront wallet tenders. */
         post: operations["expenses_create_expense"];
@@ -525,7 +526,8 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** Update only the mutable metadata of an expense (`due_date`, `external_reference`, `note`). */
+        patch: operations["expenses_update_expense"];
         trace?: never;
     };
     "/api/v1/ledger/trial-balance": {
@@ -3004,6 +3006,47 @@ export interface components {
          * @enum {string}
          */
         ExpenseDocumentType: "invoice" | "receipt" | "ticket" | "tax_bill" | "other";
+        ExpenseListItemResponse: {
+            /** Format: uuid */
+            category_id: string;
+            category_name: string;
+            /** Format: date-time */
+            created_at: string;
+            description: string;
+            /** Format: int64 */
+            doc_number: number;
+            document_type: components["schemas"]["ExpenseDocumentType"];
+            /** Format: date */
+            due_date?: string | null;
+            /** Format: date */
+            expense_date: string;
+            external_reference?: string | null;
+            /** Format: uuid */
+            id: string;
+            is_overdue: boolean;
+            is_voided: boolean;
+            note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
+            /** @example 110.00 */
+            outstanding_total: string;
+            /** @example 40.00 */
+            paid_total: string;
+            payee_name: string;
+            status: components["schemas"]["ExpenseStatus"];
+            /** Format: uuid */
+            supplier_id?: string | null;
+            supplier_name?: string | null;
+            /** @example 150.00 */
+            total: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        ExpenseListResponse: {
+            has_more: boolean;
+            items: components["schemas"]["ExpenseListItemResponse"][];
+            /** Format: uuid */
+            next_before_id?: string | null;
+        };
         ExpensePaymentResponse: {
             /** Format: date-time */
             created_at: string;
@@ -5211,6 +5254,24 @@ export interface components {
             is_active?: boolean | null;
             name?: string | null;
         };
+        UpdateExpenseRequest: {
+            /**
+             * Format: date
+             * @description Tri-state due date: omitted leaves it unchanged, explicit `null` clears
+             *     it, a date sets it (must be `>= expense_date`).
+             */
+            due_date?: string | null;
+            /**
+             * @description Tri-state external reference: omitted leaves it unchanged, explicit
+             *     `null` or blank clears it, text is trimmed and stored.
+             */
+            external_reference?: string | null;
+            /**
+             * @description Tri-state note: omitted leaves it unchanged, explicit `null` or blank
+             *     clears it, text is trimmed and stored.
+             */
+            note?: string | null;
+        };
         UpdatePaymentMethodRequest: {
             is_active?: boolean | null;
             name?: string | null;
@@ -6975,6 +7036,68 @@ export interface operations {
             };
         };
     };
+    expenses_list_expenses: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Case-insensitive, word-order-insensitive, accent-insensitive search
+                 *     across `EXP-XXXXXX`, payee name, description, external reference, note,
+                 *     category name, and supplier name.
+                 */
+                q?: string;
+                category_id?: string;
+                supplier_id?: string;
+                status?: components["schemas"]["ExpenseStatus"];
+                /**
+                 * @description `true` keeps expenses due before today and still pending/partial;
+                 *     `false` keeps everything else.
+                 */
+                overdue?: boolean;
+                date_from?: string;
+                date_to?: string;
+                /** @description Page size (default 50, clamped to 1..=100). */
+                limit?: number;
+                /**
+                 * @description Last expense id seen on the previous page (keyset cursor ordered by
+                 *     `expense_date DESC, id DESC`).
+                 */
+                before_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Expense page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseListResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid date range or unknown before_id cursor */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     expenses_create_expense: {
         parameters: {
             query?: never;
@@ -7085,6 +7208,67 @@ export interface operations {
             };
             /** @description Expense not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    expenses_update_expense: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Expense ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateExpenseRequest"];
+            };
+        };
+        responses: {
+            /** @description Expense metadata updated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense is voided */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Empty patch, invalid text, or due_date before expense_date */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

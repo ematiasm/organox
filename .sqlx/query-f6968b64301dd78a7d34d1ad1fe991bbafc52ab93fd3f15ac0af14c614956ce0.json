@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE expenses\n        SET due_date = CASE WHEN $2::bool THEN $3::date ELSE due_date END,\n            external_reference = CASE WHEN $4::bool THEN $5::text ELSE external_reference END,\n            note = CASE WHEN $6::bool THEN $7::text ELSE note END\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool",
+        "Date",
+        "Bool",
+        "Text",
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f6968b64301dd78a7d34d1ad1fe991bbafc52ab93fd3f15ac0af14c614956ce0"
+}

@@ -5,10 +5,14 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::model::{Expense, ExpenseCategory, ExpenseDocumentType};
-use super::repository::{self, CreatedExpense, NewExpense, NewExpenseTender, RepoError};
+use super::model::{Expense, ExpenseCategory, ExpenseDocumentType, ExpenseStatus};
+use super::repository::{
+    self, CreatedExpense, ExpenseListFilter, ExpenseMetadataUpdate, ExpensePage, NewExpense,
+    NewExpenseTender, RepoError,
+};
 use super::validation::{
-    self, MAX_EXPENSE_EXTERNAL_REFERENCE_LEN, MAX_EXPENSE_NOTE_LEN, ValidationError,
+    self, MAX_EXPENSE_DESCRIPTION_LEN, MAX_EXPENSE_EXTERNAL_REFERENCE_LEN, MAX_EXPENSE_NOTE_LEN,
+    MAX_EXPENSE_PAYEE_NAME_LEN, ValidationError,
 };
 use crate::payments::operational::{
     PaymentTextError, normalize_reference_number, normalize_tender_note,
@@ -28,7 +32,7 @@ pub enum ExpenseError {
     #[error("expense category not found")]
     NotFound,
 
-    #[error("expense category not found")]
+    #[error("the expense category was not found")]
     CategoryNotFound,
 
     #[error("the expense category is inactive")]
@@ -42,6 +46,9 @@ pub enum ExpenseError {
 
     #[error("expense not found")]
     ExpenseNotFound,
+
+    #[error("the expense is voided and cannot be edited")]
+    ExpenseVoided,
 
     #[error("this idempotency key was already used with a different expense payload")]
     IdempotencyConflict,
@@ -65,8 +72,13 @@ fn map_expense_repo_error(err: RepoError) -> ExpenseError {
         RepoError::CategoryInactive => ExpenseError::CategoryInactive,
         RepoError::SupplierNotFound => ExpenseError::SupplierNotFound,
         RepoError::PaymentMethodUnavailable => ExpenseError::PaymentMethodUnavailable,
+        RepoError::ExpenseVoided => ExpenseError::ExpenseVoided,
         RepoError::IdempotencyConflict => ExpenseError::IdempotencyConflict,
         RepoError::InvalidPaymentText(text) => ExpenseError::InvalidPaymentText(text),
+        RepoError::DueDateBeforeExpenseDate => {
+            ExpenseError::Validation(ValidationError::DueDateBeforeExpenseDate)
+        }
+        RepoError::UnknownCursor => ExpenseError::Validation(ValidationError::UnknownCursor),
         other => ExpenseError::Internal(other),
     }
 }
@@ -151,8 +163,16 @@ pub async fn create_expense(
     actor_id: Uuid,
     input: CreateExpenseInput,
 ) -> Result<(Expense, bool), ExpenseError> {
-    let payee_name = validation::validate_required_text("payee_name", &input.payee_name, None)?;
-    let description = validation::validate_required_text("description", &input.description, None)?;
+    let payee_name = validation::validate_required_text(
+        "payee_name",
+        &input.payee_name,
+        Some(MAX_EXPENSE_PAYEE_NAME_LEN),
+    )?;
+    let description = validation::validate_required_text(
+        "description",
+        &input.description,
+        Some(MAX_EXPENSE_DESCRIPTION_LEN),
+    )?;
     let external_reference = validation::validate_optional_text(
         "external_reference",
         input.external_reference.as_deref(),
@@ -166,6 +186,7 @@ pub async fn create_expense(
     validation::validate_total(input.total)?;
     validation::validate_due_date(input.expense_date, input.due_date)?;
     let idempotency_key = validation::validate_idempotency_key(input.idempotency_key.as_deref())?;
+    validation::validate_tender_count(input.payments.len())?;
 
     let mut tenders = Vec::with_capacity(input.payments.len());
     let mut amounts = Vec::with_capacity(input.payments.len());
@@ -209,9 +230,95 @@ pub async fn create_expense(
     Ok((expense, created))
 }
 
+pub struct ListExpensesInput {
+    pub q: Option<String>,
+    pub category_id: Option<Uuid>,
+    pub supplier_id: Option<Uuid>,
+    pub status: Option<ExpenseStatus>,
+    pub overdue: Option<bool>,
+    pub date_from: Option<NaiveDate>,
+    pub date_to: Option<NaiveDate>,
+    pub limit: i64,
+    pub before_id: Option<Uuid>,
+}
+
+pub async fn list_expenses(
+    pool: &PgPool,
+    input: ListExpensesInput,
+) -> Result<ExpensePage, ExpenseError> {
+    validation::validate_date_range(input.date_from, input.date_to)?;
+    let q_patterns = input
+        .q
+        .as_deref()
+        .and_then(crate::search::normalize)
+        .map(|term| crate::search::patterns(&term));
+
+    repository::list_expenses(
+        pool,
+        &ExpenseListFilter {
+            q_patterns,
+            category_id: input.category_id,
+            supplier_id: input.supplier_id,
+            status: input.status,
+            overdue: input.overdue,
+            date_from: input.date_from,
+            date_to: input.date_to,
+            limit: input.limit.clamp(1, 100),
+            before_id: input.before_id,
+        },
+    )
+    .await
+    .map_err(map_expense_repo_error)
+}
+
 pub async fn get_expense(pool: &PgPool, id: Uuid) -> Result<Expense, ExpenseError> {
     repository::get_expense(pool, id)
         .await
         .map_err(map_expense_repo_error)?
         .ok_or(ExpenseError::ExpenseNotFound)
+}
+
+pub struct UpdateExpenseMetadataInput {
+    pub due_date: Option<Option<NaiveDate>>,
+    pub external_reference: Option<Option<String>>,
+    pub note: Option<Option<String>>,
+}
+
+pub async fn update_expense_metadata(
+    pool: &PgPool,
+    id: Uuid,
+    input: UpdateExpenseMetadataInput,
+) -> Result<(), ExpenseError> {
+    if input.due_date.is_none() && input.external_reference.is_none() && input.note.is_none() {
+        return Err(ValidationError::EmptyPatch.into());
+    }
+
+    let external_reference = match input.external_reference {
+        None => None,
+        Some(raw) => Some(validation::validate_optional_text(
+            "external_reference",
+            raw.as_deref(),
+            Some(MAX_EXPENSE_EXTERNAL_REFERENCE_LEN),
+        )?),
+    };
+    let note = match input.note {
+        None => None,
+        Some(raw) => Some(validation::validate_optional_text(
+            "note",
+            raw.as_deref(),
+            Some(MAX_EXPENSE_NOTE_LEN),
+        )?),
+    };
+
+    repository::update_expense_metadata(
+        pool,
+        id,
+        ExpenseMetadataUpdate {
+            due_date: input.due_date,
+            external_reference: external_reference.as_ref().map(|value| value.as_deref()),
+            note: note.as_ref().map(|value| value.as_deref()),
+        },
+    )
+    .await
+    .map_err(map_expense_repo_error)
 }

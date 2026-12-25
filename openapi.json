@@ -1933,6 +1933,129 @@
       }
     },
     "/api/v1/expenses": {
+      "get": {
+        "tags": [
+          "expenses"
+        ],
+        "summary": "List expenses with filters and keyset pagination.",
+        "operationId": "expenses_list_expenses",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Case-insensitive, word-order-insensitive, accent-insensitive search\nacross `EXP-XXXXXX`, payee name, description, external reference, note,\ncategory name, and supplier name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "category_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "supplier_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ExpenseStatus"
+            }
+          },
+          {
+            "name": "overdue",
+            "in": "query",
+            "description": "`true` keeps expenses due before today and still pending/partial;\n`false` keeps everything else.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "date_from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size (default 50, clamped to 1..=100).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "description": "Last expense id seen on the previous page (keyset cursor ordered by\n`expense_date DESC, id DESC`).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Expense page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpenseListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid date range or unknown before_id cursor",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "expenses"
@@ -2065,6 +2188,80 @@
           },
           "404": {
             "description": "Expense not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "expenses"
+        ],
+        "summary": "Update only the mutable metadata of an expense (`due_date`, `external_reference`, `note`).",
+        "operationId": "expenses_update_expense",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Expense ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateExpenseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Expense metadata updated"
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Expense not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Expense is voided",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Empty patch, invalid text, or due_date before expense_date",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10292,6 +10489,153 @@
           "other"
         ]
       },
+      "ExpenseListItemResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "doc_number",
+          "category_id",
+          "category_name",
+          "payee_name",
+          "document_type",
+          "description",
+          "expense_date",
+          "total",
+          "paid_total",
+          "outstanding_total",
+          "is_voided",
+          "status",
+          "is_overdue",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "category_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "category_name": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": "string"
+          },
+          "doc_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "document_type": {
+            "$ref": "#/components/schemas/ExpenseDocumentType"
+          },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "expense_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "external_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_overdue": {
+            "type": "boolean"
+          },
+          "is_voided": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outstanding_total": {
+            "type": "string",
+            "example": "110.00"
+          },
+          "paid_total": {
+            "type": "string",
+            "example": "40.00"
+          },
+          "payee_name": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ExpenseStatus"
+          },
+          "supplier_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "supplier_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "string",
+            "example": "150.00"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ExpenseListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "has_more"
+        ],
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpenseListItemResponse"
+            }
+          },
+          "next_before_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
       "ExpensePaymentResponse": {
         "type": "object",
         "required": [
@@ -15341,6 +15685,33 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UpdateExpenseRequest": {
+        "type": "object",
+        "properties": {
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Tri-state due date: omitted leaves it unchanged, explicit `null` clears\nit, a date sets it (must be `>= expense_date`)."
+          },
+          "external_reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Tri-state external reference: omitted leaves it unchanged, explicit\n`null` or blank clears it, text is trimmed and stored."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Tri-state note: omitted leaves it unchanged, explicit `null` or blank\nclears it, text is trimmed and stored."
           }
         }
       },

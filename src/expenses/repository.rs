@@ -27,7 +27,7 @@ pub enum RepoError {
     #[error("expense category not found")]
     NotFound,
 
-    #[error("the expense category is not active")]
+    #[error("the expense category was not found")]
     CategoryNotFound,
 
     #[error("the expense category is inactive")]
@@ -41,6 +41,15 @@ pub enum RepoError {
 
     #[error("the expense was not found")]
     ExpenseNotFound,
+
+    #[error("the expense is voided and cannot be edited")]
+    ExpenseVoided,
+
+    #[error("the due date cannot be before the expense date")]
+    DueDateBeforeExpenseDate,
+
+    #[error("the before_id cursor does not match any expense")]
+    UnknownCursor,
 
     #[error("the expense category name is already in use")]
     NameTaken,
@@ -201,6 +210,30 @@ pub struct NewExpense<'a> {
 pub struct CreatedExpense {
     pub expense: Expense,
     pub created: bool,
+}
+
+pub struct ExpenseMetadataUpdate<'a> {
+    pub due_date: Option<Option<NaiveDate>>,
+    pub external_reference: Option<Option<&'a str>>,
+    pub note: Option<Option<&'a str>>,
+}
+
+pub struct ExpenseListFilter {
+    pub q_patterns: Option<Vec<String>>,
+    pub category_id: Option<Uuid>,
+    pub supplier_id: Option<Uuid>,
+    pub status: Option<ExpenseStatus>,
+    pub overdue: Option<bool>,
+    pub date_from: Option<NaiveDate>,
+    pub date_to: Option<NaiveDate>,
+    pub limit: i64,
+    pub before_id: Option<Uuid>,
+}
+
+pub struct ExpensePage {
+    pub items: Vec<Expense>,
+    pub has_more: bool,
+    pub next_before_id: Option<Uuid>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -464,8 +497,13 @@ async fn fetch_expense_detail_in(
 }
 
 pub async fn get_expense(pool: &PgPool, id: Uuid) -> Result<Option<Expense>, RepoError> {
-    let mut conn = pool.acquire().await?;
-    fetch_expense_detail_in(&mut conn, id).await
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let expense = fetch_expense_detail_in(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(expense)
 }
 
 async fn find_expense_id_by_key(pool: &PgPool, key: &str) -> Result<Option<Uuid>, RepoError> {
@@ -679,6 +717,19 @@ async fn create_expense_inner(pool: &PgPool, input: &NewExpense<'_>) -> Result<U
                 tx.rollback().await?;
                 return Err(RepoError::IdempotencyKeyTaken);
             }
+            if let sqlx::Error::Database(db) = &err
+                && db.code().as_deref() == Some("23503")
+            {
+                let mapped = match db.constraint() {
+                    Some("expenses_supplier_id_fkey") => Some(RepoError::SupplierNotFound),
+                    Some("expenses_category_id_fkey") => Some(RepoError::CategoryNotFound),
+                    _ => None,
+                };
+                if let Some(mapped) = mapped {
+                    tx.rollback().await?;
+                    return Err(mapped);
+                }
+            }
             return Err(RepoError::Database(err));
         }
     };
@@ -792,4 +843,281 @@ async fn create_expense_inner(pool: &PgPool, input: &NewExpense<'_>) -> Result<U
 
     tx.commit().await?;
     Ok(expense_id)
+}
+
+pub async fn list_expenses(
+    pool: &PgPool,
+    filter: &ExpenseListFilter,
+) -> Result<ExpensePage, RepoError> {
+    let mut conn = pool.acquire().await?;
+    let cursor = match filter.before_id {
+        None => None,
+        Some(before_id) => {
+            let row = sqlx::query!(
+                r#"
+                SELECT expense_date
+                FROM expenses
+                WHERE id = $1
+                "#,
+                before_id
+            )
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(RepoError::UnknownCursor)?;
+            Some((row.expense_date, before_id))
+        }
+    };
+
+    let fetch_limit = filter.limit + 1;
+    let q_patterns = filter.q_patterns.as_deref();
+    let status = filter.status.map(ExpenseStatus::as_str);
+
+    let rows: Vec<ExpenseHeaderRow> = match cursor {
+        None => {
+            sqlx::query_as!(
+                ExpenseHeaderRow,
+                r#"
+                SELECT e.id,
+                       e.doc_number,
+                       e.category_id,
+                       ec.name AS "category_name!",
+                       e.supplier_id,
+                       s.name AS "supplier_name?",
+                       e.payee_name,
+                       e.document_type AS "document_type!",
+                       e.external_reference,
+                       e.description,
+                       e.note,
+                       e.expense_date,
+                       e.due_date,
+                       e.total AS "total!: Decimal",
+                       b.paid_total AS "paid_total!: Decimal",
+                       b.outstanding_total AS "outstanding_total!: Decimal",
+                       b.is_voided AS "is_voided!",
+                       b.status AS "status!",
+                       (e.due_date IS NOT NULL
+                            AND e.due_date < CURRENT_DATE
+                            AND b.status IN ('pending', 'partial')) AS "is_overdue!",
+                       u.id AS "operator_id?",
+                       u.display_name AS "operator_display_name?",
+                       e.created_at,
+                       e.updated_at
+                FROM expenses e
+                JOIN expense_categories ec ON ec.id = e.category_id
+                LEFT JOIN suppliers s ON s.id = e.supplier_id
+                JOIN ledger_expense_balances b ON b.expense_id = e.id
+                LEFT JOIN users u ON u.id = e.created_by
+                WHERE (
+                    $1::text[] IS NULL
+                    OR public.search_matches(
+                        $1::text[],
+                        concat_ws(
+                            ' ',
+                            'EXP-' || to_char(e.doc_number, 'FM000000'),
+                            'EXP-' || e.doc_number::text,
+                            e.payee_name,
+                            e.description,
+                            e.external_reference,
+                            e.note,
+                            ec.name,
+                            s.name
+                        )
+                    )
+                )
+                  AND ($2::uuid IS NULL OR e.category_id = $2)
+                  AND ($3::uuid IS NULL OR e.supplier_id = $3)
+                  AND ($4::text IS NULL OR b.status = $4)
+                  AND (
+                      $5::bool IS NULL
+                      OR (e.due_date IS NOT NULL
+                          AND e.due_date < CURRENT_DATE
+                          AND b.status IN ('pending', 'partial')) = $5
+                  )
+                  AND ($6::date IS NULL OR e.expense_date >= $6)
+                  AND ($7::date IS NULL OR e.expense_date <= $7)
+                ORDER BY e.expense_date DESC, e.id DESC
+                LIMIT $8
+                "#,
+                q_patterns,
+                filter.category_id,
+                filter.supplier_id,
+                status,
+                filter.overdue,
+                filter.date_from,
+                filter.date_to,
+                fetch_limit
+            )
+            .fetch_all(&mut *conn)
+            .await?
+        }
+        Some((cursor_date, cursor_id)) => {
+            sqlx::query_as!(
+                ExpenseHeaderRow,
+                r#"
+                SELECT e.id,
+                       e.doc_number,
+                       e.category_id,
+                       ec.name AS "category_name!",
+                       e.supplier_id,
+                       s.name AS "supplier_name?",
+                       e.payee_name,
+                       e.document_type AS "document_type!",
+                       e.external_reference,
+                       e.description,
+                       e.note,
+                       e.expense_date,
+                       e.due_date,
+                       e.total AS "total!: Decimal",
+                       b.paid_total AS "paid_total!: Decimal",
+                       b.outstanding_total AS "outstanding_total!: Decimal",
+                       b.is_voided AS "is_voided!",
+                       b.status AS "status!",
+                       (e.due_date IS NOT NULL
+                            AND e.due_date < CURRENT_DATE
+                            AND b.status IN ('pending', 'partial')) AS "is_overdue!",
+                       u.id AS "operator_id?",
+                       u.display_name AS "operator_display_name?",
+                       e.created_at,
+                       e.updated_at
+                FROM expenses e
+                JOIN expense_categories ec ON ec.id = e.category_id
+                LEFT JOIN suppliers s ON s.id = e.supplier_id
+                JOIN ledger_expense_balances b ON b.expense_id = e.id
+                LEFT JOIN users u ON u.id = e.created_by
+                WHERE (
+                    $1::text[] IS NULL
+                    OR public.search_matches(
+                        $1::text[],
+                        concat_ws(
+                            ' ',
+                            'EXP-' || to_char(e.doc_number, 'FM000000'),
+                            'EXP-' || e.doc_number::text,
+                            e.payee_name,
+                            e.description,
+                            e.external_reference,
+                            e.note,
+                            ec.name,
+                            s.name
+                        )
+                    )
+                )
+                  AND ($2::uuid IS NULL OR e.category_id = $2)
+                  AND ($3::uuid IS NULL OR e.supplier_id = $3)
+                  AND ($4::text IS NULL OR b.status = $4)
+                  AND (
+                      $5::bool IS NULL
+                      OR (e.due_date IS NOT NULL
+                          AND e.due_date < CURRENT_DATE
+                          AND b.status IN ('pending', 'partial')) = $5
+                  )
+                  AND ($6::date IS NULL OR e.expense_date >= $6)
+                  AND ($7::date IS NULL OR e.expense_date <= $7)
+                  AND (e.expense_date, e.id) < ($9, $10)
+                ORDER BY e.expense_date DESC, e.id DESC
+                LIMIT $8
+                "#,
+                q_patterns,
+                filter.category_id,
+                filter.supplier_id,
+                status,
+                filter.overdue,
+                filter.date_from,
+                filter.date_to,
+                fetch_limit,
+                cursor_date,
+                cursor_id
+            )
+            .fetch_all(&mut *conn)
+            .await?
+        }
+    };
+
+    let has_more = rows.len() as i64 > filter.limit;
+    let mut rows = rows;
+    if has_more {
+        rows.truncate(filter.limit as usize);
+    }
+    let next_before_id = if has_more {
+        rows.last().map(|row| row.id)
+    } else {
+        None
+    };
+
+    let items = rows
+        .into_iter()
+        .map(row_to_expense)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(ExpensePage {
+        items,
+        has_more,
+        next_before_id,
+    })
+}
+
+pub async fn update_expense_metadata(
+    pool: &PgPool,
+    id: Uuid,
+    update: ExpenseMetadataUpdate<'_>,
+) -> Result<(), RepoError> {
+    let mut tx = pool.begin().await?;
+
+    let row = sqlx::query!(
+        r#"
+        SELECT e.expense_date,
+               b.is_voided AS "is_voided!"
+        FROM expenses e
+        JOIN ledger_expense_balances b ON b.expense_id = e.id
+        WHERE e.id = $1
+        FOR UPDATE OF e
+        "#,
+        id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::ExpenseNotFound)?;
+
+    if row.is_voided {
+        return Err(RepoError::ExpenseVoided);
+    }
+    if let Some(Some(due_date)) = update.due_date
+        && due_date < row.expense_date
+    {
+        return Err(RepoError::DueDateBeforeExpenseDate);
+    }
+
+    let (replace_due_date, due_date) = match update.due_date {
+        Some(value) => (true, value),
+        None => (false, None),
+    };
+    let (replace_external_reference, external_reference) = match update.external_reference {
+        Some(value) => (true, value),
+        None => (false, None),
+    };
+    let (replace_note, note) = match update.note {
+        Some(value) => (true, value),
+        None => (false, None),
+    };
+
+    sqlx::query!(
+        r#"
+        UPDATE expenses
+        SET due_date = CASE WHEN $2::bool THEN $3::date ELSE due_date END,
+            external_reference = CASE WHEN $4::bool THEN $5::text ELSE external_reference END,
+            note = CASE WHEN $6::bool THEN $7::text ELSE note END
+        WHERE id = $1
+        "#,
+        id,
+        replace_due_date,
+        due_date,
+        replace_external_reference,
+        external_reference,
+        replace_note,
+        note,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
 }

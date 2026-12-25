@@ -4,7 +4,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch};
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,10 @@ use crate::expenses::model::{
     Expense, ExpenseCategory, ExpenseDocumentType, ExpensePayment, ExpensePaymentTender,
     ExpenseStatus,
 };
-use crate::expenses::service::{self, CreateExpenseInput, ExpenseError, ExpenseTenderInput};
+use crate::expenses::service::{
+    self, CreateExpenseInput, ExpenseError, ExpenseTenderInput, ListExpensesInput,
+    UpdateExpenseMetadataInput,
+};
 use crate::extract::{AppJson, AppPath, AppQuery};
 use crate::money::format_money;
 
@@ -29,8 +32,8 @@ pub fn router() -> Router<AppState> {
             get(list_expense_categories).post(create_expense_category),
         )
         .route("/expense-categories/{id}", patch(update_expense_category))
-        .route("/expenses", post(create_expense))
-        .route("/expenses/{id}", get(get_expense))
+        .route("/expenses", get(list_expenses).post(create_expense))
+        .route("/expenses/{id}", get(get_expense).patch(update_expense))
 }
 
 // --- DTOs ---------------------------------------------------------------
@@ -113,6 +116,47 @@ pub struct CreateExpenseRequest {
     pub payments: Vec<ExpenseTenderRequest>,
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct UpdateExpenseRequest {
+    /// Tri-state due date: omitted leaves it unchanged, explicit `null` clears
+    /// it, a date sets it (must be `>= expense_date`).
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<NaiveDate>)]
+    pub due_date: Option<Option<NaiveDate>>,
+    /// Tri-state external reference: omitted leaves it unchanged, explicit
+    /// `null` or blank clears it, text is trimmed and stored.
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<String>)]
+    pub external_reference: Option<Option<String>>,
+    /// Tri-state note: omitted leaves it unchanged, explicit `null` or blank
+    /// clears it, text is trimmed and stored.
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<String>)]
+    pub note: Option<Option<String>>,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListExpensesQuery {
+    /// Case-insensitive, word-order-insensitive, accent-insensitive search
+    /// across `EXP-XXXXXX`, payee name, description, external reference, note,
+    /// category name, and supplier name.
+    pub q: Option<String>,
+    pub category_id: Option<Uuid>,
+    pub supplier_id: Option<Uuid>,
+    pub status: Option<ExpenseStatus>,
+    /// `true` keeps expenses due before today and still pending/partial;
+    /// `false` keeps everything else.
+    pub overdue: Option<bool>,
+    pub date_from: Option<NaiveDate>,
+    pub date_to: Option<NaiveDate>,
+    /// Page size (default 50, clamped to 1..=100).
+    pub limit: Option<i64>,
+    /// Last expense id seen on the previous page (keyset cursor ordered by
+    /// `expense_date DESC, id DESC`).
+    pub before_id: Option<Uuid>,
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct ExpensePaymentTenderResponse {
     pub id: Uuid,
@@ -145,6 +189,42 @@ pub struct ExpensePaymentResponse {
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
     pub tenders: Vec<ExpensePaymentTenderResponse>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ExpenseListItemResponse {
+    pub id: Uuid,
+    pub doc_number: i64,
+    pub category_id: Uuid,
+    pub category_name: String,
+    pub supplier_id: Option<Uuid>,
+    pub supplier_name: Option<String>,
+    pub payee_name: String,
+    pub document_type: ExpenseDocumentType,
+    pub external_reference: Option<String>,
+    pub description: String,
+    pub note: Option<String>,
+    pub expense_date: NaiveDate,
+    pub due_date: Option<NaiveDate>,
+    #[schema(value_type = String, example = "150.00")]
+    pub total: String,
+    #[schema(value_type = String, example = "40.00")]
+    pub paid_total: String,
+    #[schema(value_type = String, example = "110.00")]
+    pub outstanding_total: String,
+    pub is_voided: bool,
+    pub status: ExpenseStatus,
+    pub is_overdue: bool,
+    pub operator: Option<crate::auth::ActorRef>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ExpenseListResponse {
+    pub items: Vec<ExpenseListItemResponse>,
+    pub has_more: bool,
+    pub next_before_id: Option<Uuid>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -344,6 +424,50 @@ async fn create_expense(
     Ok((status, Json(to_expense_response(expense))))
 }
 
+/// List expenses with filters and keyset pagination.
+#[utoipa::path(
+    get,
+    operation_id = "expenses_list_expenses",
+    path = "/api/v1/expenses",
+    tag = "expenses",
+    params(ListExpensesQuery),
+    responses(
+        (status = 200, description = "Expense page", body = ExpenseListResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid date range or unknown before_id cursor", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn list_expenses(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppQuery(query): AppQuery<ListExpensesQuery>,
+) -> Result<Json<ExpenseListResponse>, AppError> {
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let page = service::list_expenses(
+        &state.pool,
+        ListExpensesInput {
+            q: query.q,
+            category_id: query.category_id,
+            supplier_id: query.supplier_id,
+            status: query.status,
+            overdue: query.overdue,
+            date_from: query.date_from,
+            date_to: query.date_to,
+            limit,
+            before_id: query.before_id,
+        },
+    )
+    .await?;
+
+    Ok(Json(ExpenseListResponse {
+        items: page.items.into_iter().map(to_list_item).collect(),
+        has_more: page.has_more,
+        next_before_id: page.next_before_id,
+    }))
+}
+
 /// Read one expense with its balances and operational payments.
 #[utoipa::path(
     get,
@@ -366,6 +490,45 @@ async fn get_expense(
 ) -> Result<Json<ExpenseResponse>, AppError> {
     let expense = service::get_expense(&state.pool, id).await?;
     Ok(Json(to_expense_response(expense)))
+}
+
+/// Update only the mutable metadata of an expense (`due_date`, `external_reference`, `note`).
+#[utoipa::path(
+    patch,
+    operation_id = "expenses_update_expense",
+    path = "/api/v1/expenses/{id}",
+    tag = "expenses",
+    params(("id" = Uuid, Path, description = "Expense ID")),
+    request_body = UpdateExpenseRequest,
+    responses(
+        (status = 204, description = "Expense metadata updated"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Expense not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Expense is voided", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Empty patch, invalid text, or due_date before expense_date", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn update_expense(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<UpdateExpenseRequest>,
+) -> Result<StatusCode, AppError> {
+    service::update_expense_metadata(
+        &state.pool,
+        id,
+        UpdateExpenseMetadataInput {
+            due_date: body.due_date,
+            external_reference: body.external_reference,
+            note: body.note,
+        },
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // --- Conversions --------------------------------------------------------
@@ -418,6 +581,33 @@ fn to_payment_response(payment: ExpensePayment) -> ExpensePaymentResponse {
     }
 }
 
+fn to_list_item(expense: Expense) -> ExpenseListItemResponse {
+    ExpenseListItemResponse {
+        id: expense.id,
+        doc_number: expense.doc_number,
+        category_id: expense.category_id,
+        category_name: expense.category_name,
+        supplier_id: expense.supplier_id,
+        supplier_name: expense.supplier_name,
+        payee_name: expense.payee_name,
+        document_type: expense.document_type,
+        external_reference: expense.external_reference,
+        description: expense.description,
+        note: expense.note,
+        expense_date: expense.expense_date,
+        due_date: expense.due_date,
+        total: format_money(expense.total),
+        paid_total: format_money(expense.paid_total),
+        outstanding_total: format_money(expense.outstanding_total),
+        is_voided: expense.is_voided,
+        status: expense.status,
+        is_overdue: expense.is_overdue,
+        operator: expense.operator,
+        created_at: expense.created_at,
+        updated_at: expense.updated_at,
+    }
+}
+
 fn to_expense_response(expense: Expense) -> ExpenseResponse {
     ExpenseResponse {
         id: expense.id,
@@ -465,6 +655,7 @@ impl From<ExpenseError> for AppError {
             ExpenseError::CategoryNotFound
             | ExpenseError::CategoryInactive
             | ExpenseError::PaymentMethodUnavailable => AppError::Validation(err.to_string()),
+            ExpenseError::ExpenseVoided => AppError::Conflict(err.to_string()),
             ExpenseError::IdempotencyConflict => AppError::Conflict(err.to_string()),
             ExpenseError::Internal(repo) => AppError::Internal(repo.to_string()),
         }

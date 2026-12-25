@@ -4,8 +4,10 @@ use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use chrono::{Duration, Utc};
 use common::{app, seed_user_with_password};
 use organox::auth::model::Role;
+use organox::ledger::{self, NewReversal};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -210,7 +212,13 @@ async fn expense_endpoints_require_a_session(pool: PgPool) {
     let body = payload(UTILITIES, "100.00", vec![]);
     for (method, uri, body) in [
         ("POST", "/api/v1/expenses".to_string(), Some(body)),
+        ("GET", "/api/v1/expenses".to_string(), None),
         ("GET", format!("/api/v1/expenses/{id}"), None),
+        (
+            "PATCH",
+            format!("/api/v1/expenses/{id}"),
+            Some(json!({ "note": "x" })),
+        ),
     ] {
         let (status, ct, _) = send(&pool, method, &uri, None, body).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
@@ -406,6 +414,13 @@ async fn upfront_tenders_partial_and_overpayment(pool: PgPool) {
     assert_eq!(d["direction"], "outflow");
     assert_eq!(d["expense_id"], expense_id.to_string());
     assert_eq!(d["tenders"].as_array().unwrap().len(), 2);
+
+    let (status, _, list) = get_json(&pool, &owner, "/api/v1/payments?kind=expense_payment").await;
+    assert_eq!(status, StatusCode::OK, "payments list: {list}");
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["kind"], "expense_payment");
+    assert_eq!(items[0]["expense_id"], expense_id.to_string());
 
     // Partial upfront tender stays partially paid; overpayment writes nothing.
     let partial = payload(
@@ -605,4 +620,488 @@ async fn concurrent_same_key_posts_commit_exactly_once(pool: PgPool) {
     let counts = write_counts(&pool).await;
     assert_eq!((counts.0, counts.1, counts.2), (1, 1, 2));
     assert_eq!(wallet_balance(&pool, wallet).await, "-40.00");
+}
+
+#[sqlx::test]
+async fn list_expenses_filters_search_and_keyset_pagination(pool: PgPool) {
+    let (owner, manager) = owner_and_manager(&pool).await;
+    let power = create_supplier(&pool, &owner, "Power Co").await;
+    let water = create_supplier(&pool, &owner, "Water Co").await;
+    let energy = create_category(&pool, &owner, "Energía").await;
+    let wallet = create_wallet(&pool, &owner, "Cashbox").await;
+    let method = create_method(&pool, &owner, "Cash", wallet).await;
+
+    let today = Utc::now().date_naive();
+    let past_due = today - Duration::days(1);
+    let dates = [
+        today - Duration::days(10),
+        today - Duration::days(8),
+        today - Duration::days(6),
+        today - Duration::days(4),
+        today - Duration::days(2),
+    ];
+
+    let mut ids = Vec::new();
+    let mut doc_numbers = Vec::new();
+    let requests = [
+        json!({
+            "category_id": UTILITIES, "supplier_id": power, "payee_name": "Acme Power",
+            "document_type": "invoice", "external_reference": "FACT-100",
+            "description": "January electricity", "note": "office",
+            "expense_date": dates[0].to_string(),
+            "due_date": (today + Duration::days(5)).to_string(),
+            "total": "100.00", "payments": []
+        }),
+        json!({
+            "category_id": energy, "supplier_id": water, "payee_name": "Water Works",
+            "document_type": "receipt", "description": "Water service", "note": "tank",
+            "expense_date": dates[1].to_string(), "due_date": past_due.to_string(),
+            "total": "50.00", "payments": [{ "payment_method_id": method, "amount": "20.00" }]
+        }),
+        json!({
+            "category_id": UTILITIES, "payee_name": "Clean Co", "document_type": "ticket",
+            "description": "Cleaning", "expense_date": dates[2].to_string(),
+            "due_date": past_due.to_string(), "total": "70.00",
+            "payments": [{ "payment_method_id": method, "amount": "70.00" }]
+        }),
+        json!({
+            "category_id": RENT, "payee_name": "Landlord", "document_type": "tax_bill",
+            "description": "Rent", "expense_date": dates[3].to_string(),
+            "due_date": past_due.to_string(), "total": "30.00", "payments": []
+        }),
+        json!({
+            "category_id": UTILITIES, "supplier_id": power, "payee_name": "Acme Power",
+            "document_type": "other", "external_reference": "FACT-101",
+            "description": "February electricity", "expense_date": dates[4].to_string(),
+            "due_date": (today + Duration::days(2)).to_string(),
+            "total": "40.00", "payments": []
+        }),
+    ];
+    for request in requests {
+        let (status, _, created) = post_expense(&pool, &owner, request).await;
+        assert_eq!(status, StatusCode::CREATED, "create list row: {created}");
+        ids.push(created["id"].as_str().unwrap().to_string());
+        doc_numbers.push(created["doc_number"].as_i64().unwrap());
+    }
+
+    let (status, _, page) = get_json(&pool, &manager, "/api/v1/expenses").await;
+    assert_eq!(status, StatusCode::OK, "list: {page}");
+    let items = page["items"].as_array().unwrap();
+    let returned: Vec<&str> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        returned,
+        vec![
+            ids[4].as_str(),
+            ids[3].as_str(),
+            ids[2].as_str(),
+            ids[1].as_str(),
+            ids[0].as_str()
+        ]
+    );
+    let first = &items[0];
+    assert_eq!(first["category_name"], "Utilities");
+    assert_eq!(first["supplier_name"], "Power Co");
+    assert_eq!(first["status"], "pending");
+    assert_eq!(first["is_overdue"], false);
+    assert_eq!(first["paid_total"], "0.00");
+    assert_eq!(first["outstanding_total"], "40.00");
+    assert!(first.get("payments").is_none(), "list items omit payments");
+    assert_eq!(page["has_more"], false);
+    assert!(page["next_before_id"].is_null());
+
+    let formatted = format!("EXP-{:06}", doc_numbers[0]);
+    let (status, _, searched) =
+        get_json(&pool, &owner, &format!("/api/v1/expenses?q={formatted}")).await;
+    assert_eq!(status, StatusCode::OK, "search doc: {searched}");
+    let found = searched["items"].as_array().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["id"], ids[0]);
+
+    let raw_doc = doc_numbers[4].to_string();
+    let (status, _, searched) =
+        get_json(&pool, &owner, &format!("/api/v1/expenses?q={raw_doc}")).await;
+    assert_eq!(status, StatusCode::OK, "search raw doc: {searched}");
+    assert!(
+        searched["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == ids[4]),
+        "raw doc_number must match its expense"
+    );
+
+    for (q, expected) in [
+        ("energia".to_string(), vec![ids[1].as_str()]),
+        (
+            "Acme%20Power".to_string(),
+            vec![ids[4].as_str(), ids[0].as_str()],
+        ),
+        ("Water%20Works".to_string(), vec![ids[1].as_str()]),
+        ("FACT-100".to_string(), vec![ids[0].as_str()]),
+        ("office".to_string(), vec![ids[0].as_str()]),
+        (
+            "Power%20Co".to_string(),
+            vec![ids[4].as_str(), ids[0].as_str()],
+        ),
+    ] {
+        let (status, _, searched) =
+            get_json(&pool, &owner, &format!("/api/v1/expenses?q={q}")).await;
+        assert_eq!(status, StatusCode::OK, "search {q}: {searched}");
+        let got: Vec<&str> = searched["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(got, expected, "search {q}");
+    }
+    let (status, _, searched) = get_json(&pool, &owner, "/api/v1/expenses?q=%25").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(searched["items"].as_array().unwrap().is_empty());
+
+    for (query, expected) in [
+        (format!("category_id={RENT}"), vec![ids[3].as_str()]),
+        (
+            format!("supplier_id={power}"),
+            vec![ids[4].as_str(), ids[0].as_str()],
+        ),
+        (format!("supplier_id={water}"), vec![ids[1].as_str()]),
+        ("status=partial".to_string(), vec![ids[1].as_str()]),
+        ("status=paid".to_string(), vec![ids[2].as_str()]),
+        (
+            "status=pending".to_string(),
+            vec![ids[4].as_str(), ids[3].as_str(), ids[0].as_str()],
+        ),
+        (
+            "overdue=true".to_string(),
+            vec![ids[3].as_str(), ids[1].as_str()],
+        ),
+        (
+            "overdue=false".to_string(),
+            vec![ids[4].as_str(), ids[2].as_str(), ids[0].as_str()],
+        ),
+        (
+            format!("date_from={}&date_to={}", dates[1], dates[3]),
+            vec![ids[3].as_str(), ids[2].as_str(), ids[1].as_str()],
+        ),
+    ] {
+        let (status, _, filtered) =
+            get_json(&pool, &owner, &format!("/api/v1/expenses?{query}")).await;
+        assert_eq!(status, StatusCode::OK, "filter {query}: {filtered}");
+        let got: Vec<&str> = filtered["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(got, expected, "filter {query}");
+    }
+
+    let (status, content_type, _) = get_json(
+        &pool,
+        &owner,
+        "/api/v1/expenses?date_from=2026-03-01&date_to=2026-02-01",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(content_type.starts_with("application/problem+json"));
+
+    let (status, _, zero) = get_json(&pool, &owner, "/api/v1/expenses?limit=0").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(zero["items"].as_array().unwrap().len(), 1);
+    assert_eq!(zero["has_more"], true);
+    let (status, _, high) = get_json(&pool, &owner, "/api/v1/expenses?limit=1000").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(high["items"].as_array().unwrap().len(), 5);
+    assert_eq!(high["has_more"], false);
+
+    let mut seen = Vec::new();
+    let mut before: Option<String> = None;
+    let mut rounds = 0;
+    loop {
+        let uri = match &before {
+            Some(id) => format!("/api/v1/expenses?limit=2&before_id={id}"),
+            None => "/api/v1/expenses?limit=2".to_string(),
+        };
+        let (status, _, cursor_page) = get_json(&pool, &owner, &uri).await;
+        assert_eq!(status, StatusCode::OK, "page {rounds}: {cursor_page}");
+        let page_items = cursor_page["items"].as_array().unwrap();
+        assert!(page_items.len() <= 2);
+        for item in page_items {
+            seen.push(item["id"].as_str().unwrap().to_string());
+        }
+        rounds += 1;
+        if cursor_page["has_more"] == true {
+            let next = cursor_page["next_before_id"]
+                .as_str()
+                .expect("has_more requires next_before_id")
+                .to_string();
+            assert_eq!(page_items.len(), 2, "a non-final page must be full");
+            before = Some(next);
+        } else {
+            assert!(cursor_page["next_before_id"].is_null());
+            assert_eq!(page_items.len(), 1, "final page holds the 5th row");
+            break;
+        }
+        assert!(rounds < 10, "pagination must terminate");
+    }
+    assert_eq!(seen, ids.iter().rev().cloned().collect::<Vec<_>>());
+    assert_eq!(rounds, 3);
+
+    let (status, content_type, body) = get_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/expenses?before_id={}", Uuid::now_v7()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "unknown cursor: {body}"
+    );
+    assert!(content_type.starts_with("application/problem+json"));
+
+    let expense_id = Uuid::parse_str(&ids[0]).unwrap();
+    let accrual_entry_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM journal_entries WHERE expense_id = $1 AND entry_type = 'expense'",
+    )
+    .bind(expense_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let owner_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'owner'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    ledger::post_reversal(
+        &mut tx,
+        NewReversal {
+            reverses_entry_id: accrual_entry_id,
+            idempotency_scope: None,
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: Some("Void in list test"),
+            created_by: owner_id,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let (status, _, voided) = get_json(&pool, &owner, "/api/v1/expenses?status=voided").await;
+    assert_eq!(status, StatusCode::OK, "voided filter: {voided}");
+    let items = voided["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], ids[0]);
+    assert_eq!(items[0]["status"], "voided");
+    assert_eq!(items[0]["is_voided"], true);
+}
+
+#[sqlx::test]
+async fn patch_expense_metadata_semantics(pool: PgPool) {
+    let (owner, manager) = owner_and_manager(&pool).await;
+    let (status, _, created) =
+        post_expense(&pool, &owner, payload(UTILITIES, "100.00", vec![])).await;
+    assert_eq!(status, StatusCode::CREATED, "create: {created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["due_date"], "2026-02-20");
+
+    let (status, content_type, _) = patch_json(
+        &pool,
+        &manager,
+        &format!("/api/v1/expenses/{id}"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(content_type.starts_with("application/problem+json"));
+
+    let (status, _, _) = patch_json(
+        &pool,
+        &manager,
+        &format!("/api/v1/expenses/{id}"),
+        json!({ "due_date": "2026-02-09" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    for body in [
+        json!({ "external_reference": "REF\u{200B}" }),
+        json!({ "note": "bad\u{0007}note" }),
+        json!({ "note": "bad\u{2060}note" }),
+        json!({ "note": "bad\u{2028}note" }),
+        json!({ "note": "bad\u{2029}note" }),
+        json!({ "external_reference": "r".repeat(121) }),
+        json!({ "note": "n".repeat(501) }),
+    ] {
+        let (status, _, response) = patch_json(
+            &pool,
+            &manager,
+            &format!("/api/v1/expenses/{id}"),
+            body.clone(),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid patch {body}: {response}"
+        );
+    }
+    let (_, _, unchanged) = get_json(&pool, &owner, &format!("/api/v1/expenses/{id}")).await;
+    assert_eq!(unchanged["note"], "Main office");
+    assert_eq!(unchanged["external_reference"], "INV-100");
+    assert_eq!(unchanged["due_date"], "2026-02-20");
+
+    let (status, _, _) = patch_json(
+        &pool,
+        &manager,
+        &format!("/api/v1/expenses/{id}"),
+        json!({ "note": "  Updated note  " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, _, detail) = get_json(&pool, &owner, &format!("/api/v1/expenses/{id}")).await;
+    assert_eq!(detail["note"], "Updated note");
+    assert_eq!(detail["external_reference"], "INV-100");
+    assert_eq!(detail["due_date"], "2026-02-20");
+
+    let (status, _, _) = patch_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/expenses/{id}"),
+        json!({ "due_date": null, "external_reference": null, "note": null }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, _, detail) = get_json(&pool, &owner, &format!("/api/v1/expenses/{id}")).await;
+    assert!(detail["due_date"].is_null());
+    assert!(detail["external_reference"].is_null());
+    assert!(detail["note"].is_null());
+
+    let (status, _, _) = patch_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/expenses/{id}"),
+        json!({ "due_date": "2026-03-01", "external_reference": "  REF-9  ", "note": "   " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, _, detail) = get_json(&pool, &owner, &format!("/api/v1/expenses/{id}")).await;
+    assert_eq!(detail["due_date"], "2026-03-01");
+    assert_eq!(detail["external_reference"], "REF-9");
+    assert!(detail["note"].is_null());
+
+    let (status, _, _) = patch_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/expenses/{}", Uuid::now_v7()),
+        json!({ "note": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let expense_id = Uuid::parse_str(&id).unwrap();
+    let accrual_entry_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM journal_entries WHERE expense_id = $1 AND entry_type = 'expense'",
+    )
+    .bind(expense_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let owner_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'owner'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    ledger::post_reversal(
+        &mut tx,
+        NewReversal {
+            reverses_entry_id: accrual_entry_id,
+            idempotency_scope: None,
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: Some("Voided in test"),
+            created_by: owner_id,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let (_, _, voided) = get_json(&pool, &owner, &format!("/api/v1/expenses/{id}")).await;
+    assert_eq!(voided["status"], "voided");
+    assert_eq!(voided["is_voided"], true);
+    assert_eq!(voided["outstanding_total"], "0.00");
+
+    let (status, content_type, _) = patch_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/expenses/{id}"),
+        json!({ "note": "Should fail" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(content_type.starts_with("application/problem+json"));
+    let stored_note: Option<String> = sqlx::query_scalar("SELECT note FROM expenses WHERE id = $1")
+        .bind(expense_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        stored_note.is_none(),
+        "voided edit must leave note untouched"
+    );
+}
+
+#[sqlx::test]
+async fn create_enforces_text_length_and_tender_count_bounds(pool: PgPool) {
+    let (owner, _) = owner_and_manager(&pool).await;
+    let wallet = create_wallet(&pool, &owner, "Cashbox").await;
+    let method = create_method(&pool, &owner, "Cash", wallet).await;
+    let before = write_counts(&pool).await;
+
+    let mut request = payload(UTILITIES, "100.00", vec![]);
+    request["payee_name"] = json!("p".repeat(201));
+    let (status, ct, body) = post_expense(&pool, &owner, request).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "overlong payee: {body}"
+    );
+    assert!(ct.starts_with("application/problem+json"));
+
+    let mut request = payload(UTILITIES, "100.00", vec![]);
+    request["description"] = json!("d".repeat(501));
+    let (status, ct, body) = post_expense(&pool, &owner, request).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "overlong description: {body}"
+    );
+    assert!(ct.starts_with("application/problem+json"));
+
+    let tenders: Vec<Value> = (0..21)
+        .map(|_| json!({ "payment_method_id": method, "amount": "0.01" }))
+        .collect();
+    let request = payload(UTILITIES, "100.00", tenders);
+    let (status, ct, body) = post_expense(&pool, &owner, request).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "too many tenders: {body}"
+    );
+    assert!(ct.starts_with("application/problem+json"));
+    assert_eq!(write_counts(&pool).await, before);
+
+    let mut request = payload(UTILITIES, "100.00", vec![]);
+    request["payee_name"] = json!("p".repeat(200));
+    request["description"] = json!("d".repeat(500));
+    let (status, _, created) = post_expense(&pool, &owner, request).await;
+    assert_eq!(status, StatusCode::CREATED, "exact bounds: {created}");
+
+    let unknown = Uuid::now_v7().to_string();
+    let (status, _, problem) =
+        post_expense(&pool, &owner, payload(&unknown, "100.00", vec![])).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(problem["detail"], "the expense category was not found");
 }
