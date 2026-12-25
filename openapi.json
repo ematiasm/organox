@@ -1729,7 +1729,7 @@
           {
             "name": "include_inactive",
             "in": "query",
-            "description": "Include deactivated categories. Absent, only active categories are returned.",
+            "description": "Include deactivated categories (owner-only). Absent, only active categories are returned.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -1749,6 +1749,16 @@
           },
           "401": {
             "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`include_inactive=true` requires the owner role",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10448,6 +10458,13 @@
             "type": "integer",
             "format": "int64"
           },
+          "expense_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -10581,7 +10598,8 @@
           "credit_note_refund",
           "purchase_return_refund",
           "customer_credit_refund",
-          "supplier_credit_refund"
+          "supplier_credit_refund",
+          "expense_payment"
         ]
       },
       "OperationalPaymentListItemResponse": {
@@ -10638,6 +10656,13 @@
           "doc_number": {
             "type": "integer",
             "format": "int64"
+          },
+          "expense_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           },
           "id": {
             "type": "string",

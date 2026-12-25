@@ -6822,6 +6822,7 @@ async fn insert_operational_payment_persists_single_and_multi_tender_payments_mo
                 purchase_id: None,
                 credit_note_id: None,
                 purchase_return_id: None,
+                expense_id: None,
                 note: Some("  Customer receipt  ".to_string()),
                 created_by: actor,
                 tenders: vec![NewPaymentTender {
@@ -6900,6 +6901,7 @@ async fn insert_operational_payment_persists_single_and_multi_tender_payments_mo
                 purchase_id: None,
                 credit_note_id: None,
                 purchase_return_id: None,
+                expense_id: None,
                 note: Some("   ".to_string()),
                 created_by: actor,
                 tenders: vec![
@@ -7002,6 +7004,7 @@ async fn insert_operational_payment_persists_single_and_multi_tender_payments_mo
             purchase_id: None,
             credit_note_id: None,
             purchase_return_id: None,
+            expense_id: None,
             note: None,
             created_by: actor,
             tenders: vec![],
@@ -7022,6 +7025,7 @@ async fn insert_operational_payment_persists_single_and_multi_tender_payments_mo
             purchase_id: None,
             credit_note_id: None,
             purchase_return_id: None,
+            expense_id: None,
             note: None,
             created_by: actor,
             tenders: vec![NewPaymentTender {
@@ -7052,6 +7056,7 @@ async fn insert_operational_payment_persists_single_and_multi_tender_payments_mo
             purchase_id: None,
             credit_note_id: None,
             purchase_return_id: None,
+            expense_id: None,
             note: None,
             created_by: actor,
             tenders: vec![NewPaymentTender {

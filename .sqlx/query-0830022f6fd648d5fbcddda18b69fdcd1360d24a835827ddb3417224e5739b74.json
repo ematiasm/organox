@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO payments\n            (id, kind, direction, total, journal_entry_id,\n             customer_id, supplier_id,\n             sale_id, purchase_id, credit_note_id, purchase_return_id,\n             note, created_by)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)\n        RETURNING doc_number, created_at\n        ",
+  "query": "\n        INSERT INTO payments\n            (id, kind, direction, total, journal_entry_id,\n             customer_id, supplier_id,\n             sale_id, purchase_id, credit_note_id, purchase_return_id,\n             expense_id, note, created_by)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)\n        RETURNING doc_number, created_at\n        ",
   "describe": {
     "columns": [
       {
@@ -39,6 +39,7 @@
         "Uuid",
         "Uuid",
         "Uuid",
+        "Uuid",
         "Text",
         "Uuid"
       ]
@@ -48,5 +49,5 @@
       false
     ]
   },
-  "hash": "fc076d87cffada172f0f8d3b0b735073677b7794f223340aa5dfde0c3c9cba01"
+  "hash": "0830022f6fd648d5fbcddda18b69fdcd1360d24a835827ddb3417224e5739b74"
 }

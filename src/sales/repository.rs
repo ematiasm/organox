@@ -1627,6 +1627,7 @@ pub async fn complete_with_idempotency(
                 purchase_id: None,
                 credit_note_id: None,
                 purchase_return_id: None,
+                expense_id: None,
                 note: None,
                 created_by: actor,
                 tenders,

@@ -910,7 +910,8 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
             "credit_note_refund",
             "purchase_return_refund",
             "customer_credit_refund",
-            "supplier_credit_refund"
+            "supplier_credit_refund",
+            "expense_payment"
         ])
     );
 

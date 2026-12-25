@@ -3068,6 +3068,8 @@ export interface components {
             /** Format: int64 */
             doc_number: number;
             /** Format: uuid */
+            expense_id?: string | null;
+            /** Format: uuid */
             id: string;
             /** @description Whether the underlying journal entry has been reversed by a contra-entry. */
             is_reversed: boolean;
@@ -3111,7 +3113,7 @@ export interface components {
          * @description Operational business event represented by a row in `payments`.
          * @enum {string}
          */
-        OperationalPaymentKind: "sale_payment" | "purchase_payment" | "customer_receipt" | "supplier_payment" | "credit_note_refund" | "purchase_return_refund" | "customer_credit_refund" | "supplier_credit_refund";
+        OperationalPaymentKind: "sale_payment" | "purchase_payment" | "customer_receipt" | "supplier_payment" | "credit_note_refund" | "purchase_return_refund" | "customer_credit_refund" | "supplier_credit_refund" | "expense_payment";
         /** @description Summary item returned by `GET /api/v1/payments`. */
         OperationalPaymentListItemResponse: {
             /** Format: date-time */
@@ -3126,6 +3128,8 @@ export interface components {
             direction: components["schemas"]["PaymentDirection"];
             /** Format: int64 */
             doc_number: number;
+            /** Format: uuid */
+            expense_id?: string | null;
             /** Format: uuid */
             id: string;
             /** @description Whether the underlying journal entry has been reversed by a contra-entry. */
@@ -6632,7 +6636,7 @@ export interface operations {
     expenses_list_categories: {
         parameters: {
             query?: {
-                /** @description Include deactivated categories. Absent, only active categories are returned. */
+                /** @description Include deactivated categories (owner-only). Absent, only active categories are returned. */
                 include_inactive?: boolean;
             };
             header?: never;
@@ -6652,6 +6656,15 @@ export interface operations {
             };
             /** @description No session */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `include_inactive=true` requires the owner role */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

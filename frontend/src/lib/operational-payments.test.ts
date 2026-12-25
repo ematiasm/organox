@@ -156,7 +156,8 @@ test('only standalone account payment kinds are reversible once active', () => {
 		'sale_payment',
 		'purchase_payment',
 		'credit_note_refund',
-		'purchase_return_refund'
+		'purchase_return_refund',
+		'expense_payment'
 	] as const) {
 		assert.equal(isReversibleOperationalPaymentKind(kind), false, kind);
 		assert.equal(canReverseOperationalPayment({ kind, is_reversed: false }), false, kind);

@@ -417,6 +417,7 @@ pub async fn record_receipt(
             purchase_id: None,
             credit_note_id: None,
             purchase_return_id: None,
+            expense_id: None,
             note: receipt.note.map(str::to_string),
             created_by: receipt.created_by,
             tenders: vec![NewPaymentTender {
@@ -542,6 +543,7 @@ pub async fn record_credit_refund_with_key(
             purchase_id: None,
             credit_note_id: None,
             purchase_return_id: None,
+            expense_id: None,
             note: refund.note.map(str::to_string),
             created_by: refund.created_by,
             tenders: vec![NewPaymentTender {

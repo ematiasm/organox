@@ -85,6 +85,9 @@ fn ensure_reversible_kind(kind: OperationalPaymentKind) -> Result<(), &'static s
         OperationalPaymentKind::PurchaseReturnRefund => Err(
             "purchase return refunds cannot be reversed directly; reverse the purchase return instead",
         ),
+        OperationalPaymentKind::ExpensePayment => {
+            Err("expense payments are not directly reversible yet")
+        }
     }
 }
 
@@ -395,6 +398,7 @@ mod tests {
             OperationalPaymentKind::PurchasePayment,
             OperationalPaymentKind::CreditNoteRefund,
             OperationalPaymentKind::PurchaseReturnRefund,
+            OperationalPaymentKind::ExpensePayment,
         ] {
             assert!(
                 ensure_reversible_kind(rejected).is_err(),

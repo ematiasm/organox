@@ -305,7 +305,8 @@ export const es = {
 			creditNoteRefund: 'Reembolso de nota de crédito',
 			purchaseReturnRefund: 'Reembolso de devolución de compra',
 			customerCreditRefund: 'Devolución de crédito a cliente',
-			supplierCreditRefund: 'Devolución de crédito de proveedor'
+			supplierCreditRefund: 'Devolución de crédito de proveedor',
+			expensePayment: 'Pago de gasto'
 		},
 		paymentDirection: {
 			inflow: 'Ingreso',

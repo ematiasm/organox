@@ -215,7 +215,7 @@ async fn owner_creates_category_with_trimmed_name_and_duplicates_conflict(pool: 
     );
     assert_eq!(category_count(&pool).await, before + 1);
 
-    // Blank, whitespace-only, control-character, and overly long names.
+    // "Line\nBreak" and Unicode format characters (R3-001) are rejected.
     let long = "x".repeat(201);
     for invalid in [
         "   ".to_string(),
@@ -223,6 +223,12 @@ async fn owner_creates_category_with_trimmed_name_and_duplicates_conflict(pool: 
         "\n".to_string(),
         "Line\nBreak".to_string(),
         "Bell\u{0007}Name".to_string(),
+        "Zero\u{200B}Width".to_string(),
+        "Bom\u{FEFF}Name".to_string(),
+        "Bidi\u{200E}Name".to_string(),
+        "Override\u{202E}Name".to_string(),
+        "Joiner\u{2060}Name".to_string(),
+        "Soft\u{00AD}Hyphen".to_string(),
         long,
     ] {
         let (status, content_type, _) = send(
@@ -373,18 +379,38 @@ async fn owner_renames_deactivates_and_reactivates_category(pool: PgPool) {
 
 #[sqlx::test]
 async fn manager_can_list_but_cannot_manage_expense_categories(pool: PgPool) {
-    let (_, manager) = owner_and_manager(&pool).await;
+    let (owner, manager) = owner_and_manager(&pool).await;
     let before = category_count(&pool).await;
     let utilities = "00000000-0000-4000-8000-000000000101";
 
-    for uri in [
-        "/api/v1/expense-categories",
-        "/api/v1/expense-categories?include_inactive=true",
-    ] {
+    for uri in ["/api/v1/expense-categories"] {
         let (status, _, body) = send(&pool, "GET", uri, Some(&manager), None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["items"].as_array().unwrap().len(), 7);
     }
+
+    // R1-001: the management listing (include_inactive=true) is owner-only.
+    let (status, content_type, _) = send(
+        &pool,
+        "GET",
+        "/api/v1/expense-categories?include_inactive=true",
+        Some(&manager),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(content_type.starts_with("application/problem+json"));
+
+    let (status, _, body) = send(
+        &pool,
+        "GET",
+        "/api/v1/expense-categories?include_inactive=true",
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["items"].as_array().unwrap().len(), 7);
 
     let (status, content_type, _) = send(
         &pool,

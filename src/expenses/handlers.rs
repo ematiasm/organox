@@ -56,7 +56,7 @@ pub struct UpdateExpenseCategoryRequest {
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListExpenseCategoriesQuery {
-    /// Include deactivated categories. Absent, only active categories are returned.
+    /// Include deactivated categories (owner-only). Absent, only active categories are returned.
     #[serde(default)]
     pub include_inactive: bool,
 }
@@ -74,13 +74,18 @@ pub struct ListExpenseCategoriesQuery {
         (status = 200, description = "Expense categories", body = ExpenseCategoryListResponse),
         (status = 401, description = "No session", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
+        (status = 403, description = "`include_inactive=true` requires the owner role", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
     )
 )]
 async fn list_expense_categories(
     State(state): State<AppState>,
-    _user: AuthUser,
+    user: AuthUser,
     AppQuery(query): AppQuery<ListExpenseCategoriesQuery>,
 ) -> Result<Json<ExpenseCategoryListResponse>, AppError> {
+    if query.include_inactive {
+        user.require_expense_category_management()?;
+    }
     let items = service::list_expense_categories(&state.pool, query.include_inactive).await?;
     Ok(Json(ExpenseCategoryListResponse {
         items: items.into_iter().map(to_response).collect(),
