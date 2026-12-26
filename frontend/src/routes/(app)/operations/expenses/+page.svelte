@@ -4,6 +4,7 @@
 	import type { ExpenseStatus } from '$lib/api/client';
 	import ExpenseCategoriesTab from '$lib/components/expenses/expense-categories-tab.svelte';
 	import ExpenseCreateDialog from '$lib/components/expenses/expense-create-dialog.svelte';
+	import ExpenseDetailDrawer from '$lib/components/expenses/expense-detail-drawer.svelte';
 	import { Badge, type BadgeVariant } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Card, CardContent } from '$lib/components/ui/card';
@@ -553,4 +554,13 @@
 	paymentMethodsError={data.loadErrors.paymentMethods}
 	onClose={() => (createOpen = false)}
 	onCreated={onExpenseCreated}
+/>
+
+<ExpenseDetailDrawer
+	expenseId={selectedExpenseId}
+	isOwner={data.isOwner}
+	paymentMethods={data.paymentMethods}
+	paymentMethodsError={data.loadErrors.paymentMethods}
+	onClose={() => (selectedExpenseId = null)}
+	onMutated={() => invalidateAll()}
 />

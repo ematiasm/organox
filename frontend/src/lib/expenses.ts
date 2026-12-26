@@ -95,9 +95,31 @@ export function canVoidExpense(
 	},
 	isOwner: boolean
 ): boolean {
-	if (!isOwner || expense.status === 'voided') return false;
-	const payments = expense.payments ?? [];
-	return !payments.some((payment) => !payment.is_reversed);
+	return voidExpenseBlockerReason(expense, isOwner) === null;
+}
+
+/** Why voiding is unavailable for the viewer and expense state. */
+export type VoidExpenseBlocker = 'not_owner' | 'voided' | 'active_payments';
+
+/** Count the payments on an expense that are still active (not reversed). */
+export function activeExpensePaymentsCount(expense: {
+	payments?: ReadonlyArray<{ is_reversed: boolean }>;
+}): number {
+	return (expense.payments ?? []).filter((payment) => !payment.is_reversed).length;
+}
+
+/** Return the first reason voiding is blocked, or `null` when allowed. */
+export function voidExpenseBlockerReason(
+	expense: {
+		status: ExpenseStatus;
+		payments?: ReadonlyArray<{ is_reversed: boolean }>;
+	},
+	isOwner: boolean
+): VoidExpenseBlocker | null {
+	if (!isOwner) return 'not_owner';
+	if (expense.status === 'voided') return 'voided';
+	if (activeExpensePaymentsCount(expense) > 0) return 'active_payments';
+	return null;
 }
 
 export interface ExpenseTotals {

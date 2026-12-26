@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import type { ExpenseCategory, ExpenseListItem, ExpenseStatus } from './api/client.ts';
 import {
 	MAX_EXPENSE_TENDERS,
+	activeExpensePaymentsCount,
 	buildExpenseListQuery,
 	buildExpenseUpdatePatch,
 	canEditExpenseMetadata,
@@ -21,7 +22,8 @@ import {
 	pushExpenseCursor,
 	summarizeVisibleExpenses,
 	validateExpenseTenders,
-	visibleExpenseCategories
+	visibleExpenseCategories,
+	voidExpenseBlockerReason
 } from './expenses.ts';
 
 function expenseItem(overrides: Partial<ExpenseListItem> = {}): ExpenseListItem {
@@ -168,6 +170,39 @@ test('canVoidExpense requires owner, non-voided status, and no active payments',
 	assert.equal(canVoidExpense({ status: 'pending' }, false), false);
 	assert.equal(canVoidExpense({ status: 'voided' }, true), false);
 	assert.equal(canVoidExpense({ status: 'voided', payments: [] }, true), false);
+});
+
+test('activeExpensePaymentsCount counts only non-reversed payments', () => {
+	assert.equal(activeExpensePaymentsCount({}), 0);
+	assert.equal(activeExpensePaymentsCount({ payments: [] }), 0);
+	assert.equal(activeExpensePaymentsCount({ payments: [{ is_reversed: true }] }), 0);
+	assert.equal(
+		activeExpensePaymentsCount({
+			payments: [{ is_reversed: true }, { is_reversed: false }, { is_reversed: false }]
+		}),
+		2
+	);
+});
+
+test('voidExpenseBlockerReason explains the first blocker and unblocks after reversals', () => {
+	assert.equal(voidExpenseBlockerReason({ status: 'pending' }, true), null);
+	assert.equal(voidExpenseBlockerReason({ status: 'pending' }, false), 'not_owner');
+	assert.equal(voidExpenseBlockerReason({ status: 'voided' }, true), 'voided');
+
+	const partiallyPaid = {
+		status: 'partial' as const,
+		payments: [{ is_reversed: false }, { is_reversed: true }]
+	};
+	assert.equal(voidExpenseBlockerReason(partiallyPaid, true), 'active_payments');
+	assert.equal(canVoidExpense(partiallyPaid, true), false);
+
+	// Reversing the last active payment clears the blocker and re-enables void.
+	const fullyReversed = {
+		status: 'partial' as const,
+		payments: [{ is_reversed: true }, { is_reversed: true }]
+	};
+	assert.equal(voidExpenseBlockerReason(fullyReversed, true), null);
+	assert.equal(canVoidExpense(fullyReversed, true), true);
 });
 
 test('summarizeVisibleExpenses aggregates exact cents and excludes voided rows', () => {
@@ -416,5 +451,37 @@ test('validateExpenseTenders rejects malformed rows, excess count and overpaymen
 	assert.deepEqual(validateExpenseTenders(tooMany, 100000n), {
 		ok: false,
 		error: 'too_many'
+	});
+});
+
+test('validateExpenseTenders accepts deferred partial payments and exact full split', () => {
+	const partial = validateExpenseTenders(
+		[{ payment_method_id: 'pm-1', amount: '40.00' }],
+		10000n,
+		{ required: true }
+	);
+	assert.deepEqual(partial, {
+		ok: true,
+		totalCents: 4000n,
+		total: '40.00',
+		tenders: [{ payment_method_id: 'pm-1', amount: '40.00' }]
+	});
+
+	const fullSplit = validateExpenseTenders(
+		[
+			{ payment_method_id: 'pm-1', amount: '60.00' },
+			{ payment_method_id: 'pm-2', amount: '40.00' }
+		],
+		10000n,
+		{ required: true }
+	);
+	assert.deepEqual(fullSplit, {
+		ok: true,
+		totalCents: 10000n,
+		total: '100.00',
+		tenders: [
+			{ payment_method_id: 'pm-1', amount: '60.00' },
+			{ payment_method_id: 'pm-2', amount: '40.00' }
+		]
 	});
 });
