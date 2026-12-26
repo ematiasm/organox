@@ -21,6 +21,9 @@ pub const MANUAL_ADJUSTMENTS_ACCOUNT_ID: Uuid = uuid!("00000000-0000-4000-8000-0
 /// Seeded system control account: expenses payable (normal side: credit).
 pub const EXPENSES_PAYABLE_ACCOUNT_ID: Uuid = uuid!("00000000-0000-4000-8000-000000000005");
 
+/// Seeded system control account: payroll expenses (normal side: debit).
+pub const PAYROLL_EXPENSES_ACCOUNT_ID: Uuid = uuid!("00000000-0000-4000-8000-000000000006");
+
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
 )]
@@ -35,6 +38,7 @@ pub enum LedgerAccountKind {
     Expense,
     Adjustment,
     ExpensePayable,
+    EmployeeAp,
 }
 
 impl LedgerAccountKind {
@@ -44,6 +48,7 @@ impl LedgerAccountKind {
             Self::SupplierAp | Self::Revenue | Self::Adjustment | Self::ExpensePayable => {
                 PostingSide::Credit
             }
+            Self::EmployeeAp => PostingSide::Credit,
         }
     }
 }
@@ -72,6 +77,7 @@ pub enum JournalEntryType {
     PurchaseReturn,
     CreditRefund,
     Expense,
+    Payroll,
     WalletAdjustment,
     Reversal,
 }
@@ -104,6 +110,7 @@ pub enum JournalEntrySource {
     CreditNote(Uuid),
     PurchaseReturn(Uuid),
     Expense(Uuid),
+    PayrollSettlement(Uuid),
 }
 
 /// Proof that the active database transaction holds the advisory lock for one

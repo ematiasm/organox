@@ -31,6 +31,7 @@ mod http_limits;
 mod ledger_double_entry;
 mod openapi;
 mod payments;
+mod payroll_schema;
 mod purchase_cost_updates;
 mod purchase_orders;
 mod purchase_orders_schema;

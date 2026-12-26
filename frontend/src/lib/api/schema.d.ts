@@ -3282,7 +3282,7 @@ export interface components {
             id: string;
         };
         /** @enum {string} */
-        LedgerAccountKind: "wallet" | "customer_ar" | "supplier_ap" | "revenue" | "purchases" | "expense" | "adjustment" | "expense_payable";
+        LedgerAccountKind: "wallet" | "customer_ar" | "supplier_ap" | "revenue" | "purchases" | "expense" | "adjustment" | "expense_payable" | "employee_ap";
         LoginRequest: {
             password: string;
             /** @example owner */

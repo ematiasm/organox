@@ -76,6 +76,7 @@ impl WalletMovementKind {
             (JournalEntryType::Payment, _) if has_expense => Self::Expense,
             (JournalEntryType::Payment, _) => Self::SupplierAccountPayment,
             (JournalEntryType::Expense, _) => Self::Expense,
+            (JournalEntryType::Payroll, _) => Self::Expense,
             (JournalEntryType::WalletAdjustment, true) => Self::AdjustmentIn,
             (JournalEntryType::WalletAdjustment, false) => Self::AdjustmentOut,
             (JournalEntryType::Reversal, true) => Self::ReversalIn,
