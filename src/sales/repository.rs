@@ -1628,6 +1628,8 @@ pub async fn complete_with_idempotency(
                 credit_note_id: None,
                 purchase_return_id: None,
                 expense_id: None,
+                payroll_profile_id: None,
+                payroll_settlement_id: None,
                 note: None,
                 created_by: actor,
                 tenders,

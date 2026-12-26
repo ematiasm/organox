@@ -11841,6 +11841,27 @@
               }
             ]
           },
+          "payroll_profile_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "payroll_settlement_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "payroll_settlement_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "purchase_doc_number": {
             "type": [
               "integer",
@@ -11943,7 +11964,8 @@
           "purchase_return_refund",
           "customer_credit_refund",
           "supplier_credit_refund",
-          "expense_payment"
+          "expense_payment",
+          "employee_payment"
         ]
       },
       "OperationalPaymentListItemResponse": {
@@ -12048,6 +12070,27 @@
             "items": {
               "type": "string"
             }
+          },
+          "payroll_profile_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "payroll_settlement_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "payroll_settlement_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           },
           "purchase_doc_number": {
             "type": [

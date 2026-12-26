@@ -911,7 +911,8 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
             "purchase_return_refund",
             "customer_credit_refund",
             "supplier_credit_refund",
-            "expense_payment"
+            "expense_payment",
+            "employee_payment"
         ])
     );
 

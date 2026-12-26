@@ -3425,6 +3425,12 @@ export interface components {
             kind: components["schemas"]["OperationalPaymentKind"];
             note?: string | null;
             operator?: components["schemas"]["ActorRef"] | null;
+            /** Format: uuid */
+            payroll_profile_id?: string | null;
+            /** Format: int64 */
+            payroll_settlement_doc_number?: number | null;
+            /** Format: uuid */
+            payroll_settlement_id?: string | null;
             /** Format: int64 */
             purchase_doc_number?: number | null;
             /** Format: uuid */
@@ -3460,7 +3466,7 @@ export interface components {
          * @description Operational business event represented by a row in `payments`.
          * @enum {string}
          */
-        OperationalPaymentKind: "sale_payment" | "purchase_payment" | "customer_receipt" | "supplier_payment" | "credit_note_refund" | "purchase_return_refund" | "customer_credit_refund" | "supplier_credit_refund" | "expense_payment";
+        OperationalPaymentKind: "sale_payment" | "purchase_payment" | "customer_receipt" | "supplier_payment" | "credit_note_refund" | "purchase_return_refund" | "customer_credit_refund" | "supplier_credit_refund" | "expense_payment" | "employee_payment";
         /** @description Summary item returned by `GET /api/v1/payments`. */
         OperationalPaymentListItemResponse: {
             /** Format: date-time */
@@ -3487,6 +3493,12 @@ export interface components {
             note?: string | null;
             operator?: components["schemas"]["ActorRef"] | null;
             payment_method_names: string[];
+            /** Format: uuid */
+            payroll_profile_id?: string | null;
+            /** Format: int64 */
+            payroll_settlement_doc_number?: number | null;
+            /** Format: uuid */
+            payroll_settlement_id?: string | null;
             /** Format: int64 */
             purchase_doc_number?: number | null;
             /** Format: uuid */

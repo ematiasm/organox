@@ -222,11 +222,17 @@ test('only standalone account and expense payment kinds are reversible once acti
 		'sale_payment',
 		'purchase_payment',
 		'credit_note_refund',
-		'purchase_return_refund'
+		'purchase_return_refund',
+		'employee_payment'
 	] as const) {
 		assert.equal(isReversibleOperationalPaymentKind(kind), false, kind);
 		assert.equal(canReverseOperationalPayment({ kind, is_reversed: false }), false, kind);
 	}
+});
+
+test('employee_payment is a known operational payment kind', () => {
+	assert.equal(OPERATIONAL_PAYMENT_KINDS.includes('employee_payment'), true);
+	assert.equal(parseOperationalPaymentKind('employee_payment'), 'employee_payment');
 });
 
 test('normalizeReversalReason trims and requires a non-blank reason within 500 characters', () => {

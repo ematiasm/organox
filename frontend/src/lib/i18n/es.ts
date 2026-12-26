@@ -307,7 +307,8 @@ export const es = {
 			purchaseReturnRefund: 'Reembolso de devolución de compra',
 			customerCreditRefund: 'Devolución de crédito a cliente',
 			supplierCreditRefund: 'Devolución de crédito de proveedor',
-			expensePayment: 'Pago de gasto'
+			expensePayment: 'Pago de gasto',
+			employeePayment: 'Pago a empleado'
 		},
 		paymentDirection: {
 			inflow: 'Ingreso',
