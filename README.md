@@ -135,5 +135,6 @@ See [docs/backup.md](docs/backup.md) for restore procedures, Postgres major-vers
 - **Security:** [auth](docs/auth.md) · [ratelimit](docs/ratelimit.md)
 - **Catalog & sales:** [catalog](docs/catalog.md) · [sales](docs/sales.md) · [credit-notes](docs/credit-notes.md)
 - **Purchases:** [purchases & purchase orders](docs/purchases.md) · [purchase-returns](docs/purchase-returns.md)
+- **Expenses:** [expenses](docs/expenses.md)
 - **Accounts & payments:** [customers](docs/customers.md) · [customer-accounts](docs/customer-accounts.md) · [suppliers](docs/suppliers.md) · [supplier-accounts](docs/supplier-accounts.md) · [payments](docs/payments.md)
 - **Operations:** [backup](docs/backup.md)
