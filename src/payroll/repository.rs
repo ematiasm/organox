@@ -10,7 +10,8 @@ use uuid::Uuid;
 use super::model::{
     PayFrequency, PayrollLedgerEntry, PayrollProfile, PayrollProfileLedger, PayrollSettlement,
     PayrollSettlementAllocation, PayrollSettlementItem, PayrollSettlementItemKind,
-    PayrollSettlementPayment, PayrollSettlementStatus, PayrollSettlementTender,
+    PayrollSettlementListItem, PayrollSettlementPage, PayrollSettlementPayment,
+    PayrollSettlementStatus, PayrollSettlementTender,
 };
 use crate::auth::ActorRef;
 use crate::db::violated_constraint;
@@ -37,6 +38,12 @@ pub enum RepoError {
 
     #[error("the before_id cursor does not match any ledger entry")]
     UnknownCursor,
+
+    #[error("the before_id cursor does not match any payroll settlement")]
+    UnknownSettlementCursor,
+
+    #[error("the payroll settlement is voided and cannot be edited")]
+    SettlementVoided,
 
     #[error("the payroll profile is inactive")]
     ProfileInactive,
@@ -1505,6 +1512,296 @@ pub async fn get_settlement(
         .execute(&mut *tx)
         .await?;
     let settlement = fetch_settlement_in(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(settlement)
+}
+
+pub struct PayrollSettlementFilter {
+    pub q_patterns: Option<Vec<String>>,
+    pub payroll_profile_id: Option<Uuid>,
+    pub status: Option<PayrollSettlementStatus>,
+    pub date_from: Option<NaiveDate>,
+    pub date_to: Option<NaiveDate>,
+    pub overdue_only: bool,
+    pub limit: i64,
+    pub before_id: Option<Uuid>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct SettlementListRow {
+    id: Uuid,
+    doc_number: i64,
+    payroll_profile_id: Uuid,
+    user_id: Uuid,
+    username: String,
+    display_name: String,
+    period_start: NaiveDate,
+    period_end: NaiveDate,
+    settlement_date: NaiveDate,
+    due_date: Option<NaiveDate>,
+    base_amount: Decimal,
+    additions_total: Decimal,
+    deductions_total: Decimal,
+    net_total: Decimal,
+    paid_total: Decimal,
+    outstanding_total: Decimal,
+    is_voided: bool,
+    status: String,
+    is_overdue: bool,
+    note: Option<String>,
+    operator_id: Option<Uuid>,
+    operator_display_name: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+impl SettlementListRow {
+    fn into_item(self) -> Result<PayrollSettlementListItem, RepoError> {
+        let status: PayrollSettlementStatus =
+            self.status.parse().map_err(RepoError::InvalidData)?;
+        Ok(PayrollSettlementListItem {
+            id: self.id,
+            doc_number: self.doc_number,
+            payroll_profile_id: self.payroll_profile_id,
+            user_id: self.user_id,
+            username: self.username,
+            display_name: self.display_name,
+            period_start: self.period_start,
+            period_end: self.period_end,
+            settlement_date: self.settlement_date,
+            due_date: self.due_date,
+            base_amount: self.base_amount,
+            additions_total: self.additions_total,
+            deductions_total: self.deductions_total,
+            net_total: self.net_total,
+            paid_total: self.paid_total,
+            outstanding_total: self.outstanding_total,
+            is_voided: self.is_voided,
+            status,
+            is_overdue: self.is_overdue,
+            note: self.note,
+            operator: ActorRef::from_optional(self.operator_id, self.operator_display_name),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        })
+    }
+}
+
+/// List payroll settlements with filters and keyset pagination ordered by
+/// `settlement_date DESC, created_at DESC, id DESC`.
+pub async fn list_settlements(
+    pool: &PgPool,
+    filter: &PayrollSettlementFilter,
+) -> Result<PayrollSettlementPage, RepoError> {
+    let limit = filter.limit.clamp(1, 100);
+    let fetch_limit = limit.saturating_add(1);
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+
+    let business_today = crate::settings::repository::business_today(&mut *tx).await?;
+
+    let cursor = match filter.before_id {
+        None => None,
+        Some(before_id) => {
+            let row = sqlx::query_as::<_, (NaiveDate, DateTime<Utc>)>(
+                r#"
+                SELECT settlement_date, created_at
+                FROM payroll_settlements
+                WHERE id = $1
+                "#,
+            )
+            .bind(before_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(RepoError::UnknownSettlementCursor)?;
+            Some(row)
+        }
+    };
+    let has_cursor = filter.before_id.is_some();
+    let (cursor_date, cursor_created_at) = match &cursor {
+        Some((date, created_at)) => (Some(*date), Some(*created_at)),
+        None => (None, None),
+    };
+
+    let q_patterns = filter.q_patterns.as_deref();
+    let status = filter.status.map(PayrollSettlementStatus::as_str);
+
+    let rows = sqlx::query_as::<_, SettlementListRow>(
+        r#"
+        SELECT ps.id,
+               ps.doc_number,
+               ps.payroll_profile_id,
+               pp.user_id,
+               u.username::text AS username,
+               u.display_name,
+               ps.period_start,
+               ps.period_end,
+               ps.settlement_date,
+               ps.due_date,
+               ps.base_amount,
+               ps.additions_total,
+               ps.deductions_total,
+               ps.net_total,
+               b.paid_total,
+               b.outstanding_total,
+               b.is_voided,
+               b.status,
+               (NOT b.is_voided
+                    AND b.outstanding_total > 0
+                    AND ps.due_date IS NOT NULL
+                    AND ps.due_date < $8::date) AS is_overdue,
+               ps.note,
+               op.id AS operator_id,
+               op.display_name AS operator_display_name,
+               ps.created_at,
+               ps.updated_at
+        FROM payroll_settlements ps
+        JOIN payroll_profiles pp ON pp.id = ps.payroll_profile_id
+        JOIN users u ON u.id = pp.user_id
+        JOIN ledger_payroll_settlement_balances b ON b.settlement_id = ps.id
+        LEFT JOIN users op ON op.id = ps.created_by
+        WHERE (
+            $1::text[] IS NULL
+            OR public.search_matches(
+                $1::text[],
+                concat_ws(
+                    ' ',
+                    'PAY-' || to_char(ps.doc_number, 'FM000000'),
+                    'PAY-' || ps.doc_number::text,
+                    ps.doc_number::text,
+                    u.display_name,
+                    u.username::text,
+                    ps.note
+                )
+            )
+        )
+          AND ($2::uuid IS NULL OR ps.payroll_profile_id = $2)
+          AND ($3::text IS NULL OR b.status = $3)
+          AND ($4::date IS NULL OR ps.settlement_date >= $4)
+          AND ($5::date IS NULL OR ps.settlement_date <= $5)
+          AND (
+              NOT $6::bool
+              OR (NOT b.is_voided
+                  AND b.outstanding_total > 0
+                  AND ps.due_date IS NOT NULL
+                  AND ps.due_date < $8::date)
+          )
+          AND (
+              NOT $7::bool
+              OR (ps.settlement_date, ps.created_at, ps.id)
+                    < ($9::date, $10::timestamptz, $11::uuid)
+          )
+        ORDER BY ps.settlement_date DESC, ps.created_at DESC, ps.id DESC
+        LIMIT $12
+        "#,
+    )
+    .bind(q_patterns)
+    .bind(filter.payroll_profile_id)
+    .bind(status)
+    .bind(filter.date_from)
+    .bind(filter.date_to)
+    .bind(filter.overdue_only)
+    .bind(has_cursor)
+    .bind(business_today)
+    .bind(cursor_date)
+    .bind(cursor_created_at)
+    .bind(filter.before_id)
+    .bind(fetch_limit)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    let has_more = rows.len() as i64 > limit;
+    let mut rows = rows;
+    if has_more {
+        rows.truncate(limit as usize);
+    }
+    let next_before_id = if has_more {
+        rows.last().map(|row| row.id)
+    } else {
+        None
+    };
+    let items = rows
+        .into_iter()
+        .map(SettlementListRow::into_item)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(PayrollSettlementPage {
+        items,
+        has_more,
+        next_before_id,
+    })
+}
+
+pub struct PayrollSettlementUpdate<'a> {
+    pub due_date: Option<Option<NaiveDate>>,
+    pub note: Option<Option<&'a str>>,
+}
+
+/// Update only mutable settlement metadata (`due_date`, `note`), rechecking
+/// the voided state atomically under a row lock.
+pub async fn update_settlement(
+    pool: &PgPool,
+    id: Uuid,
+    update: PayrollSettlementUpdate<'_>,
+) -> Result<PayrollSettlement, RepoError> {
+    let mut tx = pool.begin().await?;
+
+    let row = sqlx::query_as::<_, (NaiveDate, bool)>(
+        r#"
+        SELECT ps.settlement_date, b.is_voided
+        FROM payroll_settlements ps
+        JOIN ledger_payroll_settlement_balances b ON b.settlement_id = ps.id
+        WHERE ps.id = $1
+        FOR UPDATE OF ps
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::SettlementNotFound)?;
+
+    let (settlement_date, is_voided) = row;
+    if is_voided {
+        return Err(RepoError::SettlementVoided);
+    }
+    if let Some(Some(due_date)) = update.due_date
+        && due_date < settlement_date
+    {
+        return Err(RepoError::DueDateBeforeSettlementDate);
+    }
+
+    let (replace_due_date, due_date) = match update.due_date {
+        Some(value) => (true, value),
+        None => (false, None),
+    };
+    let (replace_note, note) = match update.note {
+        Some(value) => (true, value),
+        None => (false, None),
+    };
+
+    sqlx::query(
+        r#"
+        UPDATE payroll_settlements
+        SET due_date = CASE WHEN $2::bool THEN $3::date ELSE due_date END,
+            note = CASE WHEN $4::bool THEN $5::text ELSE note END
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .bind(replace_due_date)
+    .bind(due_date)
+    .bind(replace_note)
+    .bind(note)
+    .execute(&mut *tx)
+    .await?;
+
+    let settlement = fetch_settlement_in(&mut tx, id)
+        .await?
+        .ok_or(RepoError::SettlementNotFound)?;
     tx.commit().await?;
     Ok(settlement)
 }

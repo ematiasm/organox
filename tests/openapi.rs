@@ -1293,8 +1293,8 @@ fn payroll_paths_schemas_tag_and_decimals_are_documented() {
         ("/api/v1/payroll/profiles", &["get", "post"][..]),
         ("/api/v1/payroll/profiles/{id}", &["get", "patch"][..]),
         ("/api/v1/payroll/profiles/{id}/ledger", &["get"][..]),
-        ("/api/v1/payroll/settlements", &["post"][..]),
-        ("/api/v1/payroll/settlements/{id}", &["get"][..]),
+        ("/api/v1/payroll/settlements", &["get", "post"][..]),
+        ("/api/v1/payroll/settlements/{id}", &["get", "patch"][..]),
     ] {
         let entry = paths
             .get(path)
@@ -1318,6 +1318,56 @@ fn payroll_paths_schemas_tag_and_decimals_are_documented() {
         schemas["PayFrequency"]["enum"],
         json!(["monthly", "biweekly", "weekly", "daily"])
     );
+    assert_eq!(
+        schemas["PayrollSettlementStatus"]["enum"],
+        json!(["pending", "partial", "paid", "voided"])
+    );
+    for schema_name in [
+        "PayrollSettlementListResponse",
+        "PayrollSettlementListItemResponse",
+        "UpdatePayrollSettlementRequest",
+    ] {
+        assert!(
+            !schemas[schema_name].is_null(),
+            "missing OpenAPI schema {schema_name}"
+        );
+    }
+    for field in ["items", "has_more", "next_before_id"] {
+        assert!(
+            !schemas["PayrollSettlementListResponse"]["properties"][field].is_null(),
+            "PayrollSettlementListResponse.{field} missing"
+        );
+    }
+    for field in [
+        "id",
+        "doc_number",
+        "payroll_profile_id",
+        "user_id",
+        "username",
+        "display_name",
+        "period_start",
+        "period_end",
+        "settlement_date",
+        "due_date",
+        "base_amount",
+        "additions_total",
+        "deductions_total",
+        "net_total",
+        "paid_total",
+        "outstanding_total",
+        "is_voided",
+        "status",
+        "is_overdue",
+        "note",
+        "operator",
+        "created_at",
+        "updated_at",
+    ] {
+        assert!(
+            !schemas["PayrollSettlementListItemResponse"]["properties"][field].is_null(),
+            "PayrollSettlementListItemResponse.{field} missing"
+        );
+    }
 
     const DECIMAL_FIELDS: &[(&str, &[&str])] = &[
         (
@@ -1367,6 +1417,17 @@ fn payroll_paths_schemas_tag_and_decimals_are_documented() {
         ("PayrollSettlementAllocationResponse", &["amount"]),
         (
             "PayrollSettlementResponse",
+            &[
+                "base_amount",
+                "additions_total",
+                "deductions_total",
+                "net_total",
+                "paid_total",
+                "outstanding_total",
+            ],
+        ),
+        (
+            "PayrollSettlementListItemResponse",
             &[
                 "base_amount",
                 "additions_total",

@@ -275,6 +275,42 @@ pub struct PayrollSettlement {
     pub updated_at: DateTime<Utc>,
 }
 
+/// One payroll settlement row in the owner-only list view.
+#[derive(Debug, Clone)]
+pub struct PayrollSettlementListItem {
+    pub id: Uuid,
+    pub doc_number: i64,
+    pub payroll_profile_id: Uuid,
+    pub user_id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+    pub settlement_date: NaiveDate,
+    pub due_date: Option<NaiveDate>,
+    pub base_amount: Decimal,
+    pub additions_total: Decimal,
+    pub deductions_total: Decimal,
+    pub net_total: Decimal,
+    pub paid_total: Decimal,
+    pub outstanding_total: Decimal,
+    pub is_voided: bool,
+    pub status: PayrollSettlementStatus,
+    pub is_overdue: bool,
+    pub note: Option<String>,
+    pub operator: Option<ActorRef>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// One keyset-paginated page of payroll settlements.
+#[derive(Debug, Clone)]
+pub struct PayrollSettlementPage {
+    pub items: Vec<PayrollSettlementListItem>,
+    pub has_more: bool,
+    pub next_before_id: Option<Uuid>,
+}
+
 /// One `employee_ap` journal line in the employee sub-ledger.
 #[derive(Debug, Clone)]
 pub struct PayrollLedgerEntry {

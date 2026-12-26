@@ -3451,6 +3451,134 @@
       }
     },
     "/api/v1/payroll/settlements": {
+      "get": {
+        "tags": [
+          "payroll"
+        ],
+        "summary": "List payroll settlements with filters and keyset pagination (`owner`-only).",
+        "operationId": "payroll_list_settlements",
+        "parameters": [
+          {
+            "name": "payroll_profile_id",
+            "in": "query",
+            "description": "Keep settlements for one payroll profile.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Keep settlements in one derived lifecycle status.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PayrollSettlementStatus"
+            }
+          },
+          {
+            "name": "date_from",
+            "in": "query",
+            "description": "First settlement date included (inclusive, `YYYY-MM-DD`).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "description": "Last settlement date included (inclusive, `YYYY-MM-DD`).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "overdue_only",
+            "in": "query",
+            "description": "`true` keeps only non-voided settlements with an outstanding balance\ndue before the business date.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Case-insensitive, word-order-insensitive, accent-insensitive search\nacross `PAY-XXXXXX`, employee display name, username, and note.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size (default 50, clamped to 1..=100).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "description": "Last settlement id seen on the previous page (keyset cursor ordered by\n`settlement_date DESC, created_at DESC, id DESC`).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Payroll settlement page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayrollSettlementListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can access payroll",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid date range or unknown before_id cursor",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "payroll"
@@ -3603,6 +3731,97 @@
           },
           "404": {
             "description": "Payroll settlement not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Update only mutable settlement metadata (`due_date`, `note`) (`owner`-only).",
+        "operationId": "payroll_update_settlement",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Payroll settlement ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePayrollSettlementRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Payroll settlement updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayrollSettlementResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can access payroll",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Payroll settlement not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Payroll settlement is voided",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Empty patch, invalid note, or due_date before settlement_date",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13785,6 +14004,156 @@
           }
         }
       },
+      "PayrollSettlementListItemResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "doc_number",
+          "payroll_profile_id",
+          "user_id",
+          "username",
+          "display_name",
+          "period_start",
+          "period_end",
+          "settlement_date",
+          "base_amount",
+          "additions_total",
+          "deductions_total",
+          "net_total",
+          "paid_total",
+          "outstanding_total",
+          "is_voided",
+          "status",
+          "is_overdue",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "additions_total": {
+            "type": "string",
+            "example": "300.00"
+          },
+          "base_amount": {
+            "type": "string",
+            "example": "1500.00"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "deductions_total": {
+            "type": "string",
+            "example": "150.00"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "doc_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_overdue": {
+            "type": "boolean"
+          },
+          "is_voided": {
+            "type": "boolean"
+          },
+          "net_total": {
+            "type": "string",
+            "example": "1650.00"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outstanding_total": {
+            "type": "string",
+            "example": "1650.00"
+          },
+          "paid_total": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "payroll_profile_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "period_end": {
+            "type": "string",
+            "format": "date"
+          },
+          "period_start": {
+            "type": "string",
+            "format": "date"
+          },
+          "settlement_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PayrollSettlementStatus"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "PayrollSettlementListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "has_more"
+        ],
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PayrollSettlementListItemResponse"
+            }
+          },
+          "next_before_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
       "PayrollSettlementPaymentResponse": {
         "type": "object",
         "required": [
@@ -17844,6 +18213,26 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "UpdatePayrollSettlementRequest": {
+        "type": "object",
+        "properties": {
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Tri-state due date: omitted leaves it unchanged, explicit `null` clears\nit, a date sets it (must be `>= settlement_date`)."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Tri-state note: omitted leaves it unchanged, explicit `null` or blank\nclears it, text is trimmed and stored (max 500 characters)."
           }
         }
       },

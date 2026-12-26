@@ -7,11 +7,11 @@ use uuid::Uuid;
 
 use super::model::{
     PayFrequency, PayrollProfile, PayrollProfileLedger, PayrollSettlement,
-    PayrollSettlementItemKind,
+    PayrollSettlementItemKind, PayrollSettlementPage, PayrollSettlementStatus,
 };
 use super::repository::{
     self, NewPayrollProfile, NewPayrollSettlement, NewPayrollSettlementItem, NewPayrollTender,
-    PayrollProfileUpdate, RepoError,
+    PayrollProfileUpdate, PayrollSettlementFilter, PayrollSettlementUpdate, RepoError,
 };
 use super::validation::{self, ValidationError};
 use crate::expenses::validation as expense_validation;
@@ -42,6 +42,9 @@ pub enum PayrollError {
 
     #[error("payroll settlement not found")]
     SettlementNotFound,
+
+    #[error("the payroll settlement is voided and cannot be edited")]
+    SettlementVoided,
 
     #[error("this idempotency key was already used with a different settlement payload")]
     IdempotencyConflict,
@@ -80,6 +83,10 @@ fn map_repo_error(err: RepoError) -> PayrollError {
             PayrollError::Validation(ValidationError::TotalsTooLarge)
         }
         RepoError::UnknownCursor => PayrollError::Validation(ValidationError::UnknownCursor),
+        RepoError::UnknownSettlementCursor => {
+            PayrollError::Validation(ValidationError::UnknownSettlementCursor)
+        }
+        RepoError::SettlementVoided => PayrollError::SettlementVoided,
         RepoError::InvalidData(_) | RepoError::Database(_) | RepoError::IdempotencyKeyTaken => {
             PayrollError::Internal(err)
         }
@@ -313,4 +320,74 @@ pub async fn get_settlement(pool: &PgPool, id: Uuid) -> Result<PayrollSettlement
         .await
         .map_err(map_repo_error)?
         .ok_or(PayrollError::SettlementNotFound)
+}
+
+pub struct ListPayrollSettlementsInput {
+    pub q: Option<String>,
+    pub payroll_profile_id: Option<Uuid>,
+    pub status: Option<PayrollSettlementStatus>,
+    pub date_from: Option<NaiveDate>,
+    pub date_to: Option<NaiveDate>,
+    pub overdue_only: bool,
+    pub limit: i64,
+    pub before_id: Option<Uuid>,
+}
+
+pub async fn list_settlements(
+    pool: &PgPool,
+    input: ListPayrollSettlementsInput,
+) -> Result<PayrollSettlementPage, PayrollError> {
+    expense_validation::validate_date_range(input.date_from, input.date_to)
+        .map_err(ValidationError::from)?;
+    let q_patterns = input
+        .q
+        .as_deref()
+        .and_then(crate::search::normalize)
+        .map(|term| crate::search::patterns(&term));
+    repository::list_settlements(
+        pool,
+        &PayrollSettlementFilter {
+            q_patterns,
+            payroll_profile_id: input.payroll_profile_id,
+            status: input.status,
+            date_from: input.date_from,
+            date_to: input.date_to,
+            overdue_only: input.overdue_only,
+            limit: input.limit.clamp(1, 100),
+            before_id: input.before_id,
+        },
+    )
+    .await
+    .map_err(map_repo_error)
+}
+
+pub struct UpdatePayrollSettlementInput {
+    pub due_date: Option<Option<NaiveDate>>,
+    pub note: Option<Option<String>>,
+}
+
+pub async fn update_settlement(
+    pool: &PgPool,
+    id: Uuid,
+    input: UpdatePayrollSettlementInput,
+) -> Result<PayrollSettlement, PayrollError> {
+    if input.due_date.is_none() && input.note.is_none() {
+        return Err(ValidationError::EmptySettlementPatch.into());
+    }
+
+    let note = match input.note {
+        None => None,
+        Some(raw) => Some(validation::validate_note(raw.as_deref())?),
+    };
+
+    repository::update_settlement(
+        pool,
+        id,
+        PayrollSettlementUpdate {
+            due_date: input.due_date,
+            note: note.as_ref().map(|value| value.as_deref()),
+        },
+    )
+    .await
+    .map_err(map_repo_error)
 }

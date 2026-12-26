@@ -1465,3 +1465,648 @@ async fn omitted_settlement_defaults_replay_after_profile_and_business_day_chang
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(write_counts(&pool).await, counts);
 }
+
+async fn void_settlement_accrual(pool: &PgPool, actor: Uuid, settlement_id: Uuid, reason: &str) {
+    let entry_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM journal_entries
+         WHERE payroll_settlement_id = $1 AND entry_type = 'payroll'",
+    )
+    .bind(settlement_id)
+    .fetch_one(pool)
+    .await
+    .expect("settlement accrual entry");
+    let mut tx = pool.begin().await.expect("begin reversal");
+    organox::ledger::post_reversal(
+        &mut tx,
+        organox::ledger::NewReversal {
+            reverses_entry_id: entry_id,
+            idempotency_scope: None,
+            idempotency_key: None,
+            idempotency_hash: None,
+            note: Some(reason),
+            created_by: actor,
+        },
+    )
+    .await
+    .expect("post reversal");
+    tx.commit().await.expect("commit reversal");
+}
+
+fn dated_payload(
+    profile_id: Uuid,
+    settlement_date: &str,
+    due_date: Option<&str>,
+    base_amount: &str,
+    note: Option<&str>,
+) -> Value {
+    json!({
+        "payroll_profile_id": profile_id,
+        "period_start": settlement_date,
+        "period_end": settlement_date,
+        "settlement_date": settlement_date,
+        "due_date": due_date,
+        "base_amount": base_amount,
+        "note": note,
+    })
+}
+
+async fn list_settlements(pool: &PgPool, cookie: &str, query: &str) -> (StatusCode, String, Value) {
+    send(
+        pool,
+        Method::GET,
+        &format!("/api/v1/payroll/settlements{query}"),
+        Some(cookie),
+        None,
+    )
+    .await
+}
+
+async fn patch_settlement(
+    pool: &PgPool,
+    cookie: &str,
+    id: Uuid,
+    body: Value,
+) -> (StatusCode, String, Value) {
+    send(
+        pool,
+        Method::PATCH,
+        &format!("/api/v1/payroll/settlements/{id}"),
+        Some(cookie),
+        Some(body),
+    )
+    .await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn list_settlements_orders_paginates_and_filters(pool: PgPool) {
+    let (owner_id, owner, _) = owner_and_manager(&pool).await;
+    let ana_id = seed_employee(&pool, "ana.worker", "Ana Núñez", true).await;
+    let bob_id = seed_employee(&pool, "bob.worker", "Bob Smith", true).await;
+    let (ana_profile, _) = create_profile(&pool, &owner, ana_id, "1000.00").await;
+    let (bob_profile, _) = create_profile(&pool, &owner, bob_id, "500.00").await;
+    let (_, _, method_id) = create_wallet_and_method(&pool, &owner, "List").await;
+
+    let mut jan_ana = base_payload(ana_profile);
+    jan_ana["due_date"] = json!("2099-01-01");
+    jan_ana["note"] = json!("  January payroll  ");
+    jan_ana["items"] = json!([
+        { "kind": "addition", "label": "Overtime", "amount": "250.00" }
+    ]);
+    let (status, _, jan_ana) = post_settlement(&pool, &owner, jan_ana).await;
+    assert_eq!(status, StatusCode::CREATED, "jan ana: {jan_ana}");
+
+    let mut feb_a_payload = base_payload(ana_profile);
+    feb_a_payload["period_start"] = json!("2026-02-01");
+    feb_a_payload["period_end"] = json!("2026-02-28");
+    feb_a_payload["settlement_date"] = json!("2026-02-28");
+    feb_a_payload["note"] = json!("February payroll");
+    let (status, _, feb_a) = post_settlement(&pool, &owner, feb_a_payload).await;
+    assert_eq!(status, StatusCode::CREATED, "feb a: {feb_a}");
+
+    let mut feb_b_payload = base_payload(ana_profile);
+    feb_b_payload["period_start"] = json!("2026-03-01");
+    feb_b_payload["period_end"] = json!("2026-03-31");
+    feb_b_payload["settlement_date"] = json!("2026-02-28");
+    feb_b_payload["note"] = json!("Second Feb payroll");
+    let (status, _, feb_b) = post_settlement(&pool, &owner, feb_b_payload).await;
+    assert_eq!(status, StatusCode::CREATED, "feb b: {feb_b}");
+
+    let mut mar_bob_payload = base_payload(bob_profile);
+    mar_bob_payload["period_start"] = json!("2026-03-01");
+    mar_bob_payload["period_end"] = json!("2026-03-31");
+    mar_bob_payload["settlement_date"] = json!("2026-03-15");
+    mar_bob_payload["tenders"] = json!([{
+        "payment_method_id": method_id,
+        "amount": "100.00"
+    }]);
+    let (status, _, mar_bob) = post_settlement(&pool, &owner, mar_bob_payload).await;
+    assert_eq!(status, StatusCode::CREATED, "mar bob: {mar_bob}");
+    assert_eq!(mar_bob["status"], "partial");
+
+    let mut jan_bob_payload = base_payload(bob_profile);
+    jan_bob_payload["period_start"] = json!("2026-01-01");
+    jan_bob_payload["period_end"] = json!("2026-01-31");
+    jan_bob_payload["settlement_date"] = json!("2026-01-15");
+    jan_bob_payload["note"] = json!("January Bob");
+    let (status, _, jan_bob) = post_settlement(&pool, &owner, jan_bob_payload).await;
+    assert_eq!(status, StatusCode::CREATED, "jan bob: {jan_bob}");
+    let jan_bob_id = Uuid::parse_str(jan_bob["id"].as_str().unwrap()).unwrap();
+    void_settlement_accrual(&pool, owner_id, jan_bob_id, "Voided Bob").await;
+
+    let id_of = |body: &Value| Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
+    let mar_bob_id = id_of(&mar_bob);
+    let feb_b_id = id_of(&feb_b);
+    let feb_a_id = id_of(&feb_a);
+    let jan_ana_id = id_of(&jan_ana);
+
+    let (status, content_type, page) = list_settlements(&pool, &owner, "").await;
+    assert_eq!(status, StatusCode::OK, "list: {page}");
+    assert!(content_type.starts_with("application/json"));
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 5);
+    let ids: Vec<Uuid> = items
+        .iter()
+        .map(|item| Uuid::parse_str(item["id"].as_str().unwrap()).unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![mar_bob_id, feb_b_id, feb_a_id, jan_ana_id, jan_bob_id],
+        "ordering settlement_date DESC, created_at DESC, id DESC"
+    );
+    assert_eq!(page["has_more"], false);
+    assert_eq!(page["next_before_id"], Value::Null);
+
+    let first = &items[0];
+    assert_eq!(first["payroll_profile_id"], bob_profile.to_string());
+    assert_eq!(first["user_id"], bob_id.to_string());
+    assert_eq!(first["username"], "bob.worker");
+    assert_eq!(first["display_name"], "Bob Smith");
+    assert_eq!(first["period_start"], "2026-03-01");
+    assert_eq!(first["period_end"], "2026-03-31");
+    assert_eq!(first["settlement_date"], "2026-03-15");
+    assert_eq!(first["due_date"], Value::Null);
+    assert_eq!(first["base_amount"], "500.00");
+    assert_eq!(first["additions_total"], "0.00");
+    assert_eq!(first["deductions_total"], "0.00");
+    assert_eq!(first["net_total"], "500.00");
+    assert_eq!(first["paid_total"], "100.00");
+    assert_eq!(first["outstanding_total"], "400.00");
+    assert_eq!(first["is_voided"], false);
+    assert_eq!(first["status"], "partial");
+    assert_eq!(first["is_overdue"], false);
+    assert_eq!(first["note"], Value::Null);
+    assert_eq!(first["operator"]["id"], owner_id.to_string());
+    assert!(first["created_at"].is_string());
+    assert!(first["updated_at"].is_string());
+
+    let jan_ana_item = items
+        .iter()
+        .find(|item| item["id"] == jan_ana["id"])
+        .expect("jan ana item");
+    assert_eq!(jan_ana_item["base_amount"], "1000.00");
+    assert_eq!(jan_ana_item["additions_total"], "250.00");
+    assert_eq!(jan_ana_item["net_total"], "1250.00");
+    assert_eq!(jan_ana_item["note"], "January payroll");
+    assert_eq!(jan_ana_item["is_overdue"], false);
+
+    let jan_bob_item = items
+        .iter()
+        .find(|item| item["id"] == jan_bob["id"])
+        .expect("jan bob item");
+    assert_eq!(jan_bob_item["is_voided"], true);
+    assert_eq!(jan_bob_item["status"], "voided");
+    assert_eq!(jan_bob_item["paid_total"], "0.00");
+    assert_eq!(jan_bob_item["outstanding_total"], "0.00");
+
+    let (status, _, page1) = list_settlements(&pool, &owner, "?limit=2").await;
+    assert_eq!(status, StatusCode::OK, "page 1: {page1}");
+    assert_eq!(page1["items"].as_array().unwrap().len(), 2);
+    assert_eq!(page1["items"][0]["id"], mar_bob["id"]);
+    assert_eq!(page1["items"][1]["id"], feb_b["id"]);
+    assert_eq!(page1["has_more"], true);
+    assert_eq!(page1["next_before_id"], feb_b["id"]);
+
+    let (status, _, page2) =
+        list_settlements(&pool, &owner, &format!("?limit=2&before_id={feb_b_id}")).await;
+    assert_eq!(status, StatusCode::OK, "page 2: {page2}");
+    assert_eq!(page2["items"][0]["id"], feb_a["id"]);
+    assert_eq!(page2["items"][1]["id"], jan_ana["id"]);
+    assert_eq!(page2["has_more"], true);
+    assert_eq!(page2["next_before_id"], jan_ana["id"]);
+
+    let (status, _, page3) =
+        list_settlements(&pool, &owner, &format!("?limit=2&before_id={jan_ana_id}")).await;
+    assert_eq!(status, StatusCode::OK, "page 3: {page3}");
+    assert_eq!(page3["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page3["items"][0]["id"], jan_bob["id"]);
+    assert_eq!(page3["has_more"], false);
+    assert_eq!(page3["next_before_id"], Value::Null);
+
+    let (status, _, clamped) = list_settlements(&pool, &owner, "?limit=0").await;
+    assert_eq!(status, StatusCode::OK, "limit=0: {clamped}");
+    assert_eq!(clamped["items"].as_array().unwrap().len(), 1);
+    assert_eq!(clamped["items"][0]["id"], mar_bob["id"]);
+    assert_eq!(clamped["has_more"], true);
+
+    let (status, _, all) = list_settlements(&pool, &owner, "?limit=500").await;
+    assert_eq!(status, StatusCode::OK, "limit=500: {all}");
+    assert_eq!(all["items"].as_array().unwrap().len(), 5);
+    assert_eq!(all["has_more"], false);
+
+    let (status, content_type, body) =
+        list_settlements(&pool, &owner, &format!("?before_id={}", Uuid::now_v7())).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "unknown cursor: {body}"
+    );
+    assert!(content_type.starts_with("application/problem+json"));
+
+    let (status, _, by_profile) =
+        list_settlements(&pool, &owner, &format!("?payroll_profile_id={bob_profile}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<&Value> = by_profile["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| &item["id"])
+        .collect();
+    assert_eq!(ids, vec![&mar_bob["id"], &jan_bob["id"]]);
+
+    let (status, _, pending) = list_settlements(&pool, &owner, "?status=pending").await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<&Value> = pending["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| &item["id"])
+        .collect();
+    assert_eq!(ids, vec![&feb_b["id"], &feb_a["id"], &jan_ana["id"]]);
+
+    let (status, _, partial) = list_settlements(&pool, &owner, "?status=partial").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(partial["items"].as_array().unwrap().len(), 1);
+    assert_eq!(partial["items"][0]["id"], mar_bob["id"]);
+
+    let (status, _, voided) = list_settlements(&pool, &owner, "?status=voided").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(voided["items"].as_array().unwrap().len(), 1);
+    assert_eq!(voided["items"][0]["id"], jan_bob["id"]);
+
+    let (status, _, paid) = list_settlements(&pool, &owner, "?status=paid").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(paid["items"].as_array().unwrap().len(), 0);
+
+    let (status, _, ranged) =
+        list_settlements(&pool, &owner, "?date_from=2026-02-01&date_to=2026-02-28").await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<&Value> = ranged["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| &item["id"])
+        .collect();
+    assert_eq!(ids, vec![&feb_b["id"], &feb_a["id"]]);
+
+    let (status, content_type, body) =
+        list_settlements(&pool, &owner, "?date_from=2026-03-01&date_to=2026-02-01").await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid range: {body}"
+    );
+    assert!(content_type.starts_with("application/problem+json"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn list_settlements_overdue_filter_and_search(pool: PgPool) {
+    let (owner_id, owner, _) = owner_and_manager(&pool).await;
+    let ana_id = seed_employee(&pool, "ana.worker", "Ana Núñez", true).await;
+    let bob_id = seed_employee(&pool, "bob.worker", "Bob Smith", true).await;
+    let (ana_profile, _) = create_profile(&pool, &owner, ana_id, "100.00").await;
+    let (bob_profile, _) = create_profile(&pool, &owner, bob_id, "100.00").await;
+    let (_, _, method_id) = create_wallet_and_method(&pool, &owner, "Search").await;
+    let today = organox::settings::repository::business_today(&pool)
+        .await
+        .unwrap();
+    let settlement_date = (today - Duration::days(10)).to_string();
+    let past_due = (today - Duration::days(5)).to_string();
+    let future_due = (today + Duration::days(5)).to_string();
+
+    let overdue_payload = dated_payload(
+        ana_profile,
+        &settlement_date,
+        Some(&past_due),
+        "100.00",
+        Some("Overdue January payroll"),
+    );
+    let (status, _, overdue_pending) = post_settlement(&pool, &owner, overdue_payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{overdue_pending}");
+
+    let not_overdue_payload = dated_payload(
+        ana_profile,
+        &settlement_date,
+        Some(&future_due),
+        "100.00",
+        None,
+    );
+    let (status, _, future_pending) = post_settlement(&pool, &owner, not_overdue_payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{future_pending}");
+
+    let no_due_payload = dated_payload(ana_profile, &settlement_date, None, "100.00", None);
+    let (status, _, no_due) = post_settlement(&pool, &owner, no_due_payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{no_due}");
+
+    let mut paid_payload = dated_payload(
+        bob_profile,
+        &settlement_date,
+        Some(&past_due),
+        "100.00",
+        Some("Paid payroll"),
+    );
+    paid_payload["tenders"] = json!([{
+        "payment_method_id": method_id,
+        "amount": "100.00"
+    }]);
+    let (status, _, paid) = post_settlement(&pool, &owner, paid_payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{paid}");
+    assert_eq!(paid["status"], "paid");
+
+    let mut voided_payload = dated_payload(
+        bob_profile,
+        &settlement_date,
+        Some(&past_due),
+        "100.00",
+        Some("Voided payroll"),
+    );
+    voided_payload["apply_advances"] = json!(false);
+    let (status, _, voided) = post_settlement(&pool, &owner, voided_payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{voided}");
+    let voided_id = Uuid::parse_str(voided["id"].as_str().unwrap()).unwrap();
+    void_settlement_accrual(&pool, owner_id, voided_id, "Voided").await;
+
+    let mut partial_payload = dated_payload(
+        bob_profile,
+        &settlement_date,
+        Some(&past_due),
+        "100.00",
+        None,
+    );
+    partial_payload["tenders"] = json!([{
+        "payment_method_id": method_id,
+        "amount": "40.00"
+    }]);
+    let (status, _, partial) = post_settlement(&pool, &owner, partial_payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{partial}");
+    assert_eq!(partial["status"], "partial");
+
+    let (status, _, all) = list_settlements(&pool, &owner, "").await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(all["items"].as_array().unwrap().len(), 6);
+    for item in all["items"].as_array().unwrap() {
+        let expected = item["id"] == overdue_pending["id"] || item["id"] == partial["id"];
+        assert_eq!(
+            item["is_overdue"], expected,
+            "is_overdue for {}: {item}",
+            item["id"]
+        );
+    }
+
+    let (status, _, overdue) = list_settlements(&pool, &owner, "?overdue_only=true").await;
+    assert_eq!(status, StatusCode::OK, "{overdue}");
+    let ids: Vec<Uuid> = overdue["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| Uuid::parse_str(item["id"].as_str().unwrap()).unwrap())
+        .collect();
+    let partial_id = Uuid::parse_str(partial["id"].as_str().unwrap()).unwrap();
+    let overdue_pending_id = Uuid::parse_str(overdue_pending["id"].as_str().unwrap()).unwrap();
+    assert_eq!(ids, vec![partial_id, overdue_pending_id]);
+
+    let (status, _, not_filtered) = list_settlements(&pool, &owner, "?overdue_only=false").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(not_filtered["items"].as_array().unwrap().len(), 6);
+
+    let (status, _, by_doc) = list_settlements(&pool, &owner, "?q=PAY-000001").await;
+    assert_eq!(status, StatusCode::OK, "{by_doc}");
+    assert_eq!(by_doc["items"].as_array().unwrap().len(), 1);
+    assert_eq!(by_doc["items"][0]["id"], overdue_pending["id"]);
+
+    let (status, _, by_doc_lower) = list_settlements(&pool, &owner, "?q=pay-000006").await;
+    assert_eq!(status, StatusCode::OK, "{by_doc_lower}");
+    assert_eq!(by_doc_lower["items"].as_array().unwrap().len(), 1);
+    assert_eq!(by_doc_lower["items"][0]["id"], partial["id"]);
+
+    let (status, _, by_name) = list_settlements(&pool, &owner, "?q=nunez").await;
+    assert_eq!(status, StatusCode::OK, "{by_name}");
+    let items = by_name["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert!(items.iter().all(|item| item["display_name"] == "Ana Núñez"));
+
+    let (status, _, by_username) = list_settlements(&pool, &owner, "?q=ANA.WORKER").await;
+    assert_eq!(status, StatusCode::OK);
+    let items = by_username["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert!(items.iter().all(|item| item["username"] == "ana.worker"));
+
+    let (status, _, by_note) = list_settlements(&pool, &owner, "?q=payroll%20overdue").await;
+    assert_eq!(status, StatusCode::OK, "{by_note}");
+    let items = by_note["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], overdue_pending["id"]);
+
+    let (status, _, by_void_note) = list_settlements(&pool, &owner, "?q=VOIDED").await;
+    assert_eq!(status, StatusCode::OK);
+    let items = by_void_note["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], voided["id"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn manager_gets_403_on_settlement_list_and_patch(pool: PgPool) {
+    let (_, owner, manager) = owner_and_manager(&pool).await;
+    let worker_id = seed_employee(&pool, "rbac.list", "RBAC List", true).await;
+    let (profile_id, _) = create_profile(&pool, &owner, worker_id, "400.00").await;
+    let mut payload = base_payload(profile_id);
+    payload["due_date"] = json!("2026-02-05");
+    payload["note"] = json!("Protected note");
+    let (status, _, created) = post_settlement(&pool, &owner, payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let settlement_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    let before = write_counts(&pool).await;
+    let (status, content_type, body) = list_settlements(&pool, &manager, "").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "manager list: {body}");
+    assert!(content_type.starts_with("application/problem+json"));
+
+    let (status, content_type, body) = patch_settlement(
+        &pool,
+        &manager,
+        settlement_id,
+        json!({ "due_date": "2026-02-10", "note": "Hacked" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "manager patch: {body}");
+    assert!(content_type.starts_with("application/problem+json"));
+    assert_eq!(write_counts(&pool).await, before);
+
+    let (status, _, detail) = get_settlement(&pool, &owner, settlement_id).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["due_date"], "2026-02-05");
+    assert_eq!(detail["note"], "Protected note");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn owner_patches_settlement_tristate_fields(pool: PgPool) {
+    let (_, owner, _) = owner_and_manager(&pool).await;
+    let worker_id = seed_employee(&pool, "patch.worker", "Patch Worker", true).await;
+    let (profile_id, _) = create_profile(&pool, &owner, worker_id, "600.00").await;
+    let mut payload = base_payload(profile_id);
+    payload["due_date"] = json!("2026-02-05");
+    payload["note"] = json!("  Original note  ");
+    payload["items"] = json!([
+        { "kind": "addition", "label": "Bonus", "amount": "50.00" }
+    ]);
+    let (status, _, created) = post_settlement(&pool, &owner, payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["note"], "Original note");
+    let settlement_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    let (status, _, patched) = patch_settlement(
+        &pool,
+        &owner,
+        settlement_id,
+        json!({ "note": "  Updated note  " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "patch note: {patched}");
+    assert_eq!(patched["note"], "Updated note");
+    assert_eq!(patched["due_date"], "2026-02-05");
+    assert_eq!(patched["id"], created["id"]);
+    assert_eq!(patched["doc_number"], created["doc_number"]);
+    assert_eq!(patched["base_amount"], "600.00");
+    assert_eq!(patched["net_total"], "650.00");
+    assert_eq!(patched["items"], created["items"]);
+    assert_eq!(patched["payments"], json!([]));
+    assert_eq!(patched["allocations"], json!([]));
+
+    let (status, _, patched) = patch_settlement(
+        &pool,
+        &owner,
+        settlement_id,
+        json!({ "due_date": "2026-02-10" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "patch due date: {patched}");
+    assert_eq!(patched["due_date"], "2026-02-10");
+    assert_eq!(patched["note"], "Updated note");
+
+    let (status, _, patched) = patch_settlement(
+        &pool,
+        &owner,
+        settlement_id,
+        json!({ "due_date": "2026-01-31" }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "due date equal settlement date: {patched}"
+    );
+    assert_eq!(patched["due_date"], "2026-01-31");
+
+    let (status, _, patched) =
+        patch_settlement(&pool, &owner, settlement_id, json!({ "due_date": null })).await;
+    assert_eq!(status, StatusCode::OK, "clear due date: {patched}");
+    assert_eq!(patched["due_date"], Value::Null);
+    assert_eq!(patched["note"], "Updated note");
+
+    let (status, _, patched) = patch_settlement(
+        &pool,
+        &owner,
+        settlement_id,
+        json!({ "due_date": "2026-02-12", "note": "  Both set  " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "set both: {patched}");
+    assert_eq!(patched["due_date"], "2026-02-12");
+    assert_eq!(patched["note"], "Both set");
+
+    let (status, _, patched) = patch_settlement(
+        &pool,
+        &owner,
+        settlement_id,
+        json!({ "due_date": null, "note": null }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "clear both: {patched}");
+    assert_eq!(patched["due_date"], Value::Null);
+    assert_eq!(patched["note"], Value::Null);
+
+    let (status, _, patched) =
+        patch_settlement(&pool, &owner, settlement_id, json!({ "note": "   " })).await;
+    assert_eq!(status, StatusCode::OK, "blank note clears: {patched}");
+    assert_eq!(patched["note"], Value::Null);
+    assert_eq!(patched["due_date"], Value::Null);
+
+    let (status, _, detail) = get_settlement(&pool, &owner, settlement_id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["due_date"], Value::Null);
+    assert_eq!(detail["note"], Value::Null);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn patch_settlement_validation_unknown_and_voided(pool: PgPool) {
+    let (owner_id, owner, _) = owner_and_manager(&pool).await;
+    let worker_id = seed_employee(&pool, "patch.bad", "Patch Bad", true).await;
+    let (profile_id, _) = create_profile(&pool, &owner, worker_id, "600.00").await;
+    let mut payload = base_payload(profile_id);
+    payload["due_date"] = json!("2026-02-05");
+    payload["note"] = json!("Keep me");
+    let (status, _, created) = post_settlement(&pool, &owner, payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let settlement_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    let before = write_counts(&pool).await;
+    for (label, body, expected) in [
+        ("empty patch", json!({}), StatusCode::UNPROCESSABLE_ENTITY),
+        (
+            "due date before settlement date",
+            json!({ "due_date": "2026-01-30" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "disallowed note char",
+            json!({ "note": "Bad\u{200B}Note" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "overlong note",
+            json!({ "note": "x".repeat(501) }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let (status, content_type, body) =
+            patch_settlement(&pool, &owner, settlement_id, body).await;
+        assert_eq!(status, expected, "{label}: {body}");
+        assert!(
+            content_type.starts_with("application/problem+json"),
+            "{label}: content type {content_type}"
+        );
+    }
+
+    let (status, content_type, body) =
+        patch_settlement(&pool, &owner, Uuid::now_v7(), json!({ "note": "Unknown" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "unknown id: {body}");
+    assert!(content_type.starts_with("application/problem+json"));
+    assert_eq!(write_counts(&pool).await, before);
+
+    let (status, _, detail) = get_settlement(&pool, &owner, settlement_id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["due_date"], "2026-02-05");
+    assert_eq!(detail["note"], "Keep me");
+
+    void_settlement_accrual(&pool, owner_id, settlement_id, "Void settlement").await;
+    let after_void = write_counts(&pool).await;
+    for (label, body) in [
+        ("voided due date", json!({ "due_date": "2026-02-06" })),
+        ("voided note", json!({ "note": "Edit voided" })),
+        ("voided clear", json!({ "due_date": null, "note": null })),
+    ] {
+        let (status, content_type, body) =
+            patch_settlement(&pool, &owner, settlement_id, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{label}: {body}");
+        assert!(
+            content_type.starts_with("application/problem+json"),
+            "{label}: content type {content_type}"
+        );
+    }
+    assert_eq!(write_counts(&pool).await, after_void);
+    let (status, _, detail) = get_settlement(&pool, &owner, settlement_id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["status"], "voided");
+    assert_eq!(detail["is_voided"], true);
+    assert_eq!(detail["due_date"], "2026-02-05");
+    assert_eq!(detail["note"], "Keep me");
+}

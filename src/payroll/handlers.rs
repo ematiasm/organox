@@ -4,7 +4,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::get;
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -19,12 +19,13 @@ use crate::money::format_money;
 use crate::payroll::model::{
     PayFrequency, PayrollLedgerEntry, PayrollProfile, PayrollSettlement,
     PayrollSettlementAllocation, PayrollSettlementItem, PayrollSettlementItemKind,
-    PayrollSettlementPayment, PayrollSettlementStatus, PayrollSettlementTender,
+    PayrollSettlementListItem, PayrollSettlementPayment, PayrollSettlementStatus,
+    PayrollSettlementTender,
 };
 use crate::payroll::service::{
     self, CreatePayrollProfileInput, CreatePayrollSettlementInput,
-    CreatePayrollSettlementItemInput, ListPayrollProfilesInput, PayrollError, PayrollTenderInput,
-    UpdatePayrollProfileInput,
+    CreatePayrollSettlementItemInput, ListPayrollProfilesInput, ListPayrollSettlementsInput,
+    PayrollError, PayrollTenderInput, UpdatePayrollProfileInput, UpdatePayrollSettlementInput,
 };
 
 pub fn router() -> Router<AppState> {
@@ -35,8 +36,14 @@ pub fn router() -> Router<AppState> {
             get(get_profile).patch(update_profile),
         )
         .route("/payroll/profiles/{id}/ledger", get(get_profile_ledger))
-        .route("/payroll/settlements", post(create_settlement))
-        .route("/payroll/settlements/{id}", get(get_settlement))
+        .route(
+            "/payroll/settlements",
+            get(list_settlements).post(create_settlement),
+        )
+        .route(
+            "/payroll/settlements/{id}",
+            get(get_settlement).patch(update_settlement),
+        )
 }
 
 // --- DTOs ---------------------------------------------------------------
@@ -198,6 +205,85 @@ pub struct PayrollSettlementTenderRequest {
     pub reference_number: Option<String>,
     #[serde(default)]
     pub note: Option<String>,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListPayrollSettlementsQuery {
+    /// Keep settlements for one payroll profile.
+    pub payroll_profile_id: Option<Uuid>,
+    /// Keep settlements in one derived lifecycle status.
+    pub status: Option<PayrollSettlementStatus>,
+    /// First settlement date included (inclusive, `YYYY-MM-DD`).
+    pub date_from: Option<NaiveDate>,
+    /// Last settlement date included (inclusive, `YYYY-MM-DD`).
+    pub date_to: Option<NaiveDate>,
+    /// `true` keeps only non-voided settlements with an outstanding balance
+    /// due before the business date.
+    #[serde(default)]
+    pub overdue_only: Option<bool>,
+    /// Case-insensitive, word-order-insensitive, accent-insensitive search
+    /// across `PAY-XXXXXX`, employee display name, username, and note.
+    pub q: Option<String>,
+    /// Page size (default 50, clamped to 1..=100).
+    pub limit: Option<i64>,
+    /// Last settlement id seen on the previous page (keyset cursor ordered by
+    /// `settlement_date DESC, created_at DESC, id DESC`).
+    pub before_id: Option<Uuid>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct UpdatePayrollSettlementRequest {
+    /// Tri-state due date: omitted leaves it unchanged, explicit `null` clears
+    /// it, a date sets it (must be `>= settlement_date`).
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<NaiveDate>)]
+    pub due_date: Option<Option<NaiveDate>>,
+    /// Tri-state note: omitted leaves it unchanged, explicit `null` or blank
+    /// clears it, text is trimmed and stored (max 500 characters).
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<String>)]
+    pub note: Option<Option<String>>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PayrollSettlementListItemResponse {
+    pub id: Uuid,
+    pub doc_number: i64,
+    pub payroll_profile_id: Uuid,
+    pub user_id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+    pub settlement_date: NaiveDate,
+    pub due_date: Option<NaiveDate>,
+    #[schema(value_type = String, example = "1500.00")]
+    pub base_amount: String,
+    #[schema(value_type = String, example = "300.00")]
+    pub additions_total: String,
+    #[schema(value_type = String, example = "150.00")]
+    pub deductions_total: String,
+    #[schema(value_type = String, example = "1650.00")]
+    pub net_total: String,
+    #[schema(value_type = String, example = "0.00")]
+    pub paid_total: String,
+    #[schema(value_type = String, example = "1650.00")]
+    pub outstanding_total: String,
+    pub is_voided: bool,
+    pub status: PayrollSettlementStatus,
+    pub is_overdue: bool,
+    pub note: Option<String>,
+    pub operator: Option<crate::auth::ActorRef>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PayrollSettlementListResponse {
+    pub items: Vec<PayrollSettlementListItemResponse>,
+    pub has_more: bool,
+    pub next_before_id: Option<Uuid>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -534,6 +620,55 @@ async fn get_profile_ledger(
     }))
 }
 
+/// List payroll settlements with filters and keyset pagination (`owner`-only).
+#[utoipa::path(
+    get,
+    operation_id = "payroll_list_settlements",
+    path = "/api/v1/payroll/settlements",
+    tag = "payroll",
+    params(ListPayrollSettlementsQuery),
+    responses(
+        (status = 200, description = "Payroll settlement page", body = PayrollSettlementListResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 403, description = "Only owners can access payroll", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid date range or unknown before_id cursor", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn list_settlements(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppQuery(query): AppQuery<ListPayrollSettlementsQuery>,
+) -> Result<Json<PayrollSettlementListResponse>, AppError> {
+    user.require_payroll_access()?;
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let page = service::list_settlements(
+        &state.pool,
+        ListPayrollSettlementsInput {
+            q: query.q,
+            payroll_profile_id: query.payroll_profile_id,
+            status: query.status,
+            date_from: query.date_from,
+            date_to: query.date_to,
+            overdue_only: query.overdue_only.unwrap_or(false),
+            limit,
+            before_id: query.before_id,
+        },
+    )
+    .await?;
+    Ok(Json(PayrollSettlementListResponse {
+        items: page
+            .items
+            .into_iter()
+            .map(to_settlement_list_item_response)
+            .collect(),
+        has_more: page.has_more,
+        next_before_id: page.next_before_id,
+    }))
+}
+
 /// Create a payroll settlement with manual adjustments and optional advance
 /// auto-application and upfront tenders (`owner`-only).
 #[utoipa::path(
@@ -641,6 +776,47 @@ async fn get_settlement(
     Ok(Json(to_settlement_response(settlement)))
 }
 
+/// Update only mutable settlement metadata (`due_date`, `note`) (`owner`-only).
+#[utoipa::path(
+    patch,
+    operation_id = "payroll_update_settlement",
+    path = "/api/v1/payroll/settlements/{id}",
+    tag = "payroll",
+    params(("id" = Uuid, Path, description = "Payroll settlement ID")),
+    request_body = UpdatePayrollSettlementRequest,
+    responses(
+        (status = 200, description = "Payroll settlement updated", body = PayrollSettlementResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 403, description = "Only owners can access payroll", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Payroll settlement not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Payroll settlement is voided", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Empty patch, invalid note, or due_date before settlement_date", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn update_settlement(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<UpdatePayrollSettlementRequest>,
+) -> Result<Json<PayrollSettlementResponse>, AppError> {
+    user.require_payroll_access()?;
+    let settlement = service::update_settlement(
+        &state.pool,
+        id,
+        UpdatePayrollSettlementInput {
+            due_date: body.due_date,
+            note: body.note,
+        },
+    )
+    .await?;
+    Ok(Json(to_settlement_response(settlement)))
+}
+
 // --- Conversions --------------------------------------------------------
 
 fn to_profile_summary_response(profile: PayrollProfile) -> PayrollProfileSummaryResponse {
@@ -687,6 +863,36 @@ fn to_profile_response(profile: PayrollProfile) -> PayrollProfileResponse {
         net_balance: format_money(profile.net_balance),
         created_at: profile.created_at,
         updated_at: profile.updated_at,
+    }
+}
+
+fn to_settlement_list_item_response(
+    item: PayrollSettlementListItem,
+) -> PayrollSettlementListItemResponse {
+    PayrollSettlementListItemResponse {
+        id: item.id,
+        doc_number: item.doc_number,
+        payroll_profile_id: item.payroll_profile_id,
+        user_id: item.user_id,
+        username: item.username,
+        display_name: item.display_name,
+        period_start: item.period_start,
+        period_end: item.period_end,
+        settlement_date: item.settlement_date,
+        due_date: item.due_date,
+        base_amount: format_money(item.base_amount),
+        additions_total: format_money(item.additions_total),
+        deductions_total: format_money(item.deductions_total),
+        net_total: format_money(item.net_total),
+        paid_total: format_money(item.paid_total),
+        outstanding_total: format_money(item.outstanding_total),
+        is_voided: item.is_voided,
+        status: item.status,
+        is_overdue: item.is_overdue,
+        note: item.note,
+        operator: item.operator,
+        created_at: item.created_at,
+        updated_at: item.updated_at,
     }
 }
 
@@ -839,9 +1045,9 @@ impl From<PayrollError> for AppError {
                 AppError::Validation(err.to_string())
             }
             PayrollError::InvalidPaymentText(text) => AppError::BadRequest(text.to_string()),
-            PayrollError::IdempotencyConflict | PayrollError::AccountBusy => {
-                AppError::Conflict(err.to_string())
-            }
+            PayrollError::IdempotencyConflict
+            | PayrollError::AccountBusy
+            | PayrollError::SettlementVoided => AppError::Conflict(err.to_string()),
             PayrollError::Internal(repo) => AppError::Internal(repo.to_string()),
         }
     }

@@ -110,6 +110,12 @@ pub enum ValidationError {
     #[error("send at least one of pay_frequency, base_salary, hire_date, is_active, or note")]
     EmptyPatch,
 
+    #[error("send at least one of due_date or note")]
+    EmptySettlementPatch,
+
+    #[error("the before_id cursor does not match any payroll settlement")]
+    UnknownSettlementCursor,
+
     #[error("the base salary cannot be negative")]
     BaseSalaryNegative,
 

@@ -770,7 +770,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** List payroll settlements with filters and keyset pagination (`owner`-only). */
+        get: operations["payroll_list_settlements"];
         put?: never;
         /**
          * Create a payroll settlement with manual adjustments and optional advance
@@ -800,7 +801,8 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** Update only mutable settlement metadata (`due_date`, `note`) (`owner`-only). */
+        patch: operations["payroll_update_settlement"];
         trace?: never;
     };
     "/api/v1/product-groups": {
@@ -4017,6 +4019,53 @@ export interface components {
             /** Format: int32 */
             position: number;
         };
+        PayrollSettlementListItemResponse: {
+            /** @example 300.00 */
+            additions_total: string;
+            /** @example 1500.00 */
+            base_amount: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @example 150.00 */
+            deductions_total: string;
+            display_name: string;
+            /** Format: int64 */
+            doc_number: number;
+            /** Format: date */
+            due_date?: string | null;
+            /** Format: uuid */
+            id: string;
+            is_overdue: boolean;
+            is_voided: boolean;
+            /** @example 1650.00 */
+            net_total: string;
+            note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
+            /** @example 1650.00 */
+            outstanding_total: string;
+            /** @example 0.00 */
+            paid_total: string;
+            /** Format: uuid */
+            payroll_profile_id: string;
+            /** Format: date */
+            period_end: string;
+            /** Format: date */
+            period_start: string;
+            /** Format: date */
+            settlement_date: string;
+            status: components["schemas"]["PayrollSettlementStatus"];
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: uuid */
+            user_id: string;
+            username: string;
+        };
+        PayrollSettlementListResponse: {
+            has_more: boolean;
+            items: components["schemas"]["PayrollSettlementListItemResponse"][];
+            /** Format: uuid */
+            next_before_id?: string | null;
+        };
         PayrollSettlementPaymentResponse: {
             /** Format: date-time */
             created_at: string;
@@ -5863,6 +5912,19 @@ export interface components {
              */
             note?: string | null;
             pay_frequency?: components["schemas"]["PayFrequency"] | null;
+        };
+        UpdatePayrollSettlementRequest: {
+            /**
+             * Format: date
+             * @description Tri-state due date: omitted leaves it unchanged, explicit `null` clears
+             *     it, a date sets it (must be `>= settlement_date`).
+             */
+            due_date?: string | null;
+            /**
+             * @description Tri-state note: omitted leaves it unchanged, explicit `null` or blank
+             *     clears it, text is trimmed and stored (max 500 characters).
+             */
+            note?: string | null;
         };
         UpdateProductGroupRequest: {
             /**
@@ -8782,6 +8844,79 @@ export interface operations {
             };
         };
     };
+    payroll_list_settlements: {
+        parameters: {
+            query?: {
+                /** @description Keep settlements for one payroll profile. */
+                payroll_profile_id?: string;
+                /** @description Keep settlements in one derived lifecycle status. */
+                status?: components["schemas"]["PayrollSettlementStatus"];
+                /** @description First settlement date included (inclusive, `YYYY-MM-DD`). */
+                date_from?: string;
+                /** @description Last settlement date included (inclusive, `YYYY-MM-DD`). */
+                date_to?: string;
+                /**
+                 * @description `true` keeps only non-voided settlements with an outstanding balance
+                 *     due before the business date.
+                 */
+                overdue_only?: boolean;
+                /**
+                 * @description Case-insensitive, word-order-insensitive, accent-insensitive search
+                 *     across `PAY-XXXXXX`, employee display name, username, and note.
+                 */
+                q?: string;
+                /** @description Page size (default 50, clamped to 1..=100). */
+                limit?: number;
+                /**
+                 * @description Last settlement id seen on the previous page (keyset cursor ordered by
+                 *     `settlement_date DESC, created_at DESC, id DESC`).
+                 */
+                before_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Payroll settlement page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollSettlementListResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can access payroll */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid date range or unknown before_id cursor */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     payroll_create_settlement: {
         parameters: {
             query?: never;
@@ -8910,6 +9045,78 @@ export interface operations {
             };
             /** @description Payroll settlement not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payroll_update_settlement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Payroll settlement ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePayrollSettlementRequest"];
+            };
+        };
+        responses: {
+            /** @description Payroll settlement updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollSettlementResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can access payroll */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Payroll settlement not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Payroll settlement is voided */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Empty patch, invalid note, or due_date before settlement_date */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
