@@ -1118,3 +1118,143 @@ fn purchase_order_paths_schemas_and_tag_are_documented() {
         }
     }
 }
+
+#[test]
+fn expenses_summary_path_and_schemas_are_documented() {
+    let doc = spec_json();
+    let paths = doc["paths"].as_object().expect("paths object");
+    let entry = paths
+        .get("/api/v1/expenses/summary")
+        .expect("missing /api/v1/expenses/summary");
+    let get = entry
+        .get("get")
+        .expect("missing GET /api/v1/expenses/summary");
+    for code in ["200", "401", "403", "422"] {
+        assert!(
+            get["responses"].get(code).is_some(),
+            "missing {code} response on GET /api/v1/expenses/summary"
+        );
+    }
+    assert!(
+        !get["responses"]["403"]["content"]["application/problem+json"]["schema"].is_null(),
+        "403 must use application/problem+json Problem schema"
+    );
+
+    let schemas = &doc["components"]["schemas"];
+    for name in [
+        "ExpensesSummaryResponse",
+        "OperatingExpensesSummaryResponse",
+        "ExpenseCategorySummaryResponse",
+        "MerchandisePurchasesSummaryResponse",
+        "ConsolidatedOutflowsSummaryResponse",
+    ] {
+        assert!(!schemas[name].is_null(), "missing OpenAPI schema {name}");
+    }
+
+    for field in [
+        "date_from",
+        "date_to",
+        "operating_expenses",
+        "by_category",
+        "merchandise_purchases",
+        "consolidated",
+    ] {
+        assert!(
+            !schemas["ExpensesSummaryResponse"]["properties"][field].is_null(),
+            "ExpensesSummaryResponse.{field} missing"
+        );
+    }
+    for field in [
+        "category_id",
+        "category_name",
+        "category_is_active",
+        "expense_count",
+        "accrued_total",
+        "paid_total",
+        "pending_total",
+        "overdue_total",
+        "overdue_count",
+    ] {
+        assert!(
+            !schemas["ExpenseCategorySummaryResponse"]["properties"][field].is_null(),
+            "ExpenseCategorySummaryResponse.{field} missing"
+        );
+    }
+    for field in [
+        "expense_count",
+        "accrued_total",
+        "paid_total",
+        "pending_total",
+        "overdue_total",
+        "overdue_count",
+    ] {
+        assert!(
+            !schemas["OperatingExpensesSummaryResponse"]["properties"][field].is_null(),
+            "OperatingExpensesSummaryResponse.{field} missing"
+        );
+    }
+    for field in [
+        "purchase_count",
+        "gross_total",
+        "returns_total",
+        "net_total",
+    ] {
+        assert!(
+            !schemas["MerchandisePurchasesSummaryResponse"]["properties"][field].is_null(),
+            "MerchandisePurchasesSummaryResponse.{field} missing"
+        );
+    }
+    for field in [
+        "operating_expenses_total",
+        "merchandise_purchases_net_total",
+        "total_outflows",
+    ] {
+        assert!(
+            !schemas["ConsolidatedOutflowsSummaryResponse"]["properties"][field].is_null(),
+            "ConsolidatedOutflowsSummaryResponse.{field} missing"
+        );
+    }
+
+    const MONEY_FIELDS: &[(&str, &[&str])] = &[
+        (
+            "OperatingExpensesSummaryResponse",
+            &[
+                "accrued_total",
+                "paid_total",
+                "pending_total",
+                "overdue_total",
+            ],
+        ),
+        (
+            "ExpenseCategorySummaryResponse",
+            &[
+                "accrued_total",
+                "paid_total",
+                "pending_total",
+                "overdue_total",
+            ],
+        ),
+        (
+            "MerchandisePurchasesSummaryResponse",
+            &["gross_total", "returns_total", "net_total"],
+        ),
+        (
+            "ConsolidatedOutflowsSummaryResponse",
+            &[
+                "operating_expenses_total",
+                "merchandise_purchases_net_total",
+                "total_outflows",
+            ],
+        ),
+    ];
+    for (schema_name, fields) in MONEY_FIELDS {
+        for field in *fields {
+            let raw = serde_json::to_string(&schemas[schema_name]["properties"][*field])
+                .unwrap_or_else(|_| panic!("{schema_name}.{field} missing"));
+            assert!(
+                raw.contains("\"string\"") && !raw.contains("\"number\""),
+                "{schema_name}.{field} must be documented as string: {raw}"
+            );
+        }
+    }
+}

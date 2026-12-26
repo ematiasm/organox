@@ -4,10 +4,20 @@ use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use chrono::{Duration, Utc};
+use chrono::{Duration, NaiveDate, Utc};
 use common::{app, seed_user_with_password};
 use organox::auth::model::Role;
+use organox::catalog::model::ProductKind;
+use organox::catalog::service::{self as catalog, CreateProductInput};
 use organox::ledger::{self, NewReversal};
+use organox::purchase_returns::model::{ReturnLine, SurplusMode};
+use organox::purchase_returns::service::{
+    self as purchase_returns, CreatePurchaseReturnInput, ReversePurchaseReturnInput,
+};
+use organox::purchases::service as purchases;
+use organox::suppliers::service::{self as suppliers, CreateSupplierInput};
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -175,6 +185,157 @@ async fn reversal_count(pool: &PgPool, accrual_entry_id: Uuid) -> i64 {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+async fn owner_identity_and_manager(pool: &PgPool) -> (Uuid, String, String) {
+    let (owner_id, owner_pw) = seed_user_with_password(pool, "owner", Role::Owner).await;
+    let (_, manager_pw) = seed_user_with_password(pool, "manager", Role::Manager).await;
+    let owner = login_cookie(pool, "owner", &owner_pw).await;
+    let manager = login_cookie(pool, "manager", &manager_pw).await;
+    (owner_id, owner, manager)
+}
+
+fn summary_expense_body(
+    category_id: &str,
+    total: &str,
+    expense_date: &str,
+    due_date: Option<&str>,
+    payments: Vec<Value>,
+) -> Value {
+    json!({
+        "category_id": category_id,
+        "supplier_id": null,
+        "payee_name": "Summary Vendor",
+        "document_type": "invoice",
+        "external_reference": null,
+        "description": "Summary fixture",
+        "note": null,
+        "expense_date": expense_date,
+        "due_date": due_date,
+        "total": total,
+        "idempotency_key": null,
+        "payments": payments,
+    })
+}
+
+async fn post_expense_created(pool: &PgPool, cookie: &str, body: Value) -> Value {
+    let (status, _, created) = post_expense(pool, cookie, body).await;
+    assert_eq!(status, StatusCode::CREATED, "create expense: {created}");
+    created
+}
+
+fn expense_id(created: &Value) -> Uuid {
+    Uuid::parse_str(created["id"].as_str().expect("expense id")).unwrap()
+}
+
+async fn seed_product(pool: &PgPool, name: &str) -> Uuid {
+    catalog::create_product(
+        pool,
+        CreateProductInput {
+            kind: ProductKind::Product,
+            sku: None,
+            barcode: None,
+            name: name.to_string(),
+            description: None,
+            cost: None,
+            price: Some(dec!(100.00)),
+            markup_percent: None,
+            min_stock: None,
+            max_stock: None,
+        },
+    )
+    .await
+    .expect("product")
+}
+
+async fn seed_purchase_supplier(pool: &PgPool, name: &str) -> Uuid {
+    suppliers::create_supplier(
+        pool,
+        CreateSupplierInput {
+            name: name.to_string(),
+            tax_id: None,
+            email: None,
+            phone: None,
+            credit_limit: None,
+            payment_term_days: None,
+        },
+    )
+    .await
+    .expect("supplier")
+}
+
+async fn complete_purchase_on(
+    pool: &PgPool,
+    actor: Uuid,
+    supplier_id: Uuid,
+    product_id: Uuid,
+    quantity: Decimal,
+    unit_cost: Decimal,
+    purchase_date: NaiveDate,
+) -> Uuid {
+    let (draft_id, _) = purchases::open_draft(pool, actor).await.expect("draft");
+    purchases::set_supplier(pool, draft_id, Some(supplier_id))
+        .await
+        .expect("set supplier");
+    purchases::add_item(pool, draft_id, product_id, quantity, unit_cost)
+        .await
+        .expect("add item");
+    let total = quantity * unit_cost;
+    purchases::complete_with_date(pool, draft_id, actor, &[], total, None, Some(purchase_date))
+        .await
+        .expect("complete purchase");
+    draft_id
+}
+
+async fn open_purchase_draft_with_item(
+    pool: &PgPool,
+    actor: Uuid,
+    supplier_id: Uuid,
+    product_id: Uuid,
+) -> Uuid {
+    let (draft_id, _) = purchases::open_draft(pool, actor).await.expect("draft");
+    purchases::set_supplier(pool, draft_id, Some(supplier_id))
+        .await
+        .expect("set supplier");
+    purchases::add_item(pool, draft_id, product_id, dec!(2), dec!(10.00))
+        .await
+        .expect("add item");
+    draft_id
+}
+
+async fn create_purchase_return(
+    pool: &PgPool,
+    actor: Uuid,
+    purchase_id: Uuid,
+    product_id: Uuid,
+    quantity: Decimal,
+) -> Uuid {
+    let created = purchase_returns::create(
+        pool,
+        CreatePurchaseReturnInput {
+            purchase_id,
+            actor,
+            reason: "Summary fixture return",
+            lines: &[ReturnLine {
+                product_id,
+                quantity,
+            }],
+            surplus_mode: SurplusMode::SupplierCredit,
+            idempotency_key: None,
+        },
+    )
+    .await
+    .expect("purchase return");
+    created.detail.ret.id
+}
+
+fn find_category_row<'a>(summary: &'a Value, category_name: &str) -> &'a Value {
+    summary["by_category"]
+        .as_array()
+        .expect("by_category array")
+        .iter()
+        .find(|row| row["category_name"] == category_name)
+        .unwrap_or_else(|| panic!("missing category row {category_name}: {summary}"))
 }
 
 #[sqlx::test]
@@ -2243,4 +2404,889 @@ async fn reverse_deferred_expense_payments_reopens_balances_and_unblocks_void(po
     assert_eq!(status, StatusCode::OK, "void after reverses: {voided}");
     assert_eq!(voided["status"], "voided");
     assert_eq!(voided["is_voided"], true);
+}
+
+// --- T5: Consolidated Outflows Summary (S6, S7) ------------------------
+
+#[sqlx::test]
+async fn expenses_summary_is_owner_only_and_does_not_collide_with_expense_detail_route(
+    pool: PgPool,
+) {
+    let (owner, manager) = owner_and_manager(&pool).await;
+    let uri = "/api/v1/expenses/summary";
+
+    let (status, content_type, _) = send(&pool, "GET", uri, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(content_type.starts_with("application/problem+json"));
+
+    let (status, content_type, _) = send(&pool, "GET", uri, Some(&manager), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(content_type.starts_with("application/problem+json"));
+
+    let (status, content_type, summary) = send(&pool, "GET", uri, Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK, "owner summary: {summary}");
+    assert!(content_type.starts_with("application/json"));
+    assert_eq!(summary["by_category"], json!([]));
+
+    // Creating and reading /expenses/{id} still routes through the by-id handler.
+    let created = post_expense_created(&pool, &owner, payload(UTILITIES, "10.00", vec![])).await;
+    let id = expense_id(&created);
+    let (status, _, detail) = get_json(&pool, &owner, &format!("/api/v1/expenses/{id}")).await;
+    assert_eq!(status, StatusCode::OK, "detail: {detail}");
+    assert_eq!(detail["id"], id.to_string());
+}
+
+#[sqlx::test]
+async fn expenses_summary_empty_database_and_empty_range_return_zeroes(pool: PgPool) {
+    let (owner, _) = owner_and_manager(&pool).await;
+
+    for (uri, expected_from, expected_to) in [
+        ("/api/v1/expenses/summary", Value::Null, Value::Null),
+        (
+            "/api/v1/expenses/summary?date_from=2030-01-01&date_to=2030-12-31",
+            json!("2030-01-01"),
+            json!("2030-12-31"),
+        ),
+    ] {
+        let (status, _, summary) = get_json(&pool, &owner, uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {summary}");
+        assert_eq!(summary["date_from"], expected_from);
+        assert_eq!(summary["date_to"], expected_to);
+        assert_eq!(
+            summary["operating_expenses"],
+            json!({
+                "expense_count": 0,
+                "accrued_total": "0.00",
+                "paid_total": "0.00",
+                "pending_total": "0.00",
+                "overdue_total": "0.00",
+                "overdue_count": 0,
+            })
+        );
+        assert_eq!(summary["by_category"], json!([]));
+        assert_eq!(
+            summary["merchandise_purchases"],
+            json!({
+                "purchase_count": 0,
+                "gross_total": "0.00",
+                "returns_total": "0.00",
+                "net_total": "0.00",
+            })
+        );
+        assert_eq!(
+            summary["consolidated"],
+            json!({
+                "operating_expenses_total": "0.00",
+                "merchandise_purchases_net_total": "0.00",
+                "total_outflows": "0.00",
+            })
+        );
+    }
+}
+
+#[sqlx::test]
+async fn expenses_summary_rejects_inverted_date_range(pool: PgPool) {
+    let (owner, _) = owner_and_manager(&pool).await;
+    let (status, content_type, problem) = get_json(
+        &pool,
+        &owner,
+        "/api/v1/expenses/summary?date_from=2026-05-01&date_to=2026-04-30",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(content_type.starts_with("application/problem+json"));
+    assert_eq!(problem["detail"], "date_from cannot be after date_to");
+}
+
+#[sqlx::test]
+async fn expenses_summary_aggregates_operating_expenses_by_category(pool: PgPool) {
+    let (owner, _) = owner_and_manager(&pool).await;
+    let wallet = create_wallet(&pool, &owner, "Summary Cashbox").await;
+    let method = create_method(&pool, &owner, "Summary Cash", wallet).await;
+
+    let high = create_category(&pool, &owner, "High").await;
+    let alpha = create_category(&pool, &owner, "Alpha").await;
+    let beta = create_category(&pool, &owner, "Beta").await;
+    let old = create_category(&pool, &owner, "Old Supplies").await;
+    let void_only = create_category(&pool, &owner, "Void Only").await;
+
+    let today = organox::settings::repository::business_today(&pool)
+        .await
+        .unwrap();
+    let fmt = |date: NaiveDate| date.format("%Y-%m-%d").to_string();
+    let expense_date = fmt(today - Duration::days(30));
+    let past_due = fmt(today - Duration::days(10));
+    let future_due = fmt(today + Duration::days(10));
+
+    // Paid immediately: 100.00 accrued, 100.00 paid, nothing pending.
+    let paid = post_expense_created(
+        &pool,
+        &owner,
+        summary_expense_body(
+            &high.to_string(),
+            "100.00",
+            &expense_date,
+            None,
+            vec![json!({ "payment_method_id": method, "amount": "100.00" })],
+        ),
+    )
+    .await;
+    assert_eq!(paid["status"], "paid");
+
+    // Partially paid and past due: 200.00 accrued, 50.00 paid, 150.00 overdue.
+    let partial = post_expense_created(
+        &pool,
+        &owner,
+        summary_expense_body(
+            &high.to_string(),
+            "200.00",
+            &expense_date,
+            Some(&past_due),
+            vec![json!({ "payment_method_id": method, "amount": "50.00" })],
+        ),
+    )
+    .await;
+    assert_eq!(partial["status"], "partial");
+
+    // Voided in High: must not affect any High total or count.
+    let voided_high = post_expense_created(
+        &pool,
+        &owner,
+        summary_expense_body(
+            &high.to_string(),
+            "500.00",
+            &expense_date,
+            Some(&future_due),
+            vec![],
+        ),
+    )
+    .await;
+    let (status, _, voided) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/expenses/{}/void", expense_id(&voided_high)),
+        Some(&owner),
+        Some(json!({ "reason": "Duplicate fixture" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "void High: {voided}");
+
+    // Pending with a future due date: pending, not overdue.
+    post_expense_created(
+        &pool,
+        &owner,
+        summary_expense_body(
+            &alpha.to_string(),
+            "100.00",
+            &expense_date,
+            Some(&future_due),
+            vec![],
+        ),
+    )
+    .await;
+
+    // Pending with a reversed payment: reopened balance is 100.00 pending / 0 paid.
+    let reversed_expense = post_expense_created(
+        &pool,
+        &owner,
+        summary_expense_body(
+            &beta.to_string(),
+            "100.00",
+            &expense_date,
+            Some(&future_due),
+            vec![],
+        ),
+    )
+    .await;
+    let reversed_expense_id = expense_id(&reversed_expense);
+    let (status, _, paid_once) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/expenses/{reversed_expense_id}/payments"),
+        Some(&owner),
+        Some(json!({
+            "payments": [{ "payment_method_id": method, "amount": "40.00" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "pay Beta: {paid_once}");
+    let payment_id = paid_once["payments"][0]["id"].as_str().unwrap();
+    let (status, _, reversed) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/payments/{payment_id}/reverse"),
+        Some(&owner),
+        Some(json!({ "reason": "Bounced payment" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reverse Beta payment: {reversed}");
+
+    // Historical expense in a category deactivated afterwards stays visible.
+    post_expense_created(
+        &pool,
+        &owner,
+        summary_expense_body(
+            &old.to_string(),
+            "60.00",
+            &expense_date,
+            Some(&future_due),
+            vec![],
+        ),
+    )
+    .await;
+    let (status, _, deactivated) = patch_json(
+        &pool,
+        &owner,
+        &format!("/api/v1/expense-categories/{old}"),
+        json!({ "is_active": false }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "deactivate Old: {deactivated}");
+    assert_eq!(deactivated["is_active"], false);
+
+    // A category whose only expense is voided disappears from by_category.
+    let voided_only = post_expense_created(
+        &pool,
+        &owner,
+        summary_expense_body(
+            &void_only.to_string(),
+            "999.00",
+            &expense_date,
+            Some(&future_due),
+            vec![],
+        ),
+    )
+    .await;
+    let (status, _, voided) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/expenses/{}/void", expense_id(&voided_only)),
+        Some(&owner),
+        Some(json!({ "reason": "Wrong category" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "void Void Only: {voided}");
+
+    let (status, _, summary) = get_json(&pool, &owner, "/api/v1/expenses/summary").await;
+    assert_eq!(status, StatusCode::OK, "summary: {summary}");
+
+    let names: Vec<&str> = summary["by_category"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["category_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["High", "Alpha", "Beta", "Old Supplies"]);
+
+    let high_row = &summary["by_category"][0];
+    assert_eq!(
+        *high_row,
+        json!({
+            "category_id": high.to_string(),
+            "category_name": "High",
+            "category_is_active": true,
+            "expense_count": 2,
+            "accrued_total": "300.00",
+            "paid_total": "150.00",
+            "pending_total": "150.00",
+            "overdue_total": "150.00",
+            "overdue_count": 1,
+        })
+    );
+    let alpha_row = find_category_row(&summary, "Alpha");
+    assert_eq!(
+        *alpha_row,
+        json!({
+            "category_id": alpha.to_string(),
+            "category_name": "Alpha",
+            "category_is_active": true,
+            "expense_count": 1,
+            "accrued_total": "100.00",
+            "paid_total": "0.00",
+            "pending_total": "100.00",
+            "overdue_total": "0.00",
+            "overdue_count": 0,
+        })
+    );
+    let beta_row = find_category_row(&summary, "Beta");
+    assert_eq!(
+        *beta_row,
+        json!({
+            "category_id": beta.to_string(),
+            "category_name": "Beta",
+            "category_is_active": true,
+            "expense_count": 1,
+            "accrued_total": "100.00",
+            "paid_total": "0.00",
+            "pending_total": "100.00",
+            "overdue_total": "0.00",
+            "overdue_count": 0,
+        })
+    );
+    let old_row = find_category_row(&summary, "Old Supplies");
+    assert_eq!(
+        *old_row,
+        json!({
+            "category_id": old.to_string(),
+            "category_name": "Old Supplies",
+            "category_is_active": false,
+            "expense_count": 1,
+            "accrued_total": "60.00",
+            "paid_total": "0.00",
+            "pending_total": "60.00",
+            "overdue_total": "0.00",
+            "overdue_count": 0,
+        })
+    );
+
+    assert_eq!(
+        summary["operating_expenses"],
+        json!({
+            "expense_count": 5,
+            "accrued_total": "560.00",
+            "paid_total": "150.00",
+            "pending_total": "410.00",
+            "overdue_total": "150.00",
+            "overdue_count": 1,
+        })
+    );
+    assert_eq!(
+        summary["consolidated"],
+        json!({
+            "operating_expenses_total": "560.00",
+            "merchandise_purchases_net_total": "0.00",
+            "total_outflows": "560.00",
+        })
+    );
+}
+
+#[sqlx::test]
+async fn expenses_summary_aggregates_net_merchandise_purchases_and_returns(pool: PgPool) {
+    let (owner_id, owner, _) = owner_identity_and_manager(&pool).await;
+    let supplier = seed_purchase_supplier(&pool, "Summary Supplier").await;
+    let product = seed_product(&pool, "Summary Product").await;
+
+    // Purchase A: 10 @ 10.00 = 100.00, with two non-reversed returns (20 + 30).
+    let purchase_a = complete_purchase_on(
+        &pool,
+        owner_id,
+        supplier,
+        product,
+        dec!(10),
+        dec!(10.00),
+        NaiveDate::from_ymd_opt(2026, 5, 10).unwrap(),
+    )
+    .await;
+    create_purchase_return(&pool, owner_id, purchase_a, product, dec!(2)).await;
+    create_purchase_return(&pool, owner_id, purchase_a, product, dec!(3)).await;
+
+    // Purchase B: 5 @ 15.00 = 75.00, with one return that is reversed.
+    let purchase_b = complete_purchase_on(
+        &pool,
+        owner_id,
+        supplier,
+        product,
+        dec!(5),
+        dec!(15.00),
+        NaiveDate::from_ymd_opt(2026, 5, 15).unwrap(),
+    )
+    .await;
+    let reversed_return =
+        create_purchase_return(&pool, owner_id, purchase_b, product, dec!(1)).await;
+    purchase_returns::reverse(
+        &pool,
+        reversed_return,
+        ReversePurchaseReturnInput {
+            reason: "Entered by mistake".to_string(),
+            idempotency_key: None,
+            actor_id: owner_id,
+        },
+    )
+    .await
+    .expect("reverse purchase return");
+
+    // Draft purchase must be excluded.
+    open_purchase_draft_with_item(&pool, owner_id, supplier, product).await;
+
+    let (status, _, summary) = get_json(&pool, &owner, "/api/v1/expenses/summary").await;
+    assert_eq!(status, StatusCode::OK, "summary: {summary}");
+    assert_eq!(summary["by_category"], json!([]));
+    assert_eq!(
+        summary["operating_expenses"],
+        json!({
+            "expense_count": 0,
+            "accrued_total": "0.00",
+            "paid_total": "0.00",
+            "pending_total": "0.00",
+            "overdue_total": "0.00",
+            "overdue_count": 0,
+        })
+    );
+    assert_eq!(
+        summary["merchandise_purchases"],
+        json!({
+            "purchase_count": 2,
+            "gross_total": "175.00",
+            "returns_total": "50.00",
+            "net_total": "125.00",
+        })
+    );
+    assert_eq!(
+        summary["consolidated"],
+        json!({
+            "operating_expenses_total": "0.00",
+            "merchandise_purchases_net_total": "125.00",
+            "total_outflows": "125.00",
+        })
+    );
+}
+
+#[sqlx::test]
+async fn expenses_summary_filters_inclusive_date_range_with_open_bounds(pool: PgPool) {
+    let (owner_id, owner, _) = owner_identity_and_manager(&pool).await;
+    let supplier = seed_purchase_supplier(&pool, "Range Supplier").await;
+    let product = seed_product(&pool, "Range Product").await;
+
+    for (date, total) in [
+        ("2026-03-31", "40.00"),
+        ("2026-04-01", "10.00"),
+        ("2026-04-30", "20.00"),
+        ("2026-05-01", "80.00"),
+    ] {
+        post_expense_created(
+            &pool,
+            &owner,
+            summary_expense_body(UTILITIES, total, date, None, vec![]),
+        )
+        .await;
+    }
+    for (date, quantity, amount) in [
+        (
+            NaiveDate::from_ymd_opt(2026, 3, 31).unwrap(),
+            dec!(4),
+            dec!(100.00),
+        ),
+        (
+            NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(),
+            dec!(1),
+            dec!(100.00),
+        ),
+        (
+            NaiveDate::from_ymd_opt(2026, 4, 30).unwrap(),
+            dec!(2),
+            dec!(100.00),
+        ),
+        (
+            NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+            dec!(8),
+            dec!(100.00),
+        ),
+    ] {
+        complete_purchase_on(&pool, owner_id, supplier, product, quantity, amount, date).await;
+    }
+
+    let (status, _, april) = get_json(
+        &pool,
+        &owner,
+        "/api/v1/expenses/summary?date_from=2026-04-01&date_to=2026-04-30",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "April summary: {april}");
+    assert_eq!(april["date_from"], "2026-04-01");
+    assert_eq!(april["date_to"], "2026-04-30");
+    assert_eq!(april["operating_expenses"]["expense_count"], 2);
+    assert_eq!(april["operating_expenses"]["accrued_total"], "30.00");
+    assert_eq!(april["operating_expenses"]["pending_total"], "30.00");
+    assert_eq!(april["merchandise_purchases"]["purchase_count"], 2);
+    assert_eq!(april["merchandise_purchases"]["gross_total"], "300.00");
+    assert_eq!(april["consolidated"]["operating_expenses_total"], "30.00");
+    assert_eq!(
+        april["consolidated"]["merchandise_purchases_net_total"],
+        "300.00"
+    );
+    assert_eq!(april["consolidated"]["total_outflows"], "330.00");
+
+    let (status, _, open_start) = get_json(
+        &pool,
+        &owner,
+        "/api/v1/expenses/summary?date_from=2026-04-01",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "open start: {open_start}");
+    assert_eq!(open_start["date_from"], "2026-04-01");
+    assert!(open_start["date_to"].is_null());
+    assert_eq!(open_start["operating_expenses"]["expense_count"], 3);
+    assert_eq!(open_start["operating_expenses"]["accrued_total"], "110.00");
+    assert_eq!(open_start["merchandise_purchases"]["purchase_count"], 3);
+    assert_eq!(
+        open_start["merchandise_purchases"]["gross_total"],
+        "1100.00"
+    );
+
+    let (status, _, open_end) =
+        get_json(&pool, &owner, "/api/v1/expenses/summary?date_to=2026-04-30").await;
+    assert_eq!(status, StatusCode::OK, "open end: {open_end}");
+    assert!(open_end["date_from"].is_null());
+    assert_eq!(open_end["date_to"], "2026-04-30");
+    assert_eq!(open_end["operating_expenses"]["expense_count"], 3);
+    assert_eq!(open_end["operating_expenses"]["accrued_total"], "70.00");
+    assert_eq!(open_end["merchandise_purchases"]["purchase_count"], 3);
+    assert_eq!(open_end["merchandise_purchases"]["gross_total"], "700.00");
+}
+
+#[sqlx::test]
+async fn expenses_summary_consolidates_operating_expenses_and_merchandise_purchases(pool: PgPool) {
+    let (owner_id, owner, _) = owner_identity_and_manager(&pool).await;
+    let supplier = seed_purchase_supplier(&pool, "Consolidated Supplier").await;
+    let product = seed_product(&pool, "Consolidated Product").await;
+
+    post_expense_created(
+        &pool,
+        &owner,
+        summary_expense_body(UTILITIES, "100.00", "2026-06-10", None, vec![]),
+    )
+    .await;
+    let purchase = complete_purchase_on(
+        &pool,
+        owner_id,
+        supplier,
+        product,
+        dec!(8),
+        dec!(10.00),
+        NaiveDate::from_ymd_opt(2026, 6, 10).unwrap(),
+    )
+    .await;
+    create_purchase_return(&pool, owner_id, purchase, product, dec!(3)).await;
+
+    let (status, _, summary) = get_json(
+        &pool,
+        &owner,
+        "/api/v1/expenses/summary?date_from=2026-06-01&date_to=2026-06-30",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "summary: {summary}");
+    assert_eq!(summary["operating_expenses"]["accrued_total"], "100.00");
+    assert_eq!(
+        summary["merchandise_purchases"],
+        json!({
+            "purchase_count": 1,
+            "gross_total": "80.00",
+            "returns_total": "30.00",
+            "net_total": "50.00",
+        })
+    );
+    assert_eq!(
+        summary["consolidated"],
+        json!({
+            "operating_expenses_total": "100.00",
+            "merchandise_purchases_net_total": "50.00",
+            "total_outflows": "150.00",
+        })
+    );
+}
+
+#[sqlx::test]
+async fn summary_due_date_equal_to_business_today_is_not_overdue(pool: PgPool) {
+    let (owner, _) = owner_and_manager(&pool).await;
+    let today = organox::settings::repository::business_today(&pool)
+        .await
+        .unwrap();
+    let fmt = |date: NaiveDate| date.format("%Y-%m-%d").to_string();
+    let expense_date = fmt(today - Duration::days(30));
+
+    post_expense_created(
+        &pool,
+        &owner,
+        summary_expense_body(UTILITIES, "25.00", &expense_date, Some(&fmt(today)), vec![]),
+    )
+    .await;
+    post_expense_created(
+        &pool,
+        &owner,
+        summary_expense_body(
+            UTILITIES,
+            "50.00",
+            &expense_date,
+            Some(&fmt(today - Duration::days(1))),
+            vec![],
+        ),
+    )
+    .await;
+
+    let (status, _, summary) = get_json(&pool, &owner, "/api/v1/expenses/summary").await;
+    assert_eq!(status, StatusCode::OK, "summary: {summary}");
+    assert_eq!(
+        summary["operating_expenses"],
+        json!({
+            "expense_count": 2,
+            "accrued_total": "75.00",
+            "paid_total": "0.00",
+            "pending_total": "75.00",
+            "overdue_total": "50.00",
+            "overdue_count": 1,
+        })
+    );
+}
+
+#[sqlx::test]
+async fn summary_single_day_window_is_inclusive_on_both_ends(pool: PgPool) {
+    let (owner_id, owner, _) = owner_identity_and_manager(&pool).await;
+    let supplier = seed_purchase_supplier(&pool, "Single Day Supplier").await;
+    let product = seed_product(&pool, "Single Day Product").await;
+
+    post_expense_created(
+        &pool,
+        &owner,
+        summary_expense_body(UTILITIES, "25.00", "2026-04-14", None, vec![]),
+    )
+    .await;
+    post_expense_created(
+        &pool,
+        &owner,
+        summary_expense_body(UTILITIES, "40.00", "2026-04-15", None, vec![]),
+    )
+    .await;
+    complete_purchase_on(
+        &pool,
+        owner_id,
+        supplier,
+        product,
+        dec!(7),
+        dec!(10.00),
+        NaiveDate::from_ymd_opt(2026, 4, 14).unwrap(),
+    )
+    .await;
+    complete_purchase_on(
+        &pool,
+        owner_id,
+        supplier,
+        product,
+        dec!(6),
+        dec!(10.00),
+        NaiveDate::from_ymd_opt(2026, 4, 15).unwrap(),
+    )
+    .await;
+
+    let (status, _, summary) = get_json(
+        &pool,
+        &owner,
+        "/api/v1/expenses/summary?date_from=2026-04-15&date_to=2026-04-15",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "summary: {summary}");
+    assert_eq!(summary["date_from"], "2026-04-15");
+    assert_eq!(summary["date_to"], "2026-04-15");
+    assert_eq!(
+        summary["operating_expenses"],
+        json!({
+            "expense_count": 1,
+            "accrued_total": "40.00",
+            "paid_total": "0.00",
+            "pending_total": "40.00",
+            "overdue_total": "0.00",
+            "overdue_count": 0,
+        })
+    );
+    assert_eq!(
+        summary["merchandise_purchases"],
+        json!({
+            "purchase_count": 1,
+            "gross_total": "60.00",
+            "returns_total": "0.00",
+            "net_total": "60.00",
+        })
+    );
+    assert_eq!(
+        summary["consolidated"],
+        json!({
+            "operating_expenses_total": "40.00",
+            "merchandise_purchases_net_total": "60.00",
+            "total_outflows": "100.00",
+        })
+    );
+}
+
+#[sqlx::test]
+async fn summary_zero_total_return_contributes_nothing(pool: PgPool) {
+    let (owner_id, owner, _) = owner_identity_and_manager(&pool).await;
+    let supplier = seed_purchase_supplier(&pool, "Zero Return Supplier").await;
+    let zero_product = seed_product(&pool, "Promo Item").await;
+    let paid_product = seed_product(&pool, "Paid Item").await;
+
+    let (draft_id, _) = purchases::open_draft(&pool, owner_id).await.expect("draft");
+    purchases::set_supplier(&pool, draft_id, Some(supplier))
+        .await
+        .expect("set supplier");
+    purchases::add_item(&pool, draft_id, zero_product, dec!(1), dec!(0.00))
+        .await
+        .expect("add zero-cost item");
+    purchases::add_item(&pool, draft_id, paid_product, dec!(10), dec!(10.00))
+        .await
+        .expect("add paid item");
+    purchases::complete_with_date(
+        &pool,
+        draft_id,
+        owner_id,
+        &[],
+        dec!(100.00),
+        None,
+        Some(NaiveDate::from_ymd_opt(2026, 7, 10).unwrap()),
+    )
+    .await
+    .expect("complete purchase");
+
+    let zero_return = purchase_returns::create(
+        &pool,
+        CreatePurchaseReturnInput {
+            purchase_id: draft_id,
+            actor: owner_id,
+            reason: "Free promo returned",
+            lines: &[ReturnLine {
+                product_id: zero_product,
+                quantity: dec!(1),
+            }],
+            surplus_mode: SurplusMode::SupplierCredit,
+            idempotency_key: None,
+        },
+    )
+    .await
+    .expect("zero-total return");
+    assert_eq!(zero_return.detail.ret.total, dec!(0.00));
+    let zero_return_entries: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM journal_entries WHERE purchase_return_id = $1")
+            .bind(zero_return.detail.ret.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(zero_return_entries, 0);
+
+    create_purchase_return(&pool, owner_id, draft_id, paid_product, dec!(1)).await;
+
+    let (status, _, summary) = get_json(&pool, &owner, "/api/v1/expenses/summary").await;
+    assert_eq!(status, StatusCode::OK, "summary: {summary}");
+    assert_eq!(
+        summary["merchandise_purchases"],
+        json!({
+            "purchase_count": 1,
+            "gross_total": "100.00",
+            "returns_total": "10.00",
+            "net_total": "90.00",
+        })
+    );
+}
+
+#[sqlx::test]
+async fn summary_mixed_active_and_reversed_returns_on_one_purchase(pool: PgPool) {
+    let (owner_id, owner, _) = owner_identity_and_manager(&pool).await;
+    let supplier = seed_purchase_supplier(&pool, "Mixed Returns Supplier").await;
+    let product = seed_product(&pool, "Mixed Returns Product").await;
+
+    let purchase = complete_purchase_on(
+        &pool,
+        owner_id,
+        supplier,
+        product,
+        dec!(10),
+        dec!(10.00),
+        NaiveDate::from_ymd_opt(2026, 8, 12).unwrap(),
+    )
+    .await;
+    create_purchase_return(&pool, owner_id, purchase, product, dec!(2)).await;
+    let reversed_return = create_purchase_return(&pool, owner_id, purchase, product, dec!(3)).await;
+    purchase_returns::reverse(
+        &pool,
+        reversed_return,
+        ReversePurchaseReturnInput {
+            reason: "Wrong return".to_string(),
+            idempotency_key: None,
+            actor_id: owner_id,
+        },
+    )
+    .await
+    .expect("reverse purchase return");
+
+    let (status, _, summary) = get_json(&pool, &owner, "/api/v1/expenses/summary").await;
+    assert_eq!(status, StatusCode::OK, "summary: {summary}");
+    assert_eq!(
+        summary["merchandise_purchases"],
+        json!({
+            "purchase_count": 1,
+            "gross_total": "100.00",
+            "returns_total": "20.00",
+            "net_total": "80.00",
+        })
+    );
+}
+
+#[sqlx::test]
+async fn summary_reversed_expense_payment_reopens_overdue(pool: PgPool) {
+    let (owner, _) = owner_and_manager(&pool).await;
+    let wallet = create_wallet(&pool, &owner, "Overdue Cashbox").await;
+    let method = create_method(&pool, &owner, "Overdue Cash", wallet).await;
+    let today = organox::settings::repository::business_today(&pool)
+        .await
+        .unwrap();
+    let fmt = |date: NaiveDate| date.format("%Y-%m-%d").to_string();
+    let expense_date = fmt(today - Duration::days(30));
+    let due_date = fmt(today - Duration::days(1));
+
+    let created = post_expense_created(
+        &pool,
+        &owner,
+        summary_expense_body(
+            UTILITIES,
+            "120.00",
+            &expense_date,
+            Some(&due_date),
+            vec![json!({ "payment_method_id": method, "amount": "120.00" })],
+        ),
+    )
+    .await;
+    assert_eq!(created["status"], "paid");
+    let payment_id = created["payments"][0]["id"]
+        .as_str()
+        .expect("payment id")
+        .to_string();
+
+    let (status, _, reversed) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/payments/{payment_id}/reverse"),
+        Some(&owner),
+        Some(json!({ "reason": "Payment bounced" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reverse payment: {reversed}");
+
+    let (status, _, summary) = get_json(&pool, &owner, "/api/v1/expenses/summary").await;
+    assert_eq!(status, StatusCode::OK, "summary: {summary}");
+    assert_eq!(
+        summary["operating_expenses"],
+        json!({
+            "expense_count": 1,
+            "accrued_total": "120.00",
+            "paid_total": "0.00",
+            "pending_total": "120.00",
+            "overdue_total": "120.00",
+            "overdue_count": 1,
+        })
+    );
+}
+
+#[sqlx::test]
+async fn summary_manager_forbidden_before_date_validation(pool: PgPool) {
+    let (owner, manager) = owner_and_manager(&pool).await;
+    let uri = "/api/v1/expenses/summary?date_from=2026-05-01&date_to=2026-04-30";
+
+    let (status, content_type, _) = send(&pool, "GET", uri, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(content_type.starts_with("application/problem+json"));
+
+    let (status, content_type, _) = send(&pool, "GET", uri, Some(&manager), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(content_type.starts_with("application/problem+json"));
+
+    let (status, content_type, _) = send(&pool, "GET", uri, Some(&owner), None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(content_type.starts_with("application/problem+json"));
 }

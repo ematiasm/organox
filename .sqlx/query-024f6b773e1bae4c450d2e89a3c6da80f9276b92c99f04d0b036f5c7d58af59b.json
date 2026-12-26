@@ -1,0 +1,96 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT c.id AS category_id,\n               c.name AS category_name,\n               c.is_active AS category_is_active,\n               COUNT(*) AS \"expense_count!: i64\",\n               COALESCE(SUM(b.total), 0) AS \"accrued_total!: Decimal\",\n               COALESCE(SUM(b.paid_total), 0) AS \"paid_total!: Decimal\",\n               COALESCE(SUM(b.outstanding_total), 0) AS \"pending_total!: Decimal\",\n               COALESCE(SUM(CASE\n                   WHEN b.outstanding_total > 0\n                    AND e.due_date IS NOT NULL\n                    AND e.due_date < $3::date\n                   THEN b.outstanding_total\n                   ELSE 0\n               END), 0) AS \"overdue_total!: Decimal\",\n               COUNT(*) FILTER (\n                   WHERE b.outstanding_total > 0\n                     AND e.due_date IS NOT NULL\n                     AND e.due_date < $3::date\n               ) AS \"overdue_count!: i64\"\n        FROM expenses e\n        JOIN ledger_expense_balances b ON b.expense_id = e.id\n        JOIN expense_categories c ON c.id = e.category_id\n        WHERE NOT b.is_voided\n          AND ($1::date IS NULL OR e.expense_date >= $1::date)\n          AND ($2::date IS NULL OR e.expense_date <= $2::date)\n        GROUP BY c.id, c.name, c.is_active\n        ORDER BY SUM(b.total) DESC, c.name ASC, c.id ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "category_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "expense_categories",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "category_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "expense_categories",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "category_is_active",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "expense_categories",
+            "name": "is_active"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "expense_count!: i64",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "accrued_total!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "paid_total!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "pending_total!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "overdue_total!: Decimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "overdue_count!: i64",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "024f6b773e1bae4c450d2e89a3c6da80f9276b92c99f04d0b036f5c7d58af59b"
+}
