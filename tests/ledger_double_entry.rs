@@ -945,13 +945,25 @@ async fn trial_balance_stays_zero_sum_across_all_financial_flows(pool: PgPool) {
     .await;
     assert_eq!(st, StatusCode::CREATED, "supplier payment: {body}");
 
-    // 6. Manual expense ($25) and manual wallet adjustment (+$15)
+    // 6. Upfront-paid expense ($25) and manual wallet adjustment (+$15)
     let (st, body) = send(
         &router,
         "POST",
-        &format!("/api/v1/wallets/{wallet_id}/movements"),
+        "/api/v1/expenses",
         Some(&cookie),
-        Some(json!({ "kind": "expense", "amount": "25.00", "note": "Electricity" })),
+        Some(json!({
+            "category_id": "00000000-0000-4000-8000-000000000101",
+            "payee_name": "Power Co",
+            "document_type": "invoice",
+            "description": "Electricity",
+            "expense_date": "2026-02-10",
+            "total": "25.00",
+            "payments": [{
+                "payment_method_id": method_id,
+                "amount": "25.00",
+                "note": "Electricity"
+            }]
+        })),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "expense: {body}");
@@ -992,6 +1004,7 @@ async fn trial_balance_stays_zero_sum_across_all_financial_flows(pool: PgPool) {
         "revenue",
         "purchases",
         "expense",
+        "expense_payable",
         "adjustment",
     ] {
         assert!(

@@ -108,6 +108,9 @@ pub struct WalletMovementResponse {
     /// Sequential operational payment document number (`payments.doc_number`),
     /// or `null` when no operational payment header is linked.
     pub payment_doc_number: Option<i64>,
+    /// Expense document id (`expenses.id`) when this movement belongs to an
+    /// expense accrual, payment, or reversal; `null` otherwise.
+    pub expense_id: Option<Uuid>,
     /// Optional external payment reference recorded on the linked tender, or
     /// `null` when absent.
     pub reference_number: Option<String>,
@@ -184,6 +187,8 @@ pub struct OperationalPaymentListItemResponse {
     pub credit_note_doc_number: Option<i64>,
     pub purchase_return_id: Option<Uuid>,
     pub purchase_return_doc_number: Option<i64>,
+    pub expense_id: Option<Uuid>,
+    pub expense_doc_number: Option<i64>,
     pub tenders_count: i64,
     pub payment_method_names: Vec<String>,
     pub wallet_names: Vec<String>,
@@ -233,6 +238,8 @@ pub struct OperationalPaymentDetailResponse {
     pub credit_note_doc_number: Option<i64>,
     pub purchase_return_id: Option<Uuid>,
     pub purchase_return_doc_number: Option<i64>,
+    pub expense_id: Option<Uuid>,
+    pub expense_doc_number: Option<i64>,
     pub note: Option<String>,
     /// Whether the underlying journal entry has been reversed by a contra-entry.
     pub is_reversed: bool,
@@ -303,15 +310,15 @@ pub struct UpdatePaymentMethodRequest {
 
 #[derive(Deserialize, ToSchema)]
 pub struct ManualMovementRequest {
-    /// `expense`, `adjustment_in` or `adjustment_out`. The system-owned kinds
-    /// `sale_payment`, `sale_refund`, `account_payment`,
+    /// `adjustment_in` or `adjustment_out`. The retired `expense` kind and the
+    /// system-owned kinds `sale_payment`, `sale_refund`, `account_payment`,
     /// `account_payment_refund`, `purchase_payment`, `purchase_refund`,
     /// `supplier_account_payment`, `supplier_account_refund`, `reversal_in`,
-    /// and `reversal_out` are rejected: that money is recorded by charging or
-    /// returning a sale, collecting or refunding a customer's account,
-    /// completing a purchase, recording a purchase return, paying or refunding
-    /// a supplier's account, or reversing a document or payment — never by
-    /// hand.
+    /// and `reversal_out` are rejected: an expense is recorded in the Expenses
+    /// module, and other money is recorded by charging or returning a sale,
+    /// collecting or refunding a customer's account, completing a purchase,
+    /// recording a purchase return, paying or refunding a supplier's account,
+    /// or reversing a document or payment — never by hand.
     pub kind: WalletMovementKind,
     #[schema(value_type = String, example = "1200.00")]
     pub amount: Decimal,
@@ -408,13 +415,13 @@ async fn get_payment(
     Ok(Json(to_operational_payment_detail_response(payment)))
 }
 
-/// Reverse a standalone operational account payment via an auditable contra-entry.
+/// Reverse a standalone operational payment via an auditable contra-entry.
 ///
-/// Allowed only for standalone counterparty payments (`customer_receipt`,
-/// `customer_credit_refund`, `supplier_payment`, `supplier_credit_refund`).
-/// Document-coupled payments (`sale_payment`, `purchase_payment`,
-/// `credit_note_refund`, `purchase_return_refund`) are rejected with
-/// `409 Conflict`.
+/// Allowed only for standalone counterparty payments and documented expense
+/// payments (`customer_receipt`, `customer_credit_refund`, `supplier_payment`,
+/// `supplier_credit_refund`, `expense_payment`). Document-coupled payments
+/// (`sale_payment`, `purchase_payment`, `credit_note_refund`,
+/// `purchase_return_refund`) are rejected with `409 Conflict`.
 #[utoipa::path(
     post,
     operation_id = "payments_reverse_payment",
@@ -595,13 +602,14 @@ async fn list_wallet_movements(
 
 /// Record money leaving or entering a wallet by hand.
 ///
-/// All ten system-owned kinds — `sale_payment`, `sale_refund`,
+/// All eleven system-owned kinds — `sale_payment`, `sale_refund`,
 /// `account_payment`, `account_payment_refund`, `purchase_payment`,
 /// `purchase_refund`, `supplier_account_payment`, `supplier_account_refund`,
-/// `reversal_in`, and `reversal_out` — are rejected with 422: money that
-/// belongs to a sale, a purchase, a return, an account, or a contra-entry
-/// reversal enters or leaves the ledger only through the flow that also writes
-/// its counterpart, never by hand.
+/// `expense`, `reversal_in`, and `reversal_out` — are rejected with 422:
+/// an expense is recorded in the Expenses module, and money that belongs to a
+/// sale, a purchase, a return, an account, or a contra-entry reversal enters
+/// or leaves the ledger only through the flow that also writes its counterpart,
+/// never by hand.
 #[utoipa::path(
     post,
     operation_id = "payments_record_manual_movement",
@@ -780,6 +788,7 @@ fn to_movement_response(row: WalletMovement) -> WalletMovementResponse {
         payment_method_id: row.payment_method_id,
         payment_id: row.payment_id,
         payment_doc_number: row.payment_doc_number,
+        expense_id: row.expense_id,
         reference_number: row.reference_number,
         note: row.note,
         operator: row.operator,
@@ -825,6 +834,8 @@ fn to_operational_payment_list_item_response(
         credit_note_doc_number: item.credit_note_doc_number,
         purchase_return_id: item.purchase_return_id,
         purchase_return_doc_number: item.purchase_return_doc_number,
+        expense_id: item.expense_id,
+        expense_doc_number: item.expense_doc_number,
         tenders_count: item.tenders_count,
         payment_method_names: item.payment_method_names,
         wallet_names: item.wallet_names,
@@ -861,6 +872,8 @@ fn to_operational_payment_detail_response(
         credit_note_doc_number: payment.credit_note_doc_number,
         purchase_return_id: payment.purchase_return_id,
         purchase_return_doc_number: payment.purchase_return_doc_number,
+        expense_id: payment.expense_id,
+        expense_doc_number: payment.expense_doc_number,
         note: payment.note,
         is_reversed: payment.is_reversed,
         reversal_entry_id: payment.reversal_entry_id,

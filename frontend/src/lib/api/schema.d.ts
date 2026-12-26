@@ -494,6 +494,76 @@ export interface paths {
         patch: operations["expenses_update_category"];
         trace?: never;
     };
+    "/api/v1/expenses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List expenses with filters and keyset pagination. */
+        get: operations["expenses_list_expenses"];
+        put?: never;
+        /** Create an expense document, optionally with upfront wallet tenders. */
+        post: operations["expenses_create_expense"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/expenses/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one expense with its balances and operational payments. */
+        get: operations["expenses_get_expense"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update only the mutable metadata of an expense (`due_date`, `external_reference`, `note`). */
+        patch: operations["expenses_update_expense"];
+        trace?: never;
+    };
+    "/api/v1/expenses/{id}/payments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record a payment (partial or full) against a pending or partial expense. */
+        post: operations["expenses_pay_expense"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/expenses/{id}/void": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Void an expense by posting a contra-entry against its accrual (`owner`-only). */
+        post: operations["expenses_void_expense"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ledger/trial-balance": {
         parameters: {
             query?: never;
@@ -601,12 +671,12 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Reverse a standalone operational account payment via an auditable contra-entry.
-         * @description Allowed only for standalone counterparty payments (`customer_receipt`,
-         *     `customer_credit_refund`, `supplier_payment`, `supplier_credit_refund`).
-         *     Document-coupled payments (`sale_payment`, `purchase_payment`,
-         *     `credit_note_refund`, `purchase_return_refund`) are rejected with
-         *     `409 Conflict`.
+         * Reverse a standalone operational payment via an auditable contra-entry.
+         * @description Allowed only for standalone counterparty payments and documented expense
+         *     payments (`customer_receipt`, `customer_credit_refund`, `supplier_payment`,
+         *     `supplier_credit_refund`, `expense_payment`). Document-coupled payments
+         *     (`sale_payment`, `purchase_payment`, `credit_note_refund`,
+         *     `purchase_return_refund`) are rejected with `409 Conflict`.
          */
         post: operations["payments_reverse_payment"];
         delete?: never;
@@ -1961,13 +2031,14 @@ export interface paths {
         put?: never;
         /**
          * Record money leaving or entering a wallet by hand.
-         * @description All ten system-owned kinds — `sale_payment`, `sale_refund`,
+         * @description All eleven system-owned kinds — `sale_payment`, `sale_refund`,
          *     `account_payment`, `account_payment_refund`, `purchase_payment`,
          *     `purchase_refund`, `supplier_account_payment`, `supplier_account_refund`,
-         *     `reversal_in`, and `reversal_out` — are rejected with 422: money that
-         *     belongs to a sale, a purchase, a return, an account, or a contra-entry
-         *     reversal enters or leaves the ledger only through the flow that also writes
-         *     its counterpart, never by hand.
+         *     `expense`, `reversal_in`, and `reversal_out` — are rejected with 422:
+         *     an expense is recorded in the Expenses module, and money that belongs to a
+         *     sale, a purchase, a return, an account, or a contra-entry reversal enters
+         *     or leaves the ledger only through the flow that also writes its counterpart,
+         *     never by hand.
          */
         post: operations["payments_record_manual_movement"];
         delete?: never;
@@ -2506,6 +2577,38 @@ export interface components {
         CreateExpenseCategoryRequest: {
             name: string;
         };
+        CreateExpenseRequest: {
+            /** Format: uuid */
+            category_id: string;
+            description: string;
+            document_type: components["schemas"]["ExpenseDocumentType"];
+            /** Format: date */
+            due_date?: string | null;
+            /** Format: date */
+            expense_date: string;
+            external_reference?: string | null;
+            /**
+             * @description Optional idempotency key. Trimmed; blank strings or a key longer than
+             *     100 characters are rejected with 422. Repeating the same key with an
+             *     identical normalized payload replays the existing expense with 200;
+             *     a different payload returns 409.
+             */
+            idempotency_key?: string | null;
+            note?: string | null;
+            payee_name: string;
+            /**
+             * @description Upfront wallet tenders; their sum must be `<= total`. Empty means the
+             *     whole expense stays payable later.
+             */
+            payments?: components["schemas"]["ExpenseTenderRequest"][];
+            /**
+             * Format: uuid
+             * @description Informational supplier link: it never touches `supplier_ap`.
+             */
+            supplier_id?: string | null;
+            /** @example 150.00 */
+            total: string;
+        };
         CreatePaymentMethodRequest: {
             name: string;
             /** Format: uuid */
@@ -2933,6 +3036,150 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        /**
+         * @description Kind of supporting document recorded for an expense.
+         * @enum {string}
+         */
+        ExpenseDocumentType: "invoice" | "receipt" | "ticket" | "tax_bill" | "other";
+        ExpenseListItemResponse: {
+            /** Format: uuid */
+            category_id: string;
+            category_name: string;
+            /** Format: date-time */
+            created_at: string;
+            description: string;
+            /** Format: int64 */
+            doc_number: number;
+            document_type: components["schemas"]["ExpenseDocumentType"];
+            /** Format: date */
+            due_date?: string | null;
+            /** Format: date */
+            expense_date: string;
+            external_reference?: string | null;
+            /** Format: uuid */
+            id: string;
+            is_overdue: boolean;
+            is_voided: boolean;
+            note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
+            /** @example 110.00 */
+            outstanding_total: string;
+            /** @example 40.00 */
+            paid_total: string;
+            payee_name: string;
+            status: components["schemas"]["ExpenseStatus"];
+            /** Format: uuid */
+            supplier_id?: string | null;
+            supplier_name?: string | null;
+            /** @example 150.00 */
+            total: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        ExpenseListResponse: {
+            has_more: boolean;
+            items: components["schemas"]["ExpenseListItemResponse"][];
+            /** Format: uuid */
+            next_before_id?: string | null;
+        };
+        ExpensePaymentResponse: {
+            /** Format: date-time */
+            created_at: string;
+            direction: components["schemas"]["PaymentDirection"];
+            /** Format: int64 */
+            doc_number: number;
+            /** Format: uuid */
+            id: string;
+            is_reversed: boolean;
+            /** Format: uuid */
+            journal_entry_id: string;
+            kind: components["schemas"]["OperationalPaymentKind"];
+            note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
+            /** Format: uuid */
+            reversal_entry_id?: string | null;
+            reversal_reason?: string | null;
+            /** Format: date-time */
+            reversed_at?: string | null;
+            tenders: components["schemas"]["ExpensePaymentTenderResponse"][];
+            /** @example 100.00 */
+            total: string;
+        };
+        ExpensePaymentTenderResponse: {
+            /** @example 40.00 */
+            amount: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            line_no: number;
+            note?: string | null;
+            /** Format: uuid */
+            payment_method_id: string;
+            payment_method_name: string;
+            reference_number?: string | null;
+            /** Format: uuid */
+            wallet_id: string;
+            wallet_name: string;
+        };
+        ExpenseResponse: {
+            /** Format: uuid */
+            category_id: string;
+            category_name: string;
+            /** Format: date-time */
+            created_at: string;
+            description: string;
+            /** Format: int64 */
+            doc_number: number;
+            document_type: components["schemas"]["ExpenseDocumentType"];
+            /** Format: date */
+            due_date?: string | null;
+            /** Format: date */
+            expense_date: string;
+            external_reference?: string | null;
+            /** Format: uuid */
+            id: string;
+            is_overdue: boolean;
+            is_voided: boolean;
+            note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
+            /** @example 110.00 */
+            outstanding_total: string;
+            /** @example 40.00 */
+            paid_total: string;
+            payee_name: string;
+            payments: components["schemas"]["ExpensePaymentResponse"][];
+            status: components["schemas"]["ExpenseStatus"];
+            /** Format: uuid */
+            supplier_id?: string | null;
+            supplier_name?: string | null;
+            /** @example 150.00 */
+            total: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /**
+         * @description Derived lifecycle status read from `ledger_expense_balances.status`.
+         * @enum {string}
+         */
+        ExpenseStatus: "pending" | "partial" | "paid" | "voided";
+        ExpenseTenderRequest: {
+            /** @example 40.00 */
+            amount: string;
+            /**
+             * @description Optional tender-level note. Trimmed; blank strings normalize to `null`;
+             *     max 500 characters.
+             */
+            note?: string | null;
+            /** Format: uuid */
+            payment_method_id: string;
+            /**
+             * @description Optional external payment reference (transfer ID, check number, receipt).
+             *     Trimmed; blank strings normalize to `null`; max 120 characters.
+             */
+            reference_number?: string | null;
+        };
         GenerationPreviewLineResponse: {
             /** @example 2 */
             current_stock: string;
@@ -2985,15 +3232,15 @@ export interface components {
             /** @example 1200.00 */
             amount: string;
             /**
-             * @description `expense`, `adjustment_in` or `adjustment_out`. The system-owned kinds
-             *     `sale_payment`, `sale_refund`, `account_payment`,
+             * @description `adjustment_in` or `adjustment_out`. The retired `expense` kind and the
+             *     system-owned kinds `sale_payment`, `sale_refund`, `account_payment`,
              *     `account_payment_refund`, `purchase_payment`, `purchase_refund`,
              *     `supplier_account_payment`, `supplier_account_refund`, `reversal_in`,
-             *     and `reversal_out` are rejected: that money is recorded by charging or
-             *     returning a sale, collecting or refunding a customer's account,
-             *     completing a purchase, recording a purchase return, paying or refunding
-             *     a supplier's account, or reversing a document or payment — never by
-             *     hand.
+             *     and `reversal_out` are rejected: an expense is recorded in the Expenses
+             *     module, and other money is recorded by charging or returning a sale,
+             *     collecting or refunding a customer's account, completing a purchase,
+             *     recording a purchase return, paying or refunding a supplier's account,
+             *     or reversing a document or payment — never by hand.
              */
             kind: components["schemas"]["WalletMovementKind"];
             note?: string | null;
@@ -3067,6 +3314,10 @@ export interface components {
             direction: components["schemas"]["PaymentDirection"];
             /** Format: int64 */
             doc_number: number;
+            /** Format: int64 */
+            expense_doc_number?: number | null;
+            /** Format: uuid */
+            expense_id?: string | null;
             /** Format: uuid */
             id: string;
             /** @description Whether the underlying journal entry has been reversed by a contra-entry. */
@@ -3111,7 +3362,7 @@ export interface components {
          * @description Operational business event represented by a row in `payments`.
          * @enum {string}
          */
-        OperationalPaymentKind: "sale_payment" | "purchase_payment" | "customer_receipt" | "supplier_payment" | "credit_note_refund" | "purchase_return_refund" | "customer_credit_refund" | "supplier_credit_refund";
+        OperationalPaymentKind: "sale_payment" | "purchase_payment" | "customer_receipt" | "supplier_payment" | "credit_note_refund" | "purchase_return_refund" | "customer_credit_refund" | "supplier_credit_refund" | "expense_payment";
         /** @description Summary item returned by `GET /api/v1/payments`. */
         OperationalPaymentListItemResponse: {
             /** Format: date-time */
@@ -3126,6 +3377,10 @@ export interface components {
             direction: components["schemas"]["PaymentDirection"];
             /** Format: int64 */
             doc_number: number;
+            /** Format: int64 */
+            expense_doc_number?: number | null;
+            /** Format: uuid */
+            expense_id?: string | null;
             /** Format: uuid */
             id: string;
             /** @description Whether the underlying journal entry has been reversed by a contra-entry. */
@@ -3255,6 +3510,25 @@ export interface components {
             outstanding: string;
             /** Format: uuid */
             sale_id: string;
+        };
+        PayExpenseRequest: {
+            /**
+             * @description Optional idempotency key. Trimmed; blank strings or a key longer than
+             *     100 characters are rejected with 422. Repeating the same key with an
+             *     identical normalized payload replays the recorded payment with 200; a
+             *     different payload returns 409.
+             */
+            idempotency_key?: string | null;
+            /**
+             * @description Optional payment header note. Trimmed; blank strings normalize to
+             *     `null`; max 500 characters.
+             */
+            note?: string | null;
+            /**
+             * @description Wallet tenders for this payment; at least one and at most 20. Their sum
+             *     must be `<=` the expense's remaining balance.
+             */
+            payments: components["schemas"]["ExpenseTenderRequest"][];
         };
         /**
          * @description One supplier with an open account position (`balance != 0` or
@@ -5038,6 +5312,24 @@ export interface components {
             is_active?: boolean | null;
             name?: string | null;
         };
+        UpdateExpenseRequest: {
+            /**
+             * Format: date
+             * @description Tri-state due date: omitted leaves it unchanged, explicit `null` clears
+             *     it, a date sets it (must be `>= expense_date`).
+             */
+            due_date?: string | null;
+            /**
+             * @description Tri-state external reference: omitted leaves it unchanged, explicit
+             *     `null` or blank clears it, text is trimmed and stored.
+             */
+            external_reference?: string | null;
+            /**
+             * @description Tri-state note: omitted leaves it unchanged, explicit `null` or blank
+             *     clears it, text is trimmed and stored.
+             */
+            note?: string | null;
+        };
         UpdatePaymentMethodRequest: {
             is_active?: boolean | null;
             name?: string | null;
@@ -5245,6 +5537,18 @@ export interface components {
             role: components["schemas"]["Role"];
             username: string;
         };
+        VoidExpenseRequest: {
+            /**
+             * @description Optional retry key (trimmed, 1..=100 characters). Re-sending the same
+             *     key with the same reason returns `200 OK` with the voided expense.
+             */
+            idempotency_key?: string | null;
+            /**
+             * @description Why this expense is being voided. Required, non-blank after trimming,
+             *     at most 500 characters.
+             */
+            reason: string;
+        };
         /**
          * @description Why money moved.
          *
@@ -5258,6 +5562,12 @@ export interface components {
             amount: string;
             /** Format: date-time */
             created_at: string;
+            /**
+             * Format: uuid
+             * @description Expense document id (`expenses.id`) when this movement belongs to an
+             *     expense accrual, payment, or reversal; `null` otherwise.
+             */
+            expense_id?: string | null;
             /** Format: uuid */
             id: string;
             kind: components["schemas"]["WalletMovementKind"];
@@ -6632,7 +6942,7 @@ export interface operations {
     expenses_list_categories: {
         parameters: {
             query?: {
-                /** @description Include deactivated categories. Absent, only active categories are returned. */
+                /** @description Include deactivated categories (owner-only). Absent, only active categories are returned. */
                 include_inactive?: boolean;
             };
             header?: never;
@@ -6652,6 +6962,15 @@ export interface operations {
             };
             /** @description No session */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `include_inactive=true` requires the owner role */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6783,6 +7102,401 @@ export interface operations {
                 };
             };
             /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    expenses_list_expenses: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Case-insensitive, word-order-insensitive, accent-insensitive search
+                 *     across `EXP-XXXXXX`, payee name, description, external reference, note,
+                 *     category name, and supplier name.
+                 */
+                q?: string;
+                category_id?: string;
+                supplier_id?: string;
+                status?: components["schemas"]["ExpenseStatus"];
+                /**
+                 * @description `true` keeps expenses due before today and still pending/partial;
+                 *     `false` keeps everything else.
+                 */
+                overdue?: boolean;
+                date_from?: string;
+                date_to?: string;
+                /** @description Page size (default 50, clamped to 1..=100). */
+                limit?: number;
+                /**
+                 * @description Last expense id seen on the previous page (keyset cursor ordered by
+                 *     `expense_date DESC, id DESC`).
+                 */
+                before_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Expense page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseListResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid date range or unknown before_id cursor */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    expenses_create_expense: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateExpenseRequest"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay of the existing expense */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseResponse"];
+                };
+            };
+            /** @description Expense created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseResponse"];
+                };
+            };
+            /** @description Tender reference_number or note exceeds max length */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Supplier not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Idempotency key already used with a different payload */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input, inactive category, inactive payment method, or payments exceeding total */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    expenses_get_expense: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Expense ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Expense detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    expenses_update_expense: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Expense ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateExpenseRequest"];
+            };
+        };
+        responses: {
+            /** @description Expense metadata updated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense is voided */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Empty patch, invalid text, or due_date before expense_date */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    expenses_pay_expense: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Expense ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PayExpenseRequest"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay of the recorded payment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseResponse"];
+                };
+            };
+            /** @description Payment recorded */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseResponse"];
+                };
+            };
+            /** @description Tender reference_number or note exceeds max length */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense is voided, already fully paid, or idempotency key conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input, inactive payment method, or payment exceeding the remaining balance */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    expenses_void_expense: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Expense ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VoidExpenseRequest"];
+            };
+        };
+        responses: {
+            /** @description Expense voided (or idempotent replay) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can void expenses */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense already voided, has active payments, or idempotency conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Blank, oversized, or disallowed reason or invalid idempotency key */
             422: {
                 headers: {
                     [name: string]: unknown;

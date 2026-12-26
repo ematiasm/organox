@@ -430,7 +430,7 @@ async fn reverse_customer_receipt_allows_negative_wallet_balance_per_ledger_poli
     let (wallet_id, method_id) = setup_wallet_and_method(&pool, &owner_cookie, "Till").await;
     let customer_id = setup_customer(&pool, &owner_cookie, "Bob").await;
 
-    // Collect $100 advance credit into Till, then spend $80 as a manual expense.
+    // Collect $100 advance credit into Till, then spend $80 as a manual outflow adjustment.
     let (status, receipt) = send(
         &pool,
         Method::POST,
@@ -451,7 +451,7 @@ async fn reverse_customer_receipt_allows_negative_wallet_balance_per_ledger_poli
         Method::POST,
         &format!("/api/v1/wallets/{wallet_id}/movements"),
         Some(&owner_cookie),
-        Some(json!({ "kind": "expense", "amount": "80.00", "note": "Supplies" })),
+        Some(json!({ "kind": "adjustment_out", "amount": "80.00", "note": "Supplies" })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);

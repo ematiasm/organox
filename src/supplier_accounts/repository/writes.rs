@@ -398,6 +398,7 @@ pub async fn record_payment(
             purchase_id: None,
             credit_note_id: None,
             purchase_return_id: None,
+            expense_id: None,
             note,
             created_by: payment.created_by,
             tenders: vec![NewPaymentTender {
@@ -525,6 +526,7 @@ pub async fn record_credit_refund(
             purchase_id: None,
             credit_note_id: None,
             purchase_return_id: None,
+            expense_id: None,
             note,
             created_by: refund.created_by,
             tenders: vec![NewPaymentTender {

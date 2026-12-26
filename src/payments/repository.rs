@@ -3,7 +3,7 @@
 //! Each wallet owns a 1:1 `ledger_accounts` row (`kind = 'wallet'`,
 //! `normal_side = 'debit'`). Balances come directly from `ledger_wallet_balances`
 //! (`SUM(debit - credit)`), and manual movements post balanced two-line journal
-//! entries against `operating_expenses` or `manual_adjustments`.
+//! entries against `manual_adjustments`.
 
 use rust_decimal::Decimal;
 use sqlx::{PgExecutor, PgPool};
@@ -13,7 +13,7 @@ use super::model::{PaymentMethod, Wallet, WalletMovement, WalletMovementKind, Wa
 use crate::db::violated_constraint;
 use crate::ledger::{
     self, JournalEntrySource, JournalEntryType, JournalLineKind, LedgerAccountKind,
-    MANUAL_ADJUSTMENTS_ACCOUNT_ID, NewJournalEntry, NewJournalLine, OPERATING_EXPENSES_ACCOUNT_ID,
+    MANUAL_ADJUSTMENTS_ACCOUNT_ID, NewJournalEntry, NewJournalLine,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -341,9 +341,9 @@ pub struct NewManualWalletMovement<'a> {
     pub created_by: Uuid,
 }
 
-/// Post a manual wallet movement (`expense`, `adjustment_in`, or
-/// `adjustment_out`) as a balanced two-line journal entry inside a transaction
-/// locking the wallet row `FOR SHARE`. Returns the wallet `cash_leg` line id.
+/// Post a manual wallet movement (`adjustment_in` or `adjustment_out`) as a
+/// balanced two-line journal entry inside a transaction locking the wallet row
+/// `FOR SHARE`. Returns the wallet `cash_leg` line id.
 pub async fn insert_manual_movement(
     pool: &PgPool,
     new: NewManualWalletMovement<'_>,
@@ -363,19 +363,6 @@ pub async fn insert_manual_movement(
     }
 
     let (entry_type, cash_line, contra_line) = match new.kind {
-        WalletMovementKind::Expense => (
-            JournalEntryType::Expense,
-            NewJournalLine::credit(
-                wallet.ledger_account_id,
-                JournalLineKind::CashLeg,
-                new.amount,
-            ),
-            NewJournalLine::debit(
-                OPERATING_EXPENSES_ACCOUNT_ID,
-                JournalLineKind::ExpenseLeg,
-                new.amount,
-            ),
-        ),
         WalletMovementKind::AdjustmentIn => (
             JournalEntryType::WalletAdjustment,
             NewJournalLine::debit(
@@ -471,7 +458,9 @@ pub async fn list_movements(
                    jl.payment_method_id,
                    COALESCE(p.id, p_rev.id) AS "payment_id?",
                    COALESCE(p.doc_number, p_rev.doc_number) AS "payment_doc_number?",
+                   COALESCE(je.expense_id, rev_orig_je.expense_id) AS "expense_id?",
                    pt.reference_number AS "reference_number?",
+
                    je.note,
                    je.created_by,
                    u.id AS "operator_id?",
@@ -504,13 +493,18 @@ pub async fn list_movements(
                 journal_entry_id: row.journal_entry_id,
                 seq: row.seq,
                 wallet_id,
-                kind: WalletMovementKind::from_journal(row.entry_type, is_debit),
+                kind: WalletMovementKind::from_journal(
+                    row.entry_type,
+                    is_debit,
+                    row.expense_id.is_some(),
+                ),
                 amount,
                 sale_id: row.sale_id,
                 purchase_id: row.purchase_id,
                 payment_method_id: row.payment_method_id,
                 payment_id: row.payment_id,
                 payment_doc_number: row.payment_doc_number,
+                expense_id: row.expense_id,
                 reference_number: row.reference_number,
                 note: row.note,
                 created_by: Some(row.created_by),
@@ -565,7 +559,9 @@ pub async fn list_movements(
                        jl.payment_method_id,
                        COALESCE(p.id, p_rev.id) AS "payment_id?",
                        COALESCE(p.doc_number, p_rev.doc_number) AS "payment_doc_number?",
+                       COALESCE(je.expense_id, rev_orig_je.expense_id) AS "expense_id?",
                        pt.reference_number AS "reference_number?",
+
                        je.note,
                        je.created_by,
                        u.id AS "operator_id?",
@@ -601,13 +597,18 @@ pub async fn list_movements(
                     journal_entry_id: row.journal_entry_id,
                     seq: row.seq,
                     wallet_id,
-                    kind: WalletMovementKind::from_journal(row.entry_type, is_debit),
+                    kind: WalletMovementKind::from_journal(
+                        row.entry_type,
+                        is_debit,
+                        row.expense_id.is_some(),
+                    ),
                     amount,
                     sale_id: row.sale_id,
                     purchase_id: row.purchase_id,
                     payment_method_id: row.payment_method_id,
                     payment_id: row.payment_id,
                     payment_doc_number: row.payment_doc_number,
+                    expense_id: row.expense_id,
                     reference_number: row.reference_number,
                     note: row.note,
                     created_by: Some(row.created_by),

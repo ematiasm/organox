@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT expense_date\n                FROM expenses\n                WHERE id = $1\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "expense_date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "expense_date"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cf142440d969ba7b68b072b8ba05be5b41e3c75ff317484dae0a9e24821811be"
+}

@@ -80,6 +80,7 @@ pub enum OperationalPaymentKind {
     PurchaseReturnRefund,
     CustomerCreditRefund,
     SupplierCreditRefund,
+    ExpensePayment,
 }
 
 impl OperationalPaymentKind {
@@ -93,6 +94,7 @@ impl OperationalPaymentKind {
             Self::PurchaseReturnRefund => "purchase_return_refund",
             Self::CustomerCreditRefund => "customer_credit_refund",
             Self::SupplierCreditRefund => "supplier_credit_refund",
+            Self::ExpensePayment => "expense_payment",
         }
     }
 
@@ -106,7 +108,8 @@ impl OperationalPaymentKind {
             Self::PurchasePayment
             | Self::SupplierPayment
             | Self::CreditNoteRefund
-            | Self::CustomerCreditRefund => PaymentDirection::Outflow,
+            | Self::CustomerCreditRefund
+            | Self::ExpensePayment => PaymentDirection::Outflow,
         }
     }
 }
@@ -130,6 +133,7 @@ impl FromStr for OperationalPaymentKind {
             "purchase_return_refund" => Ok(Self::PurchaseReturnRefund),
             "customer_credit_refund" => Ok(Self::CustomerCreditRefund),
             "supplier_credit_refund" => Ok(Self::SupplierCreditRefund),
+            "expense_payment" => Ok(Self::ExpensePayment),
             _ => Err(ParsePaymentEnumError::InvalidKind(s.to_string())),
         }
     }
@@ -216,6 +220,7 @@ pub struct NewOperationalPayment {
     pub purchase_id: Option<Uuid>,
     pub credit_note_id: Option<Uuid>,
     pub purchase_return_id: Option<Uuid>,
+    pub expense_id: Option<Uuid>,
     pub note: Option<String>,
     pub created_by: Uuid,
     pub tenders: Vec<NewPaymentTender>,
@@ -244,6 +249,7 @@ pub struct RecordedOperationalPayment {
     pub direction: PaymentDirection,
     pub total: Decimal,
     pub journal_entry_id: Uuid,
+    pub expense_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub tenders: Vec<RecordedPaymentTender>,
 }
@@ -346,8 +352,8 @@ pub async fn insert_operational_payment(
             (id, kind, direction, total, journal_entry_id,
              customer_id, supplier_id,
              sale_id, purchase_id, credit_note_id, purchase_return_id,
-             note, created_by)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+             expense_id, note, created_by)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
         RETURNING doc_number, created_at
         "#,
         payment_id,
@@ -361,6 +367,7 @@ pub async fn insert_operational_payment(
         input.purchase_id,
         input.credit_note_id,
         input.purchase_return_id,
+        input.expense_id,
         payment_note.as_deref(),
         input.created_by,
     )
@@ -408,6 +415,7 @@ pub async fn insert_operational_payment(
         direction,
         total,
         journal_entry_id: input.journal_entry_id,
+        expense_id: input.expense_id,
         created_at: header.created_at,
         tenders: recorded_tenders,
     })
@@ -459,6 +467,11 @@ mod tests {
                 OperationalPaymentKind::SupplierCreditRefund,
                 "supplier_credit_refund",
                 PaymentDirection::Inflow,
+            ),
+            (
+                OperationalPaymentKind::ExpensePayment,
+                "expense_payment",
+                PaymentDirection::Outflow,
             ),
         ];
 

@@ -289,9 +289,11 @@ pub async fn reverse_operational_payment(
     )
 }
 
-/// Record money moving by hand: an expense, or an adjustment for a mistake.
+/// Record money moving by hand as an adjustment for a mistake.
 ///
-/// A `sale_payment` is rejected here on purpose. That money enters the ledger
+/// Expenses, sale payments, and every other system-owned kind are rejected
+/// here on purpose. An expense is recorded in the Expenses module; a
+/// `sale_payment` enters the ledger
 /// only by charging a sale, which is the only path that also deducts stock and
 /// freezes a total. `account_payment` and `account_payment_refund` are rejected
 /// for the same reason: each is written only by the account endpoint that also

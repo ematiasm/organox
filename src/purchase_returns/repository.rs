@@ -1466,6 +1466,7 @@ pub async fn create(
                 purchase_id: None,
                 credit_note_id: None,
                 purchase_return_id: Some(return_id),
+                expense_id: None,
                 note: None,
                 created_by: new.created_by,
                 tenders: settlement.tenders,

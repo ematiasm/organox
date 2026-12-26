@@ -1,0 +1,294 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT e.id,\n                       e.doc_number,\n                       e.category_id,\n                       ec.name AS \"category_name!\",\n                       e.supplier_id,\n                       s.name AS \"supplier_name?\",\n                       e.payee_name,\n                       e.document_type AS \"document_type!\",\n                       e.external_reference,\n                       e.description,\n                       e.note,\n                       e.expense_date,\n                       e.due_date,\n                       e.total AS \"total!: Decimal\",\n                       b.paid_total AS \"paid_total!: Decimal\",\n                       b.outstanding_total AS \"outstanding_total!: Decimal\",\n                       b.is_voided AS \"is_voided!\",\n                       b.status AS \"status!\",\n                       (e.due_date IS NOT NULL\n                            AND e.due_date < CURRENT_DATE\n                            AND b.status IN ('pending', 'partial')) AS \"is_overdue!\",\n                       u.id AS \"operator_id?\",\n                       u.display_name AS \"operator_display_name?\",\n                       e.created_at,\n                       e.updated_at\n                FROM expenses e\n                JOIN expense_categories ec ON ec.id = e.category_id\n                LEFT JOIN suppliers s ON s.id = e.supplier_id\n                JOIN ledger_expense_balances b ON b.expense_id = e.id\n                LEFT JOIN users u ON u.id = e.created_by\n                WHERE (\n                    $1::text[] IS NULL\n                    OR public.search_matches(\n                        $1::text[],\n                        concat_ws(\n                            ' ',\n                            'EXP-' || to_char(e.doc_number, 'FM000000'),\n                            'EXP-' || e.doc_number::text,\n                            e.payee_name,\n                            e.description,\n                            e.external_reference,\n                            e.note,\n                            ec.name,\n                            s.name\n                        )\n                    )\n                )\n                  AND ($2::uuid IS NULL OR e.category_id = $2)\n                  AND ($3::uuid IS NULL OR e.supplier_id = $3)\n                  AND ($4::text IS NULL OR b.status = $4)\n                  AND (\n                      $5::bool IS NULL\n                      OR (e.due_date IS NOT NULL\n                          AND e.due_date < CURRENT_DATE\n                          AND b.status IN ('pending', 'partial')) = $5\n                  )\n                  AND ($6::date IS NULL OR e.expense_date >= $6)\n                  AND ($7::date IS NULL OR e.expense_date <= $7)\n                ORDER BY e.expense_date DESC, e.id DESC\n                LIMIT $8\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "doc_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "category_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "category_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "category_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "expense_categories",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "supplier_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "supplier_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "supplier_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "suppliers",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "payee_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "payee_name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "document_type!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "document_type"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "external_reference",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "external_reference"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "expense_date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "expense_date"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "due_date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "due_date"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "total!: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "total"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "paid_total!: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "ledger_expense_balances",
+            "name": "paid_total"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "outstanding_total!: Decimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "ledger_expense_balances",
+            "name": "outstanding_total"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "is_voided!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "ledger_expense_balances",
+            "name": "is_voided"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "status!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ledger_expense_balances",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "is_overdue!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 19,
+        "name": "operator_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "operator_display_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 22,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "expenses",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Bool",
+        "Date",
+        "Date",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      null,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "5c37e7767325a0101d085c8dc7a4ce8269540eb8dfa0adeb9898bd35169acfe2"
+}

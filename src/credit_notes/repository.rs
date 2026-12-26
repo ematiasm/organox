@@ -1523,6 +1523,7 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
                 purchase_id: None,
                 credit_note_id: Some(note_id),
                 purchase_return_id: None,
+                expense_id: None,
                 note: None,
                 created_by: new.created_by,
                 tenders: settlement.tenders,

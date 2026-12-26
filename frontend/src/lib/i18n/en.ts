@@ -306,7 +306,8 @@ export const en = {
 			creditNoteRefund: 'Credit note refund',
 			purchaseReturnRefund: 'Purchase return refund',
 			customerCreditRefund: 'Customer credit refund',
-			supplierCreditRefund: 'Supplier credit refund'
+			supplierCreditRefund: 'Supplier credit refund',
+			expensePayment: 'Expense payment'
 		},
 		paymentDirection: {
 			inflow: 'Inflow',

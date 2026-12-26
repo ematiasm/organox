@@ -1729,7 +1729,7 @@
           {
             "name": "include_inactive",
             "in": "query",
-            "description": "Include deactivated categories. Absent, only active categories are returned.",
+            "description": "Include deactivated categories (owner-only). Absent, only active categories are returned.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -1749,6 +1749,16 @@
           },
           "401": {
             "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`include_inactive=true` requires the owner role",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1911,6 +1921,543 @@
           },
           "422": {
             "description": "Invalid input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/expenses": {
+      "get": {
+        "tags": [
+          "expenses"
+        ],
+        "summary": "List expenses with filters and keyset pagination.",
+        "operationId": "expenses_list_expenses",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Case-insensitive, word-order-insensitive, accent-insensitive search\nacross `EXP-XXXXXX`, payee name, description, external reference, note,\ncategory name, and supplier name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "category_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "supplier_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ExpenseStatus"
+            }
+          },
+          {
+            "name": "overdue",
+            "in": "query",
+            "description": "`true` keeps expenses due before today and still pending/partial;\n`false` keeps everything else.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "date_from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size (default 50, clamped to 1..=100).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "description": "Last expense id seen on the previous page (keyset cursor ordered by\n`expense_date DESC, id DESC`).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Expense page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpenseListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid date range or unknown before_id cursor",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "expenses"
+        ],
+        "summary": "Create an expense document, optionally with upfront wallet tenders.",
+        "operationId": "expenses_create_expense",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateExpenseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent replay of the existing expense",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpenseResponse"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Expense created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpenseResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Tender reference_number or note exceeds max length",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Supplier not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Idempotency key already used with a different payload",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input, inactive category, inactive payment method, or payments exceeding total",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/expenses/{id}": {
+      "get": {
+        "tags": [
+          "expenses"
+        ],
+        "summary": "Read one expense with its balances and operational payments.",
+        "operationId": "expenses_get_expense",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Expense ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Expense detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpenseResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Expense not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "expenses"
+        ],
+        "summary": "Update only the mutable metadata of an expense (`due_date`, `external_reference`, `note`).",
+        "operationId": "expenses_update_expense",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Expense ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateExpenseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Expense metadata updated"
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Expense not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Expense is voided",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Empty patch, invalid text, or due_date before expense_date",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/expenses/{id}/payments": {
+      "post": {
+        "tags": [
+          "expenses"
+        ],
+        "summary": "Record a payment (partial or full) against a pending or partial expense.",
+        "operationId": "expenses_pay_expense",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Expense ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PayExpenseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent replay of the recorded payment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpenseResponse"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Payment recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpenseResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Tender reference_number or note exceeds max length",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Expense not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Expense is voided, already fully paid, or idempotency key conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input, inactive payment method, or payment exceeding the remaining balance",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/expenses/{id}/void": {
+      "post": {
+        "tags": [
+          "expenses"
+        ],
+        "summary": "Void an expense by posting a contra-entry against its accrual (`owner`-only).",
+        "operationId": "expenses_void_expense",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Expense ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoidExpenseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Expense voided (or idempotent replay)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpenseResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can void expenses",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Expense not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Expense already voided, has active payments, or idempotency conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Blank, oversized, or disallowed reason or invalid idempotency key",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2364,8 +2911,8 @@
         "tags": [
           "payments"
         ],
-        "summary": "Reverse a standalone operational account payment via an auditable contra-entry.",
-        "description": "Allowed only for standalone counterparty payments (`customer_receipt`,\n`customer_credit_refund`, `supplier_payment`, `supplier_credit_refund`).\nDocument-coupled payments (`sale_payment`, `purchase_payment`,\n`credit_note_refund`, `purchase_return_refund`) are rejected with\n`409 Conflict`.",
+        "summary": "Reverse a standalone operational payment via an auditable contra-entry.",
+        "description": "Allowed only for standalone counterparty payments and documented expense\npayments (`customer_receipt`, `customer_credit_refund`, `supplier_payment`,\n`supplier_credit_refund`, `expense_payment`). Document-coupled payments\n(`sale_payment`, `purchase_payment`, `credit_note_refund`,\n`purchase_return_refund`) are rejected with `409 Conflict`.",
         "operationId": "payments_reverse_payment",
         "parameters": [
           {
@@ -8079,7 +8626,7 @@
           "payments"
         ],
         "summary": "Record money leaving or entering a wallet by hand.",
-        "description": "All ten system-owned kinds — `sale_payment`, `sale_refund`,\n`account_payment`, `account_payment_refund`, `purchase_payment`,\n`purchase_refund`, `supplier_account_payment`, `supplier_account_refund`,\n`reversal_in`, and `reversal_out` — are rejected with 422: money that\nbelongs to a sale, a purchase, a return, an account, or a contra-entry\nreversal enters or leaves the ledger only through the flow that also writes\nits counterpart, never by hand.",
+        "description": "All eleven system-owned kinds — `sale_payment`, `sale_refund`,\n`account_payment`, `account_payment_refund`, `purchase_payment`,\n`purchase_refund`, `supplier_account_payment`, `supplier_account_refund`,\n`expense`, `reversal_in`, and `reversal_out` — are rejected with 422:\nan expense is recorded in the Expenses module, and money that belongs to a\nsale, a purchase, a return, an account, or a contra-entry reversal enters\nor leaves the ledger only through the flow that also writes its counterpart,\nnever by hand.",
         "operationId": "payments_record_manual_movement",
         "parameters": [
           {
@@ -9129,6 +9676,81 @@
           }
         }
       },
+      "CreateExpenseRequest": {
+        "type": "object",
+        "required": [
+          "category_id",
+          "payee_name",
+          "document_type",
+          "description",
+          "expense_date",
+          "total"
+        ],
+        "properties": {
+          "category_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "description": {
+            "type": "string"
+          },
+          "document_type": {
+            "$ref": "#/components/schemas/ExpenseDocumentType"
+          },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "expense_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "external_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional idempotency key. Trimmed; blank strings or a key longer than\n100 characters are rejected with 422. Repeating the same key with an\nidentical normalized payload replays the existing expense with 200;\na different payload returns 409."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "payee_name": {
+            "type": "string"
+          },
+          "payments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpenseTenderRequest"
+            },
+            "description": "Upfront wallet tenders; their sum must be `<= total`. Empty means the\nwhole expense stays payable later."
+          },
+          "supplier_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Informational supplier link: it never touches `supplier_ap`."
+          },
+          "total": {
+            "type": "string",
+            "example": "150.00"
+          }
+        }
+      },
       "CreatePaymentMethodRequest": {
         "type": "object",
         "required": [
@@ -10052,6 +10674,478 @@
           }
         }
       },
+      "ExpenseDocumentType": {
+        "type": "string",
+        "description": "Kind of supporting document recorded for an expense.",
+        "enum": [
+          "invoice",
+          "receipt",
+          "ticket",
+          "tax_bill",
+          "other"
+        ]
+      },
+      "ExpenseListItemResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "doc_number",
+          "category_id",
+          "category_name",
+          "payee_name",
+          "document_type",
+          "description",
+          "expense_date",
+          "total",
+          "paid_total",
+          "outstanding_total",
+          "is_voided",
+          "status",
+          "is_overdue",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "category_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "category_name": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": "string"
+          },
+          "doc_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "document_type": {
+            "$ref": "#/components/schemas/ExpenseDocumentType"
+          },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "expense_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "external_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_overdue": {
+            "type": "boolean"
+          },
+          "is_voided": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outstanding_total": {
+            "type": "string",
+            "example": "110.00"
+          },
+          "paid_total": {
+            "type": "string",
+            "example": "40.00"
+          },
+          "payee_name": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ExpenseStatus"
+          },
+          "supplier_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "supplier_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "string",
+            "example": "150.00"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ExpenseListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "has_more"
+        ],
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpenseListItemResponse"
+            }
+          },
+          "next_before_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "ExpensePaymentResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "doc_number",
+          "kind",
+          "direction",
+          "total",
+          "journal_entry_id",
+          "is_reversed",
+          "created_at",
+          "tenders"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "direction": {
+            "$ref": "#/components/schemas/PaymentDirection"
+          },
+          "doc_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_reversed": {
+            "type": "boolean"
+          },
+          "journal_entry_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/OperationalPaymentKind"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reversal_entry_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "reversal_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reversed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "tenders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpensePaymentTenderResponse"
+            }
+          },
+          "total": {
+            "type": "string",
+            "example": "100.00"
+          }
+        }
+      },
+      "ExpensePaymentTenderResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "line_no",
+          "payment_method_id",
+          "payment_method_name",
+          "wallet_id",
+          "wallet_name",
+          "amount",
+          "created_at"
+        ],
+        "properties": {
+          "amount": {
+            "type": "string",
+            "example": "40.00"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "line_no": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "payment_method_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "payment_method_name": {
+            "type": "string"
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wallet_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "wallet_name": {
+            "type": "string"
+          }
+        }
+      },
+      "ExpenseResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "doc_number",
+          "category_id",
+          "category_name",
+          "payee_name",
+          "document_type",
+          "description",
+          "expense_date",
+          "total",
+          "paid_total",
+          "outstanding_total",
+          "is_voided",
+          "status",
+          "is_overdue",
+          "created_at",
+          "updated_at",
+          "payments"
+        ],
+        "properties": {
+          "category_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "category_name": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": "string"
+          },
+          "doc_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "document_type": {
+            "$ref": "#/components/schemas/ExpenseDocumentType"
+          },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "expense_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "external_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_overdue": {
+            "type": "boolean"
+          },
+          "is_voided": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outstanding_total": {
+            "type": "string",
+            "example": "110.00"
+          },
+          "paid_total": {
+            "type": "string",
+            "example": "40.00"
+          },
+          "payee_name": {
+            "type": "string"
+          },
+          "payments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpensePaymentResponse"
+            }
+          },
+          "status": {
+            "$ref": "#/components/schemas/ExpenseStatus"
+          },
+          "supplier_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "supplier_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "string",
+            "example": "150.00"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ExpenseStatus": {
+        "type": "string",
+        "description": "Derived lifecycle status read from `ledger_expense_balances.status`.",
+        "enum": [
+          "pending",
+          "partial",
+          "paid",
+          "voided"
+        ]
+      },
+      "ExpenseTenderRequest": {
+        "type": "object",
+        "required": [
+          "payment_method_id",
+          "amount"
+        ],
+        "properties": {
+          "amount": {
+            "type": "string",
+            "example": "40.00"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional tender-level note. Trimmed; blank strings normalize to `null`;\nmax 500 characters."
+          },
+          "payment_method_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reference_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional external payment reference (transfer ID, check number, receipt).\nTrimmed; blank strings normalize to `null`; max 120 characters."
+          }
+        }
+      },
       "GenerationPreviewLineResponse": {
         "type": "object",
         "required": [
@@ -10216,7 +11310,7 @@
           },
           "kind": {
             "$ref": "#/components/schemas/WalletMovementKind",
-            "description": "`expense`, `adjustment_in` or `adjustment_out`. The system-owned kinds\n`sale_payment`, `sale_refund`, `account_payment`,\n`account_payment_refund`, `purchase_payment`, `purchase_refund`,\n`supplier_account_payment`, `supplier_account_refund`, `reversal_in`,\nand `reversal_out` are rejected: that money is recorded by charging or\nreturning a sale, collecting or refunding a customer's account,\ncompleting a purchase, recording a purchase return, paying or refunding\na supplier's account, or reversing a document or payment — never by\nhand."
+            "description": "`adjustment_in` or `adjustment_out`. The retired `expense` kind and the\nsystem-owned kinds `sale_payment`, `sale_refund`, `account_payment`,\n`account_payment_refund`, `purchase_payment`, `purchase_refund`,\n`supplier_account_payment`, `supplier_account_refund`, `reversal_in`,\nand `reversal_out` are rejected: an expense is recorded in the Expenses\nmodule, and other money is recorded by charging or returning a sale,\ncollecting or refunding a customer's account, completing a purchase,\nrecording a purchase return, paying or refunding a supplier's account,\nor reversing a document or payment — never by hand."
           },
           "note": {
             "type": [
@@ -10448,6 +11542,20 @@
             "type": "integer",
             "format": "int64"
           },
+          "expense_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "expense_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -10581,7 +11689,8 @@
           "credit_note_refund",
           "purchase_return_refund",
           "customer_credit_refund",
-          "supplier_credit_refund"
+          "supplier_credit_refund",
+          "expense_payment"
         ]
       },
       "OperationalPaymentListItemResponse": {
@@ -10638,6 +11747,20 @@
           "doc_number": {
             "type": "integer",
             "format": "int64"
+          },
+          "expense_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "expense_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           },
           "id": {
             "type": "string",
@@ -10975,6 +12098,35 @@
           "sale_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "PayExpenseRequest": {
+        "type": "object",
+        "required": [
+          "payments"
+        ],
+        "properties": {
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional idempotency key. Trimmed; blank strings or a key longer than\n100 characters are rejected with 422. Repeating the same key with an\nidentical normalized payload replays the recorded payment with 200; a\ndifferent payload returns 409."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional payment header note. Trimmed; blank strings normalize to\n`null`; max 500 characters."
+          },
+          "payments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpenseTenderRequest"
+            },
+            "description": "Wallet tenders for this payment; at least one and at most 20. Their sum\nmust be `<=` the expense's remaining balance."
           }
         }
       },
@@ -14775,6 +15927,33 @@
           }
         }
       },
+      "UpdateExpenseRequest": {
+        "type": "object",
+        "properties": {
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Tri-state due date: omitted leaves it unchanged, explicit `null` clears\nit, a date sets it (must be `>= expense_date`)."
+          },
+          "external_reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Tri-state external reference: omitted leaves it unchanged, explicit\n`null` or blank clears it, text is trimmed and stored."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Tri-state note: omitted leaves it unchanged, explicit `null` or blank\nclears it, text is trimmed and stored."
+          }
+        }
+      },
       "UpdatePaymentMethodRequest": {
         "type": "object",
         "properties": {
@@ -15234,6 +16413,28 @@
           }
         }
       },
+      "VoidExpenseRequest": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional retry key (trimmed, 1..=100 characters). Re-sending the same\nkey with the same reason returns `200 OK` with the voided expense.",
+            "maxLength": 100
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why this expense is being voided. Required, non-blank after trimming,\nat most 500 characters.",
+            "maxLength": 500,
+            "minLength": 1
+          }
+        }
+      },
       "WalletMovementKind": {
         "type": "string",
         "description": "Why money moved.\n\nDerived from the unified double-entry journal (`journal_entries.entry_type`\nplus debit/credit direction on the wallet's `cash_leg` line).",
@@ -15270,6 +16471,14 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "expense_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Expense document id (`expenses.id`) when this movement belongs to an\nexpense accrual, payment, or reversal; `null` otherwise."
           },
           "id": {
             "type": "string",
