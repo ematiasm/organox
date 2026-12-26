@@ -14,10 +14,10 @@ pub use model::{
     AccountLock, EXPENSES_PAYABLE_ACCOUNT_ID, IdempotentEntry, JournalEntrySource,
     JournalEntryType, JournalLineKind, LedgerAccountKind, MANUAL_ADJUSTMENTS_ACCOUNT_ID,
     MAX_REVERSAL_REASON_LEN, NewAllocation, NewJournalEntry, NewJournalLine, NewReversal,
-    OPERATING_EXPENSES_ACCOUNT_ID, PURCHASES_COST_ACCOUNT_ID, PartyBalance, PostedEntry,
-    PostingSide, ReversalError, ReversalOutcome, ReversalReasonError, SALES_REVENUE_ACCOUNT_ID,
-    TrialBalanceAccountRow, TrialBalanceReport, normalize_reversal_reason,
-    reversal_idempotency_hash,
+    OPERATING_EXPENSES_ACCOUNT_ID, PAYROLL_EXPENSES_ACCOUNT_ID, PURCHASES_COST_ACCOUNT_ID,
+    PartyBalance, PostedEntry, PostingSide, ReversalError, ReversalOutcome, ReversalReasonError,
+    SALES_REVENUE_ACCOUNT_ID, TrialBalanceAccountRow, TrialBalanceReport,
+    normalize_reversal_reason, reversal_idempotency_hash,
 };
 pub use repository::{
     RefundableTender, ReturnDocumentKind, allocated_tenders_for_charge, charge_line_for_purchase,

@@ -53,7 +53,8 @@
                 "credit_refund",
                 "expense",
                 "wallet_adjustment",
-                "reversal"
+                "reversal",
+                "payroll"
               ]
             }
           }

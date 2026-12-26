@@ -708,6 +708,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/payroll/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List payroll profiles (`owner`-only), active first. */
+        get: operations["payroll_list_profiles"];
+        put?: never;
+        /** Create a payroll profile and its employee ledger account (`owner`-only). */
+        post: operations["payroll_create_profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/payroll/profiles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one payroll profile with its derived balances (`owner`-only). */
+        get: operations["payroll_get_profile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update mutable payroll profile fields (`owner`-only). */
+        patch: operations["payroll_update_profile"];
+        trace?: never;
+    };
+    "/api/v1/payroll/profiles/{id}/ledger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Employee sub-ledger for one payroll profile (`owner`-only). */
+        get: operations["payroll_get_profile_ledger"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/product-groups": {
         parameters: {
             query?: never;
@@ -2645,6 +2698,20 @@ export interface components {
             /** Format: uuid */
             wallet_id: string;
         };
+        CreatePayrollProfileRequest: {
+            /** @example 1500.00 */
+            base_salary: string;
+            /** Format: date */
+            hire_date?: string | null;
+            /**
+             * @description Optional note. Trimmed; blank strings normalize to `null`; max 500
+             *     characters.
+             */
+            note?: string | null;
+            pay_frequency: components["schemas"]["PayFrequency"];
+            /** Format: uuid */
+            user_id: string;
+        };
         CreateProductGroupRequest: {
             description?: string | null;
             name: string;
@@ -3282,7 +3349,11 @@ export interface components {
             id: string;
         };
         /** @enum {string} */
-        LedgerAccountKind: "wallet" | "customer_ar" | "supplier_ap" | "revenue" | "purchases" | "expense" | "adjustment" | "expense_payable";
+        JournalEntryType: "sale_completion" | "purchase_completion" | "receipt" | "payment" | "credit_note" | "purchase_return" | "credit_refund" | "expense" | "payroll" | "wallet_adjustment" | "reversal";
+        /** @enum {string} */
+        JournalLineKind: "charge" | "payment" | "return_credit" | "return_refund" | "credit_refund" | "cash_leg" | "revenue_leg" | "purchases_leg" | "expense_leg" | "adjustment_leg" | "reversal_leg";
+        /** @enum {string} */
+        LedgerAccountKind: "wallet" | "customer_ar" | "supplier_ap" | "revenue" | "purchases" | "expense" | "adjustment" | "expense_payable" | "employee_ap";
         LoginRequest: {
             password: string;
             /** @example owner */
@@ -3425,6 +3496,12 @@ export interface components {
             kind: components["schemas"]["OperationalPaymentKind"];
             note?: string | null;
             operator?: components["schemas"]["ActorRef"] | null;
+            /** Format: uuid */
+            payroll_profile_id?: string | null;
+            /** Format: int64 */
+            payroll_settlement_doc_number?: number | null;
+            /** Format: uuid */
+            payroll_settlement_id?: string | null;
             /** Format: int64 */
             purchase_doc_number?: number | null;
             /** Format: uuid */
@@ -3460,7 +3537,7 @@ export interface components {
          * @description Operational business event represented by a row in `payments`.
          * @enum {string}
          */
-        OperationalPaymentKind: "sale_payment" | "purchase_payment" | "customer_receipt" | "supplier_payment" | "credit_note_refund" | "purchase_return_refund" | "customer_credit_refund" | "supplier_credit_refund" | "expense_payment";
+        OperationalPaymentKind: "sale_payment" | "purchase_payment" | "customer_receipt" | "supplier_payment" | "credit_note_refund" | "purchase_return_refund" | "customer_credit_refund" | "supplier_credit_refund" | "expense_payment" | "employee_payment";
         /** @description Summary item returned by `GET /api/v1/payments`. */
         OperationalPaymentListItemResponse: {
             /** Format: date-time */
@@ -3487,6 +3564,12 @@ export interface components {
             note?: string | null;
             operator?: components["schemas"]["ActorRef"] | null;
             payment_method_names: string[];
+            /** Format: uuid */
+            payroll_profile_id?: string | null;
+            /** Format: int64 */
+            payroll_settlement_doc_number?: number | null;
+            /** Format: uuid */
+            payroll_settlement_id?: string | null;
             /** Format: int64 */
             purchase_doc_number?: number | null;
             /** Format: uuid */
@@ -3629,6 +3712,11 @@ export interface components {
             payments: components["schemas"]["ExpenseTenderRequest"][];
         };
         /**
+         * @description How often an employee's base salary is paid.
+         * @enum {string}
+         */
+        PayFrequency: "monthly" | "biweekly" | "weekly" | "daily";
+        /**
          * @description One supplier with an open account position (`balance != 0` or
          *     `available_credit != 0`).
          */
@@ -3707,6 +3795,119 @@ export interface components {
              */
             wallet_is_active: boolean;
             wallet_name: string;
+        };
+        PayrollLedgerEntryResponse: {
+            /** Format: date-time */
+            created_at: string;
+            /** @example 100.00 */
+            credit: string;
+            /** @example 0.00 */
+            debit: string;
+            entry_type: components["schemas"]["JournalEntryType"];
+            is_reversed: boolean;
+            /** Format: uuid */
+            journal_entry_id: string;
+            /** Format: uuid */
+            journal_line_id: string;
+            line_kind: components["schemas"]["JournalLineKind"];
+            note?: string | null;
+            /** Format: int64 */
+            payment_doc_number?: number | null;
+            /** Format: uuid */
+            payment_id?: string | null;
+            /** Format: int64 */
+            payroll_settlement_doc_number?: number | null;
+            /** Format: uuid */
+            payroll_settlement_id?: string | null;
+            /** Format: uuid */
+            reverses_entry_id?: string | null;
+        };
+        PayrollProfileLedgerResponse: {
+            /** @example 0.00 */
+            accrued_total: string;
+            /** @example 0.00 */
+            advance_credit: string;
+            /** @example 0.00 */
+            allocated_total: string;
+            entries: components["schemas"]["PayrollLedgerEntryResponse"][];
+            /** @example 0.00 */
+            net_balance: string;
+            /** Format: uuid */
+            next_before_id?: string | null;
+            /** @example 0.00 */
+            paid_total: string;
+            /** @example 0.00 */
+            payable_balance: string;
+            /** Format: uuid */
+            profile_id: string;
+        };
+        PayrollProfileListResponse: {
+            items: components["schemas"]["PayrollProfileSummaryResponse"][];
+        };
+        PayrollProfileResponse: {
+            /** @example 0.00 */
+            accrued_total: string;
+            /** @example 0.00 */
+            advance_credit: string;
+            /** @example 0.00 */
+            allocated_total: string;
+            /** @example 1500.00 */
+            base_salary: string;
+            /** Format: date-time */
+            created_at: string;
+            display_name: string;
+            email?: string | null;
+            /** Format: date */
+            hire_date?: string | null;
+            /** Format: uuid */
+            id: string;
+            is_active: boolean;
+            /** @example 0.00 */
+            net_balance: string;
+            note?: string | null;
+            /** @example 0.00 */
+            paid_total: string;
+            pay_frequency: components["schemas"]["PayFrequency"];
+            /** @example 0.00 */
+            payable_balance: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: uuid */
+            user_id: string;
+            user_is_active: boolean;
+            username: string;
+        };
+        PayrollProfileSummaryResponse: {
+            /** @example 0.00 */
+            accrued_total: string;
+            /** @example 0.00 */
+            advance_credit: string;
+            /** @example 0.00 */
+            allocated_total: string;
+            /** @example 1500.00 */
+            base_salary: string;
+            /** Format: date-time */
+            created_at: string;
+            display_name: string;
+            email?: string | null;
+            /** Format: date */
+            hire_date?: string | null;
+            /** Format: uuid */
+            id: string;
+            is_active: boolean;
+            /** @example 0.00 */
+            net_balance: string;
+            /** @example 0.00 */
+            paid_total: string;
+            pay_frequency: components["schemas"]["PayFrequency"];
+            /** @example 0.00 */
+            payable_balance: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: uuid */
+            user_id: string;
+            user_is_active: boolean;
+            username: string;
         };
         /** @description RFC 7807 error body. Same shape for every status code. */
         Problem: {
@@ -5437,6 +5638,23 @@ export interface components {
              *     Nothing already recorded moves: every movement keeps the wallet it hit.
              */
             wallet_id?: string | null;
+        };
+        UpdatePayrollProfileRequest: {
+            /** @example 1500.00 */
+            base_salary?: string | null;
+            /**
+             * Format: date
+             * @description Tri-state hire date: omitted leaves it unchanged, explicit `null`
+             *     clears it, a date sets it.
+             */
+            hire_date?: string | null;
+            is_active?: boolean | null;
+            /**
+             * @description Tri-state note: omitted leaves it unchanged, explicit `null` or blank
+             *     clears it, text is trimmed and stored.
+             */
+            note?: string | null;
+            pay_frequency?: components["schemas"]["PayFrequency"] | null;
         };
         UpdateProductGroupRequest: {
             /**
@@ -8016,6 +8234,301 @@ export interface operations {
                 };
             };
             /** @description Blank or oversized reason or invalid idempotency key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payroll_list_profiles: {
+        parameters: {
+            query?: {
+                /** @description Include deactivated payroll profiles (default `false`). */
+                include_inactive?: boolean;
+                /**
+                 * @description Case-insensitive, word-order-insensitive, accent-insensitive search
+                 *     across display name, username, and email.
+                 */
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Payroll profiles */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollProfileListResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can access payroll */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payroll_create_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePayrollProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Payroll profile created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollProfileResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can access payroll */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description User not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A payroll profile already exists for this user */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payroll_get_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Payroll profile ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Payroll profile detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollProfileResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can access payroll */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Payroll profile not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payroll_update_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Payroll profile ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePayrollProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Payroll profile updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollProfileResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can access payroll */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Payroll profile not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Empty patch or invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payroll_get_profile_ledger: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of entries to return (default 50, clamped to 1..=100). */
+                limit?: number;
+                /**
+                 * @description Last journal line id seen on the previous page (keyset cursor ordered
+                 *     by `posted_at DESC, entry_id DESC, line_no DESC`).
+                 */
+                before_id?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Payroll profile ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Employee ledger with derived balances */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollProfileLedgerResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can access payroll */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Payroll profile not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown before_id cursor */
             422: {
                 headers: {
                     [name: string]: unknown;

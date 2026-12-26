@@ -147,6 +147,15 @@ impl AuthUser {
             Err(AppError::Forbidden)
         }
     }
+
+    /// Authorization: 403 if the role cannot manage payroll (owner-only).
+    pub fn require_payroll_access(&self) -> Result<(), AppError> {
+        if self.role().can_manage_payroll() {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden)
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for AuthUser {

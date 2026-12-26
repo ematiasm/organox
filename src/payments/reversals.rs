@@ -1,6 +1,8 @@
 //! Transactional contra-entry reversal for standalone operational account
 //! payments (`customer_receipt`, `customer_credit_refund`, `supplier_payment`,
 //! `supplier_credit_refund`) and expense payments (`expense_payment`).
+//! Employee payroll payments (`employee_payment`) are rejected until their
+//! owner-only reversal flow is wired.
 //!
 //! # Lock order
 //!
@@ -87,6 +89,9 @@ fn ensure_reversible_kind(kind: OperationalPaymentKind) -> Result<(), &'static s
         OperationalPaymentKind::PurchaseReturnRefund => Err(
             "purchase return refunds cannot be reversed directly; reverse the purchase return instead",
         ),
+        OperationalPaymentKind::EmployeePayment => {
+            Err("employee payment reversals are not supported yet")
+        }
     }
 }
 
@@ -401,6 +406,7 @@ mod tests {
             OperationalPaymentKind::PurchasePayment,
             OperationalPaymentKind::CreditNoteRefund,
             OperationalPaymentKind::PurchaseReturnRefund,
+            OperationalPaymentKind::EmployeePayment,
         ] {
             assert!(
                 ensure_reversible_kind(rejected).is_err(),

@@ -59,7 +59,8 @@ export const OPERATIONAL_PAYMENT_KIND_LABEL = {
 	purchase_return_refund: 'enums.operationalPaymentKind.purchaseReturnRefund',
 	customer_credit_refund: 'enums.operationalPaymentKind.customerCreditRefund',
 	supplier_credit_refund: 'enums.operationalPaymentKind.supplierCreditRefund',
-	expense_payment: 'enums.operationalPaymentKind.expensePayment'
+	expense_payment: 'enums.operationalPaymentKind.expensePayment',
+	employee_payment: 'enums.operationalPaymentKind.employeePayment'
 } as const satisfies Record<string, MessagesKey>;
 
 /** Cash direction badges shown in `/operations/payments`. */

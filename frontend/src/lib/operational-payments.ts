@@ -22,7 +22,8 @@ export const OPERATIONAL_PAYMENT_KINDS = [
 	'purchase_return_refund',
 	'customer_credit_refund',
 	'supplier_credit_refund',
-	'expense_payment'
+	'expense_payment',
+	'employee_payment'
 ] as const satisfies readonly OperationalPaymentKind[];
 
 /** Cash directions in UI filter order. */

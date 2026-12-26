@@ -67,6 +67,9 @@ pub struct OperationalPaymentListItem {
     pub purchase_return_doc_number: Option<i64>,
     pub expense_id: Option<Uuid>,
     pub expense_doc_number: Option<i64>,
+    pub payroll_profile_id: Option<Uuid>,
+    pub payroll_settlement_id: Option<Uuid>,
+    pub payroll_settlement_doc_number: Option<i64>,
     pub tenders_count: i64,
     pub payment_method_names: Vec<String>,
     pub wallet_names: Vec<String>,
@@ -103,6 +106,9 @@ pub struct OperationalPaymentDetail {
     pub purchase_return_doc_number: Option<i64>,
     pub expense_id: Option<Uuid>,
     pub expense_doc_number: Option<i64>,
+    pub payroll_profile_id: Option<Uuid>,
+    pub payroll_settlement_id: Option<Uuid>,
+    pub payroll_settlement_doc_number: Option<i64>,
     pub note: Option<String>,
     pub is_reversed: bool,
     pub reversal_entry_id: Option<Uuid>,
@@ -296,6 +302,9 @@ pub async fn list_operational_payments(
             pr.doc_number AS "purchase_return_doc_number?",
             p.expense_id,
             e.doc_number AS "expense_doc_number?",
+            p.payroll_profile_id,
+            p.payroll_settlement_id,
+            ps.doc_number AS "payroll_settlement_doc_number?",
             p.note,
             (rev.id IS NOT NULL) AS "is_reversed!",
             rev.id AS "reversal_entry_id?",
@@ -314,6 +323,7 @@ pub async fn list_operational_payments(
         LEFT JOIN credit_notes cn ON cn.id = p.credit_note_id
         LEFT JOIN purchase_returns pr ON pr.id = p.purchase_return_id
         LEFT JOIN expenses e ON e.id = p.expense_id
+        LEFT JOIN payroll_settlements ps ON ps.id = p.payroll_settlement_id
         LEFT JOIN users u ON u.id = p.created_by
         WHERE ($1::text IS NULL OR p.kind = $1)
           AND ($2::text IS NULL OR p.direction = $2)
@@ -430,6 +440,9 @@ pub async fn list_operational_payments(
             purchase_return_doc_number: row.purchase_return_doc_number,
             expense_id: row.expense_id,
             expense_doc_number: row.expense_doc_number,
+            payroll_profile_id: row.payroll_profile_id,
+            payroll_settlement_id: row.payroll_settlement_id,
+            payroll_settlement_doc_number: row.payroll_settlement_doc_number,
             tenders_count,
             payment_method_names,
             wallet_names,
@@ -482,6 +495,9 @@ where
             pr.doc_number AS "purchase_return_doc_number?",
             p.expense_id,
             e.doc_number AS "expense_doc_number?",
+            p.payroll_profile_id,
+            p.payroll_settlement_id,
+            ps.doc_number AS "payroll_settlement_doc_number?",
             p.note,
             (rev.id IS NOT NULL) AS "is_reversed!",
             rev.id AS "reversal_entry_id?",
@@ -499,6 +515,7 @@ where
         LEFT JOIN credit_notes cn ON cn.id = p.credit_note_id
         LEFT JOIN purchase_returns pr ON pr.id = p.purchase_return_id
         LEFT JOIN expenses e ON e.id = p.expense_id
+        LEFT JOIN payroll_settlements ps ON ps.id = p.payroll_settlement_id
         LEFT JOIN users u ON u.id = p.created_by
         WHERE p.id = $1
         "#,
@@ -533,6 +550,9 @@ where
         purchase_return_doc_number: row.purchase_return_doc_number,
         expense_id: row.expense_id,
         expense_doc_number: row.expense_doc_number,
+        payroll_profile_id: row.payroll_profile_id,
+        payroll_settlement_id: row.payroll_settlement_id,
+        payroll_settlement_doc_number: row.payroll_settlement_doc_number,
         note: row.note,
         is_reversed: row.is_reversed,
         reversal_entry_id: row.reversal_entry_id,

@@ -1991,3 +1991,239 @@ async fn baseline_schema_enforces_operational_payments(pool: sqlx::PgPool) {
         );
     }
 }
+
+#[sqlx::test]
+async fn baseline_schema_enforces_payroll_ledger_objects(pool: PgPool) {
+    for (type_name, label) in [
+        ("ledger_account_kind", "employee_ap"),
+        ("journal_entry_type", "payroll"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_enum e \
+             JOIN pg_type t ON t.oid = e.enumtypid \
+             WHERE t.typnamespace = 'public'::regnamespace \
+               AND t.typname = $1 \
+               AND e.enumlabel = $2",
+        )
+        .bind(type_name)
+        .bind(label)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing enum label {type_name}.{label}"
+        );
+    }
+
+    expect_present(
+        &pool,
+        "SELECT count(*) FROM public.ledger_accounts \
+         WHERE id = '00000000-0000-4000-8000-000000000006' \
+           AND code = 'payroll_expenses' \
+           AND kind = 'expense' \
+           AND normal_side = 'debit'",
+        "the seeded payroll_expenses control account",
+        "payroll accrual postings have no debit control account",
+    )
+    .await;
+
+    for table in [
+        "payroll_profiles",
+        "payroll_settlements",
+        "payroll_settlement_items",
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_class c \
+             WHERE c.relnamespace = 'public'::regnamespace \
+               AND c.relname = $1 \
+               AND c.relkind = 'r'",
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(count > 0, "baseline schema is missing table {table}");
+    }
+
+    for view in [
+        "ledger_payroll_settlement_balances",
+        "ledger_employee_balances",
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_class c \
+             WHERE c.relnamespace = 'public'::regnamespace \
+               AND c.relname = $1 \
+               AND c.relkind = 'v'",
+        )
+        .bind(view)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(count > 0, "baseline schema is missing view {view}");
+    }
+
+    for (table, column, target) in [
+        (
+            "journal_entries",
+            "payroll_settlement_id",
+            "payroll_settlements",
+        ),
+        ("payments", "payroll_profile_id", "payroll_profiles"),
+        ("payments", "payroll_settlement_id", "payroll_settlements"),
+        ("payroll_profiles", "user_id", "users"),
+        ("payroll_profiles", "ledger_account_id", "ledger_accounts"),
+        (
+            "payroll_settlements",
+            "payroll_profile_id",
+            "payroll_profiles",
+        ),
+        ("payroll_settlements", "created_by", "users"),
+        (
+            "payroll_settlement_items",
+            "payroll_settlement_id",
+            "payroll_settlements",
+        ),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class src ON src.oid = c.conrelid \
+             JOIN pg_class tgt ON tgt.oid = c.confrelid \
+             JOIN pg_attribute sc \
+               ON sc.attrelid = c.conrelid AND sc.attnum = (c.conkey)[1] \
+             JOIN pg_attribute tc \
+               ON tc.attrelid = c.confrelid AND tc.attnum = (c.confkey)[1] \
+             WHERE src.relnamespace = 'public'::regnamespace \
+               AND tgt.relnamespace = 'public'::regnamespace \
+               AND c.contype = 'f' \
+               AND c.confdeltype = 'r' \
+               AND array_length(c.conkey, 1) = 1 \
+               AND array_length(c.confkey, 1) = 1 \
+               AND src.relname = $1 \
+               AND sc.attname = $2 \
+               AND tgt.relname = $3 \
+               AND tc.attname = 'id'",
+        )
+        .bind(table)
+        .bind(column)
+        .bind(target)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing ON DELETE RESTRICT FK {table}.{column} -> {target}.id"
+        );
+    }
+
+    for (table, index, is_unique, is_partial) in [
+        (
+            "payroll_settlements",
+            "payroll_settlements_idempotency_key_unique",
+            true,
+            true,
+        ),
+        (
+            "payroll_settlements",
+            "payroll_settlements_profile_date_id_idx",
+            false,
+            false,
+        ),
+        (
+            "payroll_settlements",
+            "payroll_settlements_date_id_idx",
+            false,
+            false,
+        ),
+        (
+            "journal_entries",
+            "journal_entries_one_per_payroll_settlement",
+            true,
+            true,
+        ),
+        ("payments", "payments_payroll_profile_id_idx", false, true),
+        (
+            "payments",
+            "payments_payroll_settlement_id_idx",
+            false,
+            true,
+        ),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_index i \
+             JOIN pg_class tbl ON tbl.oid = i.indrelid \
+             JOIN pg_class idx ON idx.oid = i.indexrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND idx.relname = $2 \
+               AND i.indisvalid \
+               AND i.indisunique = $3 \
+               AND (i.indpred IS NOT NULL) = $4",
+        )
+        .bind(table)
+        .bind(index)
+        .bind(is_unique)
+        .bind(is_partial)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing index {index} on {table}"
+        );
+    }
+
+    for table in [
+        "payroll_profiles",
+        "payroll_settlements",
+        "payroll_settlement_items",
+    ] {
+        for bit in [16_i16, 8_i16] {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) \
+                 FROM pg_trigger t \
+                 JOIN pg_class tbl ON tbl.oid = t.tgrelid \
+                 WHERE tbl.relnamespace = 'public'::regnamespace \
+                   AND tbl.relname = $1 \
+                   AND NOT t.tgisinternal \
+                   AND t.tgenabled <> 'D' \
+                   AND (t.tgtype & $2) <> 0",
+            )
+            .bind(table)
+            .bind(bit)
+            .fetch_one(&pool)
+            .await
+            .expect("catalog introspection query must run");
+            assert!(
+                count > 0,
+                "baseline schema is missing an enabled {table} trigger covering event bit {bit}"
+            );
+        }
+    }
+
+    for table in ["payroll_settlements", "payroll_settlement_items"] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_trigger t \
+             JOIN pg_class tbl ON tbl.oid = t.tgrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND NOT t.tgisinternal \
+               AND t.tgenabled <> 'D' \
+               AND t.tgconstraint <> 0 \
+               AND t.tgdeferrable \
+               AND t.tginitdeferred",
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing deferred item-totals constraint trigger on {table}"
+        );
+    }
+}

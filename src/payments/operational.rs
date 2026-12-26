@@ -81,6 +81,7 @@ pub enum OperationalPaymentKind {
     CustomerCreditRefund,
     SupplierCreditRefund,
     ExpensePayment,
+    EmployeePayment,
 }
 
 impl OperationalPaymentKind {
@@ -95,6 +96,7 @@ impl OperationalPaymentKind {
             Self::CustomerCreditRefund => "customer_credit_refund",
             Self::SupplierCreditRefund => "supplier_credit_refund",
             Self::ExpensePayment => "expense_payment",
+            Self::EmployeePayment => "employee_payment",
         }
     }
 
@@ -109,7 +111,8 @@ impl OperationalPaymentKind {
             | Self::SupplierPayment
             | Self::CreditNoteRefund
             | Self::CustomerCreditRefund
-            | Self::ExpensePayment => PaymentDirection::Outflow,
+            | Self::ExpensePayment
+            | Self::EmployeePayment => PaymentDirection::Outflow,
         }
     }
 }
@@ -134,6 +137,7 @@ impl FromStr for OperationalPaymentKind {
             "customer_credit_refund" => Ok(Self::CustomerCreditRefund),
             "supplier_credit_refund" => Ok(Self::SupplierCreditRefund),
             "expense_payment" => Ok(Self::ExpensePayment),
+            "employee_payment" => Ok(Self::EmployeePayment),
             _ => Err(ParsePaymentEnumError::InvalidKind(s.to_string())),
         }
     }
@@ -221,6 +225,8 @@ pub struct NewOperationalPayment {
     pub credit_note_id: Option<Uuid>,
     pub purchase_return_id: Option<Uuid>,
     pub expense_id: Option<Uuid>,
+    pub payroll_profile_id: Option<Uuid>,
+    pub payroll_settlement_id: Option<Uuid>,
     pub note: Option<String>,
     pub created_by: Uuid,
     pub tenders: Vec<NewPaymentTender>,
@@ -352,8 +358,8 @@ pub async fn insert_operational_payment(
             (id, kind, direction, total, journal_entry_id,
              customer_id, supplier_id,
              sale_id, purchase_id, credit_note_id, purchase_return_id,
-             expense_id, note, created_by)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+             expense_id, payroll_profile_id, payroll_settlement_id, note, created_by)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
         RETURNING doc_number, created_at
         "#,
         payment_id,
@@ -368,6 +374,8 @@ pub async fn insert_operational_payment(
         input.credit_note_id,
         input.purchase_return_id,
         input.expense_id,
+        input.payroll_profile_id,
+        input.payroll_settlement_id,
         payment_note.as_deref(),
         input.created_by,
     )
@@ -471,6 +479,11 @@ mod tests {
             (
                 OperationalPaymentKind::ExpensePayment,
                 "expense_payment",
+                PaymentDirection::Outflow,
+            ),
+            (
+                OperationalPaymentKind::EmployeePayment,
+                "employee_payment",
                 PaymentDirection::Outflow,
             ),
         ];

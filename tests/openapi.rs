@@ -911,7 +911,8 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
             "purchase_return_refund",
             "customer_credit_refund",
             "supplier_credit_refund",
-            "expense_payment"
+            "expense_payment",
+            "employee_payment"
         ])
     );
 
@@ -938,6 +939,9 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
         "total",
         "expense_id",
         "expense_doc_number",
+        "payroll_profile_id",
+        "payroll_settlement_id",
+        "payroll_settlement_doc_number",
         "tenders_count",
         "payment_method_names",
         "wallet_names",
@@ -966,6 +970,9 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
         "journal_entry_id",
         "expense_id",
         "expense_doc_number",
+        "payroll_profile_id",
+        "payroll_settlement_id",
+        "payroll_settlement_doc_number",
         "tenders",
     ] {
         assert!(
@@ -984,6 +991,14 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
         assert!(
             raw.contains("\"integer\"") && raw.contains("\"null\""),
             "{schema_name}.expense_doc_number must be nullable integer: {raw}"
+        );
+        let raw = serde_json::to_string(
+            &schemas[schema_name]["properties"]["payroll_settlement_doc_number"],
+        )
+        .unwrap_or_else(|_| panic!("{schema_name}.payroll_settlement_doc_number missing"));
+        assert!(
+            raw.contains("\"integer\"") && raw.contains("\"null\""),
+            "{schema_name}.payroll_settlement_doc_number must be nullable integer: {raw}"
         );
     }
 
@@ -1254,6 +1269,94 @@ fn expenses_summary_path_and_schemas_are_documented() {
             assert!(
                 raw.contains("\"string\"") && !raw.contains("\"number\""),
                 "{schema_name}.{field} must be documented as string: {raw}"
+            );
+        }
+    }
+}
+
+#[test]
+fn payroll_paths_schemas_tag_and_decimals_are_documented() {
+    let doc = spec_json();
+    let paths = doc["paths"].as_object().expect("paths object");
+
+    for (path, methods) in [
+        ("/api/v1/payroll/profiles", &["get", "post"][..]),
+        ("/api/v1/payroll/profiles/{id}", &["get", "patch"][..]),
+        ("/api/v1/payroll/profiles/{id}/ledger", &["get"][..]),
+    ] {
+        let entry = paths
+            .get(path)
+            .unwrap_or_else(|| panic!("missing documented path {path}"));
+        for method in methods {
+            assert!(
+                entry.get(*method).is_some(),
+                "missing documented method {method} on {path}"
+            );
+        }
+    }
+
+    let tags = doc["tags"].as_array().expect("tags array");
+    assert!(
+        tags.iter().any(|t| t["name"] == "payroll"),
+        "missing payroll tag"
+    );
+
+    let schemas = &doc["components"]["schemas"];
+    assert_eq!(
+        schemas["PayFrequency"]["enum"],
+        json!(["monthly", "biweekly", "weekly", "daily"])
+    );
+
+    const DECIMAL_FIELDS: &[(&str, &[&str])] = &[
+        (
+            "PayrollProfileResponse",
+            &[
+                "base_salary",
+                "accrued_total",
+                "paid_total",
+                "allocated_total",
+                "payable_balance",
+                "advance_credit",
+                "net_balance",
+            ],
+        ),
+        (
+            "PayrollProfileSummaryResponse",
+            &[
+                "base_salary",
+                "accrued_total",
+                "paid_total",
+                "allocated_total",
+                "payable_balance",
+                "advance_credit",
+                "net_balance",
+            ],
+        ),
+        (
+            "PayrollProfileLedgerResponse",
+            &[
+                "accrued_total",
+                "paid_total",
+                "allocated_total",
+                "payable_balance",
+                "advance_credit",
+                "net_balance",
+            ],
+        ),
+        ("PayrollLedgerEntryResponse", &["debit", "credit"]),
+        ("CreatePayrollProfileRequest", &["base_salary"]),
+        ("UpdatePayrollProfileRequest", &["base_salary"]),
+    ];
+
+    for (schema_name, fields) in DECIMAL_FIELDS {
+        for field in *fields {
+            let raw = serde_json::to_string(&schemas[schema_name]["properties"][field])
+                .unwrap_or_else(|_| panic!("{schema_name}.{field} missing"));
+            assert!(
+                raw.contains("\"string\"")
+                    && !raw.contains("\"number\"")
+                    && !raw.contains("\"object\""),
+                "{schema_name}.{field} must be string: {raw}"
             );
         }
     }

@@ -99,6 +99,12 @@ impl Role {
     pub fn can_view_expenses_summary(self) -> bool {
         matches!(self, Role::Owner)
     }
+
+    /// Payroll profiles, employee salaries, and payroll operations are
+    /// owner-only confidential data.
+    pub fn can_manage_payroll(self) -> bool {
+        matches!(self, Role::Owner)
+    }
 }
 
 impl fmt::Display for Role {
@@ -180,6 +186,10 @@ impl User {
     pub fn can_view_expenses_summary(&self) -> bool {
         self.role.can_view_expenses_summary()
     }
+
+    pub fn can_manage_payroll(&self) -> bool {
+        self.role.can_manage_payroll()
+    }
 }
 
 /// Session lifetime. Sliding: each valid request extends it.
@@ -215,5 +225,11 @@ mod tests {
         assert!(!Role::Manager.can_manage_expense_categories());
         assert!(!Role::Manager.can_void_expenses());
         assert!(!Role::Manager.can_view_expenses_summary());
+    }
+
+    #[test]
+    fn payroll_capability_is_owner_only() {
+        assert!(Role::Owner.can_manage_payroll());
+        assert!(!Role::Manager.can_manage_payroll());
     }
 }
