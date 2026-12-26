@@ -115,6 +115,71 @@ test('linkedDocumentFromPayment resolves each linked operational document and fo
 	assert.equal(linkedDocumentFromPayment({}), null);
 });
 
+test('linkedDocumentFromPayment resolves expense documents with the EXP prefix', () => {
+	const expenseDoc = linkedDocumentFromPayment({ expense_doc_number: 7 });
+	assert.deepEqual(expenseDoc, { kind: 'expense', docNumber: 7 });
+	assert.equal(formatDocNumber(expenseDoc.kind, expenseDoc.docNumber, 'en'), 'EXP-000007');
+	assert.equal(formatDocNumber(expenseDoc.kind, expenseDoc.docNumber, 'es'), 'EXP-000007');
+	assert.equal(linkedDocumentFromPayment({ expense_doc_number: 0 }), null);
+	assert.equal(linkedDocumentFromPayment({ expense_doc_number: null }), null);
+	assert.equal(linkedDocumentFromPayment({ expense_doc_number: -1 }), null);
+	assert.deepEqual(
+		linkedDocumentFromPayment({ sale_doc_number: 12, expense_doc_number: 7 }),
+		{ kind: 'sale', docNumber: 12 }
+	);
+});
+
+test('linkedDocumentFromPayment applies document precedence across the full chain', () => {
+	assert.deepEqual(
+		linkedDocumentFromPayment({
+			sale_doc_number: 12,
+			purchase_doc_number: 3,
+			credit_note_doc_number: 4,
+			purchase_return_doc_number: 5,
+			expense_doc_number: 7
+		}),
+		{ kind: 'sale', docNumber: 12 }
+	);
+	assert.deepEqual(
+		linkedDocumentFromPayment({ purchase_return_doc_number: 5, expense_doc_number: 7 }),
+		{ kind: 'purchase_return', docNumber: 5 }
+	);
+	assert.deepEqual(
+		linkedDocumentFromPayment({ credit_note_doc_number: 3, expense_doc_number: 7 }),
+		{ kind: 'credit_note', docNumber: 3 }
+	);
+	assert.deepEqual(
+		linkedDocumentFromPayment({
+			sale_doc_number: 0,
+			purchase_doc_number: 0,
+			purchase_return_doc_number: 0,
+			expense_doc_number: 7
+		}),
+		{ kind: 'expense', docNumber: 7 }
+	);
+});
+
+test('expense document guards reject invalid numbers and format six-digit padding', () => {
+	const invalidExpenseDocNumbers = [
+		null,
+		undefined,
+		{} as unknown as number,
+		-3,
+		Number.NaN,
+		'7' as unknown as number
+	];
+	for (const value of invalidExpenseDocNumbers) {
+		assert.equal(linkedDocumentFromPayment({ expense_doc_number: value }), null);
+	}
+
+	assert.equal(formatDocNumber('expense', Number.POSITIVE_INFINITY, 'en'), null);
+	for (const locale of ['en', 'es'] as const) {
+		assert.equal(formatDocNumber('expense', 1, locale), 'EXP-000001');
+		assert.equal(formatDocNumber('expense', 999999, locale), 'EXP-999999');
+		assert.equal(formatDocNumber('expense', 1000000, locale), 'EXP-1000000');
+	}
+});
+
 test('counterpartyFromPayment identifies customer, supplier, or walk-in null', () => {
 	assert.deepEqual(counterpartyFromPayment({ customer_name: 'Alice' }), {
 		role: 'customer',

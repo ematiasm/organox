@@ -11,19 +11,22 @@ import type { ExpenseCategory, ExpenseListItem, ExpenseStatus } from './api/clie
 import {
 	MAX_EXPENSE_TENDERS,
 	activeExpensePaymentsCount,
+	activeMethodsForWallet,
 	buildExpenseListQuery,
 	buildExpenseUpdatePatch,
 	canEditExpenseMetadata,
 	canPayExpense,
 	canVoidExpense,
 	isExpenseOverdue,
+	isInvertedDateRange,
 	parseExpenseStatus,
 	popExpenseCursor,
 	pushExpenseCursor,
 	summarizeVisibleExpenses,
 	validateExpenseTenders,
 	visibleExpenseCategories,
-	voidExpenseBlockerReason
+	voidExpenseBlockerReason,
+	walletMovementExpenseSource
 } from './expenses.ts';
 
 function expenseItem(overrides: Partial<ExpenseListItem> = {}): ExpenseListItem {
@@ -452,6 +455,80 @@ test('validateExpenseTenders rejects malformed rows, excess count and overpaymen
 		ok: false,
 		error: 'too_many'
 	});
+});
+
+test('isInvertedDateRange flags only a fully specified range whose start is after its end', () => {
+	assert.equal(isInvertedDateRange('2026-01-01', '2026-01-31'), false);
+	assert.equal(isInvertedDateRange('2026-12-31', '2026-01-01'), true);
+	assert.equal(isInvertedDateRange('2026-02-01', '2026-02-01'), false);
+	assert.equal(isInvertedDateRange('2026-02-02', '2026-02-01'), true);
+	assert.equal(isInvertedDateRange(' 2026-02-02 ', ' 2026-02-01 '), true);
+	assert.equal(isInvertedDateRange('\t\n', '2026-01-01'), false);
+	assert.equal(isInvertedDateRange('', '2026-02-01'), false);
+	assert.equal(isInvertedDateRange('2026-02-02', ''), false);
+	assert.equal(isInvertedDateRange(null, '2026-02-01'), false);
+	assert.equal(isInvertedDateRange(null, null), false);
+	assert.equal(isInvertedDateRange(undefined, '2026-01-01'), false);
+	assert.equal(isInvertedDateRange(undefined, undefined), false);
+	assert.equal(isInvertedDateRange('2026-02-02', ' 2026-02-01 '), true);
+});
+
+test('activeMethodsForWallet keeps only active methods belonging to that wallet', () => {
+	const methods = [
+		{ id: 'm1', wallet_id: 'w1', is_active: true },
+		{ id: 'm2', wallet_id: 'w1', is_active: false },
+		{ id: 'm3', wallet_id: 'w2', is_active: true },
+		{ id: 'm4', wallet_id: 'w1', is_active: true }
+	];
+	assert.deepEqual(
+		activeMethodsForWallet(methods, 'w1').map((method) => method.id),
+		['m1', 'm4']
+	);
+	assert.deepEqual(activeMethodsForWallet(methods, 'w2').map((method) => method.id), ['m3']);
+	assert.deepEqual(activeMethodsForWallet(methods, 'w9'), []);
+	assert.deepEqual(activeMethodsForWallet([], 'w1'), []);
+});
+
+test('activeMethodsForWallet preserves API order and passes through extra fields', () => {
+	const methods = [
+		{ id: 'm3', wallet_id: 'w1', is_active: true, name: 'Cash box' },
+		{ id: 'm1', wallet_id: 'w1', is_active: false, name: 'Inactive box' },
+		{ id: 'm2', wallet_id: 'w2', is_active: true, name: 'Other wallet box' },
+		{ id: 'm0', wallet_id: 'w1', is_active: true, name: 'Second box' }
+	];
+	assert.deepEqual(activeMethodsForWallet(methods, 'w1'), [
+		{ id: 'm3', wallet_id: 'w1', is_active: true, name: 'Cash box' },
+		{ id: 'm0', wallet_id: 'w1', is_active: true, name: 'Second box' }
+	]);
+	assert.deepEqual(activeMethodsForWallet([], 'w1'), []);
+	assert.deepEqual(
+		activeMethodsForWallet([{ id: 'x', wallet_id: 'w1', is_active: false }], 'w1'),
+		[]
+	);
+});
+
+test('walletMovementExpenseSource resolves non-blank expense ids into expense sources', () => {
+	assert.deepEqual(walletMovementExpenseSource({ expense_id: 'exp-1' }), {
+		kind: 'expense',
+		id: 'exp-1'
+	});
+	assert.deepEqual(walletMovementExpenseSource({ expense_id: 'exp-42' }), {
+		kind: 'expense',
+		id: 'exp-42'
+	});
+	assert.deepEqual(walletMovementExpenseSource({ expense_id: '  exp-2  ' }), {
+		kind: 'expense',
+		id: 'exp-2'
+	});
+	assert.deepEqual(walletMovementExpenseSource({ expense_id: ' exp-43 ' }), {
+		kind: 'expense',
+		id: 'exp-43'
+	});
+	assert.equal(walletMovementExpenseSource({ expense_id: null }), null);
+	assert.equal(walletMovementExpenseSource({ expense_id: undefined }), null);
+	assert.equal(walletMovementExpenseSource({ expense_id: '   ' }), null);
+	assert.equal(walletMovementExpenseSource({ expense_id: '\t\n' }), null);
+	assert.equal(walletMovementExpenseSource({}), null);
 });
 
 test('validateExpenseTenders accepts deferred partial payments and exact full split', () => {

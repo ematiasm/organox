@@ -11,7 +11,7 @@ import { parseExpenseStatus } from '$lib/expenses';
 
 const PAGE_SIZE = 25;
 
-export type ExpensesTab = 'expenses' | 'categories';
+export type ExpensesTab = 'expenses' | 'categories' | 'summary';
 
 export type ExpenseFilters = {
 	q: string;
@@ -50,7 +50,11 @@ export async function load({
 	const isOwner = user.role === 'owner';
 	const requestedTab = url.searchParams.get('tab');
 	const tab: ExpensesTab =
-		requestedTab === 'categories' && isOwner ? 'categories' : 'expenses';
+		requestedTab === 'categories' && isOwner
+			? 'categories'
+			: requestedTab === 'summary' && isOwner
+				? 'summary'
+				: 'expenses';
 
 	const filters: ExpenseFilters = {
 		q: url.searchParams.get('q') ?? '',

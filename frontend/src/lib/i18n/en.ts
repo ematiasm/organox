@@ -724,7 +724,8 @@ export const en = {
 		quickExpenseFailed: 'Could not record the quick expense.',
 		quickExpenseNoMethods: 'This wallet has no active payment methods.',
 		quickExpenseNoCategories: 'No active expense categories are available.',
-		quickExpenseValidation: 'Select a category and method, and enter a positive amount.'
+		quickExpenseValidation: 'Select a category and method, and enter a positive amount.',
+		viewExpense: 'View expense'
 	},
 	operationalPayments: {
 		title: 'Payments',
@@ -1764,7 +1765,11 @@ export const en = {
 			consolidatedOutflows: 'Consolidated outflows',
 			operatingTotal: 'Operating expenses',
 			purchasesNetTotal: 'Merchandise purchases (net)',
-			totalOutflows: 'Total outflows'
+			totalOutflows: 'Total outflows',
+			businessToday: 'Business date: {date}',
+			invalidRange: 'The start date cannot be after the end date.',
+			voidedExcluded: 'Voided expenses are excluded.',
+			purchasesNote: 'Completed merchandise purchases, net of non-reversed returns.'
 		}
 	},
 	reports: {

@@ -727,7 +727,8 @@ export const es = {
 		quickExpenseNoMethods: 'Esta billetera no tiene métodos de pago activos.',
 		quickExpenseNoCategories: 'No hay categorías de gasto activas disponibles.',
 		quickExpenseValidation:
-			'Elige una categoría y un método, e ingresa un monto mayor a cero.'
+			'Elige una categoría y un método, e ingresa un monto mayor a cero.',
+		viewExpense: 'Ver gasto'
 	},
 	operationalPayments: {
 		title: 'Pagos',
@@ -1773,7 +1774,12 @@ export const es = {
 			consolidatedOutflows: 'Egresos consolidados',
 			operatingTotal: 'Gastos operativos',
 			purchasesNetTotal: 'Compras de mercadería (netas)',
-			totalOutflows: 'Total de egresos'
+			totalOutflows: 'Total de egresos',
+			businessToday: 'Fecha comercial: {date}',
+			invalidRange: 'La fecha desde no puede ser posterior a la fecha hasta.',
+			voidedExcluded: 'Los gastos anulados se excluyen.',
+			purchasesNote:
+				'Compras de mercadería completadas, netas de devoluciones no revertidas.'
 		}
 	},
 	reports: {

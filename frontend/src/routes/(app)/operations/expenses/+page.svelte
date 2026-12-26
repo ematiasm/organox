@@ -5,6 +5,7 @@
 	import ExpenseCategoriesTab from '$lib/components/expenses/expense-categories-tab.svelte';
 	import ExpenseCreateDialog from '$lib/components/expenses/expense-create-dialog.svelte';
 	import ExpenseDetailDrawer from '$lib/components/expenses/expense-detail-drawer.svelte';
+	import ExpenseSummaryTab from '$lib/components/expenses/expense-summary-tab.svelte';
 	import { Badge, type BadgeVariant } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Card, CardContent } from '$lib/components/ui/card';
@@ -171,6 +172,8 @@
 		selectedExpenseId = null;
 		if (next === 'categories' && data.isOwner) {
 			void goto('/operations/expenses?tab=categories');
+		} else if (next === 'summary' && data.isOwner) {
+			void goto('/operations/expenses?tab=summary');
 		} else if (next === 'expenses') {
 			void goto('/operations/expenses');
 		}
@@ -246,6 +249,7 @@
 		<TabsTrigger value="expenses">{t('expenses.tabs.expenses')}</TabsTrigger>
 		{#if data.isOwner}
 			<TabsTrigger value="categories">{t('expenses.tabs.categories')}</TabsTrigger>
+			<TabsTrigger value="summary">{t('expenses.tabs.summary')}</TabsTrigger>
 		{/if}
 	</TabsList>
 
@@ -542,6 +546,9 @@
 				loadError={data.loadErrors.allCategories}
 				onChanged={onCategoriesChanged}
 			/>
+		</TabsContent>
+		<TabsContent value="summary">
+			<ExpenseSummaryTab />
 		</TabsContent>
 	{/if}
 </Tabs>

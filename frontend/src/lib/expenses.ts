@@ -325,3 +325,29 @@ function optionalTrimmed(value: string | null | undefined): string | undefined {
 	const trimmed = value.trim();
 	return trimmed === '' ? undefined : trimmed;
 }
+
+/** Whether a fully specified date range starts after its end (`422` from the API). */
+export function isInvertedDateRange(
+	dateFrom: string | null | undefined,
+	dateTo: string | null | undefined
+): boolean {
+	const from = optionalTrimmed(dateFrom);
+	const to = optionalTrimmed(dateTo);
+	if (!from || !to) return false;
+	return from > to;
+}
+
+/** Active payment methods that belong to the given wallet, preserving API order. */
+export function activeMethodsForWallet<
+	T extends { id: string; wallet_id: string; is_active: boolean }
+>(methods: ReadonlyArray<T>, walletId: string): T[] {
+	return methods.filter((method) => method.wallet_id === walletId && method.is_active);
+}
+
+/** Drill-down source for a wallet movement that belongs to an `EXP-XXXXXX` expense. */
+export function walletMovementExpenseSource(movement: {
+	expense_id?: string | null;
+}): { kind: 'expense'; id: string } | null {
+	const id = optionalTrimmed(movement.expense_id);
+	return id ? { kind: 'expense', id } : null;
+}

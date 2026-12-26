@@ -148,6 +148,7 @@ export function linkedDocumentFromPayment(payment: {
 	purchase_doc_number?: number | null;
 	credit_note_doc_number?: number | null;
 	purchase_return_doc_number?: number | null;
+	expense_doc_number?: number | null;
 }): { kind: DocNumberKind; docNumber: number } | null {
 	if (typeof payment.sale_doc_number === 'number' && payment.sale_doc_number > 0) {
 		return { kind: 'sale', docNumber: payment.sale_doc_number };
@@ -163,6 +164,9 @@ export function linkedDocumentFromPayment(payment: {
 		payment.purchase_return_doc_number > 0
 	) {
 		return { kind: 'purchase_return', docNumber: payment.purchase_return_doc_number };
+	}
+	if (typeof payment.expense_doc_number === 'number' && payment.expense_doc_number > 0) {
+		return { kind: 'expense', docNumber: payment.expense_doc_number };
 	}
 	return null;
 }
