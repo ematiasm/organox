@@ -695,10 +695,12 @@ export interface paths {
         put?: never;
         /**
          * Reverse a standalone operational payment via an auditable contra-entry.
-         * @description Allowed only for standalone counterparty payments and documented expense
-         *     payments (`customer_receipt`, `customer_credit_refund`, `supplier_payment`,
-         *     `supplier_credit_refund`, `expense_payment`). Document-coupled payments
-         *     (`sale_payment`, `purchase_payment`, `credit_note_refund`,
+         * @description Allowed for standalone counterparty payments, documented expense payments,
+         *     and `owner`-only employee payroll payments (`customer_receipt`,
+         *     `customer_credit_refund`, `supplier_payment`, `supplier_credit_refund`,
+         *     `expense_payment`, `employee_payment`). A `manager` reversing an
+         *     `employee_payment` receives `403 Forbidden` before any mutation. Document-coupled
+         *     payments (`sale_payment`, `purchase_payment`, `credit_note_refund`,
          *     `purchase_return_refund`) are rejected with `409 Conflict`.
          */
         post: operations["payments_reverse_payment"];
@@ -2107,14 +2109,15 @@ export interface paths {
         put?: never;
         /**
          * Record money leaving or entering a wallet by hand.
-         * @description All eleven system-owned kinds — `sale_payment`, `sale_refund`,
+         * @description All twelve system-owned kinds — `sale_payment`, `sale_refund`,
          *     `account_payment`, `account_payment_refund`, `purchase_payment`,
          *     `purchase_refund`, `supplier_account_payment`, `supplier_account_refund`,
-         *     `expense`, `reversal_in`, and `reversal_out` — are rejected with 422:
-         *     an expense is recorded in the Expenses module, and money that belongs to a
-         *     sale, a purchase, a return, an account, or a contra-entry reversal enters
-         *     or leaves the ledger only through the flow that also writes its counterpart,
-         *     never by hand.
+         *     `payroll_payment`, `expense`, `reversal_in`, and `reversal_out` — are
+         *     rejected with 422: an expense is recorded in the Expenses module, an
+         *     employee payment in the Payroll module, and money that belongs to a sale, a
+         *     purchase, a return, an account, or a contra-entry reversal enters or leaves
+         *     the ledger only through the flow that also writes its counterpart, never by
+         *     hand.
          */
         post: operations["payments_record_manual_movement"];
         delete?: never;
@@ -3371,12 +3374,13 @@ export interface components {
              * @description `adjustment_in` or `adjustment_out`. The retired `expense` kind and the
              *     system-owned kinds `sale_payment`, `sale_refund`, `account_payment`,
              *     `account_payment_refund`, `purchase_payment`, `purchase_refund`,
-             *     `supplier_account_payment`, `supplier_account_refund`, `reversal_in`,
-             *     and `reversal_out` are rejected: an expense is recorded in the Expenses
-             *     module, and other money is recorded by charging or returning a sale,
-             *     collecting or refunding a customer's account, completing a purchase,
-             *     recording a purchase return, paying or refunding a supplier's account,
-             *     or reversing a document or payment — never by hand.
+             *     `supplier_account_payment`, `supplier_account_refund`, `payroll_payment`,
+             *     `reversal_in`, and `reversal_out` are rejected: an expense is recorded in
+             *     the Expenses module, an employee payment in the Payroll module, and
+             *     other money is recorded by charging or returning a sale, collecting or
+             *     refunding a customer's account, completing a purchase, recording a
+             *     purchase return, paying or refunding a supplier's account, or reversing
+             *     a document or payment — never by hand.
              */
             kind: components["schemas"]["WalletMovementKind"];
             note?: string | null;
@@ -3483,6 +3487,7 @@ export interface components {
             direction: components["schemas"]["PaymentDirection"];
             /** Format: int64 */
             doc_number: number;
+            employee_name?: string | null;
             /** Format: int64 */
             expense_doc_number?: number | null;
             /** Format: uuid */
@@ -3552,6 +3557,7 @@ export interface components {
             direction: components["schemas"]["PaymentDirection"];
             /** Format: int64 */
             doc_number: number;
+            employee_name?: string | null;
             /** Format: int64 */
             expense_doc_number?: number | null;
             /** Format: uuid */
@@ -5872,12 +5878,17 @@ export interface components {
          *     plus debit/credit direction on the wallet's `cash_leg` line).
          * @enum {string}
          */
-        WalletMovementKind: "sale_payment" | "sale_refund" | "account_payment" | "account_payment_refund" | "purchase_payment" | "purchase_refund" | "supplier_account_payment" | "supplier_account_refund" | "expense" | "adjustment_in" | "adjustment_out" | "reversal_in" | "reversal_out";
+        WalletMovementKind: "sale_payment" | "sale_refund" | "account_payment" | "account_payment_refund" | "purchase_payment" | "purchase_refund" | "supplier_account_payment" | "supplier_account_refund" | "payroll_payment" | "expense" | "adjustment_in" | "adjustment_out" | "reversal_in" | "reversal_out";
         WalletMovementResponse: {
             /** @description Always positive; the kind carries the sign. */
             amount: string;
             /** Format: date-time */
             created_at: string;
+            /**
+             * @description Employee display name for `owner` viewers on a payroll payment or its
+             *     reversal; `null` otherwise or when redacted.
+             */
+            employee_name?: string | null;
             /**
              * Format: uuid
              * @description Expense document id (`expenses.id`) when this movement belongs to an
@@ -5910,6 +5921,25 @@ export interface components {
              *     which payment method was used.
              */
             payment_method_id?: string | null;
+            /**
+             * Format: uuid
+             * @description Payroll profile id (`payroll_profiles.id`) for `owner` viewers on a
+             *     payroll payment or its reversal; `null` for other movements or when
+             *     redacted from `manager` viewers.
+             */
+            payroll_profile_id?: string | null;
+            /**
+             * Format: int64
+             * @description Sequential payroll settlement document number, or `null` when unlinked
+             *     or redacted from `manager` viewers.
+             */
+            payroll_settlement_doc_number?: number | null;
+            /**
+             * Format: uuid
+             * @description Payroll settlement id (`payroll_settlements.id`) when the payroll
+             *     payment targets a settlement; `null` otherwise or when redacted.
+             */
+            payroll_settlement_id?: string | null;
             /**
              * Format: uuid
              * @description Set for a `purchase_payment` or `purchase_refund`: which purchase this
@@ -8097,7 +8127,9 @@ export interface operations {
                 /**
                  * @description Case-insensitive substring search across payment `doc_number` (raw or
                  *     `PAY-`/`PAG-` prefixed), tender `reference_number`, tender/payment `note`,
-                 *     customer name, and supplier name.
+                 *     customer name, and supplier name. For `owner` callers it also searches
+                 *     employee name and payroll settlement document numbers on payroll
+                 *     payments; those fields are never searchable for `manager` callers.
                  */
                 q?: string;
                 /** @description Maximum number of payments to return (default 50, clamped to 1..=200). */
@@ -8208,6 +8240,15 @@ export interface operations {
             };
             /** @description No session */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can reverse an employee payment */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

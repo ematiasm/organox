@@ -108,6 +108,19 @@ pub struct WalletMovementResponse {
     /// Sequential operational payment document number (`payments.doc_number`),
     /// or `null` when no operational payment header is linked.
     pub payment_doc_number: Option<i64>,
+    /// Payroll profile id (`payroll_profiles.id`) for `owner` viewers on a
+    /// payroll payment or its reversal; `null` for other movements or when
+    /// redacted from `manager` viewers.
+    pub payroll_profile_id: Option<Uuid>,
+    /// Payroll settlement id (`payroll_settlements.id`) when the payroll
+    /// payment targets a settlement; `null` otherwise or when redacted.
+    pub payroll_settlement_id: Option<Uuid>,
+    /// Sequential payroll settlement document number, or `null` when unlinked
+    /// or redacted from `manager` viewers.
+    pub payroll_settlement_doc_number: Option<i64>,
+    /// Employee display name for `owner` viewers on a payroll payment or its
+    /// reversal; `null` otherwise or when redacted.
+    pub employee_name: Option<String>,
     /// Expense document id (`expenses.id`) when this movement belongs to an
     /// expense accrual, payment, or reversal; `null` otherwise.
     pub expense_id: Option<Uuid>,
@@ -142,7 +155,9 @@ pub struct ListOperationalPaymentsQuery {
     pub to: Option<DateTime<Utc>>,
     /// Case-insensitive substring search across payment `doc_number` (raw or
     /// `PAY-`/`PAG-` prefixed), tender `reference_number`, tender/payment `note`,
-    /// customer name, and supplier name.
+    /// customer name, and supplier name. For `owner` callers it also searches
+    /// employee name and payroll settlement document numbers on payroll
+    /// payments; those fields are never searchable for `manager` callers.
     pub q: Option<String>,
     /// Maximum number of payments to return (default 50, clamped to 1..=200).
     pub limit: Option<i64>,
@@ -190,6 +205,7 @@ pub struct OperationalPaymentListItemResponse {
     pub expense_id: Option<Uuid>,
     pub expense_doc_number: Option<i64>,
     pub payroll_profile_id: Option<Uuid>,
+    pub employee_name: Option<String>,
     pub payroll_settlement_id: Option<Uuid>,
     pub payroll_settlement_doc_number: Option<i64>,
     pub tenders_count: i64,
@@ -244,6 +260,7 @@ pub struct OperationalPaymentDetailResponse {
     pub expense_id: Option<Uuid>,
     pub expense_doc_number: Option<i64>,
     pub payroll_profile_id: Option<Uuid>,
+    pub employee_name: Option<String>,
     pub payroll_settlement_id: Option<Uuid>,
     pub payroll_settlement_doc_number: Option<i64>,
     pub note: Option<String>,
@@ -319,12 +336,13 @@ pub struct ManualMovementRequest {
     /// `adjustment_in` or `adjustment_out`. The retired `expense` kind and the
     /// system-owned kinds `sale_payment`, `sale_refund`, `account_payment`,
     /// `account_payment_refund`, `purchase_payment`, `purchase_refund`,
-    /// `supplier_account_payment`, `supplier_account_refund`, `reversal_in`,
-    /// and `reversal_out` are rejected: an expense is recorded in the Expenses
-    /// module, and other money is recorded by charging or returning a sale,
-    /// collecting or refunding a customer's account, completing a purchase,
-    /// recording a purchase return, paying or refunding a supplier's account,
-    /// or reversing a document or payment — never by hand.
+    /// `supplier_account_payment`, `supplier_account_refund`, `payroll_payment`,
+    /// `reversal_in`, and `reversal_out` are rejected: an expense is recorded in
+    /// the Expenses module, an employee payment in the Payroll module, and
+    /// other money is recorded by charging or returning a sale, collecting or
+    /// refunding a customer's account, completing a purchase, recording a
+    /// purchase return, paying or refunding a supplier's account, or reversing
+    /// a document or payment — never by hand.
     pub kind: WalletMovementKind,
     #[schema(value_type = String, example = "1200.00")]
     pub amount: Decimal,
@@ -365,9 +383,10 @@ pub struct ReversePaymentRequest {
 )]
 async fn list_payments(
     State(state): State<AppState>,
-    _user: AuthUser,
+    user: AuthUser,
     AppQuery(query): AppQuery<ListOperationalPaymentsQuery>,
 ) -> Result<Json<OperationalPaymentsPageResponse>, AppError> {
+    let can_manage_payroll = user.role().can_manage_payroll();
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0).max(0);
     let filter = OperationalPaymentsFilter {
@@ -384,7 +403,7 @@ async fn list_payments(
         offset,
     };
 
-    let page = service::list_operational_payments(&state.pool, &filter).await?;
+    let page = service::list_operational_payments(&state.pool, &filter, can_manage_payroll).await?;
     Ok(Json(OperationalPaymentsPageResponse {
         items: page
             .items
@@ -414,19 +433,22 @@ async fn list_payments(
 )]
 async fn get_payment(
     State(state): State<AppState>,
-    _user: AuthUser,
+    user: AuthUser,
     AppPath(id): AppPath<Uuid>,
 ) -> Result<Json<OperationalPaymentDetailResponse>, AppError> {
-    let payment = service::get_operational_payment(&state.pool, id).await?;
+    let payment =
+        service::get_operational_payment(&state.pool, id, user.role().can_manage_payroll()).await?;
     Ok(Json(to_operational_payment_detail_response(payment)))
 }
 
 /// Reverse a standalone operational payment via an auditable contra-entry.
 ///
-/// Allowed only for standalone counterparty payments and documented expense
-/// payments (`customer_receipt`, `customer_credit_refund`, `supplier_payment`,
-/// `supplier_credit_refund`, `expense_payment`). Document-coupled payments
-/// (`sale_payment`, `purchase_payment`, `credit_note_refund`,
+/// Allowed for standalone counterparty payments, documented expense payments,
+/// and `owner`-only employee payroll payments (`customer_receipt`,
+/// `customer_credit_refund`, `supplier_payment`, `supplier_credit_refund`,
+/// `expense_payment`, `employee_payment`). A `manager` reversing an
+/// `employee_payment` receives `403 Forbidden` before any mutation. Document-coupled
+/// payments (`sale_payment`, `purchase_payment`, `credit_note_refund`,
 /// `purchase_return_refund`) are rejected with `409 Conflict`.
 #[utoipa::path(
     post,
@@ -438,6 +460,8 @@ async fn get_payment(
     responses(
         (status = 200, description = "Operational payment reversed (or idempotent replay)", body = OperationalPaymentDetailResponse),
         (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 403, description = "Only owners can reverse an employee payment", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 404, description = "Operational payment not found", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -460,6 +484,7 @@ async fn reverse_payment(
             reason: body.reason,
             idempotency_key: body.idempotency_key,
             actor_id: user.id(),
+            can_manage_payroll: user.role().can_manage_payroll(),
         },
     )
     .await?;
@@ -597,25 +622,33 @@ async fn update_wallet(
 )]
 async fn list_wallet_movements(
     State(state): State<AppState>,
-    _user: AuthUser,
+    user: AuthUser,
     AppPath(id): AppPath<Uuid>,
     AppQuery(query): AppQuery<ListMovementsQuery>,
 ) -> Result<Json<Vec<WalletMovementResponse>>, AppError> {
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    let rows = service::list_movements(&state.pool, id, limit, query.before_id).await?;
+    let rows = service::list_movements_for_viewer(
+        &state.pool,
+        id,
+        limit,
+        query.before_id,
+        user.role().can_manage_payroll(),
+    )
+    .await?;
     Ok(Json(rows.into_iter().map(to_movement_response).collect()))
 }
 
 /// Record money leaving or entering a wallet by hand.
 ///
-/// All eleven system-owned kinds — `sale_payment`, `sale_refund`,
+/// All twelve system-owned kinds — `sale_payment`, `sale_refund`,
 /// `account_payment`, `account_payment_refund`, `purchase_payment`,
 /// `purchase_refund`, `supplier_account_payment`, `supplier_account_refund`,
-/// `expense`, `reversal_in`, and `reversal_out` — are rejected with 422:
-/// an expense is recorded in the Expenses module, and money that belongs to a
-/// sale, a purchase, a return, an account, or a contra-entry reversal enters
-/// or leaves the ledger only through the flow that also writes its counterpart,
-/// never by hand.
+/// `payroll_payment`, `expense`, `reversal_in`, and `reversal_out` — are
+/// rejected with 422: an expense is recorded in the Expenses module, an
+/// employee payment in the Payroll module, and money that belongs to a sale, a
+/// purchase, a return, an account, or a contra-entry reversal enters or leaves
+/// the ledger only through the flow that also writes its counterpart, never by
+/// hand.
 #[utoipa::path(
     post,
     operation_id = "payments_record_manual_movement",
@@ -794,6 +827,10 @@ fn to_movement_response(row: WalletMovement) -> WalletMovementResponse {
         payment_method_id: row.payment_method_id,
         payment_id: row.payment_id,
         payment_doc_number: row.payment_doc_number,
+        payroll_profile_id: row.payroll_profile_id,
+        payroll_settlement_id: row.payroll_settlement_id,
+        payroll_settlement_doc_number: row.payroll_settlement_doc_number,
+        employee_name: row.employee_name,
         expense_id: row.expense_id,
         reference_number: row.reference_number,
         note: row.note,
@@ -843,6 +880,7 @@ fn to_operational_payment_list_item_response(
         expense_id: item.expense_id,
         expense_doc_number: item.expense_doc_number,
         payroll_profile_id: item.payroll_profile_id,
+        employee_name: item.employee_name,
         payroll_settlement_id: item.payroll_settlement_id,
         payroll_settlement_doc_number: item.payroll_settlement_doc_number,
         tenders_count: item.tenders_count,
@@ -884,6 +922,7 @@ fn to_operational_payment_detail_response(
         expense_id: payment.expense_id,
         expense_doc_number: payment.expense_doc_number,
         payroll_profile_id: payment.payroll_profile_id,
+        employee_name: payment.employee_name,
         payroll_settlement_id: payment.payroll_settlement_id,
         payroll_settlement_doc_number: payment.payroll_settlement_doc_number,
         note: payment.note,
@@ -914,6 +953,7 @@ impl From<PaymentsError> for AppError {
             PaymentsError::NameTaken => {
                 AppError::Conflict("the name is already in use".to_string())
             }
+            PaymentsError::PayrollAccessRequired => AppError::Forbidden,
             PaymentsError::AccountBusy
             | PaymentsError::PaymentNotReversible(_)
             | PaymentsError::AlreadyReversed

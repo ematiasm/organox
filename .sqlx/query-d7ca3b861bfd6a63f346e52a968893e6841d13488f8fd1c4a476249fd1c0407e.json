@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT DISTINCT jl.account_id\n            FROM journal_lines jl\n            JOIN ledger_accounts la ON la.id = jl.account_id\n            WHERE jl.entry_id = $1 AND la.kind = 'wallet'\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "account_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d7ca3b861bfd6a63f346e52a968893e6841d13488f8fd1c4a476249fd1c0407e"
+}

@@ -293,6 +293,7 @@ export const en = {
 			purchaseRefund: 'Purchase refund',
 			supplierAccountPayment: 'Supplier account payment',
 			supplierCreditRefund: 'Supplier credit refund',
+			payrollPayment: 'Employee payment',
 			expense: 'Expense',
 			adjustmentIn: 'Adjustment in',
 			adjustmentOut: 'Adjustment out',

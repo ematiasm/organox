@@ -1,20 +1,21 @@
 //! Transactional contra-entry reversal for standalone operational account
 //! payments (`customer_receipt`, `customer_credit_refund`, `supplier_payment`,
-//! `supplier_credit_refund`) and expense payments (`expense_payment`).
-//! Employee payroll payments (`employee_payment`) are rejected until their
-//! owner-only reversal flow is wired.
+//! `supplier_credit_refund`), expense payments (`expense_payment`), and
+//! owner-only employee payroll payments (`employee_payment`).
 //!
 //! # Lock order
 //!
-//! Acquires the counterparty AR/AP or `expenses_payable` `ledger_account_id`
-//! advisory lock (via [`crate::ledger::lock_account`] with
-//! `SET LOCAL lock_timeout = '5s'`) before
-//! checking idempotency, safety guards, and locking the target
-//! `journal_entries` row `FOR UPDATE` inside [`crate::ledger::post_reversal`].
-//! This strictly matches the global lock hierarchy
-//! (`document -> products -> party ledger account -> journal entry`), preventing
-//! deadlocks against concurrent checkouts, receipts, credit refunds, credit
-//! notes, and purchase returns.
+//! Acquires the counterparty AR/AP, `expenses_payable`, or `employee_ap`
+//! `ledger_account_id` advisory lock (via [`crate::ledger::lock_account`] with
+//! `SET LOCAL lock_timeout = '5s'`) before checking idempotency, safety guards,
+//! and locking the target `journal_entries` row `FOR UPDATE` inside
+//! [`crate::ledger::post_reversal`]. An `employee_payment` reversal locks the
+//! employee account and every wallet account touched by its tenders in
+//! ascending account-id order so concurrent settlement/payment flows cannot
+//! deadlock against it. This matches the global lock hierarchy
+//! (`document -> products -> party ledger account -> wallet accounts -> journal
+//! entry`), preventing deadlocks against concurrent checkouts, receipts, credit
+//! refunds, credit notes, and purchase returns.
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -34,6 +35,9 @@ pub enum PaymentReversalError {
 
     #[error("the counterparty account is busy, retry")]
     AccountBusy,
+
+    #[error("only owners can reverse employee payments")]
+    PayrollAccessRequired,
 
     #[error("this payment has already been reversed")]
     AlreadyReversed,
@@ -76,7 +80,8 @@ fn ensure_reversible_kind(kind: OperationalPaymentKind) -> Result<(), &'static s
         | OperationalPaymentKind::CustomerCreditRefund
         | OperationalPaymentKind::SupplierPayment
         | OperationalPaymentKind::SupplierCreditRefund
-        | OperationalPaymentKind::ExpensePayment => Ok(()),
+        | OperationalPaymentKind::ExpensePayment
+        | OperationalPaymentKind::EmployeePayment => Ok(()),
         OperationalPaymentKind::SalePayment => Err(
             "sale payments cannot be reversed directly; issue a credit note to correct a completed sale",
         ),
@@ -89,10 +94,31 @@ fn ensure_reversible_kind(kind: OperationalPaymentKind) -> Result<(), &'static s
         OperationalPaymentKind::PurchaseReturnRefund => Err(
             "purchase return refunds cannot be reversed directly; reverse the purchase return instead",
         ),
-        OperationalPaymentKind::EmployeePayment => {
-            Err("employee payment reversals are not supported yet")
+    }
+}
+
+/// Reject an `employee_payment` reversal by a role without payroll access
+/// before any validation, lock, or mutation runs.
+pub async fn ensure_payment_reversal_allowed(
+    pool: &PgPool,
+    payment_id: Uuid,
+    can_manage_payroll: bool,
+) -> Result<(), PaymentReversalError> {
+    if can_manage_payroll {
+        return Ok(());
+    }
+    let kind = sqlx::query_scalar!("SELECT kind FROM payments WHERE id = $1", payment_id)
+        .fetch_optional(pool)
+        .await?;
+    if let Some(kind) = kind {
+        let kind: OperationalPaymentKind = kind
+            .parse()
+            .map_err(|err| PaymentReversalError::Internal(RepoError::InvalidPaymentData(err)))?;
+        if kind == OperationalPaymentKind::EmployeePayment {
+            return Err(PaymentReversalError::PayrollAccessRequired);
         }
     }
+    Ok(())
 }
 
 /// Returns `true` when reversing `entry_id` would reduce active allocated paid
@@ -250,6 +276,7 @@ pub async fn reverse_operational_payment(
     reason: &str,
     idempotency_key: Option<&str>,
     actor_id: Uuid,
+    can_manage_payroll: bool,
 ) -> Result<OperationalPaymentDetail, PaymentReversalError> {
     let mut tx = pool.begin().await?;
 
@@ -257,10 +284,12 @@ pub async fn reverse_operational_payment(
         r#"
         SELECT p.kind,
                p.journal_entry_id,
-               COALESCE(c.ledger_account_id, s.ledger_account_id) AS "party_account_id?"
+               COALESCE(c.ledger_account_id, s.ledger_account_id) AS "party_account_id?",
+               pp.ledger_account_id AS "payroll_account_id?"
         FROM payments p
         LEFT JOIN customers c ON c.id = p.customer_id
         LEFT JOIN suppliers s ON s.id = p.supplier_id
+        LEFT JOIN payroll_profiles pp ON pp.id = p.payroll_profile_id
         WHERE p.id = $1
         "#,
         payment_id
@@ -273,10 +302,18 @@ pub async fn reverse_operational_payment(
         .kind
         .parse()
         .map_err(|err| PaymentReversalError::Internal(RepoError::InvalidPaymentData(err)))?;
+    if kind == OperationalPaymentKind::EmployeePayment && !can_manage_payroll {
+        return Err(PaymentReversalError::PayrollAccessRequired);
+    }
     ensure_reversible_kind(kind).map_err(PaymentReversalError::PaymentNotReversible)?;
 
     let party_account_id = match kind {
         OperationalPaymentKind::ExpensePayment => crate::ledger::EXPENSES_PAYABLE_ACCOUNT_ID,
+        OperationalPaymentKind::EmployeePayment => payment.payroll_account_id.ok_or_else(|| {
+            PaymentReversalError::Internal(RepoError::Database(sqlx::Error::Protocol(format!(
+                "employee payment {payment_id} has no payroll ledger account"
+            ))))
+        })?,
         _ => payment.party_account_id.ok_or_else(|| {
             PaymentReversalError::Internal(RepoError::Database(sqlx::Error::Protocol(format!(
                 "standalone operational payment {payment_id} has no counterparty ledger account"
@@ -284,12 +321,35 @@ pub async fn reverse_operational_payment(
         })?,
     };
 
+    let mut account_ids = vec![party_account_id];
+    if kind == OperationalPaymentKind::EmployeePayment {
+        let wallet_account_ids = sqlx::query_scalar!(
+            r#"
+            SELECT DISTINCT jl.account_id
+            FROM journal_lines jl
+            JOIN ledger_accounts la ON la.id = jl.account_id
+            WHERE jl.entry_id = $1 AND la.kind = 'wallet'
+            "#,
+            payment.journal_entry_id
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        account_ids.extend(wallet_account_ids);
+        account_ids.sort();
+        account_ids.dedup();
+    }
+
     sqlx::query!("SET LOCAL lock_timeout = '5s'")
         .execute(&mut *tx)
         .await?;
-    let _account_lock = ledger::lock_account(&mut tx, party_account_id)
-        .await
-        .map_err(map_lock_error)?;
+    let mut _account_locks = Vec::with_capacity(account_ids.len());
+    for account_id in account_ids {
+        _account_locks.push(
+            ledger::lock_account(&mut tx, account_id)
+                .await
+                .map_err(map_lock_error)?,
+        );
+    }
 
     let idempotency_hash = idempotency_key
         .map(|_| ledger::reversal_idempotency_hash(payment.journal_entry_id, reason));
@@ -308,9 +368,10 @@ pub async fn reverse_operational_payment(
         if existing.idempotency_hash.as_deref() != idempotency_hash.as_deref() {
             return Err(PaymentReversalError::IdempotencyConflict);
         }
-        let detail = operational_reads::get_operational_payment_in(&mut tx, payment_id)
-            .await?
-            .ok_or(PaymentReversalError::PaymentNotFound)?;
+        let detail =
+            operational_reads::get_operational_payment_in(&mut tx, payment_id, can_manage_payroll)
+                .await?
+                .ok_or(PaymentReversalError::PaymentNotFound)?;
         tx.commit().await?;
         return Ok(detail);
     }
@@ -375,9 +436,10 @@ pub async fn reverse_operational_payment(
         ReversalError::Database(sql) => PaymentReversalError::Internal(RepoError::Database(sql)),
     })?;
 
-    let detail = operational_reads::get_operational_payment_in(&mut tx, payment_id)
-        .await?
-        .ok_or(PaymentReversalError::PaymentNotFound)?;
+    let detail =
+        operational_reads::get_operational_payment_in(&mut tx, payment_id, can_manage_payroll)
+            .await?
+            .ok_or(PaymentReversalError::PaymentNotFound)?;
     tx.commit().await?;
     Ok(detail)
 }
@@ -394,6 +456,7 @@ mod tests {
             OperationalPaymentKind::SupplierPayment,
             OperationalPaymentKind::SupplierCreditRefund,
             OperationalPaymentKind::ExpensePayment,
+            OperationalPaymentKind::EmployeePayment,
         ] {
             assert!(
                 ensure_reversible_kind(allowed).is_ok(),
@@ -406,7 +469,6 @@ mod tests {
             OperationalPaymentKind::PurchasePayment,
             OperationalPaymentKind::CreditNoteRefund,
             OperationalPaymentKind::PurchaseReturnRefund,
-            OperationalPaymentKind::EmployeePayment,
         ] {
             assert!(
                 ensure_reversible_kind(rejected).is_err(),

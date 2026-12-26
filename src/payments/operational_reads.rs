@@ -70,6 +70,7 @@ pub struct OperationalPaymentListItem {
     pub payroll_profile_id: Option<Uuid>,
     pub payroll_settlement_id: Option<Uuid>,
     pub payroll_settlement_doc_number: Option<i64>,
+    pub employee_name: Option<String>,
     pub tenders_count: i64,
     pub payment_method_names: Vec<String>,
     pub wallet_names: Vec<String>,
@@ -109,6 +110,7 @@ pub struct OperationalPaymentDetail {
     pub payroll_profile_id: Option<Uuid>,
     pub payroll_settlement_id: Option<Uuid>,
     pub payroll_settlement_doc_number: Option<i64>,
+    pub employee_name: Option<String>,
     pub note: Option<String>,
     pub is_reversed: bool,
     pub reversal_entry_id: Option<Uuid>,
@@ -199,6 +201,7 @@ async fn count_operational_payments(
     pool: &PgPool,
     filter: &OperationalPaymentsFilter,
     q_pattern: Option<&[String]>,
+    can_manage_payroll: bool,
 ) -> Result<i64, RepoError> {
     let row = sqlx::query!(
         r#"
@@ -206,6 +209,9 @@ async fn count_operational_payments(
         FROM payments p
         LEFT JOIN customers c ON c.id = p.customer_id
         LEFT JOIN suppliers sup ON sup.id = p.supplier_id
+        LEFT JOIN payroll_profiles pp ON pp.id = p.payroll_profile_id
+        LEFT JOIN users emp ON emp.id = pp.user_id
+        LEFT JOIN payroll_settlements ps ON ps.id = p.payroll_settlement_id
         WHERE ($1::text IS NULL OR p.kind = $1)
           AND ($2::text IS NULL OR p.direction = $2)
           AND (
@@ -237,9 +243,25 @@ async fn count_operational_payments(
                   p.doc_number::text,
                   'PAY-' || p.doc_number::text,
                   'PAG-' || p.doc_number::text,
-                  p.note,
+                  CASE
+                      WHEN $10::boolean OR p.kind <> 'employee_payment' THEN p.note
+                  END,
                   c.name,
                   sup.name,
+                  CASE
+                      WHEN $10::boolean OR p.kind <> 'employee_payment' THEN emp.display_name
+                  END,
+                  CASE
+                      WHEN $10::boolean OR p.kind <> 'employee_payment' THEN ps.doc_number::text
+                  END,
+                  CASE
+                      WHEN $10::boolean OR p.kind <> 'employee_payment'
+                          THEN 'PAY-' || to_char(ps.doc_number, 'FM000000')
+                  END,
+                  CASE
+                      WHEN $10::boolean OR p.kind <> 'employee_payment'
+                          THEN 'PAY-' || ps.doc_number::text
+                  END,
                   (
                       SELECT string_agg(
                           concat_ws(' ', pt_q.reference_number, pt_q.note),
@@ -247,6 +269,7 @@ async fn count_operational_payments(
                       )
                       FROM payment_tenders pt_q
                       WHERE pt_q.payment_id = p.id
+                        AND ($10::boolean OR p.kind <> 'employee_payment')
                   )
               )
           )
@@ -260,6 +283,7 @@ async fn count_operational_payments(
         filter.from,
         filter.to,
         q_pattern,
+        can_manage_payroll,
     )
     .fetch_one(pool)
     .await?;
@@ -271,6 +295,7 @@ async fn count_operational_payments(
 pub async fn list_operational_payments(
     pool: &PgPool,
     filter: &OperationalPaymentsFilter,
+    can_manage_payroll: bool,
 ) -> Result<OperationalPaymentsPage, RepoError> {
     let limit = filter.limit.clamp(1, 200);
     let offset = filter.offset.max(0);
@@ -305,6 +330,7 @@ pub async fn list_operational_payments(
             p.payroll_profile_id,
             p.payroll_settlement_id,
             ps.doc_number AS "payroll_settlement_doc_number?",
+            emp.display_name AS "employee_name?",
             p.note,
             (rev.id IS NOT NULL) AS "is_reversed!",
             rev.id AS "reversal_entry_id?",
@@ -324,6 +350,8 @@ pub async fn list_operational_payments(
         LEFT JOIN purchase_returns pr ON pr.id = p.purchase_return_id
         LEFT JOIN expenses e ON e.id = p.expense_id
         LEFT JOIN payroll_settlements ps ON ps.id = p.payroll_settlement_id
+        LEFT JOIN payroll_profiles pp ON pp.id = p.payroll_profile_id
+        LEFT JOIN users emp ON emp.id = pp.user_id
         LEFT JOIN users u ON u.id = p.created_by
         WHERE ($1::text IS NULL OR p.kind = $1)
           AND ($2::text IS NULL OR p.direction = $2)
@@ -356,9 +384,25 @@ pub async fn list_operational_payments(
                   p.doc_number::text,
                   'PAY-' || p.doc_number::text,
                   'PAG-' || p.doc_number::text,
-                  p.note,
+                  CASE
+                      WHEN $10::boolean OR p.kind <> 'employee_payment' THEN p.note
+                  END,
                   c.name,
                   sup.name,
+                  CASE
+                      WHEN $10::boolean OR p.kind <> 'employee_payment' THEN emp.display_name
+                  END,
+                  CASE
+                      WHEN $10::boolean OR p.kind <> 'employee_payment' THEN ps.doc_number::text
+                  END,
+                  CASE
+                      WHEN $10::boolean OR p.kind <> 'employee_payment'
+                          THEN 'PAY-' || to_char(ps.doc_number, 'FM000000')
+                  END,
+                  CASE
+                      WHEN $10::boolean OR p.kind <> 'employee_payment'
+                          THEN 'PAY-' || ps.doc_number::text
+                  END,
                   (
                       SELECT string_agg(
                           concat_ws(' ', pt_q.reference_number, pt_q.note),
@@ -366,11 +410,12 @@ pub async fn list_operational_payments(
                       )
                       FROM payment_tenders pt_q
                       WHERE pt_q.payment_id = p.id
+                        AND ($10::boolean OR p.kind <> 'employee_payment')
                   )
               )
           )
         ORDER BY p.created_at DESC, p.id DESC
-        LIMIT $10 OFFSET $11
+        LIMIT $11 OFFSET $12
         "#,
         filter.kind.map(OperationalPaymentKind::as_str),
         filter.direction.map(PaymentDirection::as_str),
@@ -381,6 +426,7 @@ pub async fn list_operational_payments(
         filter.from,
         filter.to,
         q_pattern.as_deref(),
+        can_manage_payroll,
         limit,
         offset,
     )
@@ -391,7 +437,8 @@ pub async fn list_operational_payments(
         let total = if offset == 0 {
             0
         } else {
-            count_operational_payments(pool, filter, q_pattern.as_deref()).await?
+            count_operational_payments(pool, filter, q_pattern.as_deref(), can_manage_payroll)
+                .await?
         };
         return Ok(OperationalPaymentsPage {
             items: Vec::new(),
@@ -408,7 +455,14 @@ pub async fn list_operational_payments(
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
         let (kind, direction) = parse_kind_and_direction(&row.kind, &row.direction)?;
-        let tenders = tenders_by_payment.remove(&row.id).unwrap_or_default();
+        let is_redacted = !can_manage_payroll && kind == OperationalPaymentKind::EmployeePayment;
+        let mut tenders = tenders_by_payment.remove(&row.id).unwrap_or_default();
+        if is_redacted {
+            for tender in &mut tenders {
+                tender.reference_number = None;
+                tender.note = None;
+            }
+        }
         let tenders_count = tenders.len() as i64;
         let payment_method_names = tenders
             .iter()
@@ -440,18 +494,35 @@ pub async fn list_operational_payments(
             purchase_return_doc_number: row.purchase_return_doc_number,
             expense_id: row.expense_id,
             expense_doc_number: row.expense_doc_number,
-            payroll_profile_id: row.payroll_profile_id,
-            payroll_settlement_id: row.payroll_settlement_id,
-            payroll_settlement_doc_number: row.payroll_settlement_doc_number,
+            payroll_profile_id: if is_redacted {
+                None
+            } else {
+                row.payroll_profile_id
+            },
+            employee_name: if is_redacted { None } else { row.employee_name },
+            payroll_settlement_id: if is_redacted {
+                None
+            } else {
+                row.payroll_settlement_id
+            },
+            payroll_settlement_doc_number: if is_redacted {
+                None
+            } else {
+                row.payroll_settlement_doc_number
+            },
             tenders_count,
             payment_method_names,
             wallet_names,
             reference_numbers,
-            note: row.note,
+            note: if is_redacted { None } else { row.note },
             is_reversed: row.is_reversed,
             reversal_entry_id: row.reversal_entry_id,
             reversed_at: row.reversed_at,
-            reversal_reason: row.reversal_reason,
+            reversal_reason: if is_redacted {
+                None
+            } else {
+                row.reversal_reason
+            },
             operator: ActorRef::from_optional(row.operator_id, row.operator_display_name),
             created_at: row.created_at,
         });
@@ -498,6 +569,7 @@ where
             p.payroll_profile_id,
             p.payroll_settlement_id,
             ps.doc_number AS "payroll_settlement_doc_number?",
+            emp.display_name AS "employee_name?",
             p.note,
             (rev.id IS NOT NULL) AS "is_reversed!",
             rev.id AS "reversal_entry_id?",
@@ -516,6 +588,8 @@ where
         LEFT JOIN purchase_returns pr ON pr.id = p.purchase_return_id
         LEFT JOIN expenses e ON e.id = p.expense_id
         LEFT JOIN payroll_settlements ps ON ps.id = p.payroll_settlement_id
+        LEFT JOIN payroll_profiles pp ON pp.id = p.payroll_profile_id
+        LEFT JOIN users emp ON emp.id = pp.user_id
         LEFT JOIN users u ON u.id = p.created_by
         WHERE p.id = $1
         "#,
@@ -551,6 +625,7 @@ where
         expense_id: row.expense_id,
         expense_doc_number: row.expense_doc_number,
         payroll_profile_id: row.payroll_profile_id,
+        employee_name: row.employee_name,
         payroll_settlement_id: row.payroll_settlement_id,
         payroll_settlement_doc_number: row.payroll_settlement_doc_number,
         note: row.note,
@@ -564,11 +639,31 @@ where
     }))
 }
 
+fn redact_operational_payment_detail(
+    detail: &mut OperationalPaymentDetail,
+    can_manage_payroll: bool,
+) {
+    if can_manage_payroll || detail.kind != OperationalPaymentKind::EmployeePayment {
+        return;
+    }
+    detail.payroll_profile_id = None;
+    detail.employee_name = None;
+    detail.payroll_settlement_id = None;
+    detail.payroll_settlement_doc_number = None;
+    detail.note = None;
+    detail.reversal_reason = None;
+    for tender in &mut detail.tenders {
+        tender.reference_number = None;
+        tender.note = None;
+    }
+}
+
 /// Fetch one operational payment with its full ordered tender lines inside an
 /// existing transaction or connection, or `None` when no payment matches `id`.
 pub async fn get_operational_payment_in(
     conn: &mut PgConnection,
     id: Uuid,
+    can_manage_payroll: bool,
 ) -> Result<Option<OperationalPaymentDetail>, RepoError> {
     let Some(mut detail) = fetch_operational_payment_header(&mut *conn, id).await? else {
         return Ok(None);
@@ -576,6 +671,7 @@ pub async fn get_operational_payment_in(
 
     let mut tenders_by_payment = load_tenders_by_payment_ids(&mut *conn, &[detail.id]).await?;
     detail.tenders = tenders_by_payment.remove(&detail.id).unwrap_or_default();
+    redact_operational_payment_detail(&mut detail, can_manage_payroll);
     Ok(Some(detail))
 }
 
@@ -584,6 +680,7 @@ pub async fn get_operational_payment_in(
 pub async fn get_operational_payment(
     pool: &PgPool,
     id: Uuid,
+    can_manage_payroll: bool,
 ) -> Result<Option<OperationalPaymentDetail>, RepoError> {
     let Some(mut detail) = fetch_operational_payment_header(pool, id).await? else {
         return Ok(None);
@@ -591,5 +688,6 @@ pub async fn get_operational_payment(
 
     let mut tenders_by_payment = load_tenders_by_payment_ids(pool, &[detail.id]).await?;
     detail.tenders = tenders_by_payment.remove(&detail.id).unwrap_or_default();
+    redact_operational_payment_detail(&mut detail, can_manage_payroll);
     Ok(Some(detail))
 }

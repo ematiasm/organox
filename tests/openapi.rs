@@ -89,6 +89,10 @@ fn supplier_accounts_suppliers_purchases_and_wallet_schemas_are_complete() {
         kinds.iter().any(|v| v == "supplier_account_refund"),
         "missing supplier_account_refund in WalletMovementKind"
     );
+    assert!(
+        kinds.iter().any(|v| v == "payroll_payment"),
+        "missing payroll_payment in WalletMovementKind"
+    );
 
     // All supplier account DTO decimal fields are documented as strings.
     const DECIMAL_FIELDS: &[(&str, &[&str])] = &[
@@ -940,6 +944,7 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
         "expense_id",
         "expense_doc_number",
         "payroll_profile_id",
+        "employee_name",
         "payroll_settlement_id",
         "payroll_settlement_doc_number",
         "tenders_count",
@@ -971,6 +976,7 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
         "expense_id",
         "expense_doc_number",
         "payroll_profile_id",
+        "employee_name",
         "payroll_settlement_id",
         "payroll_settlement_doc_number",
         "tenders",
@@ -1007,6 +1013,10 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
     for field in [
         "payment_id",
         "payment_doc_number",
+        "payroll_profile_id",
+        "employee_name",
+        "payroll_settlement_id",
+        "payroll_settlement_doc_number",
         "expense_id",
         "reference_number",
     ] {

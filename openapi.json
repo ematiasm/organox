@@ -2865,7 +2865,7 @@
           {
             "name": "q",
             "in": "query",
-            "description": "Case-insensitive substring search across payment `doc_number` (raw or\n`PAY-`/`PAG-` prefixed), tender `reference_number`, tender/payment `note`,\ncustomer name, and supplier name.",
+            "description": "Case-insensitive substring search across payment `doc_number` (raw or\n`PAY-`/`PAG-` prefixed), tender `reference_number`, tender/payment `note`,\ncustomer name, and supplier name. For `owner` callers it also searches\nemployee name and payroll settlement document numbers on payroll\npayments; those fields are never searchable for `manager` callers.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2985,7 +2985,7 @@
           "payments"
         ],
         "summary": "Reverse a standalone operational payment via an auditable contra-entry.",
-        "description": "Allowed only for standalone counterparty payments and documented expense\npayments (`customer_receipt`, `customer_credit_refund`, `supplier_payment`,\n`supplier_credit_refund`, `expense_payment`). Document-coupled payments\n(`sale_payment`, `purchase_payment`, `credit_note_refund`,\n`purchase_return_refund`) are rejected with `409 Conflict`.",
+        "description": "Allowed for standalone counterparty payments, documented expense payments,\nand `owner`-only employee payroll payments (`customer_receipt`,\n`customer_credit_refund`, `supplier_payment`, `supplier_credit_refund`,\n`expense_payment`, `employee_payment`). A `manager` reversing an\n`employee_payment` receives `403 Forbidden` before any mutation. Document-coupled\npayments (`sale_payment`, `purchase_payment`, `credit_note_refund`,\n`purchase_return_refund`) are rejected with `409 Conflict`.",
         "operationId": "payments_reverse_payment",
         "parameters": [
           {
@@ -3022,6 +3022,16 @@
           },
           "401": {
             "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can reverse an employee payment",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9076,7 +9086,7 @@
           "payments"
         ],
         "summary": "Record money leaving or entering a wallet by hand.",
-        "description": "All eleven system-owned kinds — `sale_payment`, `sale_refund`,\n`account_payment`, `account_payment_refund`, `purchase_payment`,\n`purchase_refund`, `supplier_account_payment`, `supplier_account_refund`,\n`expense`, `reversal_in`, and `reversal_out` — are rejected with 422:\nan expense is recorded in the Expenses module, and money that belongs to a\nsale, a purchase, a return, an account, or a contra-entry reversal enters\nor leaves the ledger only through the flow that also writes its counterpart,\nnever by hand.",
+        "description": "All twelve system-owned kinds — `sale_payment`, `sale_refund`,\n`account_payment`, `account_payment_refund`, `purchase_payment`,\n`purchase_refund`, `supplier_account_payment`, `supplier_account_refund`,\n`payroll_payment`, `expense`, `reversal_in`, and `reversal_out` — are\nrejected with 422: an expense is recorded in the Expenses module, an\nemployee payment in the Payroll module, and money that belongs to a sale, a\npurchase, a return, an account, or a contra-entry reversal enters or leaves\nthe ledger only through the flow that also writes its counterpart, never by\nhand.",
         "operationId": "payments_record_manual_movement",
         "parameters": [
           {
@@ -11942,7 +11952,7 @@
           },
           "kind": {
             "$ref": "#/components/schemas/WalletMovementKind",
-            "description": "`adjustment_in` or `adjustment_out`. The retired `expense` kind and the\nsystem-owned kinds `sale_payment`, `sale_refund`, `account_payment`,\n`account_payment_refund`, `purchase_payment`, `purchase_refund`,\n`supplier_account_payment`, `supplier_account_refund`, `reversal_in`,\nand `reversal_out` are rejected: an expense is recorded in the Expenses\nmodule, and other money is recorded by charging or returning a sale,\ncollecting or refunding a customer's account, completing a purchase,\nrecording a purchase return, paying or refunding a supplier's account,\nor reversing a document or payment — never by hand."
+            "description": "`adjustment_in` or `adjustment_out`. The retired `expense` kind and the\nsystem-owned kinds `sale_payment`, `sale_refund`, `account_payment`,\n`account_payment_refund`, `purchase_payment`, `purchase_refund`,\n`supplier_account_payment`, `supplier_account_refund`, `payroll_payment`,\n`reversal_in`, and `reversal_out` are rejected: an expense is recorded in\nthe Expenses module, an employee payment in the Payroll module, and\nother money is recorded by charging or returning a sale, collecting or\nrefunding a customer's account, completing a purchase, recording a\npurchase return, paying or refunding a supplier's account, or reversing\na document or payment — never by hand."
           },
           "note": {
             "type": [
@@ -12239,6 +12249,12 @@
             "type": "integer",
             "format": "int64"
           },
+          "employee_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "expense_doc_number": {
             "type": [
               "integer",
@@ -12466,6 +12482,12 @@
           "doc_number": {
             "type": "integer",
             "format": "int64"
+          },
+          "employee_name": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "expense_doc_number": {
             "type": [
@@ -17591,6 +17613,7 @@
           "purchase_refund",
           "supplier_account_payment",
           "supplier_account_refund",
+          "payroll_payment",
           "expense",
           "adjustment_in",
           "adjustment_out",
@@ -17615,6 +17638,13 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "employee_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Employee display name for `owner` viewers on a payroll payment or its\nreversal; `null` otherwise or when redacted."
           },
           "expense_id": {
             "type": [
@@ -17671,6 +17701,30 @@
             ],
             "format": "uuid",
             "description": "Set for `sale_payment`, `sale_refund`, `account_payment`,\n`account_payment_refund`, `purchase_payment`, `purchase_refund`,\n`supplier_account_payment`, or `supplier_account_refund`:\nwhich payment method was used."
+          },
+          "payroll_profile_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Payroll profile id (`payroll_profiles.id`) for `owner` viewers on a\npayroll payment or its reversal; `null` for other movements or when\nredacted from `manager` viewers."
+          },
+          "payroll_settlement_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential payroll settlement document number, or `null` when unlinked\nor redacted from `manager` viewers."
+          },
+          "payroll_settlement_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Payroll settlement id (`payroll_settlements.id`) when the payroll\npayment targets a settlement; `null` otherwise or when redacted."
           },
           "purchase_id": {
             "type": [

@@ -421,6 +421,7 @@ pub async fn list_movements(
     wallet_id: Uuid,
     limit: i64,
     before_id: Option<Uuid>,
+    can_manage_payroll: bool,
 ) -> Result<Vec<WalletMovement>, RepoError> {
     let Some(account_id) = sqlx::query_scalar!(
         "SELECT ledger_account_id FROM wallets WHERE id = $1",
@@ -458,6 +459,14 @@ pub async fn list_movements(
                    jl.payment_method_id,
                    COALESCE(p.id, p_rev.id) AS "payment_id?",
                    COALESCE(p.doc_number, p_rev.doc_number) AS "payment_doc_number?",
+                   COALESCE(p.payroll_profile_id, p_rev.payroll_profile_id) AS "payroll_profile_id?",
+                   COALESCE(p.payroll_settlement_id, p_rev.payroll_settlement_id) AS "payroll_settlement_id?",
+                   ps.doc_number AS "payroll_settlement_doc_number?",
+                   emp.display_name AS "employee_name?",
+                   (
+                       COALESCE(p.kind, p_rev.kind, '') = 'employee_payment'
+                       OR COALESCE(p.payroll_profile_id, p_rev.payroll_profile_id) IS NOT NULL
+                   ) AS "is_payroll_payment!",
                    COALESCE(je.expense_id, rev_orig_je.expense_id) AS "expense_id?",
                    pt.reference_number AS "reference_number?",
 
@@ -472,6 +481,9 @@ pub async fn list_movements(
             LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.id
             LEFT JOIN payments p ON p.id = pt.payment_id
             LEFT JOIN payments p_rev ON p_rev.journal_entry_id = je.reverses_entry_id
+            LEFT JOIN payroll_profiles pp ON pp.id = COALESCE(p.payroll_profile_id, p_rev.payroll_profile_id)
+            LEFT JOIN users emp ON emp.id = pp.user_id
+            LEFT JOIN payroll_settlements ps ON ps.id = COALESCE(p.payroll_settlement_id, p_rev.payroll_settlement_id)
             LEFT JOIN credit_notes cn ON cn.id = COALESCE(je.credit_note_id, rev_orig_je.credit_note_id)
             LEFT JOIN purchase_returns pr ON pr.id = COALESCE(je.purchase_return_id, rev_orig_je.purchase_return_id)
             LEFT JOIN users u ON u.id = je.created_by
@@ -488,6 +500,7 @@ pub async fn list_movements(
         .map(|row| {
             let is_debit = row.debit > Decimal::ZERO;
             let amount = row.debit + row.credit;
+            let redact_payroll = !can_manage_payroll && row.is_payroll_payment;
             WalletMovement {
                 id: row.id,
                 journal_entry_id: row.journal_entry_id,
@@ -497,6 +510,7 @@ pub async fn list_movements(
                     row.entry_type,
                     is_debit,
                     row.expense_id.is_some(),
+                    row.is_payroll_payment,
                 ),
                 amount,
                 sale_id: row.sale_id,
@@ -504,9 +518,33 @@ pub async fn list_movements(
                 payment_method_id: row.payment_method_id,
                 payment_id: row.payment_id,
                 payment_doc_number: row.payment_doc_number,
+                payroll_profile_id: if redact_payroll {
+                    None
+                } else {
+                    row.payroll_profile_id
+                },
+                payroll_settlement_id: if redact_payroll {
+                    None
+                } else {
+                    row.payroll_settlement_id
+                },
+                payroll_settlement_doc_number: if redact_payroll {
+                    None
+                } else {
+                    row.payroll_settlement_doc_number
+                },
+                employee_name: if redact_payroll {
+                    None
+                } else {
+                    row.employee_name
+                },
                 expense_id: row.expense_id,
-                reference_number: row.reference_number,
-                note: row.note,
+                reference_number: if redact_payroll {
+                    None
+                } else {
+                    row.reference_number
+                },
+                note: if redact_payroll { None } else { row.note },
                 created_by: Some(row.created_by),
                 operator: crate::auth::ActorRef::from_optional(
                     row.operator_id,
@@ -559,6 +597,14 @@ pub async fn list_movements(
                        jl.payment_method_id,
                        COALESCE(p.id, p_rev.id) AS "payment_id?",
                        COALESCE(p.doc_number, p_rev.doc_number) AS "payment_doc_number?",
+                       COALESCE(p.payroll_profile_id, p_rev.payroll_profile_id) AS "payroll_profile_id?",
+                       COALESCE(p.payroll_settlement_id, p_rev.payroll_settlement_id) AS "payroll_settlement_id?",
+                       ps.doc_number AS "payroll_settlement_doc_number?",
+                       emp.display_name AS "employee_name?",
+                       (
+                           COALESCE(p.kind, p_rev.kind, '') = 'employee_payment'
+                           OR COALESCE(p.payroll_profile_id, p_rev.payroll_profile_id) IS NOT NULL
+                       ) AS "is_payroll_payment!",
                        COALESCE(je.expense_id, rev_orig_je.expense_id) AS "expense_id?",
                        pt.reference_number AS "reference_number?",
 
@@ -573,6 +619,9 @@ pub async fn list_movements(
                 LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.id
                 LEFT JOIN payments p ON p.id = pt.payment_id
                 LEFT JOIN payments p_rev ON p_rev.journal_entry_id = je.reverses_entry_id
+                LEFT JOIN payroll_profiles pp ON pp.id = COALESCE(p.payroll_profile_id, p_rev.payroll_profile_id)
+                LEFT JOIN users emp ON emp.id = pp.user_id
+                LEFT JOIN payroll_settlements ps ON ps.id = COALESCE(p.payroll_settlement_id, p_rev.payroll_settlement_id)
                 LEFT JOIN credit_notes cn ON cn.id = COALESCE(je.credit_note_id, rev_orig_je.credit_note_id)
                 LEFT JOIN purchase_returns pr ON pr.id = COALESCE(je.purchase_return_id, rev_orig_je.purchase_return_id)
                 LEFT JOIN users u ON u.id = je.created_by
@@ -592,6 +641,7 @@ pub async fn list_movements(
             .map(|row| {
                 let is_debit = row.debit > Decimal::ZERO;
                 let amount = row.debit + row.credit;
+                let redact_payroll = !can_manage_payroll && row.is_payroll_payment;
                 WalletMovement {
                     id: row.id,
                     journal_entry_id: row.journal_entry_id,
@@ -601,6 +651,7 @@ pub async fn list_movements(
                         row.entry_type,
                         is_debit,
                         row.expense_id.is_some(),
+                        row.is_payroll_payment,
                     ),
                     amount,
                     sale_id: row.sale_id,
@@ -608,9 +659,33 @@ pub async fn list_movements(
                     payment_method_id: row.payment_method_id,
                     payment_id: row.payment_id,
                     payment_doc_number: row.payment_doc_number,
+                    payroll_profile_id: if redact_payroll {
+                        None
+                    } else {
+                        row.payroll_profile_id
+                    },
+                    payroll_settlement_id: if redact_payroll {
+                        None
+                    } else {
+                        row.payroll_settlement_id
+                    },
+                    payroll_settlement_doc_number: if redact_payroll {
+                        None
+                    } else {
+                        row.payroll_settlement_doc_number
+                    },
+                    employee_name: if redact_payroll {
+                        None
+                    } else {
+                        row.employee_name
+                    },
                     expense_id: row.expense_id,
-                    reference_number: row.reference_number,
-                    note: row.note,
+                    reference_number: if redact_payroll {
+                        None
+                    } else {
+                        row.reference_number
+                    },
+                    note: if redact_payroll { None } else { row.note },
                     created_by: Some(row.created_by),
                     operator: crate::auth::ActorRef::from_optional(
                         row.operator_id,

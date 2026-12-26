@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id,\n            p.doc_number,\n            p.kind,\n            p.direction,\n            p.total,\n            p.customer_id,\n            c.name AS \"customer_name?\",\n            p.supplier_id,\n            sup.name AS \"supplier_name?\",\n            p.sale_id,\n            s.doc_number AS \"sale_doc_number?\",\n            p.purchase_id,\n            pur.doc_number AS \"purchase_doc_number?\",\n            p.credit_note_id,\n            cn.doc_number AS \"credit_note_doc_number?\",\n            p.purchase_return_id,\n            pr.doc_number AS \"purchase_return_doc_number?\",\n            p.expense_id,\n            e.doc_number AS \"expense_doc_number?\",\n            p.payroll_profile_id,\n            p.payroll_settlement_id,\n            ps.doc_number AS \"payroll_settlement_doc_number?\",\n            p.note,\n            (rev.id IS NOT NULL) AS \"is_reversed!\",\n            rev.id AS \"reversal_entry_id?\",\n            rev.posted_at AS \"reversed_at?\",\n            rev.note AS \"reversal_reason?\",\n            u.id AS \"operator_id?\",\n            u.display_name AS \"operator_display_name?\",\n            p.created_at,\n            COUNT(*) OVER () AS \"row_total!\"\n        FROM payments p\n        LEFT JOIN journal_entries rev ON rev.reverses_entry_id = p.journal_entry_id\n        LEFT JOIN customers c ON c.id = p.customer_id\n        LEFT JOIN suppliers sup ON sup.id = p.supplier_id\n        LEFT JOIN sales s ON s.id = p.sale_id\n        LEFT JOIN purchases pur ON pur.id = p.purchase_id\n        LEFT JOIN credit_notes cn ON cn.id = p.credit_note_id\n        LEFT JOIN purchase_returns pr ON pr.id = p.purchase_return_id\n        LEFT JOIN expenses e ON e.id = p.expense_id\n        LEFT JOIN payroll_settlements ps ON ps.id = p.payroll_settlement_id\n        LEFT JOIN users u ON u.id = p.created_by\n        WHERE ($1::text IS NULL OR p.kind = $1)\n          AND ($2::text IS NULL OR p.direction = $2)\n          AND (\n              $3::uuid IS NULL\n              OR EXISTS (\n                  SELECT 1\n                  FROM payment_tenders pt_w\n                  WHERE pt_w.payment_id = p.id\n                    AND pt_w.wallet_id = $3\n              )\n          )\n          AND (\n              $4::uuid IS NULL\n              OR EXISTS (\n                  SELECT 1\n                  FROM payment_tenders pt_m\n                  WHERE pt_m.payment_id = p.id\n                    AND pt_m.payment_method_id = $4\n              )\n          )\n          AND ($5::uuid IS NULL OR p.customer_id = $5)\n          AND ($6::uuid IS NULL OR p.supplier_id = $6)\n          AND ($7::timestamptz IS NULL OR p.created_at >= $7)\n          AND ($8::timestamptz IS NULL OR p.created_at <= $8)\n          AND public.search_matches(\n              $9::text[],\n              concat_ws(\n                  ' ',\n                  p.doc_number::text,\n                  'PAY-' || p.doc_number::text,\n                  'PAG-' || p.doc_number::text,\n                  p.note,\n                  c.name,\n                  sup.name,\n                  (\n                      SELECT string_agg(\n                          concat_ws(' ', pt_q.reference_number, pt_q.note),\n                          ' '\n                      )\n                      FROM payment_tenders pt_q\n                      WHERE pt_q.payment_id = p.id\n                  )\n              )\n          )\n        ORDER BY p.created_at DESC, p.id DESC\n        LIMIT $10 OFFSET $11\n        ",
+  "query": "\n        SELECT\n            p.id,\n            p.doc_number,\n            p.kind,\n            p.direction,\n            p.total,\n            p.customer_id,\n            c.name AS \"customer_name?\",\n            p.supplier_id,\n            sup.name AS \"supplier_name?\",\n            p.sale_id,\n            s.doc_number AS \"sale_doc_number?\",\n            p.purchase_id,\n            pur.doc_number AS \"purchase_doc_number?\",\n            p.credit_note_id,\n            cn.doc_number AS \"credit_note_doc_number?\",\n            p.purchase_return_id,\n            pr.doc_number AS \"purchase_return_doc_number?\",\n            p.expense_id,\n            e.doc_number AS \"expense_doc_number?\",\n            p.payroll_profile_id,\n            p.payroll_settlement_id,\n            ps.doc_number AS \"payroll_settlement_doc_number?\",\n            emp.display_name AS \"employee_name?\",\n            p.note,\n            (rev.id IS NOT NULL) AS \"is_reversed!\",\n            rev.id AS \"reversal_entry_id?\",\n            rev.posted_at AS \"reversed_at?\",\n            rev.note AS \"reversal_reason?\",\n            u.id AS \"operator_id?\",\n            u.display_name AS \"operator_display_name?\",\n            p.created_at,\n            COUNT(*) OVER () AS \"row_total!\"\n        FROM payments p\n        LEFT JOIN journal_entries rev ON rev.reverses_entry_id = p.journal_entry_id\n        LEFT JOIN customers c ON c.id = p.customer_id\n        LEFT JOIN suppliers sup ON sup.id = p.supplier_id\n        LEFT JOIN sales s ON s.id = p.sale_id\n        LEFT JOIN purchases pur ON pur.id = p.purchase_id\n        LEFT JOIN credit_notes cn ON cn.id = p.credit_note_id\n        LEFT JOIN purchase_returns pr ON pr.id = p.purchase_return_id\n        LEFT JOIN expenses e ON e.id = p.expense_id\n        LEFT JOIN payroll_settlements ps ON ps.id = p.payroll_settlement_id\n        LEFT JOIN payroll_profiles pp ON pp.id = p.payroll_profile_id\n        LEFT JOIN users emp ON emp.id = pp.user_id\n        LEFT JOIN users u ON u.id = p.created_by\n        WHERE ($1::text IS NULL OR p.kind = $1)\n          AND ($2::text IS NULL OR p.direction = $2)\n          AND (\n              $3::uuid IS NULL\n              OR EXISTS (\n                  SELECT 1\n                  FROM payment_tenders pt_w\n                  WHERE pt_w.payment_id = p.id\n                    AND pt_w.wallet_id = $3\n              )\n          )\n          AND (\n              $4::uuid IS NULL\n              OR EXISTS (\n                  SELECT 1\n                  FROM payment_tenders pt_m\n                  WHERE pt_m.payment_id = p.id\n                    AND pt_m.payment_method_id = $4\n              )\n          )\n          AND ($5::uuid IS NULL OR p.customer_id = $5)\n          AND ($6::uuid IS NULL OR p.supplier_id = $6)\n          AND ($7::timestamptz IS NULL OR p.created_at >= $7)\n          AND ($8::timestamptz IS NULL OR p.created_at <= $8)\n          AND public.search_matches(\n              $9::text[],\n              concat_ws(\n                  ' ',\n                  p.doc_number::text,\n                  'PAY-' || p.doc_number::text,\n                  'PAG-' || p.doc_number::text,\n                  CASE\n                      WHEN $10::boolean OR p.kind <> 'employee_payment' THEN p.note\n                  END,\n                  c.name,\n                  sup.name,\n                  CASE\n                      WHEN $10::boolean OR p.kind <> 'employee_payment' THEN emp.display_name\n                  END,\n                  CASE\n                      WHEN $10::boolean OR p.kind <> 'employee_payment' THEN ps.doc_number::text\n                  END,\n                  CASE\n                      WHEN $10::boolean OR p.kind <> 'employee_payment'\n                          THEN 'PAY-' || to_char(ps.doc_number, 'FM000000')\n                  END,\n                  CASE\n                      WHEN $10::boolean OR p.kind <> 'employee_payment'\n                          THEN 'PAY-' || ps.doc_number::text\n                  END,\n                  (\n                      SELECT string_agg(\n                          concat_ws(' ', pt_q.reference_number, pt_q.note),\n                          ' '\n                      )\n                      FROM payment_tenders pt_q\n                      WHERE pt_q.payment_id = p.id\n                        AND ($10::boolean OR p.kind <> 'employee_payment')\n                  )\n              )\n          )\n        ORDER BY p.created_at DESC, p.id DESC\n        LIMIT $11 OFFSET $12\n        ",
   "describe": {
     "columns": [
       {
@@ -247,6 +247,17 @@
       },
       {
         "ordinal": 22,
+        "name": "employee_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 23,
         "name": "note",
         "type_info": "Text",
         "origin": {
@@ -257,13 +268,13 @@
         }
       },
       {
-        "ordinal": 23,
+        "ordinal": 24,
         "name": "is_reversed!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 24,
+        "ordinal": 25,
         "name": "reversal_entry_id?",
         "type_info": "Uuid",
         "origin": {
@@ -274,7 +285,7 @@
         }
       },
       {
-        "ordinal": 25,
+        "ordinal": 26,
         "name": "reversed_at?",
         "type_info": "Timestamptz",
         "origin": {
@@ -285,7 +296,7 @@
         }
       },
       {
-        "ordinal": 26,
+        "ordinal": 27,
         "name": "reversal_reason?",
         "type_info": "Text",
         "origin": {
@@ -296,7 +307,7 @@
         }
       },
       {
-        "ordinal": 27,
+        "ordinal": 28,
         "name": "operator_id?",
         "type_info": "Uuid",
         "origin": {
@@ -307,7 +318,7 @@
         }
       },
       {
-        "ordinal": 28,
+        "ordinal": 29,
         "name": "operator_display_name?",
         "type_info": "Text",
         "origin": {
@@ -318,7 +329,7 @@
         }
       },
       {
-        "ordinal": 29,
+        "ordinal": 30,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -329,7 +340,7 @@
         }
       },
       {
-        "ordinal": 30,
+        "ordinal": 31,
         "name": "row_total!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -346,6 +357,7 @@
         "Timestamptz",
         "Timestamptz",
         "TextArray",
+        "Bool",
         "Int8",
         "Int8"
       ]
@@ -373,6 +385,7 @@
       true,
       true,
       false,
+      false,
       true,
       null,
       false,
@@ -384,5 +397,5 @@
       null
     ]
   },
-  "hash": "1c60bcb4bd0ca664d7da343a818f0d495a4e4f3bfd30d85c7f5e67520dfde90c"
+  "hash": "31a9a223996319c43315f78914f6026f50515f790655f39d8bb8a5fe1d4a314e"
 }

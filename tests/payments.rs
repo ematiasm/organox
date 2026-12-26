@@ -901,6 +901,7 @@ async fn every_kind_is_counted_with_its_own_sign(pool: PgPool) {
         (WalletMovementKind::PurchaseRefund, dec!(10.00)),
         (WalletMovementKind::SupplierAccountPayment, dec!(-10.00)),
         (WalletMovementKind::SupplierAccountRefund, dec!(10.00)),
+        (WalletMovementKind::PayrollPayment, dec!(-10.00)),
         (WalletMovementKind::Expense, dec!(-10.00)),
         (WalletMovementKind::AdjustmentIn, dec!(10.00)),
         (WalletMovementKind::AdjustmentOut, dec!(-10.00)),
@@ -917,6 +918,7 @@ async fn every_kind_is_counted_with_its_own_sign(pool: PgPool) {
             | WalletMovementKind::PurchaseRefund
             | WalletMovementKind::SupplierAccountPayment
             | WalletMovementKind::SupplierAccountRefund
+            | WalletMovementKind::PayrollPayment
             | WalletMovementKind::Expense
             | WalletMovementKind::AdjustmentIn
             | WalletMovementKind::AdjustmentOut
