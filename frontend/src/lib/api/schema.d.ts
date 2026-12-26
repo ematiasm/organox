@@ -763,6 +763,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/payroll/settlements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a payroll settlement with manual adjustments and optional advance
+         *     auto-application and upfront tenders (`owner`-only).
+         */
+        post: operations["payroll_create_settlement"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/payroll/settlements/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one payroll settlement with items, linked payments, allocations, and
+         *     derived balances (`owner`-only).
+         */
+        get: operations["payroll_get_settlement"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/product-groups": {
         parameters: {
             query?: never;
@@ -2715,6 +2755,31 @@ export interface components {
             /** Format: uuid */
             user_id: string;
         };
+        CreatePayrollSettlementItemRequest: {
+            /** @example 250.00 */
+            amount: string;
+            kind: components["schemas"]["PayrollSettlementItemKind"];
+            label: string;
+        };
+        CreatePayrollSettlementRequest: {
+            apply_advances?: boolean | null;
+            /** @example 1500.00 */
+            base_amount?: string | null;
+            /** Format: date */
+            due_date?: string | null;
+            idempotency_key?: string | null;
+            items?: components["schemas"]["CreatePayrollSettlementItemRequest"][];
+            note?: string | null;
+            /** Format: uuid */
+            payroll_profile_id: string;
+            /** Format: date */
+            period_end: string;
+            /** Format: date */
+            period_start: string;
+            /** Format: date */
+            settlement_date?: string | null;
+            tenders?: components["schemas"]["PayrollSettlementTenderRequest"][] | null;
+        };
         CreateProductGroupRequest: {
             description?: string | null;
             name: string;
@@ -3914,6 +3979,143 @@ export interface components {
             user_id: string;
             user_is_active: boolean;
             username: string;
+        };
+        PayrollSettlementAllocationResponse: {
+            /** @example 200.00 */
+            amount: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            is_active: boolean;
+            is_reversed: boolean;
+            /** Format: int64 */
+            payment_doc_number?: number | null;
+            /** Format: uuid */
+            payment_id?: string | null;
+            /** Format: date-time */
+            reversed_at?: string | null;
+            /** Format: uuid */
+            source_journal_entry_id: string;
+            /** Format: uuid */
+            source_line_id: string;
+        };
+        /**
+         * @description Kind of a manual line item on a payroll settlement.
+         * @enum {string}
+         */
+        PayrollSettlementItemKind: "addition" | "deduction";
+        PayrollSettlementItemResponse: {
+            /** @example 250.00 */
+            amount: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            kind: components["schemas"]["PayrollSettlementItemKind"];
+            label: string;
+            /** Format: int32 */
+            position: number;
+        };
+        PayrollSettlementPaymentResponse: {
+            /** Format: date-time */
+            created_at: string;
+            direction: components["schemas"]["PaymentDirection"];
+            /** Format: int64 */
+            doc_number: number;
+            /** Format: uuid */
+            id: string;
+            is_reversed: boolean;
+            /** Format: uuid */
+            journal_entry_id: string;
+            kind: components["schemas"]["OperationalPaymentKind"];
+            note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
+            /** Format: uuid */
+            reversal_entry_id?: string | null;
+            reversal_reason?: string | null;
+            /** Format: date-time */
+            reversed_at?: string | null;
+            tenders: components["schemas"]["PayrollSettlementTenderResponse"][];
+            /** @example 350.00 */
+            total: string;
+        };
+        PayrollSettlementResponse: {
+            /** @example 300.00 */
+            additions_total: string;
+            allocations: components["schemas"]["PayrollSettlementAllocationResponse"][];
+            /** @example 1500.00 */
+            base_amount: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @example 150.00 */
+            deductions_total: string;
+            display_name: string;
+            /** Format: int64 */
+            doc_number: number;
+            /** Format: date */
+            due_date?: string | null;
+            /** Format: uuid */
+            id: string;
+            is_voided: boolean;
+            items: components["schemas"]["PayrollSettlementItemResponse"][];
+            /** @example 1650.00 */
+            net_total: string;
+            note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
+            /** @example 1650.00 */
+            outstanding_total: string;
+            /** @example 0.00 */
+            paid_total: string;
+            payments: components["schemas"]["PayrollSettlementPaymentResponse"][];
+            /** Format: uuid */
+            payroll_profile_id: string;
+            /** Format: date */
+            period_end: string;
+            /** Format: date */
+            period_start: string;
+            /** Format: date */
+            settlement_date: string;
+            status: components["schemas"]["PayrollSettlementStatus"];
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: uuid */
+            user_id: string;
+            username: string;
+            void_reason?: string | null;
+            /** Format: date-time */
+            voided_at?: string | null;
+        };
+        /**
+         * @description Derived lifecycle status read from `ledger_payroll_settlement_balances`.
+         * @enum {string}
+         */
+        PayrollSettlementStatus: "pending" | "partial" | "paid" | "voided";
+        PayrollSettlementTenderRequest: {
+            /** @example 150.00 */
+            amount: string;
+            note?: string | null;
+            /** Format: uuid */
+            payment_method_id: string;
+            reference_number?: string | null;
+        };
+        PayrollSettlementTenderResponse: {
+            /** @example 150.00 */
+            amount: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            line_no: number;
+            note?: string | null;
+            /** Format: uuid */
+            payment_method_id: string;
+            payment_method_name: string;
+            reference_number?: string | null;
+            /** Format: uuid */
+            wallet_id: string;
+            wallet_name: string;
         };
         /** @description RFC 7807 error body. Same shape for every status code. */
         Problem: {
@@ -8571,6 +8773,143 @@ export interface operations {
             };
             /** @description Unknown before_id cursor */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payroll_create_settlement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePayrollSettlementRequest"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay of the existing settlement */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollSettlementResponse"];
+                };
+            };
+            /** @description Payroll settlement created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollSettlementResponse"];
+                };
+            };
+            /** @description Tender text exceeds max length */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can access payroll */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Payroll profile not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Idempotency key conflict or busy payroll account */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input or tenders exceeding the remaining balance */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payroll_get_settlement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Payroll settlement ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Payroll settlement detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollSettlementResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can access payroll */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Payroll settlement not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

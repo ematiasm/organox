@@ -34,6 +34,7 @@ mod payments;
 mod payroll_payments_shared;
 mod payroll_profiles;
 mod payroll_schema;
+mod payroll_settlements;
 mod purchase_cost_updates;
 mod purchase_orders;
 mod purchase_orders_schema;

@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO payroll_settlements\n            (id, doc_number, payroll_profile_id, period_start, period_end,\n             settlement_date, due_date, base_amount, additions_total,\n             deductions_total, net_total, note, idempotency_key, created_by)\n        VALUES\n            ($1, nextval('public.payroll_settlements_doc_number_seq'), $2, $3, $4,\n             $5, $6, $7, $8, $9, $10, $11, $12, $13)\n        RETURNING doc_number\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "doc_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "payroll_settlements",
+            "name": "doc_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Date",
+        "Date",
+        "Date",
+        "Date",
+        "Numeric",
+        "Numeric",
+        "Numeric",
+        "Numeric",
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e5ed4b752aabac99bfcc21cbc349a31c8a399fd9e212490d8802b4748902be00"
+}

@@ -5,9 +5,20 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::model::{PayFrequency, PayrollProfile, PayrollProfileLedger};
-use super::repository::{self, NewPayrollProfile, PayrollProfileUpdate, RepoError};
+use super::model::{
+    PayFrequency, PayrollProfile, PayrollProfileLedger, PayrollSettlement,
+    PayrollSettlementItemKind,
+};
+use super::repository::{
+    self, NewPayrollProfile, NewPayrollSettlement, NewPayrollSettlementItem, NewPayrollTender,
+    PayrollProfileUpdate, RepoError,
+};
 use super::validation::{self, ValidationError};
+use crate::expenses::validation as expense_validation;
+use crate::money::checked_add_amount;
+use crate::payments::operational::{
+    PaymentTextError, normalize_reference_number, normalize_tender_note,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PayrollError {
@@ -23,6 +34,24 @@ pub enum PayrollError {
     #[error("a payroll profile already exists for this user")]
     ProfileAlreadyExists,
 
+    #[error("the payroll profile is inactive")]
+    ProfileInactive,
+
+    #[error("the payment method is unknown or inactive")]
+    PaymentMethodUnavailable,
+
+    #[error("payroll settlement not found")]
+    SettlementNotFound,
+
+    #[error("this idempotency key was already used with a different settlement payload")]
+    IdempotencyConflict,
+
+    #[error("the payroll account is busy, retry")]
+    AccountBusy,
+
+    #[error(transparent)]
+    InvalidPaymentText(#[from] PaymentTextError),
+
     #[error("internal payroll error: {0}")]
     Internal(#[from] RepoError),
 }
@@ -32,8 +61,28 @@ fn map_repo_error(err: RepoError) -> PayrollError {
         RepoError::NotFound => PayrollError::ProfileNotFound,
         RepoError::UserNotFound => PayrollError::UserNotFound,
         RepoError::ProfileAlreadyExists => PayrollError::ProfileAlreadyExists,
+        RepoError::ProfileInactive => PayrollError::ProfileInactive,
+        RepoError::PaymentMethodUnavailable => PayrollError::PaymentMethodUnavailable,
+        RepoError::SettlementNotFound => PayrollError::SettlementNotFound,
+        RepoError::IdempotencyConflict => PayrollError::IdempotencyConflict,
+        RepoError::AccountBusy => PayrollError::AccountBusy,
+        RepoError::InvalidPaymentText(text) => PayrollError::InvalidPaymentText(text),
+        RepoError::DueDateBeforeSettlementDate => {
+            PayrollError::Validation(ValidationError::DueDateBeforeSettlementDate)
+        }
+        RepoError::NetTotalNotPositive => {
+            PayrollError::Validation(ValidationError::NetTotalNotPositive)
+        }
+        RepoError::TendersExceedRemaining => {
+            PayrollError::Validation(ValidationError::TendersExceedRemaining)
+        }
+        RepoError::SettlementAmountOutOfRange => {
+            PayrollError::Validation(ValidationError::TotalsTooLarge)
+        }
         RepoError::UnknownCursor => PayrollError::Validation(ValidationError::UnknownCursor),
-        RepoError::InvalidData(_) | RepoError::Database(_) => PayrollError::Internal(err),
+        RepoError::InvalidData(_) | RepoError::Database(_) | RepoError::IdempotencyKeyTaken => {
+            PayrollError::Internal(err)
+        }
     }
 }
 
@@ -146,4 +195,122 @@ pub async fn get_profile_ledger(
     repository::get_profile_ledger(pool, profile_id, limit, before_id)
         .await
         .map_err(map_repo_error)
+}
+
+pub struct CreatePayrollSettlementItemInput {
+    pub kind: PayrollSettlementItemKind,
+    pub label: String,
+    pub amount: Decimal,
+}
+
+pub struct PayrollTenderInput {
+    pub payment_method_id: Uuid,
+    pub amount: Decimal,
+    pub reference_number: Option<String>,
+    pub note: Option<String>,
+}
+
+pub struct CreatePayrollSettlementInput {
+    pub payroll_profile_id: Uuid,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+    pub settlement_date: Option<NaiveDate>,
+    pub due_date: Option<NaiveDate>,
+    pub base_amount: Option<Decimal>,
+    pub items: Vec<CreatePayrollSettlementItemInput>,
+    pub note: Option<String>,
+    pub apply_advances: bool,
+    pub tenders: Vec<PayrollTenderInput>,
+    pub idempotency_key: Option<String>,
+}
+
+pub async fn create_settlement(
+    pool: &PgPool,
+    actor_id: Uuid,
+    input: CreatePayrollSettlementInput,
+) -> Result<(PayrollSettlement, bool), PayrollError> {
+    validation::validate_period(input.period_start, input.period_end)?;
+    if let Some(base_amount) = input.base_amount {
+        validation::validate_settlement_base_amount(base_amount)?;
+    }
+
+    let mut items = Vec::with_capacity(input.items.len());
+    let mut additions_total = Decimal::ZERO;
+    let mut deductions_total = Decimal::ZERO;
+    for item in input.items {
+        let label = validation::validate_item_label(&item.label)?;
+        validation::validate_item_amount(item.amount)?;
+        match item.kind {
+            PayrollSettlementItemKind::Addition => {
+                additions_total = checked_add_amount(additions_total, item.amount)
+                    .ok_or(ValidationError::TotalsTooLarge)?;
+            }
+            PayrollSettlementItemKind::Deduction => {
+                deductions_total = checked_add_amount(deductions_total, item.amount)
+                    .ok_or(ValidationError::TotalsTooLarge)?;
+            }
+        }
+        items.push(NewPayrollSettlementItem {
+            kind: item.kind,
+            label,
+            amount: item.amount,
+        });
+    }
+
+    let note = validation::validate_note(input.note.as_deref())?;
+    let idempotency_key =
+        expense_validation::validate_idempotency_key(input.idempotency_key.as_deref())
+            .map_err(ValidationError::from)?;
+    validation::validate_settlement_tender_count(input.tenders.len())?;
+
+    let mut tenders = Vec::with_capacity(input.tenders.len());
+    for tender in input.tenders {
+        expense_validation::validate_payment_amount(tender.amount)
+            .map_err(ValidationError::from)?;
+        let reference_number = normalize_reference_number(tender.reference_number.as_deref())?;
+        expense_validation::reject_disallowed_text("reference_number", reference_number.as_deref())
+            .map_err(ValidationError::from)?;
+        let tender_note = normalize_tender_note(tender.note.as_deref())?;
+        expense_validation::reject_disallowed_text("note", tender_note.as_deref())
+            .map_err(ValidationError::from)?;
+        tenders.push(NewPayrollTender {
+            payment_method_id: tender.payment_method_id,
+            amount: tender.amount,
+            reference_number,
+            note: tender_note,
+        });
+    }
+
+    let outcome = repository::create_settlement(
+        pool,
+        NewPayrollSettlement {
+            payroll_profile_id: input.payroll_profile_id,
+            period_start: input.period_start,
+            period_end: input.period_end,
+            settlement_date: input.settlement_date,
+            due_date: input.due_date,
+            base_amount: input.base_amount,
+            items: &items,
+            note: note.as_deref(),
+            apply_advances: input.apply_advances,
+            tenders: &tenders,
+            idempotency_key: idempotency_key.as_deref(),
+            created_by: actor_id,
+        },
+    )
+    .await
+    .map_err(map_repo_error)?;
+
+    let settlement = repository::get_settlement(pool, outcome.settlement_id)
+        .await
+        .map_err(map_repo_error)?
+        .ok_or(PayrollError::SettlementNotFound)?;
+    Ok((settlement, outcome.created))
+}
+
+pub async fn get_settlement(pool: &PgPool, id: Uuid) -> Result<PayrollSettlement, PayrollError> {
+    repository::get_settlement(pool, id)
+        .await
+        .map_err(map_repo_error)?
+        .ok_or(PayrollError::SettlementNotFound)
 }

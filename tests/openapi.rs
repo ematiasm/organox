@@ -1293,6 +1293,8 @@ fn payroll_paths_schemas_tag_and_decimals_are_documented() {
         ("/api/v1/payroll/profiles", &["get", "post"][..]),
         ("/api/v1/payroll/profiles/{id}", &["get", "patch"][..]),
         ("/api/v1/payroll/profiles/{id}/ledger", &["get"][..]),
+        ("/api/v1/payroll/settlements", &["post"][..]),
+        ("/api/v1/payroll/settlements/{id}", &["get"][..]),
     ] {
         let entry = paths
             .get(path)
@@ -1356,6 +1358,24 @@ fn payroll_paths_schemas_tag_and_decimals_are_documented() {
         ("PayrollLedgerEntryResponse", &["debit", "credit"]),
         ("CreatePayrollProfileRequest", &["base_salary"]),
         ("UpdatePayrollProfileRequest", &["base_salary"]),
+        ("CreatePayrollSettlementRequest", &["base_amount"]),
+        ("CreatePayrollSettlementItemRequest", &["amount"]),
+        ("PayrollSettlementTenderRequest", &["amount"]),
+        ("PayrollSettlementItemResponse", &["amount"]),
+        ("PayrollSettlementTenderResponse", &["amount"]),
+        ("PayrollSettlementPaymentResponse", &["total"]),
+        ("PayrollSettlementAllocationResponse", &["amount"]),
+        (
+            "PayrollSettlementResponse",
+            &[
+                "base_amount",
+                "additions_total",
+                "deductions_total",
+                "net_total",
+                "paid_total",
+                "outstanding_total",
+            ],
+        ),
     ];
 
     for (schema_name, fields) in DECIMAL_FIELDS {

@@ -4,7 +4,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -16,9 +16,14 @@ use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::extract::{AppJson, AppPath, AppQuery};
 use crate::money::format_money;
-use crate::payroll::model::{PayFrequency, PayrollLedgerEntry, PayrollProfile};
+use crate::payroll::model::{
+    PayFrequency, PayrollLedgerEntry, PayrollProfile, PayrollSettlement,
+    PayrollSettlementAllocation, PayrollSettlementItem, PayrollSettlementItemKind,
+    PayrollSettlementPayment, PayrollSettlementStatus, PayrollSettlementTender,
+};
 use crate::payroll::service::{
-    self, CreatePayrollProfileInput, ListPayrollProfilesInput, PayrollError,
+    self, CreatePayrollProfileInput, CreatePayrollSettlementInput,
+    CreatePayrollSettlementItemInput, ListPayrollProfilesInput, PayrollError, PayrollTenderInput,
     UpdatePayrollProfileInput,
 };
 
@@ -30,6 +35,8 @@ pub fn router() -> Router<AppState> {
             get(get_profile).patch(update_profile),
         )
         .route("/payroll/profiles/{id}/ledger", get(get_profile_ledger))
+        .route("/payroll/settlements", post(create_settlement))
+        .route("/payroll/settlements/{id}", get(get_settlement))
 }
 
 // --- DTOs ---------------------------------------------------------------
@@ -172,6 +179,146 @@ pub struct PayrollLedgerEntryResponse {
     pub payment_doc_number: Option<i64>,
     pub is_reversed: bool,
     pub reverses_entry_id: Option<Uuid>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct CreatePayrollSettlementItemRequest {
+    pub kind: PayrollSettlementItemKind,
+    pub label: String,
+    #[schema(value_type = String, example = "250.00")]
+    pub amount: Decimal,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct PayrollSettlementTenderRequest {
+    pub payment_method_id: Uuid,
+    #[schema(value_type = String, example = "150.00")]
+    pub amount: Decimal,
+    #[serde(default)]
+    pub reference_number: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct CreatePayrollSettlementRequest {
+    pub payroll_profile_id: Uuid,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+    #[serde(default)]
+    pub settlement_date: Option<NaiveDate>,
+    #[serde(default)]
+    pub due_date: Option<NaiveDate>,
+    #[serde(default)]
+    #[schema(value_type = Option<String>, example = "1500.00")]
+    pub base_amount: Option<Decimal>,
+    #[serde(default)]
+    pub items: Vec<CreatePayrollSettlementItemRequest>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub apply_advances: Option<bool>,
+    #[serde(default)]
+    pub tenders: Option<Vec<PayrollSettlementTenderRequest>>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PayrollSettlementItemResponse {
+    pub id: Uuid,
+    pub position: i32,
+    pub kind: PayrollSettlementItemKind,
+    pub label: String,
+    #[schema(value_type = String, example = "250.00")]
+    pub amount: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PayrollSettlementTenderResponse {
+    pub id: Uuid,
+    pub line_no: i16,
+    pub payment_method_id: Uuid,
+    pub payment_method_name: String,
+    pub wallet_id: Uuid,
+    pub wallet_name: String,
+    #[schema(value_type = String, example = "150.00")]
+    pub amount: String,
+    pub reference_number: Option<String>,
+    pub note: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PayrollSettlementPaymentResponse {
+    pub id: Uuid,
+    pub doc_number: i64,
+    pub kind: crate::payments::operational::OperationalPaymentKind,
+    pub direction: crate::payments::operational::PaymentDirection,
+    #[schema(value_type = String, example = "350.00")]
+    pub total: String,
+    pub journal_entry_id: Uuid,
+    pub note: Option<String>,
+    pub is_reversed: bool,
+    pub reversal_entry_id: Option<Uuid>,
+    pub reversed_at: Option<DateTime<Utc>>,
+    pub reversal_reason: Option<String>,
+    pub operator: Option<crate::auth::ActorRef>,
+    pub created_at: DateTime<Utc>,
+    pub tenders: Vec<PayrollSettlementTenderResponse>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PayrollSettlementAllocationResponse {
+    pub id: Uuid,
+    pub source_line_id: Uuid,
+    pub source_journal_entry_id: Uuid,
+    pub payment_id: Option<Uuid>,
+    pub payment_doc_number: Option<i64>,
+    #[schema(value_type = String, example = "200.00")]
+    pub amount: String,
+    pub is_reversed: bool,
+    pub is_active: bool,
+    pub reversed_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PayrollSettlementResponse {
+    pub id: Uuid,
+    pub doc_number: i64,
+    pub payroll_profile_id: Uuid,
+    pub user_id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+    pub settlement_date: NaiveDate,
+    pub due_date: Option<NaiveDate>,
+    #[schema(value_type = String, example = "1500.00")]
+    pub base_amount: String,
+    #[schema(value_type = String, example = "300.00")]
+    pub additions_total: String,
+    #[schema(value_type = String, example = "150.00")]
+    pub deductions_total: String,
+    #[schema(value_type = String, example = "1650.00")]
+    pub net_total: String,
+    #[schema(value_type = String, example = "0.00")]
+    pub paid_total: String,
+    #[schema(value_type = String, example = "1650.00")]
+    pub outstanding_total: String,
+    pub status: PayrollSettlementStatus,
+    pub is_voided: bool,
+    pub voided_at: Option<DateTime<Utc>>,
+    pub void_reason: Option<String>,
+    pub note: Option<String>,
+    pub items: Vec<PayrollSettlementItemResponse>,
+    pub payments: Vec<PayrollSettlementPaymentResponse>,
+    pub allocations: Vec<PayrollSettlementAllocationResponse>,
+    pub operator: Option<crate::auth::ActorRef>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -387,6 +534,113 @@ async fn get_profile_ledger(
     }))
 }
 
+/// Create a payroll settlement with manual adjustments and optional advance
+/// auto-application and upfront tenders (`owner`-only).
+#[utoipa::path(
+    post,
+    operation_id = "payroll_create_settlement",
+    path = "/api/v1/payroll/settlements",
+    tag = "payroll",
+    request_body = CreatePayrollSettlementRequest,
+    responses(
+        (status = 200, description = "Idempotent replay of the existing settlement", body = PayrollSettlementResponse),
+        (status = 201, description = "Payroll settlement created", body = PayrollSettlementResponse),
+        (status = 400, description = "Tender text exceeds max length", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 403, description = "Only owners can access payroll", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Payroll profile not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Idempotency key conflict or busy payroll account", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid input or tenders exceeding the remaining balance", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn create_settlement(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppJson(body): AppJson<CreatePayrollSettlementRequest>,
+) -> Result<(StatusCode, Json<PayrollSettlementResponse>), AppError> {
+    user.require_payroll_access()?;
+    let items = body
+        .items
+        .into_iter()
+        .map(|item| CreatePayrollSettlementItemInput {
+            kind: item.kind,
+            label: item.label,
+            amount: item.amount,
+        })
+        .collect();
+    let tenders = body
+        .tenders
+        .unwrap_or_default()
+        .into_iter()
+        .map(|tender| PayrollTenderInput {
+            payment_method_id: tender.payment_method_id,
+            amount: tender.amount,
+            reference_number: tender.reference_number,
+            note: tender.note,
+        })
+        .collect();
+
+    let (settlement, created) = service::create_settlement(
+        &state.pool,
+        user.id(),
+        CreatePayrollSettlementInput {
+            payroll_profile_id: body.payroll_profile_id,
+            period_start: body.period_start,
+            period_end: body.period_end,
+            settlement_date: body.settlement_date,
+            due_date: body.due_date,
+            base_amount: body.base_amount,
+            items,
+            note: body.note,
+            apply_advances: body.apply_advances.unwrap_or(true),
+            tenders,
+            idempotency_key: body.idempotency_key,
+        },
+    )
+    .await?;
+
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(to_settlement_response(settlement))))
+}
+
+/// Read one payroll settlement with items, linked payments, allocations, and
+/// derived balances (`owner`-only).
+#[utoipa::path(
+    get,
+    operation_id = "payroll_get_settlement",
+    path = "/api/v1/payroll/settlements/{id}",
+    tag = "payroll",
+    params(("id" = Uuid, Path, description = "Payroll settlement ID")),
+    responses(
+        (status = 200, description = "Payroll settlement detail", body = PayrollSettlementResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 403, description = "Only owners can access payroll", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Payroll settlement not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_settlement(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+) -> Result<Json<PayrollSettlementResponse>, AppError> {
+    user.require_payroll_access()?;
+    let settlement = service::get_settlement(&state.pool, id).await?;
+    Ok(Json(to_settlement_response(settlement)))
+}
+
 // --- Conversions --------------------------------------------------------
 
 fn to_profile_summary_response(profile: PayrollProfile) -> PayrollProfileSummaryResponse {
@@ -436,6 +690,120 @@ fn to_profile_response(profile: PayrollProfile) -> PayrollProfileResponse {
     }
 }
 
+fn to_settlement_item_response(item: PayrollSettlementItem) -> PayrollSettlementItemResponse {
+    PayrollSettlementItemResponse {
+        id: item.id,
+        position: item.position,
+        kind: item.kind,
+        label: item.label,
+        amount: format_money(item.amount),
+        created_at: item.created_at,
+    }
+}
+
+fn to_settlement_tender_response(
+    tender: PayrollSettlementTender,
+) -> PayrollSettlementTenderResponse {
+    PayrollSettlementTenderResponse {
+        id: tender.id,
+        line_no: tender.line_no,
+        payment_method_id: tender.payment_method_id,
+        payment_method_name: tender.payment_method_name,
+        wallet_id: tender.wallet_id,
+        wallet_name: tender.wallet_name,
+        amount: format_money(tender.amount),
+        reference_number: tender.reference_number,
+        note: tender.note,
+        created_at: tender.created_at,
+    }
+}
+
+fn to_settlement_payment_response(
+    payment: PayrollSettlementPayment,
+) -> PayrollSettlementPaymentResponse {
+    PayrollSettlementPaymentResponse {
+        id: payment.id,
+        doc_number: payment.doc_number,
+        kind: payment.kind,
+        direction: payment.direction,
+        total: format_money(payment.total),
+        journal_entry_id: payment.journal_entry_id,
+        note: payment.note,
+        is_reversed: payment.is_reversed,
+        reversal_entry_id: payment.reversal_entry_id,
+        reversed_at: payment.reversed_at,
+        reversal_reason: payment.reversal_reason,
+        operator: payment.operator,
+        created_at: payment.created_at,
+        tenders: payment
+            .tenders
+            .into_iter()
+            .map(to_settlement_tender_response)
+            .collect(),
+    }
+}
+
+fn to_settlement_allocation_response(
+    allocation: PayrollSettlementAllocation,
+) -> PayrollSettlementAllocationResponse {
+    PayrollSettlementAllocationResponse {
+        id: allocation.id,
+        source_line_id: allocation.source_line_id,
+        source_journal_entry_id: allocation.source_journal_entry_id,
+        payment_id: allocation.payment_id,
+        payment_doc_number: allocation.payment_doc_number,
+        amount: format_money(allocation.amount),
+        is_reversed: allocation.is_reversed,
+        is_active: allocation.is_active,
+        reversed_at: allocation.reversed_at,
+        created_at: allocation.created_at,
+    }
+}
+
+fn to_settlement_response(settlement: PayrollSettlement) -> PayrollSettlementResponse {
+    PayrollSettlementResponse {
+        id: settlement.id,
+        doc_number: settlement.doc_number,
+        payroll_profile_id: settlement.payroll_profile_id,
+        user_id: settlement.user_id,
+        username: settlement.username,
+        display_name: settlement.display_name,
+        period_start: settlement.period_start,
+        period_end: settlement.period_end,
+        settlement_date: settlement.settlement_date,
+        due_date: settlement.due_date,
+        base_amount: format_money(settlement.base_amount),
+        additions_total: format_money(settlement.additions_total),
+        deductions_total: format_money(settlement.deductions_total),
+        net_total: format_money(settlement.net_total),
+        paid_total: format_money(settlement.paid_total),
+        outstanding_total: format_money(settlement.outstanding_total),
+        status: settlement.status,
+        is_voided: settlement.is_voided,
+        voided_at: settlement.voided_at,
+        void_reason: settlement.void_reason,
+        note: settlement.note,
+        items: settlement
+            .items
+            .into_iter()
+            .map(to_settlement_item_response)
+            .collect(),
+        payments: settlement
+            .payments
+            .into_iter()
+            .map(to_settlement_payment_response)
+            .collect(),
+        allocations: settlement
+            .allocations
+            .into_iter()
+            .map(to_settlement_allocation_response)
+            .collect(),
+        operator: settlement.operator,
+        created_at: settlement.created_at,
+        updated_at: settlement.updated_at,
+    }
+}
+
 fn to_ledger_entry_response(entry: PayrollLedgerEntry) -> PayrollLedgerEntryResponse {
     PayrollLedgerEntryResponse {
         journal_line_id: entry.journal_line_id,
@@ -461,9 +829,18 @@ impl From<PayrollError> for AppError {
     fn from(err: PayrollError) -> Self {
         match err {
             PayrollError::Validation(v) => AppError::Validation(v.to_string()),
-            PayrollError::UserNotFound | PayrollError::ProfileNotFound => AppError::NotFound,
+            PayrollError::UserNotFound
+            | PayrollError::ProfileNotFound
+            | PayrollError::SettlementNotFound => AppError::NotFound,
             PayrollError::ProfileAlreadyExists => {
                 AppError::Conflict("a payroll profile already exists for this user".to_string())
+            }
+            PayrollError::ProfileInactive | PayrollError::PaymentMethodUnavailable => {
+                AppError::Validation(err.to_string())
+            }
+            PayrollError::InvalidPaymentText(text) => AppError::BadRequest(text.to_string()),
+            PayrollError::IdempotencyConflict | PayrollError::AccountBusy => {
+                AppError::Conflict(err.to_string())
             }
             PayrollError::Internal(repo) => AppError::Internal(repo.to_string()),
         }
