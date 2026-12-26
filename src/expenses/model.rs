@@ -151,3 +151,45 @@ pub struct Expense {
     pub updated_at: DateTime<Utc>,
     pub payments: Vec<ExpensePayment>,
 }
+
+/// Aggregated operating expenses for one expense category within a date range.
+#[derive(Debug, Clone)]
+pub struct ExpenseCategorySummary {
+    pub category_id: Uuid,
+    pub category_name: String,
+    pub category_is_active: bool,
+    pub expense_count: i64,
+    pub accrued_total: Decimal,
+    pub paid_total: Decimal,
+    pub pending_total: Decimal,
+    pub overdue_total: Decimal,
+    pub overdue_count: i64,
+}
+
+/// Store-wide operating expense totals derived from [`ExpenseCategorySummary`] rows.
+#[derive(Debug, Clone)]
+pub struct OperatingExpensesSummary {
+    pub expense_count: i64,
+    pub accrued_total: Decimal,
+    pub paid_total: Decimal,
+    pub pending_total: Decimal,
+    pub overdue_total: Decimal,
+    pub overdue_count: i64,
+}
+
+/// Merchandise purchases completed in the window, net of non-reversed returns.
+#[derive(Debug, Clone)]
+pub struct MerchandisePurchasesSummary {
+    pub purchase_count: i64,
+    pub gross_total: Decimal,
+    pub returns_total: Decimal,
+    pub net_total: Decimal,
+}
+
+/// Consolidated outflows summary for a date range.
+#[derive(Debug, Clone)]
+pub struct ExpensesSummary {
+    pub operating_expenses: OperatingExpensesSummary,
+    pub by_category: Vec<ExpenseCategorySummary>,
+    pub merchandise_purchases: MerchandisePurchasesSummary,
+}

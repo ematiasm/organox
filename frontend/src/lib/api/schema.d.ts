@@ -512,6 +512,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/expenses/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Consolidated Outflows Summary (`owner`-only): operating expenses grouped
+         *     by category (voided expenses excluded) plus completed merchandise purchases
+         *     net of non-reversed purchase returns. Returns are attributed to the parent
+         *     completed purchase's `purchase_date`, and draft purchases / reversed returns
+         *     are excluded.
+         */
+        get: operations["expenses_get_summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/expenses/{id}": {
         parameters: {
             query?: never;
@@ -2526,6 +2549,14 @@ export interface components {
             sale_id: string;
             total: string;
         };
+        ConsolidatedOutflowsSummaryResponse: {
+            /** @example 1750.00 */
+            merchandise_purchases_net_total: string;
+            /** @example 1500.50 */
+            operating_expenses_total: string;
+            /** @example 3250.50 */
+            total_outflows: string;
+        };
         /**
          * @description Direction of a detected cost change between catalog cost and purchase unit cost.
          * @enum {string}
@@ -3036,6 +3067,24 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        ExpenseCategorySummaryResponse: {
+            /** @example 500.00 */
+            accrued_total: string;
+            /** Format: uuid */
+            category_id: string;
+            category_is_active: boolean;
+            category_name: string;
+            /** Format: int64 */
+            expense_count: number;
+            /** Format: int64 */
+            overdue_count: number;
+            /** @example 100.00 */
+            overdue_total: string;
+            /** @example 300.00 */
+            paid_total: string;
+            /** @example 200.00 */
+            pending_total: string;
+        };
         /**
          * @description Kind of supporting document recorded for an expense.
          * @enum {string}
@@ -3180,6 +3229,22 @@ export interface components {
              */
             reference_number?: string | null;
         };
+        ExpensesSummaryResponse: {
+            by_category: components["schemas"]["ExpenseCategorySummaryResponse"][];
+            consolidated: components["schemas"]["ConsolidatedOutflowsSummaryResponse"];
+            /**
+             * Format: date
+             * @description Inclusive lower business-date bound, or `null` when open.
+             */
+            date_from?: string | null;
+            /**
+             * Format: date
+             * @description Inclusive upper business-date bound, or `null` when open.
+             */
+            date_to?: string | null;
+            merchandise_purchases: components["schemas"]["MerchandisePurchasesSummaryResponse"];
+            operating_expenses: components["schemas"]["OperatingExpensesSummaryResponse"];
+        };
         GenerationPreviewLineResponse: {
             /** @example 2 */
             current_stock: string;
@@ -3246,6 +3311,25 @@ export interface components {
             note?: string | null;
         };
         /**
+         * @description Completed merchandise purchases and non-reversed purchase returns.
+         *
+         *     Returns are attributed to their parent completed purchase's
+         *     `purchase_date`: a return issued later still lands in the period where its
+         *     purchase was made. Draft purchases and reversed returns are excluded, so
+         *     multiple active returns on one purchase subtract from `net_total` without
+         *     inflating `gross_total` or `purchase_count`.
+         */
+        MerchandisePurchasesSummaryResponse: {
+            /** @example 2000.00 */
+            gross_total: string;
+            /** @example 1750.00 */
+            net_total: string;
+            /** Format: int64 */
+            purchase_count: number;
+            /** @example 250.00 */
+            returns_total: string;
+        };
+        /**
          * @description Why stock was moved.
          * @enum {string}
          */
@@ -3299,6 +3383,20 @@ export interface components {
             kind: "purchase_return";
             /** Format: uuid */
             purchase_id: string;
+        };
+        OperatingExpensesSummaryResponse: {
+            /** @example 1500.50 */
+            accrued_total: string;
+            /** Format: int64 */
+            expense_count: number;
+            /** Format: int64 */
+            overdue_count: number;
+            /** @example 200.00 */
+            overdue_total: string;
+            /** @example 800.00 */
+            paid_total: string;
+            /** @example 700.50 */
+            pending_total: string;
         };
         /** @description Full operational payment detail returned by `GET /api/v1/payments/{id}`. */
         OperationalPaymentDetailResponse: {
@@ -7242,6 +7340,64 @@ export interface operations {
                 };
             };
             /** @description Invalid input, inactive category, inactive payment method, or payments exceeding total */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    expenses_get_summary: {
+        parameters: {
+            query?: {
+                /**
+                 * @description First business date included (inclusive, `YYYY-MM-DD`). Omitted leaves
+                 *     the lower bound open.
+                 */
+                date_from?: string;
+                /**
+                 * @description Last business date included (inclusive, `YYYY-MM-DD`). Omitted leaves
+                 *     the upper bound open.
+                 */
+                date_to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Consolidated outflows summary */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpensesSummaryResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can view the consolidated outflows summary */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid date range (date_from after date_to) */
             422: {
                 headers: {
                     [name: string]: unknown;

@@ -8,8 +8,9 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::model::{
-    Expense, ExpenseCategory, ExpenseDocumentType, ExpensePayment, ExpensePaymentTender,
-    ExpenseStatus,
+    Expense, ExpenseCategory, ExpenseCategorySummary, ExpenseDocumentType, ExpensePayment,
+    ExpensePaymentTender, ExpenseStatus, ExpensesSummary, MerchandisePurchasesSummary,
+    OperatingExpensesSummary,
 };
 use crate::auth::ActorRef;
 use crate::db::violated_constraint;
@@ -1494,4 +1495,128 @@ pub async fn update_expense_metadata(
 
     tx.commit().await?;
     Ok(())
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct MerchandisePurchaseTotals {
+    purchase_count: i64,
+    gross_total: Decimal,
+    returns_total: Decimal,
+}
+
+/// Read the consolidated outflows summary from one repeatable-read snapshot:
+/// operating expenses by category (voided excluded) plus completed merchandise
+/// purchases net of non-reversed returns.
+pub async fn get_expenses_summary(
+    pool: &PgPool,
+    date_from: Option<NaiveDate>,
+    date_to: Option<NaiveDate>,
+) -> Result<ExpensesSummary, RepoError> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+
+    let business_today = crate::settings::repository::business_today(&mut *tx).await?;
+
+    let by_category = sqlx::query_as!(
+        ExpenseCategorySummary,
+        r#"
+        SELECT c.id AS category_id,
+               c.name AS category_name,
+               c.is_active AS category_is_active,
+               COUNT(*) AS "expense_count!: i64",
+               COALESCE(SUM(b.total), 0) AS "accrued_total!: Decimal",
+               COALESCE(SUM(b.paid_total), 0) AS "paid_total!: Decimal",
+               COALESCE(SUM(b.outstanding_total), 0) AS "pending_total!: Decimal",
+               COALESCE(SUM(CASE
+                   WHEN b.outstanding_total > 0
+                    AND e.due_date IS NOT NULL
+                    AND e.due_date < $3::date
+                   THEN b.outstanding_total
+                   ELSE 0
+               END), 0) AS "overdue_total!: Decimal",
+               COUNT(*) FILTER (
+                   WHERE b.outstanding_total > 0
+                     AND e.due_date IS NOT NULL
+                     AND e.due_date < $3::date
+               ) AS "overdue_count!: i64"
+        FROM expenses e
+        JOIN ledger_expense_balances b ON b.expense_id = e.id
+        JOIN expense_categories c ON c.id = e.category_id
+        WHERE NOT b.is_voided
+          AND ($1::date IS NULL OR e.expense_date >= $1::date)
+          AND ($2::date IS NULL OR e.expense_date <= $2::date)
+        GROUP BY c.id, c.name, c.is_active
+        ORDER BY SUM(b.total) DESC, c.name ASC, c.id ASC
+        "#,
+        date_from,
+        date_to,
+        business_today
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let totals = sqlx::query_as!(
+        MerchandisePurchaseTotals,
+        r#"
+        WITH completed AS (
+            SELECT p.id, p.total
+            FROM purchases p
+            WHERE p.status = 'completed'
+              AND ($1::date IS NULL OR p.purchase_date >= $1::date)
+              AND ($2::date IS NULL OR p.purchase_date <= $2::date)
+        ),
+        return_totals AS (
+            SELECT pr.purchase_id,
+                   SUM(pr.total) AS returns_total
+            FROM purchase_returns pr
+            JOIN journal_entries pr_je
+              ON pr_je.purchase_return_id = pr.id
+             AND pr_je.entry_type = 'purchase_return'
+            LEFT JOIN journal_entries rev ON rev.reverses_entry_id = pr_je.id
+            WHERE rev.id IS NULL
+            GROUP BY pr.purchase_id
+        )
+        SELECT COUNT(c.id)::bigint AS "purchase_count!: i64",
+               COALESCE(SUM(c.total), 0) AS "gross_total!: Decimal",
+               COALESCE(SUM(rt.returns_total), 0) AS "returns_total!: Decimal"
+        FROM completed c
+        LEFT JOIN return_totals rt ON rt.purchase_id = c.id
+        "#,
+        date_from,
+        date_to
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    let mut operating_expenses = OperatingExpensesSummary {
+        expense_count: 0,
+        accrued_total: Decimal::ZERO,
+        paid_total: Decimal::ZERO,
+        pending_total: Decimal::ZERO,
+        overdue_total: Decimal::ZERO,
+        overdue_count: 0,
+    };
+    for row in &by_category {
+        operating_expenses.expense_count += row.expense_count;
+        operating_expenses.accrued_total += row.accrued_total;
+        operating_expenses.paid_total += row.paid_total;
+        operating_expenses.pending_total += row.pending_total;
+        operating_expenses.overdue_total += row.overdue_total;
+        operating_expenses.overdue_count += row.overdue_count;
+    }
+
+    Ok(ExpensesSummary {
+        operating_expenses,
+        by_category,
+        merchandise_purchases: MerchandisePurchasesSummary {
+            purchase_count: totals.purchase_count,
+            gross_total: totals.gross_total,
+            returns_total: totals.returns_total,
+            net_total: totals.gross_total - totals.returns_total,
+        },
+    })
 }

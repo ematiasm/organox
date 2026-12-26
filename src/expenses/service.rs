@@ -5,7 +5,7 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::model::{Expense, ExpenseCategory, ExpenseDocumentType, ExpenseStatus};
+use super::model::{Expense, ExpenseCategory, ExpenseDocumentType, ExpenseStatus, ExpensesSummary};
 use super::repository::{
     self, CreatedExpense, ExpenseListFilter, ExpenseMetadataUpdate, ExpensePage, NewExpense,
     NewExpenseTender, RepoError,
@@ -462,4 +462,15 @@ pub async fn void_expense(
     .await
     .map_err(map_expense_repo_error)?;
     get_expense(pool, outcome.expense_id).await
+}
+
+pub async fn get_expenses_summary(
+    pool: &PgPool,
+    date_from: Option<NaiveDate>,
+    date_to: Option<NaiveDate>,
+) -> Result<ExpensesSummary, ExpenseError> {
+    validation::validate_date_range(date_from, date_to)?;
+    repository::get_expenses_summary(pool, date_from, date_to)
+        .await
+        .map_err(map_expense_repo_error)
 }

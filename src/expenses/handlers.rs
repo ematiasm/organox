@@ -15,8 +15,9 @@ use crate::AppState;
 use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::expenses::model::{
-    Expense, ExpenseCategory, ExpenseDocumentType, ExpensePayment, ExpensePaymentTender,
-    ExpenseStatus,
+    Expense, ExpenseCategory, ExpenseCategorySummary, ExpenseDocumentType, ExpensePayment,
+    ExpensePaymentTender, ExpenseStatus, ExpensesSummary, MerchandisePurchasesSummary,
+    OperatingExpensesSummary,
 };
 use crate::expenses::service::{
     self, CreateExpenseInput, ExpenseError, ExpenseTenderInput, ListExpensesInput, PayExpenseInput,
@@ -33,6 +34,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/expense-categories/{id}", patch(update_expense_category))
         .route("/expenses", get(list_expenses).post(create_expense))
+        .route("/expenses/summary", get(get_expenses_summary))
         .route("/expenses/{id}", get(get_expense).patch(update_expense))
         .route("/expenses/{id}/payments", post(pay_expense))
         .route("/expenses/{id}/void", post(void_expense))
@@ -165,6 +167,88 @@ pub struct UpdateExpenseRequest {
     #[serde(default, deserialize_with = "crate::http::present_option")]
     #[schema(value_type = Option<String>)]
     pub note: Option<Option<String>>,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ExpensesSummaryQuery {
+    /// First business date included (inclusive, `YYYY-MM-DD`). Omitted leaves
+    /// the lower bound open.
+    pub date_from: Option<NaiveDate>,
+    /// Last business date included (inclusive, `YYYY-MM-DD`). Omitted leaves
+    /// the upper bound open.
+    pub date_to: Option<NaiveDate>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct OperatingExpensesSummaryResponse {
+    pub expense_count: i64,
+    #[schema(value_type = String, example = "1500.50")]
+    pub accrued_total: String,
+    #[schema(value_type = String, example = "800.00")]
+    pub paid_total: String,
+    #[schema(value_type = String, example = "700.50")]
+    pub pending_total: String,
+    #[schema(value_type = String, example = "200.00")]
+    pub overdue_total: String,
+    pub overdue_count: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ExpenseCategorySummaryResponse {
+    pub category_id: Uuid,
+    pub category_name: String,
+    pub category_is_active: bool,
+    pub expense_count: i64,
+    #[schema(value_type = String, example = "500.00")]
+    pub accrued_total: String,
+    #[schema(value_type = String, example = "300.00")]
+    pub paid_total: String,
+    #[schema(value_type = String, example = "200.00")]
+    pub pending_total: String,
+    #[schema(value_type = String, example = "100.00")]
+    pub overdue_total: String,
+    pub overdue_count: i64,
+}
+
+/// Completed merchandise purchases and non-reversed purchase returns.
+///
+/// Returns are attributed to their parent completed purchase's
+/// `purchase_date`: a return issued later still lands in the period where its
+/// purchase was made. Draft purchases and reversed returns are excluded, so
+/// multiple active returns on one purchase subtract from `net_total` without
+/// inflating `gross_total` or `purchase_count`.
+#[derive(Serialize, ToSchema)]
+pub struct MerchandisePurchasesSummaryResponse {
+    pub purchase_count: i64,
+    #[schema(value_type = String, example = "2000.00")]
+    pub gross_total: String,
+    #[schema(value_type = String, example = "250.00")]
+    pub returns_total: String,
+    #[schema(value_type = String, example = "1750.00")]
+    pub net_total: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ConsolidatedOutflowsSummaryResponse {
+    #[schema(value_type = String, example = "1500.50")]
+    pub operating_expenses_total: String,
+    #[schema(value_type = String, example = "1750.00")]
+    pub merchandise_purchases_net_total: String,
+    #[schema(value_type = String, example = "3250.50")]
+    pub total_outflows: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ExpensesSummaryResponse {
+    /// Inclusive lower business-date bound, or `null` when open.
+    pub date_from: Option<NaiveDate>,
+    /// Inclusive upper business-date bound, or `null` when open.
+    pub date_to: Option<NaiveDate>,
+    pub operating_expenses: OperatingExpensesSummaryResponse,
+    pub by_category: Vec<ExpenseCategorySummaryResponse>,
+    pub merchandise_purchases: MerchandisePurchasesSummaryResponse,
+    pub consolidated: ConsolidatedOutflowsSummaryResponse,
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -665,6 +749,42 @@ async fn void_expense(
     Ok(Json(to_expense_response(expense)))
 }
 
+/// Consolidated Outflows Summary (`owner`-only): operating expenses grouped
+/// by category (voided expenses excluded) plus completed merchandise purchases
+/// net of non-reversed purchase returns. Returns are attributed to the parent
+/// completed purchase's `purchase_date`, and draft purchases / reversed returns
+/// are excluded.
+#[utoipa::path(
+    get,
+    operation_id = "expenses_get_summary",
+    path = "/api/v1/expenses/summary",
+    tag = "expenses",
+    params(ExpensesSummaryQuery),
+    responses(
+        (status = 200, description = "Consolidated outflows summary", body = ExpensesSummaryResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 403, description = "Only owners can view the consolidated outflows summary", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid date range (date_from after date_to)", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_expenses_summary(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppQuery(query): AppQuery<ExpensesSummaryQuery>,
+) -> Result<Json<ExpensesSummaryResponse>, AppError> {
+    user.require_expenses_summary_access()?;
+    let summary =
+        service::get_expenses_summary(&state.pool, query.date_from, query.date_to).await?;
+    Ok(Json(to_summary_response(
+        summary,
+        query.date_from,
+        query.date_to,
+    )))
+}
+
 // --- Conversions --------------------------------------------------------
 
 fn to_category_response(category: ExpenseCategory) -> ExpenseCategoryResponse {
@@ -771,6 +891,73 @@ fn to_expense_response(expense: Expense) -> ExpenseResponse {
             .into_iter()
             .map(to_payment_response)
             .collect(),
+    }
+}
+
+fn to_category_summary_response(row: ExpenseCategorySummary) -> ExpenseCategorySummaryResponse {
+    ExpenseCategorySummaryResponse {
+        category_id: row.category_id,
+        category_name: row.category_name,
+        category_is_active: row.category_is_active,
+        expense_count: row.expense_count,
+        accrued_total: format_money(row.accrued_total),
+        paid_total: format_money(row.paid_total),
+        pending_total: format_money(row.pending_total),
+        overdue_total: format_money(row.overdue_total),
+        overdue_count: row.overdue_count,
+    }
+}
+
+fn to_operating_summary_response(
+    summary: &OperatingExpensesSummary,
+) -> OperatingExpensesSummaryResponse {
+    OperatingExpensesSummaryResponse {
+        expense_count: summary.expense_count,
+        accrued_total: format_money(summary.accrued_total),
+        paid_total: format_money(summary.paid_total),
+        pending_total: format_money(summary.pending_total),
+        overdue_total: format_money(summary.overdue_total),
+        overdue_count: summary.overdue_count,
+    }
+}
+
+fn to_merchandise_summary_response(
+    summary: &MerchandisePurchasesSummary,
+) -> MerchandisePurchasesSummaryResponse {
+    MerchandisePurchasesSummaryResponse {
+        purchase_count: summary.purchase_count,
+        gross_total: format_money(summary.gross_total),
+        returns_total: format_money(summary.returns_total),
+        net_total: format_money(summary.net_total),
+    }
+}
+
+fn to_summary_response(
+    summary: ExpensesSummary,
+    date_from: Option<NaiveDate>,
+    date_to: Option<NaiveDate>,
+) -> ExpensesSummaryResponse {
+    let operating_expenses = to_operating_summary_response(&summary.operating_expenses);
+    let merchandise_purchases = to_merchandise_summary_response(&summary.merchandise_purchases);
+    let operating_expenses_total = summary.operating_expenses.accrued_total;
+    let merchandise_purchases_net_total = summary.merchandise_purchases.net_total;
+    ExpensesSummaryResponse {
+        date_from,
+        date_to,
+        operating_expenses,
+        by_category: summary
+            .by_category
+            .into_iter()
+            .map(to_category_summary_response)
+            .collect(),
+        merchandise_purchases,
+        consolidated: ConsolidatedOutflowsSummaryResponse {
+            operating_expenses_total: format_money(operating_expenses_total),
+            merchandise_purchases_net_total: format_money(merchandise_purchases_net_total),
+            total_outflows: format_money(
+                operating_expenses_total + merchandise_purchases_net_total,
+            ),
+        },
     }
 }
 
