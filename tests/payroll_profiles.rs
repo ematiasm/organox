@@ -740,7 +740,7 @@ async fn create_profile_rejects_unknown_user_duplicate_and_invalid_input(pool: P
     let before_profiles = profile_count(&pool).await;
     let before_accounts = ledger_account_count(&pool).await;
 
-    for salary in ["-0.01", "10.001", "100000000000000.00"] {
+    for invalid_amount in ["-0.01", "10.001", "100000000000000.00"] {
         let (status, _, body) = send(
             &pool,
             "POST",
@@ -749,14 +749,14 @@ async fn create_profile_rejects_unknown_user_duplicate_and_invalid_input(pool: P
             Some(json!({
                 "user_id": other,
                 "pay_frequency": "monthly",
-                "base_salary": salary,
+                "base_salary": invalid_amount,
             })),
         )
         .await;
         assert_eq!(
             status,
             StatusCode::UNPROCESSABLE_ENTITY,
-            "salary {salary}: {body}"
+            "invalid amount {invalid_amount}: {body}"
         );
     }
 
