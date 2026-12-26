@@ -228,6 +228,25 @@ pub struct PayrollSettlementPayment {
     pub tenders: Vec<PayrollSettlementTender>,
 }
 
+/// One open-settlement allocation created by a profile-level payroll payment.
+#[derive(Debug, Clone)]
+pub struct PayrollProfilePaymentAllocation {
+    pub settlement_id: Uuid,
+    pub settlement_doc_number: i64,
+    pub amount: Decimal,
+}
+
+/// A profile-level payment (advance / on-account) together with its allocations
+/// to open settlements and the profile's balances after the payment.
+#[derive(Debug, Clone)]
+pub struct PayrollProfilePaymentResult {
+    pub profile: PayrollProfile,
+    pub payment: PayrollSettlementPayment,
+    pub allocations: Vec<PayrollProfilePaymentAllocation>,
+    pub applied_total: Decimal,
+    pub unallocated_total: Decimal,
+}
+
 /// One ledger allocation funding a settlement's `employee_ap` charge line.
 #[derive(Debug, Clone)]
 pub struct PayrollSettlementAllocation {

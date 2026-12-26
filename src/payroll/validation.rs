@@ -35,6 +35,13 @@ pub fn validate_note(raw: Option<&str>) -> Result<Option<String>, ValidationErro
         .map_err(ValidationError::from)
 }
 
+/// Validate a required payroll void reason: trimmed, non-blank, no
+/// control/format characters, and at most [`MAX_NOTE_LEN`] characters.
+pub fn validate_void_reason(raw: &str) -> Result<String, ValidationError> {
+    expense_validation::validate_required_text("reason", raw, Some(MAX_NOTE_LEN))
+        .map_err(ValidationError::from)
+}
+
 /// Validate a settlement pay period: `period_end` must not precede `period_start`.
 pub fn validate_period(
     period_start: NaiveDate,
@@ -163,6 +170,18 @@ pub enum ValidationError {
 
     #[error("the upfront tenders exceed the settlement's remaining balance after applied advances")]
     TendersExceedRemaining,
+
+    #[error("the payment exceeds the settlement's remaining balance")]
+    PaymentExceedsRemaining,
+
+    #[error("no available advance credit to apply")]
+    NoAdvanceCredit,
+
+    #[error("send at least one tender or set apply_advances to true")]
+    EmptySettlementPayment,
+
+    #[error("an idempotency key requires at least one tender")]
+    IdempotencyKeyRequiresTender,
 
     #[error(transparent)]
     Text(#[from] expense_validation::ValidationError),

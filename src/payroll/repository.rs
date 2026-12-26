@@ -8,7 +8,8 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::model::{
-    PayFrequency, PayrollLedgerEntry, PayrollProfile, PayrollProfileLedger, PayrollSettlement,
+    PayFrequency, PayrollLedgerEntry, PayrollProfile, PayrollProfileLedger,
+    PayrollProfilePaymentAllocation, PayrollProfilePaymentResult, PayrollSettlement,
     PayrollSettlementAllocation, PayrollSettlementItem, PayrollSettlementItemKind,
     PayrollSettlementListItem, PayrollSettlementPage, PayrollSettlementPayment,
     PayrollSettlementStatus, PayrollSettlementTender,
@@ -17,7 +18,7 @@ use crate::auth::ActorRef;
 use crate::db::violated_constraint;
 use crate::ledger::{
     self, JournalEntrySource, JournalEntryType, JournalLineKind, LedgerAccountKind, NewAllocation,
-    NewJournalEntry, NewJournalLine, PAYROLL_EXPENSES_ACCOUNT_ID,
+    NewJournalEntry, NewJournalLine, NewReversal, PAYROLL_EXPENSES_ACCOUNT_ID, ReversalError,
 };
 use crate::money::{MAX_AMOUNT, checked_add_amount, format_money};
 use crate::payments::operational::{
@@ -65,6 +66,27 @@ pub enum RepoError {
 
     #[error("the upfront tenders exceed the settlement's remaining balance after applied advances")]
     TendersExceedRemaining,
+
+    #[error("cannot pay a voided payroll settlement")]
+    SettlementVoidedForPayment,
+
+    #[error("payroll settlement is already fully paid")]
+    SettlementAlreadyPaid,
+
+    #[error("payroll settlement is already voided")]
+    SettlementAlreadyVoided,
+
+    #[error("the payment exceeds the settlement's remaining balance")]
+    PaymentExceedsRemaining,
+
+    #[error("no available advance credit to apply")]
+    NoAdvanceCredit,
+
+    #[error("this idempotency key was already used with a different payment payload")]
+    PaymentIdempotencyConflict,
+
+    #[error("this idempotency key was already used with a different void reason")]
+    VoidIdempotencyConflict,
 
     #[error("this idempotency key was already used with a different settlement payload")]
     IdempotencyConflict,
@@ -714,6 +736,32 @@ struct ResolvedTender {
     note: Option<String>,
 }
 
+async fn resolve_tenders(
+    conn: &mut PgConnection,
+    tenders: &[NewPayrollTender],
+) -> Result<(Vec<ResolvedTender>, bool), RepoError> {
+    let mut all_available = true;
+    let mut resolved = Vec::with_capacity(tenders.len());
+    for tender in tenders {
+        let method = crate::payments::repository::find_method(&mut *conn, tender.payment_method_id)
+            .await
+            .map_err(map_payment_lookup_error)?
+            .ok_or(RepoError::PaymentMethodUnavailable)?;
+        if !method.is_active || !method.wallet_is_active {
+            all_available = false;
+        }
+        resolved.push(ResolvedTender {
+            payment_method_id: method.id,
+            wallet_id: method.wallet_id,
+            wallet_account_id: method.wallet_account_id,
+            amount: tender.amount,
+            reference_number: tender.reference_number.clone(),
+            note: tender.note.clone(),
+        });
+    }
+    Ok((resolved, all_available))
+}
+
 /// Create one payroll settlement atomically: header + items, payroll accrual,
 /// FIFO advance allocations, and optional upfront split tender payment.
 pub async fn create_settlement(
@@ -776,6 +824,44 @@ struct AdvanceLineRow {
     remaining: Decimal,
 }
 
+async fn fetch_unallocated_advance_lines(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+) -> Result<Vec<AdvanceLineRow>, sqlx::Error> {
+    sqlx::query_as::<_, AdvanceLineRow>(
+        r#"
+        SELECT jl.id AS source_line_id,
+               ((jl.debit + jl.credit) - COALESCE(a.used, 0))::numeric(14,2)
+                   AS remaining
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        LEFT JOIN LATERAL (
+            SELECT SUM(la.amount) AS used
+            FROM ledger_allocations la
+            JOIN journal_lines tgt ON tgt.id = la.target_line_id
+            WHERE la.source_line_id = jl.id
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM journal_entries rev
+                  WHERE rev.reverses_entry_id = tgt.entry_id
+              )
+        ) a ON TRUE
+        WHERE jl.account_id = $1
+          AND jl.line_kind = 'payment'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM journal_entries rev
+              WHERE rev.reverses_entry_id = je.id
+          )
+          AND (jl.debit + jl.credit) - COALESCE(a.used, 0) > 0
+        ORDER BY je.posted_at ASC, je.id ASC, jl.line_no ASC
+        "#,
+    )
+    .bind(account_id)
+    .fetch_all(&mut *conn)
+    .await
+}
+
 async fn create_settlement_inner(
     pool: &PgPool,
     input: &NewPayrollSettlement<'_>,
@@ -836,23 +922,9 @@ async fn create_settlement_inner(
         .idempotency_key
         .map(|_| settlement_idempotency_hash(input));
 
-    let mut resolved = Vec::with_capacity(input.tenders.len());
-    for tender in input.tenders {
-        let method = crate::payments::repository::find_method(&mut *tx, tender.payment_method_id)
-            .await
-            .map_err(map_payment_lookup_error)?
-            .ok_or(RepoError::PaymentMethodUnavailable)?;
-        if !method.is_active || !method.wallet_is_active {
-            return Err(RepoError::PaymentMethodUnavailable);
-        }
-        resolved.push(ResolvedTender {
-            payment_method_id: method.id,
-            wallet_id: method.wallet_id,
-            wallet_account_id: method.wallet_account_id,
-            amount: tender.amount,
-            reference_number: tender.reference_number.clone(),
-            note: tender.note.clone(),
-        });
+    let (resolved, all_available) = resolve_tenders(&mut tx, input.tenders).await?;
+    if !all_available {
+        return Err(RepoError::PaymentMethodUnavailable);
     }
 
     let mut account_ids = Vec::with_capacity(1 + resolved.len());
@@ -886,38 +958,7 @@ async fn create_settlement_inner(
     }
 
     let advance_rows = if input.apply_advances {
-        sqlx::query_as::<_, AdvanceLineRow>(
-            r#"
-            SELECT jl.id AS source_line_id,
-                   ((jl.debit + jl.credit) - COALESCE(a.used, 0))::numeric(14,2)
-                       AS remaining
-            FROM journal_lines jl
-            JOIN journal_entries je ON je.id = jl.entry_id
-            LEFT JOIN LATERAL (
-                SELECT SUM(la.amount) AS used
-                FROM ledger_allocations la
-                JOIN journal_lines tgt ON tgt.id = la.target_line_id
-                WHERE la.source_line_id = jl.id
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM journal_entries rev
-                      WHERE rev.reverses_entry_id = tgt.entry_id
-                  )
-            ) a ON TRUE
-            WHERE jl.account_id = $1
-              AND jl.line_kind = 'payment'
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM journal_entries rev
-                  WHERE rev.reverses_entry_id = je.id
-              )
-              AND (jl.debit + jl.credit) - COALESCE(a.used, 0) > 0
-            ORDER BY je.posted_at ASC, je.id ASC, jl.line_no ASC
-            "#,
-        )
-        .bind(profile.ledger_account_id)
-        .fetch_all(&mut *tx)
-        .await?
+        fetch_unallocated_advance_lines(&mut tx, profile.ledger_account_id).await?
     } else {
         Vec::new()
     };
@@ -1214,6 +1255,130 @@ struct SettlementTenderRow {
     created_at: DateTime<Utc>,
 }
 
+async fn load_settlement_tenders(
+    conn: &mut PgConnection,
+    payment_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<PayrollSettlementTender>>, RepoError> {
+    let mut tenders_by_payment: HashMap<Uuid, Vec<PayrollSettlementTender>> = HashMap::new();
+    if payment_ids.is_empty() {
+        return Ok(tenders_by_payment);
+    }
+    let tender_rows = sqlx::query_as::<_, SettlementTenderRow>(
+        r#"
+        SELECT pt.payment_id,
+               pt.id,
+               pt.line_no,
+               pt.payment_method_id,
+               pm.name AS payment_method_name,
+               pt.wallet_id,
+               w.name AS wallet_name,
+               pt.amount,
+               pt.reference_number,
+               pt.note,
+               pt.created_at
+        FROM payment_tenders pt
+        JOIN payment_methods pm ON pm.id = pt.payment_method_id
+        JOIN wallets w ON w.id = pt.wallet_id
+        WHERE pt.payment_id = ANY($1)
+        ORDER BY pt.payment_id ASC, pt.line_no ASC
+        "#,
+    )
+    .bind(payment_ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in tender_rows {
+        tenders_by_payment
+            .entry(row.payment_id)
+            .or_default()
+            .push(PayrollSettlementTender {
+                id: row.id,
+                line_no: row.line_no,
+                payment_method_id: row.payment_method_id,
+                payment_method_name: row.payment_method_name,
+                wallet_id: row.wallet_id,
+                wallet_name: row.wallet_name,
+                amount: row.amount,
+                reference_number: row.reference_number,
+                note: row.note,
+                created_at: row.created_at,
+            });
+    }
+    Ok(tenders_by_payment)
+}
+
+fn build_settlement_payment(
+    row: SettlementPaymentRow,
+    tenders: Vec<PayrollSettlementTender>,
+) -> Result<PayrollSettlementPayment, RepoError> {
+    let kind: OperationalPaymentKind =
+        row.kind
+            .parse()
+            .map_err(|err: crate::payments::operational::ParsePaymentEnumError| {
+                RepoError::InvalidData(err.to_string())
+            })?;
+    let direction: PaymentDirection = row.direction.parse().map_err(
+        |err: crate::payments::operational::ParsePaymentEnumError| {
+            RepoError::InvalidData(err.to_string())
+        },
+    )?;
+    Ok(PayrollSettlementPayment {
+        id: row.id,
+        doc_number: row.doc_number,
+        kind,
+        direction,
+        total: row.total,
+        journal_entry_id: row.journal_entry_id,
+        note: row.note,
+        is_reversed: row.is_reversed,
+        reversal_entry_id: row.reversal_entry_id,
+        reversed_at: row.reversed_at,
+        reversal_reason: row.reversal_reason,
+        operator: ActorRef::from_optional(row.operator_id, row.operator_display_name),
+        created_at: row.created_at,
+        tenders,
+    })
+}
+
+async fn fetch_payment_by_entry_in(
+    conn: &mut PgConnection,
+    journal_entry_id: Uuid,
+) -> Result<Option<PayrollSettlementPayment>, RepoError> {
+    let row = sqlx::query_as::<_, SettlementPaymentRow>(
+        r#"
+        SELECT p.id,
+               p.doc_number,
+               p.kind,
+               p.direction,
+               p.total,
+               p.journal_entry_id,
+               p.note,
+               (rev.id IS NOT NULL) AS is_reversed,
+               rev.id AS reversal_entry_id,
+               rev.posted_at AS reversed_at,
+               rev.note AS reversal_reason,
+               op.id AS operator_id,
+               op.display_name AS operator_display_name,
+               p.created_at
+        FROM payments p
+        LEFT JOIN journal_entries rev
+          ON rev.reverses_entry_id = p.journal_entry_id
+        LEFT JOIN users op ON op.id = p.created_by
+        WHERE p.journal_entry_id = $1
+        "#,
+    )
+    .bind(journal_entry_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let tenders = load_settlement_tenders(&mut *conn, &[row.id])
+        .await?
+        .remove(&row.id)
+        .unwrap_or_default();
+    Ok(Some(build_settlement_payment(row, tenders)?))
+}
+
 async fn fetch_settlement_in(
     conn: &mut PgConnection,
     id: Uuid,
@@ -1396,79 +1561,12 @@ async fn fetch_settlement_in(
     .await?;
 
     let payment_ids: Vec<Uuid> = payment_rows.iter().map(|row| row.id).collect();
-    let mut tenders_by_payment: HashMap<Uuid, Vec<PayrollSettlementTender>> = HashMap::new();
-    if !payment_ids.is_empty() {
-        let tender_rows = sqlx::query_as::<_, SettlementTenderRow>(
-            r#"
-            SELECT pt.payment_id,
-                   pt.id,
-                   pt.line_no,
-                   pt.payment_method_id,
-                   pm.name AS payment_method_name,
-                   pt.wallet_id,
-                   w.name AS wallet_name,
-                   pt.amount,
-                   pt.reference_number,
-                   pt.note,
-                   pt.created_at
-            FROM payment_tenders pt
-            JOIN payment_methods pm ON pm.id = pt.payment_method_id
-            JOIN wallets w ON w.id = pt.wallet_id
-            WHERE pt.payment_id = ANY($1)
-            ORDER BY pt.payment_id ASC, pt.line_no ASC
-            "#,
-        )
-        .bind(&payment_ids)
-        .fetch_all(&mut *conn)
-        .await?;
-
-        for row in tender_rows {
-            tenders_by_payment
-                .entry(row.payment_id)
-                .or_default()
-                .push(PayrollSettlementTender {
-                    id: row.id,
-                    line_no: row.line_no,
-                    payment_method_id: row.payment_method_id,
-                    payment_method_name: row.payment_method_name,
-                    wallet_id: row.wallet_id,
-                    wallet_name: row.wallet_name,
-                    amount: row.amount,
-                    reference_number: row.reference_number,
-                    note: row.note,
-                    created_at: row.created_at,
-                });
-        }
-    }
+    let mut tenders_by_payment = load_settlement_tenders(&mut *conn, &payment_ids).await?;
 
     let mut payments = Vec::with_capacity(payment_rows.len());
     for row in payment_rows {
-        let kind: OperationalPaymentKind = row.kind.parse().map_err(
-            |err: crate::payments::operational::ParsePaymentEnumError| {
-                RepoError::InvalidData(err.to_string())
-            },
-        )?;
-        let direction: PaymentDirection = row.direction.parse().map_err(
-            |err: crate::payments::operational::ParsePaymentEnumError| {
-                RepoError::InvalidData(err.to_string())
-            },
-        )?;
-        payments.push(PayrollSettlementPayment {
-            id: row.id,
-            doc_number: row.doc_number,
-            kind,
-            direction,
-            total: row.total,
-            journal_entry_id: row.journal_entry_id,
-            note: row.note,
-            is_reversed: row.is_reversed,
-            reversal_entry_id: row.reversal_entry_id,
-            reversed_at: row.reversed_at,
-            reversal_reason: row.reversal_reason,
-            operator: ActorRef::from_optional(row.operator_id, row.operator_display_name),
-            created_at: row.created_at,
-            tenders: tenders_by_payment.remove(&row.id).unwrap_or_default(),
-        });
+        let tenders = tenders_by_payment.remove(&row.id).unwrap_or_default();
+        payments.push(build_settlement_payment(row, tenders)?);
     }
 
     Ok(Some(PayrollSettlement {
@@ -1804,4 +1902,633 @@ pub async fn update_settlement(
         .ok_or(RepoError::SettlementNotFound)?;
     tx.commit().await?;
     Ok(settlement)
+}
+
+// --- Profile-level payments (advances / on-account) ---------------------
+
+pub struct NewPayrollProfilePayment<'a> {
+    pub payroll_profile_id: Uuid,
+    pub tenders: &'a [NewPayrollTender],
+    pub apply_to_open_settlements: bool,
+    pub note: Option<&'a str>,
+    pub idempotency_key: Option<&'a str>,
+    pub idempotency_hash: Option<&'a str>,
+    pub created_by: Uuid,
+}
+
+pub struct ProfilePaymentOutcome {
+    pub journal_entry_id: Uuid,
+    pub replayed: bool,
+}
+
+struct TenderPosting {
+    lines: Vec<NewJournalLine>,
+    payment_lines: Vec<(Uuid, Decimal)>,
+    tenders: Vec<NewPaymentTender>,
+}
+
+fn build_tender_lines(account_id: Uuid, resolved: &[ResolvedTender]) -> TenderPosting {
+    let mut posting = TenderPosting {
+        lines: Vec::with_capacity(resolved.len() * 2),
+        payment_lines: Vec::with_capacity(resolved.len()),
+        tenders: Vec::with_capacity(resolved.len()),
+    };
+    for tender in resolved {
+        let cash_line = NewJournalLine::credit(
+            tender.wallet_account_id,
+            JournalLineKind::CashLeg,
+            tender.amount,
+        )
+        .with_payment_method(Some(tender.payment_method_id));
+        let payment_line =
+            NewJournalLine::debit(account_id, JournalLineKind::Payment, tender.amount)
+                .with_counterpart(cash_line.id);
+        posting.payment_lines.push((payment_line.id, tender.amount));
+        posting.tenders.push(NewPaymentTender {
+            payment_method_id: tender.payment_method_id,
+            wallet_id: tender.wallet_id,
+            amount: tender.amount,
+            journal_line_id: cash_line.id,
+            reference_number: tender.reference_number.clone(),
+            note: tender.note.clone(),
+        });
+        posting.lines.push(cash_line);
+        posting.lines.push(payment_line);
+    }
+    posting
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct OpenSettlementChargeRow {
+    charge_line_id: Uuid,
+    outstanding: Decimal,
+}
+
+fn plan_open_settlement_allocations(
+    payment_lines: &[(Uuid, Decimal)],
+    open_settlements: &[OpenSettlementChargeRow],
+) -> Vec<NewAllocation> {
+    let mut allocations = Vec::new();
+    let mut open_index = 0usize;
+    let mut open_remaining: Vec<Decimal> =
+        open_settlements.iter().map(|row| row.outstanding).collect();
+    for (source_line_id, amount) in payment_lines {
+        let mut left = *amount;
+        while left > Decimal::ZERO && open_index < open_settlements.len() {
+            if open_remaining[open_index] <= Decimal::ZERO {
+                open_index += 1;
+                continue;
+            }
+            let take = left.min(open_remaining[open_index]);
+            allocations.push(NewAllocation {
+                source_line_id: *source_line_id,
+                target_line_id: open_settlements[open_index].charge_line_id,
+                amount: take,
+            });
+            open_remaining[open_index] -= take;
+            left -= take;
+            if open_remaining[open_index] <= Decimal::ZERO {
+                open_index += 1;
+            }
+        }
+    }
+    allocations
+}
+
+/// Record a profile-level `employee_payment` (advance or on-account payment),
+/// optionally allocating it FIFO across the profile's open settlements.
+pub async fn record_profile_payment(
+    pool: &PgPool,
+    input: NewPayrollProfilePayment<'_>,
+) -> Result<ProfilePaymentOutcome, RepoError> {
+    let mut tx = pool.begin().await?;
+    let profile = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "SELECT id, ledger_account_id FROM payroll_profiles WHERE id = $1",
+    )
+    .bind(input.payroll_profile_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::NotFound)?;
+
+    let (resolved, all_available) = resolve_tenders(&mut tx, input.tenders).await?;
+    let mut account_ids = vec![profile.1];
+    account_ids.extend(resolved.iter().map(|tender| tender.wallet_account_id));
+    account_ids.sort();
+    account_ids.dedup();
+    sqlx::query("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut *tx)
+        .await?;
+    let mut _account_locks = Vec::with_capacity(account_ids.len());
+    for account_id in account_ids {
+        _account_locks.push(
+            ledger::lock_account(&mut tx, account_id)
+                .await
+                .map_err(map_lock_error)?,
+        );
+    }
+
+    if let Some(key) = input.idempotency_key
+        && let Some(existing) =
+            ledger::find_idempotent_entry(&mut tx, profile.0, JournalEntryType::Payment, key)
+                .await?
+    {
+        if existing.idempotency_hash.as_deref() != input.idempotency_hash {
+            return Err(RepoError::PaymentIdempotencyConflict);
+        }
+        tx.commit().await?;
+        return Ok(ProfilePaymentOutcome {
+            journal_entry_id: existing.id,
+            replayed: true,
+        });
+    }
+    if !all_available {
+        return Err(RepoError::PaymentMethodUnavailable);
+    }
+
+    let payment_entry_id = Uuid::now_v7();
+    let posting = build_tender_lines(profile.1, &resolved);
+    ledger::post_entry(
+        &mut tx,
+        NewJournalEntry {
+            id: payment_entry_id,
+            entry_type: JournalEntryType::Payment,
+            source: JournalEntrySource::None,
+            reverses_entry_id: None,
+            idempotency_scope: input.idempotency_key.map(|_| profile.0),
+            idempotency_key: input.idempotency_key,
+            idempotency_hash: input.idempotency_hash,
+            note: Some(input.note.unwrap_or("Payroll advance")),
+            created_by: input.created_by,
+            lines: posting.lines,
+        },
+    )
+    .await
+    .map_err(|err| {
+        if violated_constraint(&err) == Some("journal_entries_idempotency_uniq") {
+            RepoError::PaymentIdempotencyConflict
+        } else {
+            RepoError::Database(err)
+        }
+    })?;
+
+    if input.apply_to_open_settlements {
+        let open_settlements = sqlx::query_as::<_, OpenSettlementChargeRow>(
+            "SELECT charge.charge_line_id, b.outstanding_total AS outstanding
+             FROM payroll_settlements ps
+             JOIN ledger_payroll_settlement_balances b ON b.settlement_id = ps.id
+             JOIN LATERAL (
+                 SELECT jl.id AS charge_line_id FROM journal_lines jl
+                 JOIN journal_entries je ON je.id = jl.entry_id
+                 WHERE je.payroll_settlement_id = ps.id
+                   AND je.entry_type = 'payroll' AND jl.line_kind = 'charge'
+                 LIMIT 1
+             ) charge ON TRUE
+             WHERE ps.payroll_profile_id = $1
+               AND NOT b.is_voided AND b.outstanding_total > 0
+             ORDER BY ps.settlement_date ASC, ps.created_at ASC, ps.id ASC",
+        )
+        .bind(profile.0)
+        .fetch_all(&mut *tx)
+        .await?;
+        let allocations =
+            plan_open_settlement_allocations(&posting.payment_lines, &open_settlements);
+        if !allocations.is_empty() {
+            ledger::insert_allocations(&mut tx, &allocations).await?;
+        }
+    }
+
+    insert_operational_payment(
+        &mut tx,
+        NewOperationalPayment {
+            kind: OperationalPaymentKind::EmployeePayment,
+            journal_entry_id: payment_entry_id,
+            customer_id: None,
+            supplier_id: None,
+            sale_id: None,
+            purchase_id: None,
+            credit_note_id: None,
+            purchase_return_id: None,
+            expense_id: None,
+            payroll_profile_id: Some(profile.0),
+            payroll_settlement_id: None,
+            note: input.note.map(str::to_string),
+            created_by: input.created_by,
+            tenders: posting.tenders,
+        },
+    )
+    .await
+    .map_err(map_operational_payment_error)?;
+    tx.commit().await?;
+    Ok(ProfilePaymentOutcome {
+        journal_entry_id: payment_entry_id,
+        replayed: false,
+    })
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ProfilePaymentAllocationRow {
+    settlement_id: Uuid,
+    settlement_doc_number: i64,
+    amount: Decimal,
+}
+
+/// Read one profile-level payment with its allocations and current profile
+/// balances for the API response.
+pub async fn get_profile_payment_result(
+    pool: &PgPool,
+    profile_id: Uuid,
+    journal_entry_id: Uuid,
+) -> Result<PayrollProfilePaymentResult, RepoError> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let profile = fetch_profile_in(&mut tx, profile_id)
+        .await?
+        .ok_or(RepoError::NotFound)?;
+    let payment = fetch_payment_by_entry_in(&mut tx, journal_entry_id)
+        .await?
+        .ok_or_else(|| {
+            RepoError::InvalidData(format!(
+                "payroll profile payment entry {journal_entry_id} has no payment row"
+            ))
+        })?;
+    let rows = sqlx::query_as::<_, ProfilePaymentAllocationRow>(
+        "SELECT ps.id AS settlement_id, ps.doc_number AS settlement_doc_number, a.amount
+         FROM ledger_allocations a
+         JOIN journal_lines src ON src.id = a.source_line_id
+         JOIN journal_lines tgt ON tgt.id = a.target_line_id
+         JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
+         JOIN payroll_settlements ps ON ps.id = tgt_je.payroll_settlement_id
+         WHERE src.entry_id = $1
+           AND NOT EXISTS (
+               SELECT 1 FROM journal_entries tgt_rev
+               WHERE tgt_rev.reverses_entry_id = tgt.entry_id
+           )
+         ORDER BY ps.settlement_date ASC, ps.created_at ASC, ps.id ASC,
+                  a.created_at ASC, a.id ASC",
+    )
+    .bind(journal_entry_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let mut allocations = Vec::with_capacity(rows.len());
+    let mut applied_total = Decimal::ZERO;
+    for row in rows {
+        applied_total = checked_add_amount(applied_total, row.amount)
+            .ok_or(RepoError::SettlementAmountOutOfRange)?;
+        allocations.push(PayrollProfilePaymentAllocation {
+            settlement_id: row.settlement_id,
+            settlement_doc_number: row.settlement_doc_number,
+            amount: row.amount,
+        });
+    }
+    let unallocated_total = payment.total - applied_total;
+    Ok(PayrollProfilePaymentResult {
+        profile,
+        payment,
+        allocations,
+        applied_total,
+        unallocated_total,
+    })
+}
+
+// --- Settlement-directed payments ---------------------------------------
+
+pub struct NewPayrollSettlementPayment<'a> {
+    pub settlement_id: Uuid,
+    pub apply_advances: bool,
+    pub tenders: &'a [NewPayrollTender],
+    pub note: Option<&'a str>,
+    pub idempotency_key: Option<&'a str>,
+    pub idempotency_hash: Option<&'a str>,
+    pub created_by: Uuid,
+}
+
+pub struct SettlementPaymentOutcome {
+    pub settlement_id: Uuid,
+    pub replayed: bool,
+    pub created_payment: bool,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct SettlementPayContextRow {
+    id: Uuid,
+    payroll_profile_id: Uuid,
+    ledger_account_id: Uuid,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct SettlementPayRow {
+    doc_number: i64,
+    is_voided: bool,
+    outstanding_total: Decimal,
+    charge_line_id: Option<Uuid>,
+}
+
+/// Apply available advance credit and/or record split-tender payments against
+/// one payroll settlement.
+pub async fn record_settlement_payment(
+    pool: &PgPool,
+    input: NewPayrollSettlementPayment<'_>,
+) -> Result<SettlementPaymentOutcome, RepoError> {
+    let mut tx = pool.begin().await?;
+    let context = sqlx::query_as::<_, SettlementPayContextRow>(
+        "SELECT ps.id, ps.payroll_profile_id, pp.ledger_account_id
+         FROM payroll_settlements ps
+         JOIN payroll_profiles pp ON pp.id = ps.payroll_profile_id
+         WHERE ps.id = $1",
+    )
+    .bind(input.settlement_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::SettlementNotFound)?;
+
+    let (resolved, all_available) = resolve_tenders(&mut tx, input.tenders).await?;
+    let mut account_ids = vec![context.ledger_account_id];
+    account_ids.extend(resolved.iter().map(|tender| tender.wallet_account_id));
+    account_ids.sort();
+    account_ids.dedup();
+    sqlx::query("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut *tx)
+        .await?;
+    let mut _account_locks = Vec::with_capacity(account_ids.len());
+    for account_id in account_ids {
+        _account_locks.push(
+            ledger::lock_account(&mut tx, account_id)
+                .await
+                .map_err(map_lock_error)?,
+        );
+    }
+
+    if let Some(key) = input.idempotency_key
+        && let Some(existing) =
+            ledger::find_idempotent_entry(&mut tx, context.id, JournalEntryType::Payment, key)
+                .await?
+    {
+        if existing.idempotency_hash.as_deref() != input.idempotency_hash {
+            return Err(RepoError::PaymentIdempotencyConflict);
+        }
+        tx.commit().await?;
+        return Ok(SettlementPaymentOutcome {
+            settlement_id: context.id,
+            replayed: true,
+            created_payment: false,
+        });
+    }
+    if !all_available {
+        return Err(RepoError::PaymentMethodUnavailable);
+    }
+
+    let row = sqlx::query_as::<_, SettlementPayRow>(
+        "SELECT ps.doc_number, b.is_voided, b.outstanding_total, charge.charge_line_id
+         FROM payroll_settlements ps
+         JOIN ledger_payroll_settlement_balances b ON b.settlement_id = ps.id
+         LEFT JOIN LATERAL (
+             SELECT jl.id AS charge_line_id FROM journal_lines jl
+             JOIN journal_entries je ON je.id = jl.entry_id
+             WHERE je.payroll_settlement_id = ps.id
+               AND je.entry_type = 'payroll' AND jl.line_kind = 'charge'
+             LIMIT 1
+         ) charge ON TRUE
+         WHERE ps.id = $1
+         FOR UPDATE OF ps",
+    )
+    .bind(context.id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(map_lock_error)?
+    .ok_or(RepoError::SettlementNotFound)?;
+    if row.is_voided {
+        return Err(RepoError::SettlementVoidedForPayment);
+    }
+    if row.outstanding_total <= Decimal::ZERO {
+        return Err(RepoError::SettlementAlreadyPaid);
+    }
+    let charge_line_id = row.charge_line_id.ok_or_else(|| {
+        RepoError::InvalidData(format!(
+            "payroll settlement {} has no accrual charge line",
+            context.id
+        ))
+    })?;
+
+    let mut remaining = row.outstanding_total;
+    let mut advance_plan = Vec::new();
+    if input.apply_advances {
+        let advance_rows =
+            fetch_unallocated_advance_lines(&mut tx, context.ledger_account_id).await?;
+        if input.tenders.is_empty() && advance_rows.is_empty() {
+            return Err(RepoError::NoAdvanceCredit);
+        }
+        for advance in advance_rows {
+            if remaining <= Decimal::ZERO {
+                break;
+            }
+            let applied = advance.remaining.min(remaining);
+            advance_plan.push((advance.source_line_id, applied));
+            remaining -= applied;
+        }
+    }
+
+    let mut tender_total = Decimal::ZERO;
+    for tender in &resolved {
+        tender_total = checked_add_amount(tender_total, tender.amount)
+            .ok_or(RepoError::SettlementAmountOutOfRange)?;
+    }
+    if !resolved.is_empty() && tender_total > remaining {
+        return Err(RepoError::PaymentExceedsRemaining);
+    }
+
+    let ledger_note = format!("Payroll settlement PAY-{:06}", row.doc_number);
+    let mut payment_entry_id = None;
+    let mut payment_allocations = Vec::new();
+    let mut tenders = Vec::new();
+    if !resolved.is_empty() {
+        let entry_id = Uuid::now_v7();
+        let posting = build_tender_lines(context.ledger_account_id, &resolved);
+        payment_allocations = posting
+            .payment_lines
+            .iter()
+            .map(|(source_line_id, amount)| NewAllocation {
+                source_line_id: *source_line_id,
+                target_line_id: charge_line_id,
+                amount: *amount,
+            })
+            .collect();
+        tenders = posting.tenders;
+        ledger::post_entry(
+            &mut tx,
+            NewJournalEntry {
+                id: entry_id,
+                entry_type: JournalEntryType::Payment,
+                source: JournalEntrySource::PayrollSettlement(context.id),
+                reverses_entry_id: None,
+                idempotency_scope: input.idempotency_key.map(|_| context.id),
+                idempotency_key: input.idempotency_key,
+                idempotency_hash: input.idempotency_hash,
+                note: Some(&ledger_note),
+                created_by: input.created_by,
+                lines: posting.lines,
+            },
+        )
+        .await
+        .map_err(|err| {
+            if violated_constraint(&err) == Some("journal_entries_idempotency_uniq") {
+                RepoError::PaymentIdempotencyConflict
+            } else {
+                RepoError::Database(err)
+            }
+        })?;
+        payment_entry_id = Some(entry_id);
+    }
+
+    let mut allocations = Vec::with_capacity(advance_plan.len() + payment_allocations.len());
+    for (source_line_id, amount) in advance_plan {
+        allocations.push(NewAllocation {
+            source_line_id,
+            target_line_id: charge_line_id,
+            amount,
+        });
+    }
+    allocations.extend(payment_allocations);
+    if !allocations.is_empty() {
+        ledger::insert_allocations(&mut tx, &allocations).await?;
+    }
+
+    if let Some(entry_id) = payment_entry_id {
+        insert_operational_payment(
+            &mut tx,
+            NewOperationalPayment {
+                kind: OperationalPaymentKind::EmployeePayment,
+                journal_entry_id: entry_id,
+                customer_id: None,
+                supplier_id: None,
+                sale_id: None,
+                purchase_id: None,
+                credit_note_id: None,
+                purchase_return_id: None,
+                expense_id: None,
+                payroll_profile_id: Some(context.payroll_profile_id),
+                payroll_settlement_id: Some(context.id),
+                note: input.note.map(str::to_string),
+                created_by: input.created_by,
+                tenders,
+            },
+        )
+        .await
+        .map_err(map_operational_payment_error)?;
+    }
+
+    tx.commit().await?;
+    Ok(SettlementPaymentOutcome {
+        settlement_id: context.id,
+        replayed: false,
+        created_payment: payment_entry_id.is_some(),
+    })
+}
+
+// --- Settlement voids ---------------------------------------------------
+
+pub struct SettlementVoidOutcome {
+    pub settlement_id: Uuid,
+    pub replayed: bool,
+}
+
+/// Void a payroll settlement by reversing only its `payroll` accrual entry.
+/// Real cash payments are never reversed; reversing the charge line releases
+/// their allocations back to available `advance_credit` on `employee_ap`.
+pub async fn void_settlement(
+    pool: &PgPool,
+    settlement_id: Uuid,
+    reason: &str,
+    idempotency_key: Option<&str>,
+    created_by: Uuid,
+) -> Result<SettlementVoidOutcome, RepoError> {
+    let mut tx = pool.begin().await?;
+    let ledger_account_id: Uuid = sqlx::query_scalar(
+        "SELECT pp.ledger_account_id FROM payroll_settlements ps
+         JOIN payroll_profiles pp ON pp.id = ps.payroll_profile_id
+         WHERE ps.id = $1",
+    )
+    .bind(settlement_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::SettlementNotFound)?;
+    sqlx::query("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut *tx)
+        .await?;
+    let _account_lock = ledger::lock_account(&mut tx, ledger_account_id)
+        .await
+        .map_err(map_lock_error)?;
+
+    let (is_voided, accrual_entry_id): (bool, Option<Uuid>) = sqlx::query_as(
+        "SELECT b.is_voided,
+                (SELECT je.id FROM journal_entries je
+                 WHERE je.payroll_settlement_id = ps.id
+                   AND je.entry_type = 'payroll' LIMIT 1)
+         FROM payroll_settlements ps
+         JOIN ledger_payroll_settlement_balances b ON b.settlement_id = ps.id
+         WHERE ps.id = $1
+         FOR UPDATE OF ps",
+    )
+    .bind(settlement_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(map_lock_error)?
+    .ok_or(RepoError::SettlementNotFound)?;
+    let accrual_entry_id = accrual_entry_id.ok_or_else(|| {
+        RepoError::InvalidData(format!(
+            "payroll settlement {settlement_id} has no accrual entry"
+        ))
+    })?;
+    let idempotency_hash =
+        idempotency_key.map(|_| ledger::reversal_idempotency_hash(accrual_entry_id, reason));
+    if let Some(key) = idempotency_key
+        && let Some(existing) = ledger::find_idempotent_entry(
+            &mut tx,
+            accrual_entry_id,
+            JournalEntryType::Reversal,
+            key,
+        )
+        .await?
+    {
+        if existing.idempotency_hash.as_deref() != idempotency_hash.as_deref() {
+            return Err(RepoError::VoidIdempotencyConflict);
+        }
+        tx.commit().await?;
+        return Ok(SettlementVoidOutcome {
+            settlement_id,
+            replayed: true,
+        });
+    }
+    if is_voided {
+        return Err(RepoError::SettlementAlreadyVoided);
+    }
+
+    ledger::post_reversal(
+        &mut tx,
+        NewReversal {
+            reverses_entry_id: accrual_entry_id,
+            idempotency_scope: idempotency_key.map(|_| accrual_entry_id),
+            idempotency_key,
+            idempotency_hash: idempotency_hash.as_deref(),
+            note: Some(reason),
+            created_by,
+        },
+    )
+    .await
+    .map_err(|err| match err {
+        ReversalError::AlreadyReversed(_) => RepoError::SettlementAlreadyVoided,
+        ReversalError::IdempotencyConflict => RepoError::VoidIdempotencyConflict,
+        ReversalError::Database(sql) => RepoError::Database(sql),
+        ReversalError::TargetNotFound(_) | ReversalError::TargetIsReversal(_) => {
+            RepoError::InvalidData(err.to_string())
+        }
+    })?;
+    tx.commit().await?;
+    Ok(SettlementVoidOutcome {
+        settlement_id,
+        replayed: false,
+    })
 }

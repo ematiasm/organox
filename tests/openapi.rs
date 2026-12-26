@@ -1293,8 +1293,11 @@ fn payroll_paths_schemas_tag_and_decimals_are_documented() {
         ("/api/v1/payroll/profiles", &["get", "post"][..]),
         ("/api/v1/payroll/profiles/{id}", &["get", "patch"][..]),
         ("/api/v1/payroll/profiles/{id}/ledger", &["get"][..]),
+        ("/api/v1/payroll/profiles/{id}/payments", &["post"][..]),
         ("/api/v1/payroll/settlements", &["get", "post"][..]),
         ("/api/v1/payroll/settlements/{id}", &["get", "patch"][..]),
+        ("/api/v1/payroll/settlements/{id}/payments", &["post"][..]),
+        ("/api/v1/payroll/settlements/{id}/void", &["post"][..]),
     ] {
         let entry = paths
             .get(path)
@@ -1326,6 +1329,11 @@ fn payroll_paths_schemas_tag_and_decimals_are_documented() {
         "PayrollSettlementListResponse",
         "PayrollSettlementListItemResponse",
         "UpdatePayrollSettlementRequest",
+        "RecordPayrollProfilePaymentRequest",
+        "PayrollProfilePaymentAllocationResponse",
+        "PayrollProfilePaymentResponse",
+        "RecordPayrollSettlementPaymentRequest",
+        "VoidPayrollSettlementRequest",
     ] {
         assert!(
             !schemas[schema_name].is_null(),
@@ -1411,6 +1419,17 @@ fn payroll_paths_schemas_tag_and_decimals_are_documented() {
         ("CreatePayrollSettlementRequest", &["base_amount"]),
         ("CreatePayrollSettlementItemRequest", &["amount"]),
         ("PayrollSettlementTenderRequest", &["amount"]),
+        ("PayrollProfilePaymentAllocationResponse", &["amount"]),
+        (
+            "PayrollProfilePaymentResponse",
+            &[
+                "applied_total",
+                "unallocated_total",
+                "payable_balance",
+                "advance_credit",
+                "net_balance",
+            ],
+        ),
         ("PayrollSettlementItemResponse", &["amount"]),
         ("PayrollSettlementTenderResponse", &["amount"]),
         ("PayrollSettlementPaymentResponse", &["total"]),

@@ -763,6 +763,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/payroll/profiles/{id}/payments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record a profile-level advance or on-account payment, optionally allocating
+         *     it FIFO across open settlements (`owner`-only).
+         */
+        post: operations["payroll_record_profile_payment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/payroll/settlements": {
         parameters: {
             query?: never;
@@ -803,6 +823,43 @@ export interface paths {
         head?: never;
         /** Update only mutable settlement metadata (`due_date`, `note`) (`owner`-only). */
         patch: operations["payroll_update_settlement"];
+        trace?: never;
+    };
+    "/api/v1/payroll/settlements/{id}/payments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply advance credit and/or split tenders against one payroll settlement
+         *     (`owner`-only).
+         */
+        post: operations["payroll_record_settlement_payment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/payroll/settlements/{id}/void": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Void a payroll settlement by reversing only its accrual entry (`owner`-only). */
+        post: operations["payroll_void_settlement"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/product-groups": {
@@ -3917,6 +3974,30 @@ export interface components {
         PayrollProfileListResponse: {
             items: components["schemas"]["PayrollProfileSummaryResponse"][];
         };
+        PayrollProfilePaymentAllocationResponse: {
+            /** @example 100.00 */
+            amount: string;
+            /** Format: int64 */
+            settlement_doc_number: number;
+            /** Format: uuid */
+            settlement_id: string;
+        };
+        PayrollProfilePaymentResponse: {
+            /** @example 50.00 */
+            advance_credit: string;
+            allocations: components["schemas"]["PayrollProfilePaymentAllocationResponse"][];
+            /** @example 100.00 */
+            applied_total: string;
+            /** @example -50.00 */
+            net_balance: string;
+            /** @example 0.00 */
+            payable_balance: string;
+            payment: components["schemas"]["PayrollSettlementPaymentResponse"];
+            /** Format: uuid */
+            profile_id: string;
+            /** @example 50.00 */
+            unallocated_total: string;
+        };
         PayrollProfileResponse: {
             /** @example 0.00 */
             accrued_total: string;
@@ -4965,6 +5046,42 @@ export interface components {
             reason: components["schemas"]["MovementReason"];
             /** @example 1200.00 */
             unit_cost?: string | null;
+        };
+        RecordPayrollProfilePaymentRequest: {
+            /**
+             * @description Allocate the new payment FIFO across open settlements of this profile
+             *     (oldest `settlement_date` first). Surplus stays as advance credit.
+             */
+            apply_to_open_settlements?: boolean | null;
+            /**
+             * @description Optional idempotency key (trimmed, 1..=100 characters). Repeating the
+             *     same key with an identical normalized payload replays `200`; a
+             *     different payload returns `409`.
+             */
+            idempotency_key?: string | null;
+            /**
+             * @description Optional payment note. Trimmed; blank normalizes to `null`; max 500
+             *     characters.
+             */
+            note?: string | null;
+            /** @description Wallet tenders for this advance/on-account payment (1..=20). */
+            tenders?: components["schemas"]["PayrollSettlementTenderRequest"][];
+        };
+        RecordPayrollSettlementPaymentRequest: {
+            /** @description Apply available FIFO advance credit before any tenders (default `false`). */
+            apply_advances?: boolean | null;
+            /**
+             * @description Optional idempotency key (requires at least one tender; trimmed,
+             *     1..=100 characters).
+             */
+            idempotency_key?: string | null;
+            /**
+             * @description Optional note stored on the resulting payment header when tenders are
+             *     provided. Trimmed; blank normalizes to `null`; max 500 characters.
+             */
+            note?: string | null;
+            /** @description Optional wallet tenders (0..=20) paying the remaining balance. */
+            tenders?: components["schemas"]["PayrollSettlementTenderRequest"][] | null;
         };
         /**
          * @description A payment to a supplier: money leaving a wallet, and the completed
@@ -6131,6 +6248,18 @@ export interface components {
             idempotency_key?: string | null;
             /**
              * @description Why this expense is being voided. Required, non-blank after trimming,
+             *     at most 500 characters.
+             */
+            reason: string;
+        };
+        VoidPayrollSettlementRequest: {
+            /**
+             * @description Optional retry key (trimmed, 1..=100 characters). Re-sending the same
+             *     key with the same reason returns `200 OK` with the voided settlement.
+             */
+            idempotency_key?: string | null;
+            /**
+             * @description Why this settlement is being voided. Required, non-blank after trimming,
              *     at most 500 characters.
              */
             reason: string;
@@ -8844,6 +8973,96 @@ export interface operations {
             };
         };
     };
+    payroll_record_profile_payment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Payroll profile ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordPayrollProfilePaymentRequest"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay of the existing profile payment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollProfilePaymentResponse"];
+                };
+            };
+            /** @description Profile payment recorded */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollProfilePaymentResponse"];
+                };
+            };
+            /** @description Tender reference_number or note exceeds max length */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can access payroll */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Payroll profile not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Idempotency key conflict or busy payroll account */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input, empty tenders, or inactive payment method */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     payroll_list_settlements: {
         parameters: {
             query?: {
@@ -9116,6 +9335,168 @@ export interface operations {
                 };
             };
             /** @description Empty patch, invalid note, or due_date before settlement_date */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payroll_record_settlement_payment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Payroll settlement ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordPayrollSettlementPaymentRequest"];
+            };
+        };
+        responses: {
+            /** @description Advances applied or idempotent replay of an existing payment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollSettlementResponse"];
+                };
+            };
+            /** @description Settlement payment recorded */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollSettlementResponse"];
+                };
+            };
+            /** @description Tender reference_number or note exceeds max length */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can access payroll */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Payroll settlement not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Settlement is voided or already fully paid, idempotency conflict, or busy account */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input, empty action, no advance credit, inactive payment method, or payment exceeding remaining balance */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payroll_void_settlement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Payroll settlement ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VoidPayrollSettlementRequest"];
+            };
+        };
+        responses: {
+            /** @description Settlement voided (or idempotent replay) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollSettlementResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can access payroll */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Payroll settlement not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Settlement already voided, idempotency conflict, or busy account */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Blank, oversized, or disallowed reason, or invalid idempotency key */
             422: {
                 headers: {
                     [name: string]: unknown;

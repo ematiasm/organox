@@ -31,6 +31,7 @@ mod http_limits;
 mod ledger_double_entry;
 mod openapi;
 mod payments;
+mod payroll_payments;
 mod payroll_payments_shared;
 mod payroll_profiles;
 mod payroll_schema;

@@ -4,7 +4,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -17,15 +17,17 @@ use crate::error::AppError;
 use crate::extract::{AppJson, AppPath, AppQuery};
 use crate::money::format_money;
 use crate::payroll::model::{
-    PayFrequency, PayrollLedgerEntry, PayrollProfile, PayrollSettlement,
-    PayrollSettlementAllocation, PayrollSettlementItem, PayrollSettlementItemKind,
-    PayrollSettlementListItem, PayrollSettlementPayment, PayrollSettlementStatus,
-    PayrollSettlementTender,
+    PayFrequency, PayrollLedgerEntry, PayrollProfile, PayrollProfilePaymentResult,
+    PayrollSettlement, PayrollSettlementAllocation, PayrollSettlementItem,
+    PayrollSettlementItemKind, PayrollSettlementListItem, PayrollSettlementPayment,
+    PayrollSettlementStatus, PayrollSettlementTender,
 };
 use crate::payroll::service::{
     self, CreatePayrollProfileInput, CreatePayrollSettlementInput,
     CreatePayrollSettlementItemInput, ListPayrollProfilesInput, ListPayrollSettlementsInput,
-    PayrollError, PayrollTenderInput, UpdatePayrollProfileInput, UpdatePayrollSettlementInput,
+    PayrollError, PayrollTenderInput, RecordPayrollProfilePaymentInput,
+    RecordPayrollSettlementPaymentInput, UpdatePayrollProfileInput, UpdatePayrollSettlementInput,
+    VoidPayrollSettlementInput,
 };
 
 pub fn router() -> Router<AppState> {
@@ -37,6 +39,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/payroll/profiles/{id}/ledger", get(get_profile_ledger))
         .route(
+            "/payroll/profiles/{id}/payments",
+            post(record_profile_payment),
+        )
+        .route(
             "/payroll/settlements",
             get(list_settlements).post(create_settlement),
         )
@@ -44,6 +50,11 @@ pub fn router() -> Router<AppState> {
             "/payroll/settlements/{id}",
             get(get_settlement).patch(update_settlement),
         )
+        .route(
+            "/payroll/settlements/{id}/payments",
+            post(record_settlement_payment),
+        )
+        .route("/payroll/settlements/{id}/void", post(void_settlement))
 }
 
 // --- DTOs ---------------------------------------------------------------
@@ -307,6 +318,84 @@ pub struct CreatePayrollSettlementRequest {
     #[serde(default)]
     pub tenders: Option<Vec<PayrollSettlementTenderRequest>>,
     #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct RecordPayrollProfilePaymentRequest {
+    /// Wallet tenders for this advance/on-account payment (1..=20).
+    #[serde(default)]
+    pub tenders: Vec<PayrollSettlementTenderRequest>,
+    /// Allocate the new payment FIFO across open settlements of this profile
+    /// (oldest `settlement_date` first). Surplus stays as advance credit.
+    #[serde(default)]
+    pub apply_to_open_settlements: Option<bool>,
+    /// Optional payment note. Trimmed; blank normalizes to `null`; max 500
+    /// characters.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Optional idempotency key (trimmed, 1..=100 characters). Repeating the
+    /// same key with an identical normalized payload replays `200`; a
+    /// different payload returns `409`.
+    #[serde(default)]
+    #[schema(max_length = 100)]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PayrollProfilePaymentAllocationResponse {
+    pub settlement_id: Uuid,
+    pub settlement_doc_number: i64,
+    #[schema(value_type = String, example = "100.00")]
+    pub amount: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PayrollProfilePaymentResponse {
+    pub profile_id: Uuid,
+    pub payment: PayrollSettlementPaymentResponse,
+    pub allocations: Vec<PayrollProfilePaymentAllocationResponse>,
+    #[schema(value_type = String, example = "100.00")]
+    pub applied_total: String,
+    #[schema(value_type = String, example = "50.00")]
+    pub unallocated_total: String,
+    #[schema(value_type = String, example = "0.00")]
+    pub payable_balance: String,
+    #[schema(value_type = String, example = "50.00")]
+    pub advance_credit: String,
+    #[schema(value_type = String, example = "-50.00")]
+    pub net_balance: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct RecordPayrollSettlementPaymentRequest {
+    /// Apply available FIFO advance credit before any tenders (default `false`).
+    #[serde(default)]
+    pub apply_advances: Option<bool>,
+    /// Optional wallet tenders (0..=20) paying the remaining balance.
+    #[serde(default)]
+    pub tenders: Option<Vec<PayrollSettlementTenderRequest>>,
+    /// Optional note stored on the resulting payment header when tenders are
+    /// provided. Trimmed; blank normalizes to `null`; max 500 characters.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Optional idempotency key (requires at least one tender; trimmed,
+    /// 1..=100 characters).
+    #[serde(default)]
+    #[schema(max_length = 100)]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct VoidPayrollSettlementRequest {
+    /// Why this settlement is being voided. Required, non-blank after trimming,
+    /// at most 500 characters.
+    #[schema(min_length = 1, max_length = 500)]
+    pub reason: String,
+    /// Optional retry key (trimmed, 1..=100 characters). Re-sending the same
+    /// key with the same reason returns `200 OK` with the voided settlement.
+    #[serde(default)]
+    #[schema(max_length = 100)]
     pub idempotency_key: Option<String>,
 }
 
@@ -748,6 +837,154 @@ async fn create_settlement(
     Ok((status, Json(to_settlement_response(settlement))))
 }
 
+/// Record a profile-level advance or on-account payment, optionally allocating
+/// it FIFO across open settlements (`owner`-only).
+#[utoipa::path(
+    post,
+    operation_id = "payroll_record_profile_payment",
+    path = "/api/v1/payroll/profiles/{id}/payments",
+    tag = "payroll",
+    params(("id" = Uuid, Path, description = "Payroll profile ID")),
+    request_body = RecordPayrollProfilePaymentRequest,
+    responses(
+        (status = 200, description = "Idempotent replay of the existing profile payment", body = PayrollProfilePaymentResponse),
+        (status = 201, description = "Profile payment recorded", body = PayrollProfilePaymentResponse),
+        (status = 400, description = "Tender reference_number or note exceeds max length", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 403, description = "Only owners can access payroll", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Payroll profile not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Idempotency key conflict or busy payroll account", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid input, empty tenders, or inactive payment method", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn record_profile_payment(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<RecordPayrollProfilePaymentRequest>,
+) -> Result<(StatusCode, Json<PayrollProfilePaymentResponse>), AppError> {
+    user.require_payroll_access()?;
+    let (result, created) = service::record_profile_payment(
+        &state.pool,
+        user.id(),
+        id,
+        RecordPayrollProfilePaymentInput {
+            tenders: to_tender_inputs(body.tenders),
+            apply_to_open_settlements: body.apply_to_open_settlements.unwrap_or(false),
+            note: body.note,
+            idempotency_key: body.idempotency_key,
+        },
+    )
+    .await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(to_profile_payment_response(result))))
+}
+
+/// Apply advance credit and/or split tenders against one payroll settlement
+/// (`owner`-only).
+#[utoipa::path(
+    post,
+    operation_id = "payroll_record_settlement_payment",
+    path = "/api/v1/payroll/settlements/{id}/payments",
+    tag = "payroll",
+    params(("id" = Uuid, Path, description = "Payroll settlement ID")),
+    request_body = RecordPayrollSettlementPaymentRequest,
+    responses(
+        (status = 200, description = "Advances applied or idempotent replay of an existing payment", body = PayrollSettlementResponse),
+        (status = 201, description = "Settlement payment recorded", body = PayrollSettlementResponse),
+        (status = 400, description = "Tender reference_number or note exceeds max length", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 403, description = "Only owners can access payroll", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Payroll settlement not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Settlement is voided or already fully paid, idempotency conflict, or busy account", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Invalid input, empty action, no advance credit, inactive payment method, or payment exceeding remaining balance", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn record_settlement_payment(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<RecordPayrollSettlementPaymentRequest>,
+) -> Result<(StatusCode, Json<PayrollSettlementResponse>), AppError> {
+    user.require_payroll_access()?;
+    let (settlement, created) = service::record_settlement_payment(
+        &state.pool,
+        user.id(),
+        id,
+        RecordPayrollSettlementPaymentInput {
+            apply_advances: body.apply_advances.unwrap_or(false),
+            tenders: to_tender_inputs(body.tenders.unwrap_or_default()),
+            note: body.note,
+            idempotency_key: body.idempotency_key,
+        },
+    )
+    .await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(to_settlement_response(settlement))))
+}
+
+/// Void a payroll settlement by reversing only its accrual entry (`owner`-only).
+#[utoipa::path(
+    post,
+    operation_id = "payroll_void_settlement",
+    path = "/api/v1/payroll/settlements/{id}/void",
+    tag = "payroll",
+    params(("id" = Uuid, Path, description = "Payroll settlement ID")),
+    request_body = VoidPayrollSettlementRequest,
+    responses(
+        (status = 200, description = "Settlement voided (or idempotent replay)", body = PayrollSettlementResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 403, description = "Only owners can access payroll", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Payroll settlement not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Settlement already voided, idempotency conflict, or busy account", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Blank, oversized, or disallowed reason, or invalid idempotency key", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn void_settlement(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppJson(body): AppJson<VoidPayrollSettlementRequest>,
+) -> Result<Json<PayrollSettlementResponse>, AppError> {
+    user.require_payroll_access()?;
+    let settlement = service::void_settlement(
+        &state.pool,
+        user.id(),
+        id,
+        VoidPayrollSettlementInput {
+            reason: body.reason,
+            idempotency_key: body.idempotency_key,
+        },
+    )
+    .await?;
+    Ok(Json(to_settlement_response(settlement)))
+}
+
 /// Read one payroll settlement with items, linked payments, allocations, and
 /// derived balances (`owner`-only).
 #[utoipa::path(
@@ -818,6 +1055,41 @@ async fn update_settlement(
 }
 
 // --- Conversions --------------------------------------------------------
+
+fn to_tender_inputs(tenders: Vec<PayrollSettlementTenderRequest>) -> Vec<PayrollTenderInput> {
+    tenders
+        .into_iter()
+        .map(|tender| PayrollTenderInput {
+            payment_method_id: tender.payment_method_id,
+            amount: tender.amount,
+            reference_number: tender.reference_number,
+            note: tender.note,
+        })
+        .collect()
+}
+
+fn to_profile_payment_response(
+    result: PayrollProfilePaymentResult,
+) -> PayrollProfilePaymentResponse {
+    PayrollProfilePaymentResponse {
+        profile_id: result.profile.id,
+        payment: to_settlement_payment_response(result.payment),
+        allocations: result
+            .allocations
+            .into_iter()
+            .map(|allocation| PayrollProfilePaymentAllocationResponse {
+                settlement_id: allocation.settlement_id,
+                settlement_doc_number: allocation.settlement_doc_number,
+                amount: format_money(allocation.amount),
+            })
+            .collect(),
+        applied_total: format_money(result.applied_total),
+        unallocated_total: format_money(result.unallocated_total),
+        payable_balance: format_money(result.profile.payable_balance),
+        advance_credit: format_money(result.profile.advance_credit),
+        net_balance: format_money(result.profile.net_balance),
+    }
+}
 
 fn to_profile_summary_response(profile: PayrollProfile) -> PayrollProfileSummaryResponse {
     PayrollProfileSummaryResponse {
@@ -1047,7 +1319,12 @@ impl From<PayrollError> for AppError {
             PayrollError::InvalidPaymentText(text) => AppError::BadRequest(text.to_string()),
             PayrollError::IdempotencyConflict
             | PayrollError::AccountBusy
-            | PayrollError::SettlementVoided => AppError::Conflict(err.to_string()),
+            | PayrollError::SettlementVoided
+            | PayrollError::SettlementVoidedForPayment
+            | PayrollError::SettlementAlreadyPaid
+            | PayrollError::SettlementAlreadyVoided
+            | PayrollError::PaymentIdempotencyConflict
+            | PayrollError::VoidIdempotencyConflict => AppError::Conflict(err.to_string()),
             PayrollError::Internal(repo) => AppError::Internal(repo.to_string()),
         }
     }
