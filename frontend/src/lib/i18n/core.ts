@@ -224,7 +224,13 @@ export function formatMoney(value: string | bigint | null | undefined, locale: L
 }
 
 /** Operational document types that carry a sequential display number. */
-export type DocNumberKind = 'sale' | 'purchase' | 'credit_note' | 'purchase_return' | 'payment';
+export type DocNumberKind =
+	| 'sale'
+	| 'purchase'
+	| 'credit_note'
+	| 'purchase_return'
+	| 'payment'
+	| 'expense';
 
 /** Localized display prefix per operational document type. */
 export const DOC_NUMBER_PREFIX = {
@@ -233,21 +239,29 @@ export const DOC_NUMBER_PREFIX = {
 		purchase: 'P-',
 		credit_note: 'CN-',
 		purchase_return: 'PR-',
-		payment: 'PAY-'
+		payment: 'PAY-',
+		expense: 'EXP-'
 	},
 	es: {
 		sale: 'V-',
 		purchase: 'C-',
 		credit_note: 'NC-',
 		purchase_return: 'DP-',
-		payment: 'PAG-'
+		payment: 'PAG-',
+		expense: 'EXP-'
 	}
 } as const satisfies Record<Locale, Record<DocNumberKind, string>>;
 
+/** Minimum zero-padded width per document kind; omitted kinds stay unpadded. */
+const DOC_NUMBER_WIDTH: Partial<Record<DocNumberKind, number>> = {
+	expense: 6
+};
+
 /**
  * Format a sequential operational document number with its localized prefix
- * (e.g. `S-42` in `en`, `V-42` in `es`). Returns `null` when absent or not a
- * positive safe integer so callers can omit or fall back cleanly.
+ * (e.g. `S-42` in `en`, `V-42` in `es`, `EXP-000001` for expenses). Returns
+ * `null` when absent or not a positive safe integer so callers can omit or
+ * fall back cleanly.
  */
 export function formatDocNumber(
 	kind: DocNumberKind,
@@ -257,6 +271,8 @@ export function formatDocNumber(
 	if (docNumber == null || !Number.isSafeInteger(docNumber) || docNumber <= 0) {
 		return null;
 	}
-	return `${DOC_NUMBER_PREFIX[locale][kind]}${docNumber}`;
+	const width = DOC_NUMBER_WIDTH[kind] ?? 0;
+	const digits = String(docNumber).padStart(width, '0');
+	return `${DOC_NUMBER_PREFIX[locale][kind]}${digits}`;
 }
 

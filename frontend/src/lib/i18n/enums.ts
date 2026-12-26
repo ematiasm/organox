@@ -96,6 +96,23 @@ export const SUPPLIER_RESOLUTION_REASON_LABEL = {
 	tie: 'enums.supplierResolutionReason.tie'
 } as const satisfies Record<string, MessagesKey>;
 
+/** Expense lifecycle statuses shown in the Expenses workspace. */
+export const EXPENSE_STATUS_LABEL = {
+	pending: 'enums.expenseStatus.pending',
+	partial: 'enums.expenseStatus.partial',
+	paid: 'enums.expenseStatus.paid',
+	voided: 'enums.expenseStatus.voided'
+} as const satisfies Record<string, MessagesKey>;
+
+/** Supporting document kinds recorded for an expense. */
+export const EXPENSE_DOCUMENT_TYPE_LABEL = {
+	invoice: 'enums.expenseDocumentType.invoice',
+	receipt: 'enums.expenseDocumentType.receipt',
+	ticket: 'enums.expenseDocumentType.ticket',
+	tax_bill: 'enums.expenseDocumentType.taxBill',
+	other: 'enums.expenseDocumentType.other'
+} as const satisfies Record<string, MessagesKey>;
+
 /** The label key for a wire value, or `null` when the catalog has none. */
 export function labelKey(map: Record<string, MessagesKey>, value: string): MessagesKey | null {
 	return map[value] ?? null;

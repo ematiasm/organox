@@ -1,0 +1,355 @@
+/**
+ * Unit tests for the pure Expenses workspace helpers. The server remains the
+ * only source of truth; these rules keep the browser previews and affordances
+ * aligned with the API contract.
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import type { ExpenseListItem, ExpenseStatus } from './api/client.ts';
+import {
+	MAX_EXPENSE_TENDERS,
+	buildExpenseListQuery,
+	buildExpenseUpdatePatch,
+	canEditExpenseMetadata,
+	canPayExpense,
+	canVoidExpense,
+	isExpenseOverdue,
+	summarizeVisibleExpenses,
+	validateExpenseTenders
+} from './expenses.ts';
+
+function expenseItem(overrides: Partial<ExpenseListItem> = {}): ExpenseListItem {
+	return {
+		id: 'expense-1',
+		doc_number: 1,
+		category_id: 'category-1',
+		category_name: 'Utilities',
+		supplier_id: null,
+		supplier_name: null,
+		payee_name: 'Power Co',
+		document_type: 'invoice',
+		external_reference: null,
+		description: 'Electricity',
+		note: null,
+		expense_date: '2026-01-10',
+		due_date: null,
+		total: '100.00',
+		paid_total: '0.00',
+		outstanding_total: '100.00',
+		is_voided: false,
+		status: 'pending',
+		is_overdue: false,
+		operator: null,
+		created_at: '2026-01-10T12:00:00Z',
+		updated_at: '2026-01-10T12:00:00Z',
+		...overrides
+	};
+}
+
+test('isExpenseOverdue uses the business-day boundary and open statuses only', () => {
+	const today = '2026-02-15';
+
+	assert.equal(isExpenseOverdue({ status: 'pending', due_date: '2026-02-14' }, today), true);
+	assert.equal(isExpenseOverdue({ status: 'partial', due_date: '2026-02-14' }, today), true);
+	assert.equal(isExpenseOverdue({ status: 'pending', due_date: today }, today), false);
+	assert.equal(isExpenseOverdue({ status: 'partial', due_date: '2026-02-16' }, today), false);
+	assert.equal(isExpenseOverdue({ status: 'paid', due_date: '2026-02-14' }, today), false);
+	assert.equal(isExpenseOverdue({ status: 'voided', due_date: '2026-02-14' }, today), false);
+	assert.equal(isExpenseOverdue({ status: 'pending', due_date: null }, today), false);
+	assert.equal(isExpenseOverdue({ status: 'pending' }, today), false);
+	assert.equal(isExpenseOverdue({ status: 'pending', due_date: 'not-a-date' }, today), false);
+});
+
+test('canPayExpense allows pending and partial expenses only', () => {
+	assert.equal(canPayExpense('pending'), true);
+	assert.equal(canPayExpense('partial'), true);
+	assert.equal(canPayExpense('paid'), false);
+	assert.equal(canPayExpense('voided'), false);
+});
+
+test('canEditExpenseMetadata allows every status except voided', () => {
+	const statuses: readonly ExpenseStatus[] = ['pending', 'partial', 'paid', 'voided'];
+	assert.deepEqual(
+		statuses.map((status) => [status, canEditExpenseMetadata(status)]),
+		[
+			['pending', true],
+			['partial', true],
+			['paid', true],
+			['voided', false]
+		]
+	);
+});
+
+test('canVoidExpense requires owner, non-voided status, and no active payments', () => {
+	assert.equal(canVoidExpense({ status: 'pending' }, true), true);
+	assert.equal(canVoidExpense({ status: 'paid' }, true), true);
+	assert.equal(
+		canVoidExpense({ status: 'pending', payments: [{ is_reversed: true }] }, true),
+		true
+	);
+	assert.equal(
+		canVoidExpense({ status: 'partial', payments: [{ is_reversed: false }] }, true),
+		false
+	);
+	assert.equal(
+		canVoidExpense(
+			{ status: 'partial', payments: [{ is_reversed: true }, { is_reversed: false }] },
+			true
+		),
+		false
+	);
+	assert.equal(canVoidExpense({ status: 'pending' }, false), false);
+	assert.equal(canVoidExpense({ status: 'voided' }, true), false);
+	assert.equal(canVoidExpense({ status: 'voided', payments: [] }, true), false);
+});
+
+test('summarizeVisibleExpenses aggregates exact cents and excludes voided rows', () => {
+	const totals = summarizeVisibleExpenses(
+		[
+			expenseItem({
+				id: 'e1',
+				total: '100.10',
+				paid_total: '40.05',
+				outstanding_total: '60.05',
+				status: 'partial',
+				due_date: '2026-02-14'
+			}),
+			expenseItem({
+				id: 'e2',
+				total: '200.20',
+				paid_total: '0.00',
+				outstanding_total: '200.20',
+				status: 'pending',
+				due_date: '2026-02-15'
+			}),
+			expenseItem({
+				id: 'e3',
+				total: '300.30',
+				paid_total: '300.30',
+				outstanding_total: '0.00',
+				status: 'paid',
+				due_date: '2026-02-01'
+			}),
+			expenseItem({
+				id: 'e4',
+				total: '999.99',
+				paid_total: '0.00',
+				outstanding_total: '999.99',
+				status: 'voided',
+				is_voided: true,
+				due_date: '2026-02-01'
+			})
+		],
+		'2026-02-15'
+	);
+
+	assert.deepEqual(totals, {
+		accrued: '600.60',
+		paid: '340.35',
+		pending: '260.25',
+		overdueCount: 1,
+		overdueTotal: '60.05'
+	});
+});
+
+test('summarizeVisibleExpenses keeps large values exact and returns zeros for empty input', () => {
+	const totals = summarizeVisibleExpenses(
+		[
+			expenseItem({
+				total: '123456789012345.67',
+				paid_total: '0.01',
+				outstanding_total: '123456789012345.66',
+				status: 'partial',
+				due_date: '2026-01-01'
+			})
+		],
+		'2026-02-15'
+	);
+	assert.deepEqual(totals, {
+		accrued: '123456789012345.67',
+		paid: '0.01',
+		pending: '123456789012345.66',
+		overdueCount: 1,
+		overdueTotal: '123456789012345.66'
+	});
+	assert.deepEqual(summarizeVisibleExpenses([], '2026-02-15'), {
+		accrued: '0.00',
+		paid: '0.00',
+		pending: '0.00',
+		overdueCount: 0,
+		overdueTotal: '0.00'
+	});
+});
+
+test('buildExpenseListQuery omits blank values and encodes every filter', () => {
+	assert.equal(buildExpenseListQuery({}), '');
+	assert.equal(
+		buildExpenseListQuery({
+			q: '   ',
+			category_id: '',
+			supplier_id: ' ',
+			date_from: '',
+			date_to: '',
+			before_id: '  '
+		}),
+		''
+	);
+	assert.equal(
+		buildExpenseListQuery({
+			q: '  power & water  ',
+			category_id: ' cat-1 ',
+			supplier_id: 'sup-1',
+			status: 'partial',
+			overdue: false,
+			date_from: '2026-01-01',
+			date_to: '2026-01-31',
+			limit: 25,
+			before_id: 'cursor/1'
+		}),
+		'?q=power+%26+water&category_id=cat-1&supplier_id=sup-1&status=partial&overdue=false&date_from=2026-01-01&date_to=2026-01-31&limit=25&before_id=cursor%2F1'
+	);
+	assert.equal(buildExpenseListQuery({ overdue: true }), '?overdue=true');
+	assert.equal(buildExpenseListQuery({ limit: 0 }), '');
+	assert.equal(buildExpenseListQuery({ limit: -3 }), '');
+});
+
+test('buildExpenseUpdatePatch returns only changed tri-state metadata fields', () => {
+	const initial = {
+		due_date: '2026-02-10',
+		external_reference: 'INV-10',
+		note: 'First note'
+	};
+
+	assert.equal(
+		buildExpenseUpdatePatch(initial, {
+			due_date: ' 2026-02-10 ',
+			external_reference: ' INV-10 ',
+			note: 'First note   '
+		}),
+		null
+	);
+	assert.equal(
+		buildExpenseUpdatePatch(
+			{ due_date: null, external_reference: null, note: null },
+			{ due_date: '', external_reference: '   ', note: '' }
+		),
+		null
+	);
+
+	assert.deepEqual(
+		buildExpenseUpdatePatch(initial, {
+			due_date: '2026-02-20',
+			external_reference: '   ',
+			note: '  Updated note  '
+		}),
+		{
+			due_date: '2026-02-20',
+			external_reference: null,
+			note: 'Updated note'
+		}
+	);
+	assert.deepEqual(
+		buildExpenseUpdatePatch(initial, { due_date: null }),
+		{ due_date: null }
+	);
+	assert.deepEqual(
+		buildExpenseUpdatePatch(
+			{ due_date: '2026-02-10', external_reference: null, note: null },
+			{ due_date: undefined, external_reference: ' REF-1 ', note: '' }
+		),
+		{ external_reference: 'REF-1' }
+	);
+});
+
+test('validateExpenseTenders accepts clean split tenders and canonicalizes amounts', () => {
+	const result = validateExpenseTenders(
+		[
+			{
+				payment_method_id: 'pm-1',
+				amount: '120,5',
+				reference_number: '  TRX-1 ',
+				note: '  terminal 2 '
+			},
+			{ payment_method_id: 'pm-2', amount: '79.50' }
+		],
+		20000n
+	);
+	assert.deepEqual(result, {
+		ok: true,
+		totalCents: 20000n,
+		total: '200.00',
+		tenders: [
+			{
+				payment_method_id: 'pm-1',
+				amount: '120.50',
+				reference_number: 'TRX-1',
+				note: 'terminal 2'
+			},
+			{ payment_method_id: 'pm-2', amount: '79.50' }
+		]
+	});
+
+	assert.deepEqual(validateExpenseTenders([], 0n), {
+		ok: true,
+		totalCents: 0n,
+		total: '0.00',
+		tenders: []
+	});
+	assert.deepEqual(validateExpenseTenders([], 0n, { required: true }), {
+		ok: false,
+		error: 'required'
+	});
+});
+
+test('validateExpenseTenders rejects malformed rows, excess count and overpayment', () => {
+	assert.deepEqual(
+		validateExpenseTenders([{ payment_method_id: '  ', amount: '10.00' }], 2000n),
+		{ ok: false, error: 'method_required', index: 0 }
+	);
+	assert.deepEqual(
+		validateExpenseTenders(
+			[
+				{ payment_method_id: 'pm-1', amount: '10.00' },
+				{ payment_method_id: 'pm-2', amount: '   ' }
+			],
+			2000n
+		),
+		{ ok: false, error: 'amount_required', index: 1 }
+	);
+	assert.deepEqual(
+		validateExpenseTenders([{ payment_method_id: 'pm-1', amount: '1.234' }], 2000n),
+		{ ok: false, error: 'amount_invalid', index: 0 }
+	);
+	assert.deepEqual(
+		validateExpenseTenders([{ payment_method_id: 'pm-1', amount: 'abc' }], 2000n),
+		{ ok: false, error: 'amount_invalid', index: 0 }
+	);
+	assert.deepEqual(
+		validateExpenseTenders([{ payment_method_id: 'pm-1', amount: '0' }], 2000n),
+		{ ok: false, error: 'amount_positive', index: 0 }
+	);
+	assert.deepEqual(
+		validateExpenseTenders([{ payment_method_id: 'pm-1', amount: '-5.00' }], 2000n),
+		{ ok: false, error: 'amount_positive', index: 0 }
+	);
+	assert.deepEqual(
+		validateExpenseTenders(
+			[
+				{ payment_method_id: 'pm-1', amount: '10.01' },
+				{ payment_method_id: 'pm-2', amount: '10.00' }
+			],
+			2000n
+		),
+		{ ok: false, error: 'exceeds_max' }
+	);
+	const tooMany = Array.from({ length: MAX_EXPENSE_TENDERS + 1 }, (_, index) => ({
+		payment_method_id: `pm-${index}`,
+		amount: '1.00'
+	}));
+	assert.deepEqual(validateExpenseTenders(tooMany, 100000n), {
+		ok: false,
+		error: 'too_many'
+	});
+});
